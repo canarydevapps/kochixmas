@@ -206,7 +206,8 @@ src/
     RainTree.tsx       the hero tree, one draw call for 14,814 lights
     city/              terrain, roads and 6,650 buildings from the survey
     avatar/            your figure, the walk cycle, the third-person camera
-    crowd/             the ambient crowd
+    crowd/             the ambient crowd: bodies, clothing, the gait solver
+    navigation/        where people are and where they are going
     veli/dj/           the DJ rig and its dance-floor contract
     veli/park/         the play park and its 37 crowd zones
     stage/             the main stage, the running order, the LED wall
@@ -222,6 +223,28 @@ server/                the room server (plain Node + ws)
 data/                  the OpenStreetMap extract and the built layout
 scripts/build-layout.mjs   turns the raw extract into the layout
 ```
+
+### Who decides what about the crowd
+
+Two modules touch the crowd and the split between them is deliberate:
+
+- **`navigation/` owns movement.** Where a person is, where they are heading, how
+  fast, and with what intent. It routes with A* over the real street network against
+  a 1 m walkability raster, with RVO-lite steering, queues that form and are served,
+  and groups whose leader waits for stragglers. Verified at **zero people inside a
+  building over 1.1 M agent-steps**, running at 0.029 ms/frame for 420 people.
+- **`crowd/` owns bodies.** Proportions, archetypes, clothing, the gait solver and
+  the instanced renderer that draws 200 articulated people in 14 draw calls.
+
+So `navigation` answers *where*, `crowd` answers *what it looks like*. If you are
+adding behaviour, it almost certainly belongs in `navigation`; if you are adding
+appearance, it belongs in `crowd`.
+
+Where the survey was too sparse to walk on, `navigation` fills the gap and **says so
+at runtime in `sim.stats.notes`** rather than blending it in: 418 synthetic lattice
+nodes across open ground the survey has no paths over, five carved desire-lines onto
+the beach, and 18 road centrelines dropped because they run through buildings.
+Islands needing more than a 30 m bridge are discarded rather than invented.
 
 ---
 
@@ -311,7 +334,11 @@ Stated plainly, because these are the things that decide whether the night works
 - **You cannot travel between the two grounds.** They are 1.6 km apart, which is real,
   but that is a nineteen-minute walk. The Parade Ground, the stage and the Pappanji
   exist and run on time; there is no way yet to get there and watch.
-- **The crowd is being rebased** onto surveyed coordinates and is not yet mounted.
+- **The crowd is not yet mounted.** It is being rebased onto surveyed coordinates and
+  bridged onto the navigation layer, which replaces its own placement. Until that
+  lands there are no ambient people in the world.
+- **`navigation` does not yet reach Veli Ground.** Its default region is 880 x 690 m
+  around the Parade Ground; Veli is 1.4 km south and outside it. Being extended.
 - **The server has not been load-tested with 50 real phones**, only with scripted
   clients.
 
