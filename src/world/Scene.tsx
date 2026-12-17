@@ -11,7 +11,11 @@ import Crowd from './Crowd'
 import { Backwaters } from './marine/water'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
-import { TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER } from './marine/composition'
+import { Boats, Jetty } from './marine/boats'
+import { waterHeightAt } from './marine/water'
+import {
+  TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, JETTY as JETTY_LINE, BOAT_LANES,
+} from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
@@ -380,6 +384,22 @@ export default function Scene({
       */}
       <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={0.06} reflectorCapacity={24} />
       <Walkway night={night} path={WALKWAY} waterSide="right" />
+
+      {/*
+        The boats. Lanes are the one thing here OSM could not supply, so they
+        are drawn rather than surveyed -- declared as such in composition.ts.
+        Air draft is 1.94 m against the bridge's measured 1.97 m clearance, so
+        passengers really do duck going under; the module asserts that on mount
+        rather than letting it rot into a clipped roof.
+      */}
+      <Boats
+        night={night}
+        routes={BOAT_LANES}
+        count={14}
+        laneHalfWidth={[9, 13, 13]}
+        waterHeightAt={waterHeightAt}
+      />
+      <Jetty night={night} line={JETTY_LINE} width={6} moored={2} />
       {/* Deck runs north-south along the walkway, so yaw is 0: the arch stands
           across the channel exactly as the reference shows it, unrotated. */}
       <group position={[BRIDGE[0], 0, BRIDGE[1]]}>
