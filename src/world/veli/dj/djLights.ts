@@ -421,12 +421,22 @@ export function createDjLightRig(seed: number): DjLightRig {
         const cosPitch = Math.cos(pitch)
         direction.set(cosPitch * Math.cos(yaw), -Math.sin(pitch), cosPitch * Math.sin(yaw))
 
+        // Stop the cone at the grass. A 15 m par beam raked 25 degrees down from
+        // a 4 m truss would otherwise run three metres underground, and a 32 m
+        // moving beam twelve — which on a flat park reads as a glowing crack in
+        // the ground. Overshoot by 0.4 m so the open mouth of the cone is buried
+        // rather than hanging above the grass as a visible rim.
+        const groundTravel =
+          direction.y < -0.02
+            ? Math.min(fixture.reach, fixture.position.y / -direction.y + 0.4)
+            : fixture.reach
+
         if (beams) {
           quaternion.setFromUnitVectors(UP, direction)
-          const radius = Math.tan(fixture.spread) * fixture.reach
+          const radius = Math.tan(fixture.spread) * groundTravel
           dummy.position.copy(fixture.position)
           dummy.quaternion.copy(quaternion)
-          dummy.scale.set(radius, fixture.reach, radius)
+          dummy.scale.set(radius, groundTravel, radius)
           dummy.updateMatrix()
           beams.setMatrixAt(i, dummy.matrix)
           beamColors.setXYZ(i, gelColor.r, gelColor.g, gelColor.b)
@@ -449,8 +459,8 @@ export function createDjLightRig(seed: number): DjLightRig {
         if (pools) {
           // Where the axis meets the grass. A beam pointed up has no pool.
           const fall = direction.y
-          if (fall < -0.05 && intensity > 0.01) {
-            const travel = Math.min(fixture.position.y / -fall, fixture.reach)
+          if (fall < -0.05 && intensity > 0.01 && groundTravel < fixture.reach) {
+            const travel = fixture.position.y / -fall
             hit.copy(fixture.position).addScaledVector(direction, travel)
             const radius = Math.tan(fixture.spread) * travel + 0.25
             dummy.position.set(hit.x, 0.04, hit.z)

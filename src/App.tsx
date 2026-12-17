@@ -4,12 +4,15 @@ import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
 import Countdown from './components/Countdown'
-import EnterPanel from './components/EnterPanel'
+import EntryPanel from './components/EntryPanel'
 import StaticBackdrop from './components/StaticBackdrop'
+import TouchJoystick from './components/TouchJoystick'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
 import { useDaylight } from './hooks/useDaylight'
 import { supportsWebGL } from './lib/webgl'
+import { appearanceOf, avatarPresetOrDefault } from './player/avatarPresets'
+import type { PlayerProfile } from './player/profile'
 import Scene from './world/Scene'
 
 /**
@@ -42,8 +45,7 @@ export default function App() {
   const daylight = useDaylight()
   // Checked once on mount; a device does not grow a GPU mid-session.
   const [canRender3D] = useState(supportsWebGL)
-  const [visitor, setVisitor] = useState<string | null>(null)
-  const [walking, setWalking] = useState(false)
+  const [visitor, setVisitor] = useState<PlayerProfile | null>(null)
   /*
    * Lives up here, not in Scene, because the mixer UI sits outside the Canvas
    * while the per-frame listener update has to happen inside it. One engine,
@@ -52,7 +54,10 @@ export default function App() {
    */
   const audio = useSpatialAudio({ autoUnlock: true })
 
-  const firstPerson = visitor !== null && canRender3D
+  // Third person only: the brief rules out an eye-level view, and the client
+  // confirmed the framing against a GTA V screenshot.
+  const inWorld = visitor !== null && canRender3D
+  const appearance = appearanceOf(avatarPresetOrDefault(visitor?.avatarId))
 
   return (
     <div className="relative h-full w-full bg-[#050912]">
@@ -65,8 +70,8 @@ export default function App() {
           <Scene
             daylight={daylight}
             intensity={fireworkIntensity(countdown)}
-            firstPerson={firstPerson}
-            walking={walking}
+            inWorld={inWorld}
+            appearance={appearance}
             audio={audio}
             phase={eveningPhase(countdown)}
           />
@@ -80,7 +85,7 @@ export default function App() {
       <Countdown
         value={countdown}
         showControlsHint={canRender3D}
-        firstPerson={firstPerson}
+        firstPerson={inWorld}
       />
 
       {/* Overlay chrome sits above the countdown layer. */}
@@ -91,31 +96,19 @@ export default function App() {
         />
 
         <div className="flex justify-end">
-          <EnterPanel
-            visitor={visitor}
+          <EntryPanel
+            inWorld={inWorld}
             onEnter={setVisitor}
-            onLeave={() => {
-              setVisitor(null)
-              setWalking(false)
-            }}
+            onLeave={() => setVisitor(null)}
           />
         </div>
 
-        {firstPerson && (
-          <div className="absolute right-5 bottom-5 sm:right-8 sm:bottom-8">
-            <button
-              type="button"
-              aria-label="Hold to walk forward"
-              onPointerDown={() => setWalking(true)}
-              onPointerUp={() => setWalking(false)}
-              onPointerLeave={() => setWalking(false)}
-              onPointerCancel={() => setWalking(false)}
-              className="pointer-events-auto rounded-full border border-white/20 bg-slate-950/60 px-5 py-3 text-xs font-medium text-white/85 shadow-lg backdrop-blur-md transition select-none active:bg-white/20"
-            >
-              Hold to walk
-            </button>
-          </div>
-        )}
+        {/*
+          Touch steering. Shows itself only on a coarse pointer, and feeds the
+          same input state the keyboard and gamepad write to, so the controller
+          never has to know where a movement came from.
+        */}
+        {inWorld && <TouchJoystick />}
       </div>
     </div>
   )

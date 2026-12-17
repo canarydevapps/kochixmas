@@ -191,10 +191,14 @@ export default function Roads({ night, radius, center }: RoadsProps) {
   // Night does not rebuild geometry — it only re-tints the four materials.
   const colors = useMemo(
     () => ({
-      tar: new Color('#44464b').lerp(new Color('#1d1f25'), night),
-      paving: new Color('#9b9282').lerp(new Color('#3c3934'), night),
-      dirt: new Color('#8e7f63').lerp(new Color('#3a332b'), night),
-      marking: new Color('#e9e3d0').lerp(new Color('#8d8777'), night),
+      // Lamp-lit, not moonlit — see the note on Terrain's palette for how
+      // these were measured. Tar is allowed to stay the darkest surface in the
+      // frame (18% after lighting) because the markings at 68% and the lamps
+      // are what give a road its shape; the footways read at 40%.
+      tar: new Color('#44464b').lerp(new Color('#4e5058'), night),
+      paving: new Color('#9b9282').lerp(new Color('#8b8373'), night),
+      dirt: new Color('#8e7f63').lerp(new Color('#7f7259'), night),
+      marking: new Color('#e9e3d0').lerp(new Color('#d6d0bd'), night),
     }),
     [night],
   )

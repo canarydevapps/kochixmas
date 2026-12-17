@@ -47,7 +47,11 @@ type Keyframe = {
 
 const NIGHT: Omit<Keyframe, 'hour'> = {
   sky: '#0b1a35',
-  fog: '#13243f',
+  // Lifted well above the sky. Measured through the real tone-mapping chain,
+  // the old #13243f resolved to 6% luminance -- darker than every surface in
+  // the city, so everything past the mid-distance faded into a black band no
+  // matter how bright the ground was. Distance should read as haze, not void.
+  fog: '#2c4466',
   sun: '#b9cdf2',
   hemiSky: '#6a8cbd',
   hemiGround: '#7a6646',

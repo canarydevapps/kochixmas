@@ -17,6 +17,11 @@ import { activityAt } from './playZones'
  *
  * TOTAL DRAW CALLS: 17 near, 13 far (see PlayEquipment and ParkFurniture).
  * Per-frame CPU: about 15 instance matrices, and nothing at all beyond 320 m.
+ *
+ * NIGHT: the park carries no three.js lights of its own, so `night` also
+ * drives a warm emissive floor on every surface — the wash the lamp posts
+ * would throw if they were real. Without it the whole park goes to near-black
+ * after dusk. See LAMP_WASH_COLOR in both child modules.
  */
 type VeliParkProps = {
   /** 0 = daylight, 1 = night. Drives the lamps and festoons. */
@@ -37,7 +42,7 @@ export default function VeliPark({ night, phase }: VeliParkProps) {
   return (
     <group name="veli-park">
       <ParkFurniture night={night} />
-      <PlayEquipment activity={activity} />
+      <PlayEquipment activity={activity} night={night} />
     </group>
   )
 }

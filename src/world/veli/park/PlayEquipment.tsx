@@ -547,12 +547,25 @@ function buildSandpit(
 type PlayEquipmentProps = {
   /** 0..1 from playZones.activityAt(phase) — how hard the park is playing. */
   activity: number
+  /** 0 = day, 1 = night. Only sets how much the lamps wash the paintwork. */
+  night: number
 }
 
 /** Beyond this the moving parts are a pixel wide; stop paying for them. */
 const ANIMATION_RANGE = 320
 
-export default function PlayEquipment({ activity }: PlayEquipmentProps) {
+/** Sodium-lamp warmth, the colour the park's own lamps throw. */
+const LAMP_WASH_COLOR = '#ffb070'
+
+export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
+  /**
+   * The park is allowed no real lights, so after dark these surfaces would be
+   * lit by nothing but the scene's ambient and go to near-black — and a park
+   * you cannot see is not a park. This is the lamp wash the 14 posts would
+   * cast if they were real: a faint warm emissive floor that lifts the paint
+   * out of the dark without flattening its colour. Costs nothing.
+   */
+  const lampWash = 0.16 * Math.min(1, Math.max(0, night))
   const build = useMemo(() => {
     const rng = createRng(70451)
     const paint = createPartList()
@@ -740,12 +753,24 @@ export default function PlayEquipment({ activity }: PlayEquipmentProps) {
     <group>
       {/* Every fixed painted frame, ladder, chute and rail: one draw call. */}
       <mesh geometry={build.paintGeometry} castShadow receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.52} metalness={0.18} flatShading />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.52}
+          metalness={0.18}
+          flatShading
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash}
+        />
       </mesh>
 
       {/* Concrete, kerbs, tyres and sand. */}
       <mesh geometry={build.hardGeometry} receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.95} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.95}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash * 0.8}
+        />
       </mesh>
 
       {build.swingBatches.map((batch, index) => (
@@ -757,7 +782,13 @@ export default function PlayEquipment({ activity }: PlayEquipmentProps) {
           args={[undefined, undefined, batch.instances.length]}
           geometry={batch.geometry}
         >
-          <meshStandardMaterial vertexColors roughness={0.5} metalness={0.2} />
+          <meshStandardMaterial
+            vertexColors
+            roughness={0.5}
+            metalness={0.2}
+            emissive={LAMP_WASH_COLOR}
+            emissiveIntensity={lampWash}
+          />
         </instancedMesh>
       ))}
 
@@ -766,7 +797,13 @@ export default function PlayEquipment({ activity }: PlayEquipmentProps) {
         args={[undefined, undefined, build.seesaws.length]}
         geometry={build.seesawGeometry}
       >
-        <meshStandardMaterial vertexColors roughness={0.52} metalness={0.18} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.52}
+          metalness={0.18}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash}
+        />
       </instancedMesh>
 
       <instancedMesh
@@ -774,7 +811,13 @@ export default function PlayEquipment({ activity }: PlayEquipmentProps) {
         args={[undefined, undefined, build.roundabouts.length]}
         geometry={build.roundaboutGeometry}
       >
-        <meshStandardMaterial vertexColors roughness={0.5} metalness={0.2} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.5}
+          metalness={0.2}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash}
+        />
       </instancedMesh>
 
       <instancedMesh
@@ -782,7 +825,13 @@ export default function PlayEquipment({ activity }: PlayEquipmentProps) {
         args={[undefined, undefined, build.rockers.length]}
         geometry={build.rockerGeometry}
       >
-        <meshStandardMaterial vertexColors roughness={0.55} metalness={0.12} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.55}
+          metalness={0.12}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash}
+        />
       </instancedMesh>
     </group>
   )

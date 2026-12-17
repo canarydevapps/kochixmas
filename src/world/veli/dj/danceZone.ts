@@ -193,25 +193,33 @@ export function crowdDensityForPhase(phase: number): number {
 }
 
 /**
- * How many people the floor really holds at that density. At phase 1 this is
- * ~640, which is honest but more than a phone will render as articulated
- * figures — hence the cap below.
+ * How many people this floor actually holds at that density: 38 at phase 0,
+ * ~640 by phase 1. This is the honest figure and it is not capped — thinning it
+ * to fit a budget would quietly change the shape of the crowd.
  */
-export function trueCrowdCount(phase: number): number {
+export function suggestedCrowdCount(phase: number): number {
   return Math.round(DANCE_ZONE_AREA * crowdDensityForPhase(phase))
 }
 
 /**
- * Mobile budget for articulated dancers. Past this, keep the density by making
- * the back of the floor cheaper (billboards, shared animation), not by thinning
- * the front rows — a sparse front row is what gives a fake crowd away.
+ * How many of those a mid-range phone can afford as fully articulated figures.
+ *
+ * Past this, keep the density and make the BACK of the floor cheaper — shared
+ * animation phase, fewer joints, billboards at the far edge. Do not thin the
+ * front rows: a sparse front row against the barricade is the single thing that
+ * gives a fake crowd away, and `danceIntensityAt` already tells you which
+ * people those are.
  */
-export const SUGGESTED_COUNT_CAP = 320
+export const ARTICULATED_BUDGET = 320
 
-/** What the crowd agent should actually spawn. */
-export function suggestedCrowdCount(phase: number): number {
-  const wanted = trueCrowdCount(phase)
-  return wanted > SUGGESTED_COUNT_CAP ? SUGGESTED_COUNT_CAP : wanted
+/**
+ * Split `suggestedCrowdCount` into what to render well and what to render
+ * cheaply, nearest to the barricade first.
+ */
+export function crowdTierSplit(phase: number): { articulated: number; simple: number } {
+  const total = suggestedCrowdCount(phase)
+  const articulated = total > ARTICULATED_BUDGET ? ARTICULATED_BUDGET : total
+  return { articulated, simple: total - articulated }
 }
 
 /**
@@ -275,11 +283,11 @@ export const DANCE_ZONE = {
   rigFootprint: RIG_FOOTPRINT,
   speakerStacks: SPEAKER_STACKS,
   barrier: BARRIER_LINE,
-  suggestedCountCap: SUGGESTED_COUNT_CAP,
+  articulatedBudget: ARTICULATED_BUDGET,
   contains: isOnDanceFloor,
   densityForPhase: crowdDensityForPhase,
   suggestedCount: suggestedCrowdCount,
-  trueCount: trueCrowdCount,
+  tierSplit: crowdTierSplit,
   yawTowardsRig,
   intensityAt: danceIntensityAt,
   samplePoint: sampleDanceFloorPoint,

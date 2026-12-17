@@ -2,12 +2,13 @@ import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect } from 'react'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
-import FirstPerson from './FirstPerson'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
+import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
 import VeliPark from './veli/park'
+import type { AvatarAppearance } from './avatar/AvatarRig'
 import type { Daylight } from './daylight'
 
 /**
@@ -42,6 +43,13 @@ const ORBIT_TARGET: [number, number, number] = [
   WORLD_CENTER[0],
   15,
   WORLD_CENTER[1],
+]
+
+/** You arrive just outside the canopy, facing the lit crown. */
+const SPAWN: [number, number, number] = [
+  VELI_GROUND[0],
+  0,
+  VELI_GROUND[1] + 44,
 ]
 
 /** Puts the camera back where the orbit view expects it after a walkabout. */
@@ -83,10 +91,10 @@ type SceneProps = {
   daylight: Daylight
   /** Fireworks density — rises as midnight approaches, peaks at the finale. */
   intensity: number
-  /** Eye-level walkabout. Retired once the third-person controller lands. */
-  firstPerson: boolean
-  /** On-screen walk button held down (touch devices). */
-  walking: boolean
+  /** Walking the world as your avatar, in third person. */
+  inWorld: boolean
+  /** The chosen avatar's look, from the entry panel. */
+  appearance: AvatarAppearance
   /** Shared audio engine, owned by App so the mixer UI can reach it too. */
   audio: SpatialAudioApi
   /** 0..1 through the evening. Families early, thinning crowd near midnight. */
@@ -96,8 +104,8 @@ type SceneProps = {
 export default function Scene({
   daylight,
   intensity,
-  firstPerson,
-  walking,
+  inWorld,
+  appearance,
   audio,
   phase,
 }: SceneProps) {
@@ -164,31 +172,6 @@ export default function Scene({
         <Stars radius={320} depth={90} count={4000} factor={5} fade speed={0.4} />
       )}
 
-      {/*
-        STOPGAP — remove once the city's land polygon covers the inland south.
-        The dry-land polygon is cut from the surveyed coastline, which the city
-        module documents as untrustworthy past ~800 m from Parade Ground. Veli
-        Ground sits 1.6 km south, so it currently falls on the sea side of that
-        polygon and renders as black water. This plane puts ground back under
-        the tree until the land fill is fixed properly.
-      */}
-      <mesh
-        position={[WORLD_CENTER[0], -0.02, WORLD_CENTER[1]]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        receiveShadow
-      >
-        <planeGeometry args={[CITY_RADIUS * 2.2, CITY_RADIUS * 2.2]} />
-        {/*
-          Deliberately lighter than the city module's night ground. A festival
-          street at night is lit by lamps and shopfronts, not moonlight, and the
-          client's first complaint about this world was that it read as black.
-        */}
-        <meshStandardMaterial
-          color={night > 0.5 ? '#6b6150' : '#9b8f78'}
-          roughness={1}
-        />
-      </mesh>
-
       {/* Real Fort Kochi: surveyed terrain, streets and building footprints. */}
       <FortKochiCity night={night} radius={CITY_RADIUS} center={WORLD_CENTER} />
 
@@ -211,8 +194,30 @@ export default function Scene({
         {night > 0.3 && <Fireworks intensity={intensity} />}
       </group>
 
-      {firstPerson ? (
-        <FirstPerson walking={walking} />
+      {inWorld ? (
+        <ThirdPersonController
+          appearance={appearance}
+          spawn={SPAWN}
+          /*
+           * Avatar forward is (-sin h, 0, -cos h), so heading 0 faces -z, which
+           * is north. We spawn south of the tree, so 0 looks straight at it.
+           * Math.PI would turn your back on the one thing you came to see.
+           */
+          spawnHeading={0}
+          /*
+           * Sand drags, paving does not. The audio engine already classifies
+           * every point against the survey, so walking speed and footstep sound
+           * come from the same source of truth rather than two guesses.
+           */
+          surfaceSpeedAt={(x, z) => (audio.surfaceAt(x, z) === 'sand' ? 0.65 : 1)}
+          onMove={(report) => {
+            audio.setListener(
+              report.position.x,
+              report.position.z,
+              report.heading,
+            )
+          }}
+        />
       ) : (
         <>
           <OrbitCamera />

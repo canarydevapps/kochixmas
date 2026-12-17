@@ -53,6 +53,16 @@ type Vec2 = readonly [number, number]
 const DETAIL_RANGE = 240
 
 /**
+ * Sodium-lamp warmth. The park is allowed no real lights, so without this the
+ * paving, wall and planting are lit by the scene's ambient alone and go to
+ * near-black after dusk — a park nobody can see. This is the wash the 14 lamp
+ * posts would throw if they were real: an emissive floor, no draw calls, no
+ * lights, and it leaves the surface colours readable instead of flattening
+ * them. Daylight is unaffected: it scales with `night`.
+ */
+const LAMP_WASH_COLOR = '#ffb070'
+
+/**
  * A horizontal quad from four world (x, z) corners. Winding is corrected from
  * the shoelace area, so callers can list corners in whichever order reads best
  * and still get a surface that faces the sky.
@@ -498,6 +508,8 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
 
   /** Emissive brightness, from the scene's own dusk — never from the clock. */
   const glow = lampBrightness(night)
+  /** How hard the lamps wash the surfaces around them. See LAMP_WASH_COLOR. */
+  const lampWash = 0.18 * Math.min(1, Math.max(0, night))
   const bulbTint = useMemo(() => new Color().setScalar(0.1 + 1.5 * glow), [glow])
   const hazeTint = useMemo(() => new Color().setScalar(0.5 * glow), [glow])
 
@@ -515,28 +527,54 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     <group>
       {/* Lawn, paving and safety matting. */}
       <mesh geometry={build.groundGeometry} receiveShadow>
-        <meshStandardMaterial vertexColors roughness={1} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={1}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash * 0.9}
+        />
       </mesh>
 
       {/* Wall plinth, gate piers, bench frames and slats. */}
       <mesh geometry={build.masonryGeometry} castShadow receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.92} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.92}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash}
+        />
       </mesh>
 
       {/* Railings, lamp posts, festoon posts, bins. */}
       <mesh geometry={build.steelGeometry} castShadow>
-        <meshStandardMaterial vertexColors roughness={0.55} metalness={0.25} />
+        <meshStandardMaterial
+          vertexColors
+          roughness={0.55}
+          metalness={0.25}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash}
+        />
       </mesh>
 
       {/* Ornamental trees: trunks, Ashoka columns, round crowns. */}
       <Instances limit={Math.max(1, build.trunks.length)} geometry={build.trunkGeometry}>
-        <meshStandardMaterial color={PALETTE.bark} roughness={1} />
+        <meshStandardMaterial
+          color={PALETTE.bark}
+          roughness={1}
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash * 0.5}
+        />
         {build.trunks.map((trunk, index) => (
           <Instance key={`trunk-${index}`} position={trunk.position} scale={trunk.scale} />
         ))}
       </Instances>
       <Instances limit={Math.max(1, build.ashoka.length)} geometry={build.ashokaGeometry}>
-        <meshStandardMaterial roughness={0.95} flatShading />
+        <meshStandardMaterial
+          roughness={0.95}
+          flatShading
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash * 0.5}
+        />
         {build.ashoka.map((tree, index) => (
           <Instance
             key={`ashoka-${index}`}
@@ -547,7 +585,12 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
         ))}
       </Instances>
       <Instances limit={Math.max(1, build.crowns.length)} geometry={build.crownGeometry}>
-        <meshStandardMaterial roughness={0.95} flatShading />
+        <meshStandardMaterial
+          roughness={0.95}
+          flatShading
+          emissive={LAMP_WASH_COLOR}
+          emissiveIntensity={lampWash * 0.5}
+        />
         {build.crowns.map((tree, index) => (
           <Instance
             key={`crown-${index}`}
@@ -566,7 +609,12 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       <group ref={detail}>
         {/* Shrubs and flower beds. */}
         <Instances limit={Math.max(1, build.shrubs.length)} geometry={build.shrubGeometry}>
-          <meshStandardMaterial roughness={1} flatShading />
+          <meshStandardMaterial
+            roughness={1}
+            flatShading
+            emissive={LAMP_WASH_COLOR}
+            emissiveIntensity={lampWash * 0.5}
+          />
           {build.shrubs.map((shrub, index) => (
             <Instance
               key={`shrub-${index}`}

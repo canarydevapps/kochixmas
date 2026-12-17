@@ -133,9 +133,15 @@ export function createBeatClock(seed: number): BeatClock {
 
   const isDropPhrase = (phraseIndex: number, energy: number): boolean => {
     if (phraseIndex < 0) return false
-    // Early in the evening almost nothing is a drop; late on, most of it is.
-    const threshold = 0.18 + 0.52 * energy
-    return dropRolls[phraseIndex % DROP_PATTERN_LENGTH] < threshold
+    // Early in the evening almost nothing is a drop; late on, roughly one
+    // phrase in three.
+    const threshold = 0.1 + 0.42 * energy
+    if (dropRolls[phraseIndex % DROP_PATTERN_LENGTH] >= threshold) return false
+    // A drop is always followed by a breakdown: without this the late-evening
+    // threshold chains drops together and the lights never come off full, which
+    // is the one thing that stops a drop reading as a drop.
+    if (phraseIndex === 0) return true
+    return dropRolls[(phraseIndex - 1) % DROP_PATTERN_LENGTH] >= threshold
   }
 
   return {
