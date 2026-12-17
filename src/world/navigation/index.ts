@@ -12,6 +12,8 @@
  *   routing       A*, string-pulling, corner rounding, route cache
  *   steering      neighbour avoidance, keep-left, density slowdown
  *   crowdFlow     destinations, queues, groups, the evening's phases
+ *   veliSite      the second core: the DJ floor and the play park, adapted
+ *                 from the contracts those two modules publish
  *   useCrowdSimulation  fixed-timestep tick, LOD banding, the output buffers
  */
 
@@ -35,16 +37,20 @@ export type {
 
 export {
   buildWalkableField,
+  composeWalkableFields,
   getWalkableField,
   pointInPolygon,
   polygonArea,
   polygonBounds,
 } from './walkable'
 export type {
+  Barrier,
+  PavedRun,
   StitchedLink,
   Surface,
   WalkableField,
   WalkableOptions,
+  WalkableRegion,
   WalkableStats,
 } from './walkable'
 
@@ -71,6 +77,7 @@ export type {
   Attractor,
   AttractorKind,
   Behaviour,
+  CoreSpec,
   CrowdFlow,
   CrowdFlowOptions,
   CrowdFlowStats,
@@ -87,3 +94,23 @@ export type {
   CrowdSimulationStats,
   UseCrowdSimulationOptions,
 } from './useCrowdSimulation'
+
+export {
+  DANCE_LOOK,
+  DANCE_ZONE_CENTRE,
+  VELI_CORE,
+  VELI_REGION,
+  activityAt,
+  buildDanceSlots,
+  danceFloorTarget,
+  danceIntensityAt,
+  playDestinations,
+  suggestedCrowdCount,
+  veliBarriers,
+  veliExtraWays,
+  veliFieldOptions,
+  veliPavedRuns,
+  veliPhase,
+  zonePopulation,
+} from './veliSite'
+export type { DanceSlot, PlayDestination } from './veliSite'

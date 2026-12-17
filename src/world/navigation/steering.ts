@@ -51,6 +51,38 @@ export interface AgentMotion {
   /** 1 = deliberately standing (queueing, watching, waiting for a straggler). */
   hold: Uint8Array
   /**
+   * 1 = this person has a PLACE and holds it exactly: a numbered slot on the
+   * dance floor, a seat on a bench.
+   *
+   * Stronger than `hold`, which still lets separation nudge somebody about.
+   * A packed dance floor is 0.86 m between neighbours by design, well inside
+   * the 2.5 m neighbour radius, so separation alone would shove the whole pack
+   * apart within a second — the slot grid is already non-overlapping and must
+   * not be renegotiated every frame. It also makes a pinned agent O(1): no
+   * neighbour query at all, which is what lets 639 dancers cost nearly nothing.
+   */
+  pinned: Uint8Array
+  /**
+   * 1 = this person is pushing INTO a packed crowd to reach a place in it, and
+   * accepts contact to get there.
+   *
+   * A floor at its published density leaves 0.86 m between neighbours, so
+   * 0.38 m of clear air between a pair of 0.48 m-wide bodies — less than a
+   * third person is wide. The pack is impenetrable by construction, and at
+   * full separation strength a newcomer is ejected from it seven times harder
+   * than their own legs push them in: the floor plateaued at 70 % full with a
+   * hundred people permanently pressed against its back edge, measured.
+   *
+   * A squeezing agent's separation against PINNED neighbours only is scaled to
+   * 0.05, so the goal wins and they advance at roughly 40 % speed — visible
+   * effort, steady progress, and a second or two of shoulder overlap on the
+   * way in. That overlap is the honest cost: real people turn sideways and
+   * brush past, which this layer has no way to represent. It never affects the
+   * END state, because the slot grid they are walking to is non-overlapping.
+   * Separation against walls and against other walkers is untouched.
+   */
+  squeeze: Uint8Array
+  /**
    * 1 = the current goal is the end of the walk, not a waypoint on the way.
    * Only then does anybody slow down to arrive: easing off at every rounded
    * corner is what makes a crowd look like it is wading through treacle.
@@ -78,6 +110,8 @@ export function createAgentMotion(capacity: number): AgentMotion {
     faceX: new Float32Array(capacity),
     faceZ: new Float32Array(capacity),
     hold: new Uint8Array(capacity),
+    pinned: new Uint8Array(capacity),
+    squeeze: new Uint8Array(capacity),
     goalIsFinal: new Uint8Array(capacity),
     active: new Uint8Array(capacity),
     density: new Float32Array(capacity),
@@ -230,6 +264,25 @@ export function stepAgent(
   const pz = motion.z[i]
   const radius = motion.radius[i]
 
+  // Pinned: holds its place exactly, turns its head towards what it came to
+  // see, and costs one atan2. No neighbour query, no wall query, no integrate.
+  if (motion.pinned[i] === 1) {
+    motion.vx[i] = 0
+    motion.vz[i] = 0
+    motion.speed[i] = 0
+    // `density` is left as the pinner set it: a dance floor's packing is a
+    // known number from its own contract, and measuring it here would mean
+    // running the neighbour query this branch exists to skip.
+    const fx = motion.faceX[i] - px
+    const fz = motion.faceZ[i] - pz
+    if (Math.abs(fx) + Math.abs(fz) > 0.05) {
+      const delta = angleDelta(motion.yaw[i], headingOf(fx, fz))
+      const maxStep = params.maxTurnRate * 0.5 * dt
+      motion.yaw[i] += Math.max(-maxStep, Math.min(maxStep, delta))
+    }
+    return
+  }
+
   let toGoalX = motion.goalX[i] - px
   let toGoalZ = motion.goalZ[i] - pz
   const goalDist = Math.hypot(toGoalX, toGoalZ)
@@ -275,9 +328,27 @@ export function stepAgent(
           const strength = d < overlap ? 1 : Math.max(0, (r - d) / (r - overlap))
           const ahead = (dx * headX + dz * headZ) / d
           const visibility = 0.35 + 0.65 * Math.max(0, ahead)
-          const push = (strength * visibility) / d
+          // Somebody standing in a place of their own — a slot on a packed
+          // dance floor, a seat — is pushed past, not steered around. At the
+          // midnight density the floor leaves 0.38 m of clear air between
+          // shoulders, and a full-strength separation force in a gap that
+          // narrow wedges the newcomer solid: six thousand watchdog firings in
+          // ten simulated minutes, measured. A third of the force is enough to
+          // keep people out of each other while still letting one turn
+          // sideways and squeeze through, which is what a real floor does.
+          const yielding =
+            motion.pinned[j] === 1 ? (motion.squeeze[i] === 1 ? 0.05 : 0.33) : 1
+          const push = (strength * visibility * yielding) / d
           sepX -= dx * push
           sepZ -= dz * push
+
+          // Reciprocal avoidance is between two people who will BOTH move.
+          // A pinned neighbour will not, so there is nothing to reciprocate
+          // and the separation term above is the whole of the response.
+          if (motion.pinned[j] === 1) {
+            j = hash.next[j]
+            continue
+          }
 
           // Reciprocal head-on dodge: only if we are actually closing, and only
           // out to a couple of seconds. Halved because they dodge us too.

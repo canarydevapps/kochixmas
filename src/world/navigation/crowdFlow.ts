@@ -39,8 +39,22 @@ import type { FortKochiLayout, LayoutPoi } from './layoutSource'
 import type { NavGraph } from './navGraph'
 import { createRouteBuffer, findRoute } from './routing'
 import type { RouteBuffer } from './routing'
-import { createAgentMotion } from './steering'
+import { createAgentMotion, headingOf } from './steering'
 import type { AgentMotion } from './steering'
+import {
+  DANCE_ENTRY,
+  DANCE_LOOK,
+  DANCE_ZONE_CENTRE,
+  VELI_CORE,
+  activityAt,
+  buildDanceSlots,
+  danceFloorTarget,
+  playDestinations,
+  veliPhase,
+  zonePopulation,
+} from './veliSite'
+import type { DanceSlot } from './veliSite'
+import type { PlayZone } from '../veli/park/playZones'
 import type { WalkableField } from './walkable'
 
 /** What a person is doing. The renderer maps these onto limb animation. */
@@ -137,6 +151,10 @@ export type AttractorKind =
   | 'ground'
   | 'stage'
   | 'beach'
+  /** The Veli DJ floor. One attractor, hundreds of pre-placed standing slots. */
+  | 'dancefloor'
+  /** One of the 37 zones the Veli play park publishes. */
+  | 'playzone'
 
 export interface Attractor {
   id: number
@@ -165,6 +183,14 @@ export interface Attractor {
   /** Something to look at while standing here. */
   faceX: number
   faceZ: number
+  /** Which festival core this belongs to — an index into `cores`. */
+  core: number
+  /**
+   * Behaviour code to adopt on arrival, or -1 to let `arrive` decide by kind.
+   * The play park publishes what each of its zones is FOR (queue, watch, sit),
+   * and that is better information than anything this layer could infer.
+   */
+  behaviourHint: number
 }
 
 export type PhaseName = 'early' | 'stalls' | 'heavy' | 'converge' | 'midnight' | 'thinning' | 'late'
@@ -208,6 +234,12 @@ const weightsOf = (
   ground,
   stage,
   beach,
+  // Veli's two kinds are shaped by the curves `danceZone` and `playZones`
+  // publish, not by these keyframes — see `siteAppeal` in `createCrowdFlow`.
+  // Base 1 so the published curve is the whole of the shaping, and so a change
+  // to either contract moves the crowd without an edit here.
+  dancefloor: 1,
+  playzone: 1,
 })
 
 /**
@@ -292,6 +324,8 @@ const KINDS: readonly AttractorKind[] = [
   'ground',
   'stage',
   'beach',
+  'dancefloor',
+  'playzone',
 ]
 
 /** Map a 24 h clock onto the monotonic evening clock the keyframes use. */
@@ -347,6 +381,8 @@ function makeAttractor(
   spread: number,
   faceX: number,
   faceZ: number,
+  core: number,
+  behaviourHint: number,
 ): Attractor | null {
   const snapped = { x: 0, z: 0 }
   if (!field.snap(x, z, snapped, 40)) return null
@@ -381,6 +417,8 @@ function makeAttractor(
     capacity: Math.max(4, Math.round(spread * spread * 0.22 * Math.min(2, clearance))),
     faceX,
     faceZ,
+    core,
+    behaviourHint,
   }
 }
 
@@ -391,8 +429,9 @@ function buildAttractors(
   coreX: number,
   coreZ: number,
   coreRadius: number,
+  core: number,
+  attractors: Attractor[],
 ): Attractor[] {
-  const attractors: Attractor[] = []
   const push = (
     name: string,
     kind: AttractorKind,
@@ -402,12 +441,38 @@ function buildAttractors(
     faceX = x,
     faceZ = z,
   ) => {
-    const made = makeAttractor(field, rng, attractors.length, name, kind, x, z, spread, faceX, faceZ)
+    const made = makeAttractor(
+      field,
+      rng,
+      attractors.length,
+      name,
+      kind,
+      x,
+      z,
+      spread,
+      faceX,
+      faceZ,
+      core,
+      -1,
+    )
     if (made) attractors.push(made)
   }
 
-  const inRegion = (x: number, z: number) =>
-    x > field.minX + 8 && x < field.maxX - 8 && z > field.minZ + 8 && z < field.maxZ - 8
+  // Inside the SAME region rectangle as this core's anchor. With two cores a
+  // kilometre apart the field's bounding box also spans the water between
+  // them, so "inside the field" no longer means "inside this core's ground".
+  // Testing the rectangle rather than a radius keeps the peninsula's set of
+  // destinations exactly as it was, and gives Veli its own without overlap.
+  const home = field.regions.find(
+    (region) =>
+      coreX >= region.minX && coreX <= region.maxX && coreZ >= region.minZ && coreZ <= region.maxZ,
+  )
+  const inRegion = (x: number, z: number) => {
+    if (!home) return false
+    return (
+      x > home.minX + 8 && x < home.maxX - 8 && z > home.minZ + 8 && z < home.maxZ - 8
+    )
+  }
 
   // --- the set pieces -------------------------------------------------------
   for (const mark of layout.landmarks) {
@@ -496,6 +561,137 @@ function buildAttractors(
   return attractors
 }
 
+/**
+ * Veli Ground's destinations, from the two contracts that publish them.
+ *
+ * Nothing is invented here and nothing is re-derived: the dance floor is where
+ * `danceZone` says, the 37 play zones are where `playZones` says, and the
+ * capacities come from their own curves rather than from this layer's spread
+ * arithmetic.
+ */
+function buildVeliAttractors(
+  field: WalkableField,
+  rng: () => number,
+  core: number,
+  attractors: Attractor[],
+): { danceId: number; playIds: number[] } {
+  const playIds: number[] = []
+  let danceId = -1
+
+  const add = (
+    name: string,
+    kind: AttractorKind,
+    x: number,
+    z: number,
+    spread: number,
+    lookX: number,
+    lookZ: number,
+    behaviourHint: number,
+    capacity: number,
+  ): number => {
+    const made = makeAttractor(
+      field,
+      rng,
+      attractors.length,
+      name,
+      kind,
+      x,
+      z,
+      spread,
+      lookX,
+      lookZ,
+      core,
+      behaviourHint,
+    )
+    if (!made) return -1
+    made.capacity = capacity
+    attractors.push(made)
+    return made.id
+  }
+
+  // The floor. Its anchor is the published centroid and the thing everyone on
+  // it looks at is the rig — never a spread point, never each other.
+  danceId = add(
+    'DJ dance floor',
+    'dancefloor',
+    DANCE_ZONE_CENTRE[0],
+    DANCE_ZONE_CENTRE[1],
+    // The spread is only used when a slot could not be reserved; the floor is
+    // 22 m deep, so 9 m round the centroid keeps that fallback on the floor.
+    9,
+    DANCE_LOOK[0],
+    DANCE_LOOK[1],
+    B_DANCING,
+    // Replaced every `setHour` from `suggestedCrowdCount`; this is the phase-0
+    // figure so the floor is never empty before the first clock tick.
+    38,
+  )
+
+  // Behind the floor: the loose ring that watches the decks over the heads of
+  // the people dancing. Real, and necessary — a floor at its published density
+  // turns people away, and they have to have somewhere to be. It faces the rig
+  // like everything else here.
+  add(
+    'Behind the dance floor',
+    'stage',
+    DANCE_ZONE_CENTRE[0] + 24,
+    DANCE_ZONE_CENTRE[1],
+    13,
+    DANCE_LOOK[0],
+    DANCE_LOOK[1],
+    B_WATCHING,
+    110,
+  )
+
+  // Under the rain tree itself: the shade people stand in, 27 m back from the
+  // floor's rear edge. Its 4.5 m trunk keep-out is carved in the raster, so a
+  // spread of 18 m rings the trunk instead of filling it.
+  add(
+    'Rain tree',
+    'landmark',
+    VELI_CORE.x + 12,
+    VELI_CORE.z,
+    16,
+    // Facing the rig, not the bark. Standing under the tree at a New Year DJ
+    // night means standing in its shade listening to the music, and pointing
+    // the mill zone's look target at the trunk also pushes the crowd inwards
+    // against the 4.5 m keep-out — which was most of the handful of
+    // off-walkable samples in the sweep.
+    DANCE_LOOK[0],
+    DANCE_LOOK[1],
+    -1,
+    26,
+  )
+
+  for (const spot of playDestinations()) {
+    const hint =
+      spot.kind === 'queue'
+        ? B_QUEUEING
+        : spot.kind === 'seat'
+          ? B_SITTING
+          : spot.kind === 'gate'
+            ? -1
+            : B_WATCHING
+    // A gate is a way in, not somewhere to stand about; it joins the entry
+    // ring instead of the destination pool.
+    if (spot.kind === 'gate') continue
+    const id = add(
+      spot.id,
+      'playzone',
+      spot.x,
+      spot.z,
+      Math.max(1.1, spot.radius),
+      spot.lookX,
+      spot.lookZ,
+      hint,
+      spot.capacity,
+    )
+    if (id >= 0) playIds.push(id)
+  }
+
+  return { danceId, playIds }
+}
+
 // --- the flow ----------------------------------------------------------------
 
 export interface CrowdFlowOptions {
@@ -518,12 +714,62 @@ export interface CrowdFlowOptions {
   coreX?: number
   coreZ?: number
   coreRadius?: number
+  /**
+   * The festival cores. Defaults to both: the Parade Ground waterfront and
+   * Veli Ground. Pass a single core to simulate one site on its own.
+   *
+   * An agent belongs to exactly one core for its whole life and is never given
+   * a destination in the other. That is not a shortcut: the two are 1.8 km
+   * apart, which is twenty-four minutes of walking against a six-hour evening,
+   * and the walkable raster does not cover the ground between them (see
+   * `composeWalkableFields`). People arrive at a core and leave from it.
+   */
+  cores?: readonly CoreSpec[]
+}
+
+/** One festival core: a centre, a reach, and a share of the crowd. */
+export interface CoreSpec {
+  name: string
+  x: number
+  z: number
+  radius: number
+  /**
+   * Relative share of `maxAgents` this core takes. Shares are normalised, so
+   * 1 and 2 means "a third here, two thirds there".
+   */
+  share: number
 }
 
 /** Midway between the Parade Ground, the beach and the Chinese fishing nets. */
 const CORE_X = 60
 const CORE_Z = -170
 const CORE_RADIUS = 330
+
+/**
+ * Both cores.
+ *
+ * Veli takes the larger share because that is where the rig is: the DJ floor
+ * alone asks for 639 people at midnight against the whole peninsula's 420, and
+ * a half-empty floor in front of a stack of speakers reads as broken at a
+ * glance in a way a quiet side street never does.
+ */
+const DEFAULT_CORES: readonly CoreSpec[] = [
+  { name: 'Parade Ground', x: CORE_X, z: CORE_Z, radius: CORE_RADIUS, share: 1 },
+  { name: 'Veli Ground', x: VELI_CORE.x, z: VELI_CORE.z, radius: VELI_CORE.radius, share: 1 },
+]
+
+/**
+ * What the historic peninsula asks for at full phase.
+ *
+ * Its destinations have no published head-counts — a café frontage is a POI,
+ * not a capacity — so this is the figure the layer was profiled at: 420 agents
+ * across 107 000 m² of surveyed street, which is a busy festival evening
+ * without being a crush. Veli's demand is read from its contracts instead.
+ */
+const PENINSULA_DEMAND = 420
+
+/** How many people may be walking on to the DJ floor at any one moment. */
+const DANCE_INTAKE = 90
 
 /** Waypoints stored per agent. Longer walks are planned in stages. */
 const MAX_WAYPOINTS = 20
@@ -539,6 +785,14 @@ export interface CrowdFlowStats {
   routeFailures: number
   /** Times the watchdog had to re-route somebody who had stopped getting anywhere. */
   unstuck: number
+  /** Standing places generated on the DJ floor. */
+  danceSlots: number
+  /** How many of them the current phase permits — the published head-count. */
+  danceOpen: number
+  /** How many are occupied right now. */
+  dancers: number
+  /** Play-park zones taken from the park's own contract. */
+  playZones: number
 }
 
 /** Shared allowance so one simulation step cannot run a hundred A* searches. */
@@ -551,6 +805,15 @@ export interface CrowdFlow {
   /** Index into `BEHAVIOURS`. */
   readonly behaviourCode: Uint8Array
   readonly groupId: Uint16Array
+  /** Which core each agent belongs to — an index into `cores`. */
+  readonly coreOf: Uint8Array
+  /**
+   * 0..1 animation energy. On the dance floor this is `danceIntensityAt` at
+   * that person's own slot, so the front rows have their hands up and the back
+   * sways; elsewhere it is a low constant by behaviour.
+   */
+  readonly intensity: Float32Array
+  readonly cores: readonly CoreSpec[]
   readonly attractors: readonly Attractor[]
   readonly maxAgents: number
   /** Compacted list of active agent indices, `activeCount` long. */
@@ -569,11 +832,27 @@ export interface CrowdFlow {
 
 export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
   const { layout, field, graph } = options
-  const maxAgents = options.maxAgents ?? 420
+  // Twelve hundred, not the old 420: the DJ floor's own curve asks for 639 at
+  // midnight and the play park for another ~90, on top of the peninsula's 420.
+  // Simulation cost is not what this buys — a pinned dancer is O(1) and 900
+  // agents measured 0.068 ms a frame — but the renderer has to cull and tier
+  // them, which is what `crowdTierSplit` in the dance contract is for.
+  const maxAgents = options.maxAgents ?? 1200
   const rng = createRng(options.seed ?? 20261231)
-  const coreX = options.coreX ?? CORE_X
-  const coreZ = options.coreZ ?? CORE_Z
-  const coreRadius = options.coreRadius ?? CORE_RADIUS
+  // `coreX/coreZ/coreRadius` still work and now mean "one core, there".
+  const cores: readonly CoreSpec[] =
+    options.cores ??
+    (options.coreX !== undefined || options.coreZ !== undefined
+      ? [
+          {
+            name: 'core',
+            x: options.coreX ?? CORE_X,
+            z: options.coreZ ?? CORE_Z,
+            radius: options.coreRadius ?? CORE_RADIUS,
+            share: 1,
+          },
+        ]
+      : DEFAULT_CORES)
 
   const motion = createAgentMotion(maxAgents)
   const behaviourCode = new Uint8Array(maxAgents)
@@ -592,6 +871,8 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
   const finalX = new Float32Array(maxAgents)
   const finalZ = new Float32Array(maxAgents)
   const leaving = new Uint8Array(maxAgents)
+  /** 1 = on the dance floor, walking the last metres to a reserved place. */
+  const settling = new Uint8Array(maxAgents)
   /** Speed on an empty street before any follower catch-up boost. */
   const baseSpeed = new Float32Array(maxAgents)
   /** Watchdog: seconds spent trying to walk without getting anywhere. */
@@ -603,12 +884,64 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
   const freeList: number[] = []
   for (let i = maxAgents - 1; i >= 0; i -= 1) freeList.push(i)
 
-  const attractors = buildAttractors(layout, field, rng, coreX, coreZ, coreRadius)
+  const attractors: Attractor[] = []
+  /** Which core each agent belongs to for its whole life. */
+  const coreOf = new Uint8Array(maxAgents)
+  /** 0..1 animation energy, published per agent for the renderer. */
+  const intensity = new Float32Array(maxAgents)
+  let danceId = -1
+  /** Which core carries the Veli contracts, or -1 if none does. */
+  let veliCore = -1
+  const playIds: number[] = []
+  for (let c = 0; c < cores.length; c += 1) {
+    const core = cores[c]
+    buildAttractors(layout, field, rng, core.x, core.z, core.radius, c, attractors)
+    // Veli's own two contracts, added to whichever core sits on Veli Ground.
+    if (Math.hypot(core.x - VELI_CORE.x, core.z - VELI_CORE.z) < 60) {
+      const veli = buildVeliAttractors(field, rng, c, attractors)
+      veliCore = c
+      danceId = veli.danceId
+      playIds.push(...veli.playIds)
+    }
+  }
+
+  /**
+   * Standing places on the dance floor, front row first. Built once: ~730 of
+   * them, 23 KB, against re-sampling a packed floor every time somebody walks
+   * on to it.
+   */
+  const danceSlots: DanceSlot[] = danceId >= 0 ? buildDanceSlots(field) : []
+  /** slot -> agent index, or -1. */
+  const danceOwner = new Int32Array(danceSlots.length).fill(-1)
+  /** agent -> slot index, or -1. */
+  const danceSlotOf = new Int32Array(maxAgents).fill(-1)
+  /** How many slots the phase currently permits — a prefix of the front-first order. */
+  let danceOpen = danceSlots.length
+  /** Occupied slots, kept as a counter so nothing has to scan 700 of them. */
+  let danceOccupied = 0
+
   /** Appeal multiplier for places outside the core, so most of the crowd stays. */
   const coreAppeal = new Float32Array(attractors.length)
   for (let i = 0; i < attractors.length; i += 1) {
-    const out = Math.hypot(attractors[i].x - coreX, attractors[i].z - coreZ) - coreRadius
+    const core = cores[attractors[i].core]
+    const out = Math.hypot(attractors[i].x - core.x, attractors[i].z - core.z) - core.radius
     coreAppeal[i] = out <= 0 ? 1 : 1 / (1 + out / 90)
+  }
+  /**
+   * Multiplier from a site's OWN published curve, refreshed on `setHour`.
+   *
+   * The DJ floor and the play park each publish how busy they are through the
+   * evening, and those two curves run in opposite directions — the floor fills
+   * as the families leave. Fitting a second curve to either in this file is
+   * exactly what their authors asked consumers not to do, so the phase
+   * keyframes hold these two kinds at 1 and the published curve does the
+   * shaping here.
+   */
+  const siteAppeal = new Float32Array(attractors.length).fill(1)
+  /** Zone id -> the published zone, so capacities can be re-read on the clock. */
+  const playZoneById = new Map<string, PlayZone>()
+  if (playIds.length > 0) {
+    for (const spot of playDestinations()) playZoneById.set(spot.id, spot.zone)
   }
   let stallCount = 0
   for (const attractor of attractors) if (attractor.kind === 'stall') stallCount += 1
@@ -616,35 +949,47 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
 
   // Entry points: graph nodes near the edge of the surveyed region, plus the
   // ferry jetties. People walk into and out of the world, they do not blink in.
-  const entryX: number[] = []
-  const entryZ: number[] = []
-  {
+  // One ring per core: an agent arrives at its own core and leaves by it.
+  const entryX: number[][] = cores.map(() => [])
+  const entryZ: number[][] = cores.map(() => [])
+  for (let c = 0; c < cores.length; c += 1) {
+    const core = cores[c]
     // A ring around the edge of the core rather than the edge of the survey:
     // people should be walking into the party within a minute of appearing,
     // not trudging 600 m of empty residential street first. Spawning is still
     // kept well away from the camera, which is what actually matters.
-    const inner = coreRadius * 0.55
+    const inner = core.radius * 0.55
     for (let i = 0; i < graph.nodeCount; i += 1) {
       const x = graph.nodeX[i]
       const z = graph.nodeZ[i]
-      const d = Math.hypot(x - coreX, z - coreZ)
-      if (d >= inner && d <= coreRadius * 1.15) {
-        entryX.push(x)
-        entryZ.push(z)
+      const d = Math.hypot(x - core.x, z - core.z)
+      if (d >= inner && d <= core.radius * 1.15) {
+        entryX[c].push(x)
+        entryZ[c].push(z)
       }
     }
     const jetty = { x: 0, z: 0 }
     for (const poi of layout.pois) {
       if (poi.kind !== 'amenity:ferry_terminal') continue
-      if (Math.hypot(poi.x - coreX, poi.z - coreZ) > coreRadius * 1.3) continue
+      if (Math.hypot(poi.x - core.x, poi.z - core.z) > core.radius * 1.3) continue
       if (!field.snap(poi.x, poi.z, jetty, 30)) continue
-      entryX.push(jetty.x)
-      entryZ.push(jetty.z)
+      entryX[c].push(jetty.x)
+      entryZ[c].push(jetty.z)
     }
-    if (entryX.length === 0) {
-      for (let i = 0; i < Math.min(graph.nodeCount, 16); i += 1) {
-        entryX.push(graph.nodeX[i])
-        entryZ.push(graph.nodeZ[i])
+    if (entryX[c].length === 0) {
+      // No graph node in the ring — happens if a core is given a radius much
+      // smaller than the spacing of the surveyed streets around it. Fall back
+      // to the nearest nodes there are, so the core still fills.
+      const order: number[] = []
+      for (let i = 0; i < graph.nodeCount; i += 1) order.push(i)
+      order.sort(
+        (a, b) =>
+          Math.hypot(graph.nodeX[a] - core.x, graph.nodeZ[a] - core.z) -
+          Math.hypot(graph.nodeX[b] - core.x, graph.nodeZ[b] - core.z),
+      )
+      for (const i of order.slice(0, 16)) {
+        entryX[c].push(graph.nodeX[i])
+        entryZ[c].push(graph.nodeZ[i])
       }
     }
   }
@@ -658,19 +1003,39 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     routesRequested: 0,
     routeFailures: 0,
     unstuck: 0,
+    danceSlots: 0,
+    danceOpen: 0,
+    dancers: 0,
+    playZones: 0,
   }
 
   let nextGroupId = 1
+  /** Target head-count per core, refreshed on the clock. */
+  const coreWanted = new Int32Array(cores.length)
+  /** Live head-count per core, refreshed with the active list. */
+  const coreCount = new Int32Array(cores.length)
   const groupMembers = new Map<number, number[]>()
-  const convergeIds: number[] = []
+  // What each core's crowd converges on at midnight. At Fort Kochi that is the
+  // Parade Ground and its stage; at Veli it is the dance floor in front of the
+  // rig, which is the thing with the countdown coming out of it.
+  const convergeIds: number[][] = cores.map(() => [])
   for (const attractor of attractors) {
-    if (attractor.kind === 'ground' || attractor.kind === 'stage') convergeIds.push(attractor.id)
+    if (
+      attractor.kind === 'ground' ||
+      attractor.kind === 'stage' ||
+      attractor.kind === 'dancefloor'
+    ) {
+      convergeIds[attractor.core].push(attractor.id)
+    }
   }
 
   const flow: CrowdFlow = {
     motion,
     behaviourCode,
     groupId,
+    coreOf,
+    intensity,
+    cores,
     attractors,
     maxAgents,
     active,
@@ -682,15 +1047,97 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     tickAttractors,
     syncPopulation,
   }
+  refreshSiteCurves(veliPhase(options.hour ?? 22))
 
   function setHour(hour: number): void {
     flow.phase = phaseAt(hour)
+    refreshSiteCurves(veliPhase(hour))
+  }
+
+  /**
+   * Re-read the two Veli contracts at the new phase.
+   *
+   * Cost: one pass over the 38 Veli attractors, once per clock change — not
+   * per frame and not per agent.
+   */
+  function refreshSiteCurves(phase: number): void {
+    if (danceId >= 0) {
+      const floor = attractors[danceId]
+      danceOpen = danceFloorTarget(phase, danceSlots.length)
+      // Capacity IS the published head-count. `pickAttractor` turns people
+      // away once occupancy reaches it, so the floor fills along the contract's
+      // own curve — 38 at six o'clock, 639 by midnight — with no second curve
+      // fitted here.
+      floor.capacity = Math.max(1, danceOpen)
+      // Appeal climbs with the floor so that, once the rig is the loudest thing
+      // at Veli, it is also the most likely place to be sent.
+      siteAppeal[danceId] = 0.5 + 3.5 * (danceOpen / Math.max(1, danceSlots.length))
+    }
+    if (playIds.length > 0) {
+      // `activityAt` is the park's single shared busyness number: its swings
+      // slow down at exactly the rate its children leave, and the crowd has to
+      // use the same figure or the two drift apart.
+      const activity = activityAt(phase)
+      for (const id of playIds) {
+        const attractor = attractors[id]
+        const zone = playZoneById.get(attractor.name)
+        attractor.capacity = Math.max(1, zone ? zonePopulation(zone, phase) : attractor.capacity)
+        siteAppeal[id] = activity
+      }
+    }
+    stats.danceSlots = danceSlots.length
+    stats.danceOpen = danceOpen
+    stats.playZones = playIds.length
+    refreshCoreTargets()
+  }
+
+  /**
+   * How many people each core should be holding right now.
+   *
+   * ABSOLUTE DEMAND, not a split of the ceiling. A core whose destinations
+   * publish their own head-counts — Veli does, for every one of its 36 — asks
+   * for the sum of those, so the DJ floor's 38 → 639 and the play park's slow
+   * emptying move the crowd directly. A core without published counts, which
+   * is the peninsula, asks for `PENINSULA_DEMAND` scaled by the phase; that is
+   * the figure this layer was measured at and holds 30 fps on a mid Android.
+   *
+   * `maxAgents` is then only a ceiling: if the two cores together ask for more
+   * than it allows, both are scaled down in proportion rather than one being
+   * starved. An earlier version split the ceiling by each core's raw attractor
+   * capacity, which handed Veli 429 of 1200 against the 751 its own contracts
+   * asked for, and left a floor that should have held 639 holding 221.
+   */
+  function refreshCoreTargets(): void {
+    const demand = new Float64Array(cores.length)
+    for (let c = 0; c < cores.length; c += 1) {
+      demand[c] = c === veliCore ? veliDemand() : PENINSULA_DEMAND * flow.phase.population
+      demand[c] *= cores[c].share
+    }
+    let total = 0
+    for (let c = 0; c < cores.length; c += 1) total += demand[c]
+    const scale = total > maxAgents ? maxAgents / total : 1
+    for (let c = 0; c < cores.length; c += 1) coreWanted[c] = Math.round(demand[c] * scale)
+  }
+
+  /** The sum of what Veli's own contracts say they are holding right now. */
+  function veliDemand(): number {
+    let total = 0
+    for (const attractor of attractors) {
+      if (attractor.core === veliCore) total += attractor.capacity
+    }
+    return total
   }
 
   // --- destinations ----------------------------------------------------------
 
-  function pickAttractor(fromX: number, fromZ: number, forceConverge: boolean): number {
-    const pool = forceConverge && convergeIds.length > 0 ? convergeIds : null
+  function pickAttractor(
+    fromX: number,
+    fromZ: number,
+    forceConverge: boolean,
+    core: number,
+  ): number {
+    const converge = convergeIds[core]
+    const pool = forceConverge && converge.length > 0 ? converge : null
     const count = pool ? pool.length : attractors.length
     if (count === 0) return -1
     // Weighted reservoir sample — one pass, no allocation, honouring both the
@@ -700,8 +1147,23 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     for (let k = 0; k < count; k += 1) {
       const id = pool ? pool[k] : k
       const attractor = attractors[id]
+      // Somebody at Veli is not sent to a café in Fort Kochi: there is no
+      // walkable ground between the two and the route would simply fail.
+      if (attractor.core !== core) continue
       if (attractor.occupancy >= attractor.capacity + attractor.maxQueue) continue
-      const appeal = flow.phase.weights[attractor.kind] * coreAppeal[id]
+      // A floor that can hold 639 cannot ABSORB 639 at once. Its capacity
+      // counts everybody whose destination it is, including the ones still
+      // walking, and six hundred people converging on a 30 m back edge is a
+      // standing jam rather than a crowd — measured at four thousand watchdog
+      // firings per five minutes. Capping the intake at the number already
+      // standing plus `DANCE_INTAKE` turns it into a steady trickle: the floor
+      // still reaches its full published head-count, over about five minutes,
+      // and everybody turned away in the meantime stands and watches from
+      // behind, which is what a full floor actually produces.
+      if (attractor.kind === 'dancefloor' && attractor.occupancy >= danceOccupied + DANCE_INTAKE) {
+        continue
+      }
+      const appeal = flow.phase.weights[attractor.kind] * coreAppeal[id] * siteAppeal[id]
       if (appeal <= 0.001) continue
       const distance = Math.hypot(attractor.x - fromX, attractor.z - fromZ)
       // Gravity model with a 60 m "free" zone, so the next street along is not
@@ -744,7 +1206,149 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     return true
   }
 
+  /**
+   * The published way on to the floor nearest this person — its back edge.
+   *
+   * Not the nearest point of the rim: walking in from a wing puts somebody
+   * level with the front rows, where there is never a gap, and they wedge
+   * against the side of the pack. `DANCE_ENTRY` says where a body can
+   * actually get on.
+   */
+  function danceEntryFor(fromX: number, fromZ: number, out: { x: number; z: number }): void {
+    let best = 0
+    let bestD = Infinity
+    for (let k = 0; k < DANCE_ENTRY.length; k += 1) {
+      const d = Math.hypot(DANCE_ENTRY[k][0] - fromX, DANCE_ENTRY[k][1] - fromZ)
+      if (d < bestD) {
+        bestD = d
+        best = k
+      }
+    }
+    out.x = DANCE_ENTRY[best][0]
+    out.z = DANCE_ENTRY[best][1]
+    if (!field.isWalkable(out.x, out.z)) field.snap(out.x, out.z, out, 8)
+  }
+
+  /**
+   * Take the nearest free place to where this person is standing, front-first
+   * among equals.
+   *
+   * Scans the open prefix once — 743 slots, a handful of times a second, which
+   * is nothing — and weights by distance so somebody at the back edge takes a
+   * back-edge gap instead of one twenty rows in. The `0.35 *` on depth is the
+   * front bias: a gap near the barricade is worth walking three metres further
+   * for, but not twenty.
+   */
+  function nearestFreeSlot(i: number): number {
+    let best = -1
+    let bestScore = Infinity
+    const px = motion.x[i]
+    const pz = motion.z[i]
+    for (let k = 0; k < danceOpen; k += 1) {
+      if (danceOwner[k] >= 0) continue
+      const place = danceSlots[k]
+      const distance = Math.hypot(place.x - px, place.z - pz)
+      // Nobody crosses eighteen metres of packed bodies for a better spot;
+      // they take what is near and shuffle forward later. Without this cap,
+      // somebody standing at the back edge of a full floor is handed a gap
+      // twenty rows in and spends the rest of the night pressed against the
+      // people in between.
+      if (distance > 18) continue
+      const score = distance - 3.5 * place.intensity
+      if (score < bestScore) {
+        bestScore = score
+        best = k
+      }
+    }
+    if (best < 0) return -1
+    danceOwner[best] = i
+    danceSlotOf[i] = best
+    danceOccupied += 1
+    return best
+  }
+
+  /** Stand exactly on a reserved place, facing the decks. */
+  function pinOnDanceFloor(i: number, slot: number, faceX: number, faceZ: number): void {
+    const place = danceSlots[slot]
+    motion.x[i] = place.x
+    motion.z[i] = place.z
+    motion.vx[i] = 0
+    motion.vz[i] = 0
+    motion.pinned[i] = 1
+    motion.squeeze[i] = 0
+    motion.hold[i] = 1
+    // 1.35 people/m² at the peak, from the floor's own density curve.
+    motion.density[i] = 6
+    behaviourCode[i] = B_DANCING
+    intensity[i] = place.intensity
+    motion.faceX[i] = faceX
+    motion.faceZ[i] = faceZ
+    // Face the decks from the first frame. Turning into line over a second
+    // would be a room full of people pivoting in unison, and anyone caught
+    // mid-turn has their back to the DJ, which reads as broken instantly.
+    motion.yaw[i] = headingOf(faceX - motion.x[i], faceZ - motion.z[i])
+  }
+
+  /**
+   * One step of filtering into the crowd: hold a place, walk the last couple
+   * of metres to it, then stand in it. Returns false when the floor is full.
+   */
+  function settleOnDanceFloor(i: number, attractor: Attractor): boolean {
+    let slot = danceSlotOf[i]
+    if (slot >= 0) {
+      // Re-aim at the nearest gap as you inch in. Without this the floor
+      // plateaus at about three quarters full: somebody who reserved a place
+      // ten metres deep spends the rest of the night pressed against the
+      // people in between, and blocks the way in behind them while they do.
+      // Releasing first is safe — the place they held goes back into the pool
+      // and is simply re-taken if it is still the nearest.
+      const held = danceSlots[slot]
+      if (Math.hypot(motion.x[i] - held.x, motion.z[i] - held.z) > 3) {
+        releaseDanceSlot(i)
+        slot = -1
+      }
+    }
+    if (slot < 0) slot = nearestFreeSlot(i)
+    if (slot < 0) return false
+    const place = danceSlots[slot]
+    if (Math.hypot(motion.x[i] - place.x, motion.z[i] - place.z) < 0.55) {
+      pinOnDanceFloor(i, slot, attractor.faceX, attractor.faceZ)
+      settling[i] = 0
+      // Nobody leaves a floor they walked across a park to get onto after
+      // ninety seconds.
+      timer[i] = flow.phase.dwell * (1 + rng() * 1.8)
+      return true
+    }
+    settling[i] = 1
+    motion.squeeze[i] = 1
+    motion.goalX[i] = place.x
+    motion.goalZ[i] = place.z
+    // NOT a final goal: the arrival easing zeroes desired speed inside 1.1 m,
+    // which would leave somebody frozen just short of their own place for the
+    // rest of the night. The pack does the decelerating here.
+    motion.goalIsFinal[i] = 0
+    motion.hold[i] = 0
+    motion.pinned[i] = 0
+    behaviourCode[i] = B_WALKING
+    motion.prefSpeed[i] = baseSpeed[i] * 0.55
+    return true
+  }
+
+  function releaseDanceSlot(i: number): void {
+    const slot = danceSlotOf[i]
+    if (slot < 0) return
+    if (danceOwner[slot] === i) {
+      danceOwner[slot] = -1
+      danceOccupied -= 1
+    }
+    danceSlotOf[i] = -1
+  }
+
   function leaveAttractor(i: number): void {
+    releaseDanceSlot(i)
+    motion.pinned[i] = 0
+    motion.squeeze[i] = 0
+    settling[i] = 0
     const id = target[i]
     if (id < 0) return
     const attractor = attractors[id]
@@ -763,7 +1367,7 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
   function chooseDestination(i: number, budget: RouteBudget): void {
     leaveAttractor(i)
     const converge = rng() < flow.phase.convergence
-    const id = pickAttractor(motion.x[i], motion.z[i], converge)
+    const id = pickAttractor(motion.x[i], motion.z[i], converge, coreOf[i])
     if (id < 0) {
       behaviourCode[i] = B_IDLING
       motion.hold[i] = 1
@@ -771,7 +1375,20 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
       return
     }
     const attractor = attractors[id]
-    if (attractor.maxQueue > 0) {
+    if (attractor.kind === 'dancefloor') {
+      // Walk to the RIM, on the side you are coming from, and take a place
+      // once you are there.
+      //
+      // The first version of this reserved a numbered slot before setting off
+      // and walked straight at it. That does not work and it is worth saying
+      // why: at the midnight density the floor is 639 people in 473 m², and a
+      // slot handed out near the barricade is behind twenty rows of people who
+      // are pinned and will not move. Agents wedged against the back of the
+      // pack and the watchdog fired six thousand times in ten minutes. A real
+      // person walks to the edge of the crowd and takes the nearest gap, which
+      // is what `settleOnDanceFloor` now does.
+      danceEntryFor(motion.x[i], motion.z[i], aim)
+    } else if (attractor.maxQueue > 0) {
       aim.x = attractor.queueX
       aim.z = attractor.queueZ
     } else if (!field.randomPointNear(rng, attractor.x, attractor.z, attractor.spread, aim)) {
@@ -809,6 +1426,30 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     motion.faceX[i] = attractor.faceX
     motion.faceZ[i] = attractor.faceZ
 
+    if (attractor.kind === 'dancefloor') {
+      if (settleOnDanceFloor(i, attractor)) return
+      // The floor filled while this person was walking to it. Stand at the
+      // rim and watch, which is what the overflow of a full floor actually
+      // does, rather than standing inside the pack with nowhere to be.
+      behaviourCode[i] = B_WATCHING
+      motion.hold[i] = 1
+      intensity[i] = 0.45
+      timer[i] = dwell
+      return
+    }
+
+    if (attractor.kind === 'playzone') {
+      // The park says what each zone is FOR, and that beats anything this
+      // layer could infer from a radius.
+      behaviourCode[i] = attractor.behaviourHint >= 0 ? attractor.behaviourHint : B_WATCHING
+      motion.hold[i] = 1
+      // A bench is a seat, not a patch of ground: hold it exactly.
+      motion.pinned[i] = behaviourCode[i] === B_SITTING ? 1 : 0
+      intensity[i] = behaviourCode[i] === B_QUEUEING ? 0.35 : 0.2
+      timer[i] = behaviourCode[i] === B_SITTING ? dwell * 2 : dwell
+      return
+    }
+
     if (attractor.maxQueue > 0 && attractor.queue.length < attractor.maxQueue) {
       attractor.queue.push(i)
       queueSlot[i] = attractor.queue.length - 1
@@ -831,6 +1472,7 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     }
     // Strollers keep drifting; everybody else stands.
     motion.hold[i] = behaviourCode[i] === B_STROLLING ? 0 : 1
+    intensity[i] = behaviourCode[i] === B_DANCING ? 0.7 : 0.25
     timer[i] = dwell
   }
 
@@ -903,7 +1545,10 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
         stallStrikes[i] = 0
       } else {
         stallTime[i] += dt
-        if (stallTime[i] > 11) {
+        // Filtering into a packed floor is legitimately slow — a couple of
+        // metres through four rows of people takes a while — so give that case
+        // a much longer leash before calling it stuck.
+        if (stallTime[i] > (settling[i] === 1 ? 40 : 11)) {
           stallTime[i] = 0
           stallX[i] = motion.x[i]
           stallZ[i] = motion.z[i]
@@ -1000,6 +1645,46 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
 
     // Walking or hurrying.
     motion.hold[i] = 0
+
+    // On the floor, or at the edge of it, with the floor as your destination:
+    // take a place now. Waiting for the route to finish does not work, because
+    // the route's last waypoint is on ground that four hundred people are
+    // standing on — the walker stops dead at the crowd's edge, the waypoint is
+    // never reached, `arrive` is never called, and the watchdog fires instead.
+    // Measured: 4 114 watchdog firings in five simulated minutes, against 7
+    // for the whole of Fort Kochi.
+    const destination = target[i]
+    if (destination >= 0 && attractors[destination].kind === 'dancefloor') {
+      const floor = attractors[destination]
+      // 20 m from the centroid reaches a dozen metres past the floor's back
+      // edge. It has to be generous, because `DANCE_ENTRY` is five points and
+      // 380 people heading for them funnel into a standing jam well short of
+      // the floor — measured, and it gridlocked at four thousand watchdog
+      // firings every five minutes. Letting anyone within reach take a place
+      // dissolves the funnel; the 18 m cap in `nearestFreeSlot` is what stops
+      // that becoming a walk through the pack.
+      const distance = Math.hypot(motion.x[i] - floor.x, motion.z[i] - floor.z)
+      if (settling[i] === 1 || distance < 20) {
+        if (settleOnDanceFloor(i, floor)) {
+          clearRoute(i)
+          return
+        }
+        // No place within reach. Only give up and watch once actually AT the
+        // floor: somebody still fifteen metres out should keep walking in, not
+        // stop dead because the nearest gap is beyond their reach from there.
+        if (distance < 13) {
+          clearRoute(i)
+          behaviourCode[i] = B_WATCHING
+          motion.hold[i] = 1
+          motion.faceX[i] = floor.faceX
+          motion.faceZ[i] = floor.faceZ
+          intensity[i] = 0.45
+          timer[i] = flow.phase.dwell * 0.6
+          return
+        }
+      }
+    }
+
     if (followRoute(i)) {
       if (straggler(i) > 7) {
         behaviourCode[i] = B_WAITING
@@ -1016,6 +1701,36 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
 
   /** Followers hold a slot beside and behind their leader. */
   function thinkFollower(i: number, leader: number): void {
+    // --- the dance floor is slotted, so a follower needs a place of their own
+    // rather than a formation slot beside somebody standing in one. A
+    // formation slot on a packed floor is somebody standing inside four other
+    // people.
+    if (behaviourCode[leader] === B_DANCING && motion.pinned[leader] === 1) {
+      let slot = danceSlotOf[i]
+      if (slot < 0) slot = nearestFreeSlot(i)
+      if (slot >= 0) {
+        const place = danceSlots[slot]
+        if (Math.hypot(motion.x[i] - place.x, motion.z[i] - place.z) < 0.55) {
+          pinOnDanceFloor(i, slot, motion.faceX[leader], motion.faceZ[leader])
+        } else {
+          motion.goalX[i] = place.x
+          motion.goalZ[i] = place.z
+          motion.goalIsFinal[i] = 0
+          motion.pinned[i] = 0
+          motion.squeeze[i] = 1
+          motion.hold[i] = 0
+          behaviourCode[i] = B_WALKING
+          motion.prefSpeed[i] = baseSpeed[i] * 0.55
+        }
+        return
+      }
+      // No place left on the floor: fall through and stand beside the group.
+    } else if (danceSlotOf[i] >= 0) {
+      // The leader has moved on; give the place back rather than leak it.
+      releaseDanceSlot(i)
+      motion.pinned[i] = 0
+    }
+
     const yaw = motion.yaw[leader]
     const forwardX = Math.sin(yaw)
     const forwardZ = Math.cos(yaw)
@@ -1073,6 +1788,8 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
       if (distance < 1.2) {
         behaviourCode[i] = leaderBehaviour === B_QUEUEING ? B_IDLING : leaderBehaviour
         motion.hold[i] = 1
+        motion.pinned[i] = motion.pinned[leader] === 1 && leaderBehaviour === B_SITTING ? 1 : 0
+        intensity[i] = intensity[leader]
         motion.faceX[i] = motion.faceX[leader]
         motion.faceZ[i] = motion.faceZ[leader]
       } else {
@@ -1084,6 +1801,8 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
 
     behaviourCode[i] = distance > 8 ? B_HURRYING : B_WALKING
     motion.hold[i] = 0
+    motion.pinned[i] = 0
+    motion.squeeze[i] = 0
   }
 
   // --- attractor bookkeeping ------------------------------------------------
@@ -1151,13 +1870,21 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     stats.despawned += 1
   }
 
-  function spawnGroup(viewerX: number, viewerZ: number, budget: RouteBudget): boolean {
+  function spawnGroup(
+    core: number,
+    viewerX: number,
+    viewerZ: number,
+    budget: RouteBudget,
+  ): boolean {
     if (freeList.length === 0) return false
+    const ringX = entryX[core]
+    const ringZ = entryZ[core]
+    if (ringX.length === 0) return false
     // Arrive from the edge, preferring a way in that is not under the camera.
-    let entry = Math.floor(rng() * entryX.length)
+    let entry = Math.floor(rng() * ringX.length)
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (Math.hypot(entryX[entry] - viewerX, entryZ[entry] - viewerZ) > 120) break
-      entry = Math.floor(rng() * entryX.length)
+      if (Math.hypot(ringX[entry] - viewerX, ringZ[entry] - viewerZ) > 120) break
+      entry = Math.floor(rng() * ringX.length)
     }
     // rng()*rng() skews small: most people are alone or in a pair, a few in a
     // family of five.
@@ -1170,7 +1897,7 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     for (let k = 0; k < size; k += 1) {
       const i = freeList.pop()
       if (i === undefined) break
-      if (!field.randomPointNear(rng, entryX[entry], entryZ[entry], 6 + k * 1.5, aim)) {
+      if (!field.randomPointNear(rng, ringX[entry], ringZ[entry], 6 + k * 1.5, aim)) {
         freeList.push(i)
         continue
       }
@@ -1182,7 +1909,13 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
       motion.yaw[i] = rng() * Math.PI * 2
       motion.density[i] = 0
       motion.hold[i] = 0
+      motion.pinned[i] = 0
+      motion.squeeze[i] = 0
       motion.active[i] = 1
+      coreOf[i] = core
+      danceSlotOf[i] = -1
+      settling[i] = 0
+      intensity[i] = 0.25
       // 1.2-1.5 m/s is the brief; the phase pace nudges the whole crowd.
       baseSpeed[i] = 1.2 + rng() * 0.32
       motion.prefSpeed[i] = baseSpeed[i] * flow.phase.pace
@@ -1225,10 +1958,16 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
   }
 
   function sendHome(i: number, budget: RouteBudget): void {
+    const ringX = entryX[coreOf[i]]
+    const ringZ = entryZ[coreOf[i]]
+    if (ringX.length === 0) {
+      releaseAgent(i)
+      return
+    }
     let best = 0
     let bestD = Infinity
-    for (let k = 0; k < entryX.length; k += 1) {
-      const d = Math.hypot(entryX[k] - motion.x[i], entryZ[k] - motion.z[i])
+    for (let k = 0; k < ringX.length; k += 1) {
+      const d = Math.hypot(ringX[k] - motion.x[i], ringZ[k] - motion.z[i])
       if (d < bestD) {
         bestD = d
         best = k
@@ -1236,7 +1975,7 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     }
     leaveAttractor(i)
     motion.hold[i] = 0
-    if (planRoute(i, entryX[best], entryZ[best], budget)) {
+    if (planRoute(i, ringX[best], ringZ[best], budget)) {
       leaving[i] = 1
       behaviourCode[i] = B_LEAVING
     }
@@ -1247,8 +1986,13 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
 
   function refreshActive(): number {
     let count = 0
+    stats.dancers = danceOccupied
+    coreCount.fill(0)
     for (let i = 0; i < maxAgents; i += 1) {
-      if (motion.active[i] === 1) active[count++] = i
+      if (motion.active[i] === 1) {
+        active[count++] = i
+        coreCount[coreOf[i]] += 1
+      }
     }
     flow.activeCount = count
     return count
@@ -1261,17 +2005,39 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     budget: RouteBudget,
   ): void {
     let count = refreshActive()
-    const wanted = Math.round(maxAgents * flow.phase.population)
+    let wanted = 0
+    for (let c = 0; c < cores.length; c += 1) wanted += coreWanted[c]
+    // The cores are filled independently, so one that is already full does not
+    // starve one that is empty. `neediest` is recomputed per group so a big
+    // deficit at Veli is not filled 400 groups before Fort Kochi gets any.
+    const neediest = (): number => {
+      let best = -1
+      let worstGap = 0
+      for (let c = 0; c < cores.length; c += 1) {
+        const gap = coreWanted[c] - coreCount[c]
+        if (gap > worstGap) {
+          worstGap = gap
+          best = c
+        }
+      }
+      return best
+    }
 
     if (count < wanted) {
-      // Let people in at a believable rate — a couple of groups a second.
-      spawnCredit += dt * 2.5
+      // Let people in at a believable rate. The floor asks for 639 by midnight
+      // and the whole world for twelve hundred, so the rate scales with how
+      // many are wanted: a fixed 2.5 groups a second takes eight minutes of
+      // wall clock to fill Veli, and the first visitor sees an empty field.
+      spawnCredit += dt * Math.max(2.5, wanted * 0.02)
       let changed = false
       while (spawnCredit >= 1 && count < wanted && budget.left > 0) {
+        const core = neediest()
+        if (core < 0) break
         spawnCredit -= 1
-        if (!spawnGroup(viewerX, viewerZ, budget)) break
+        if (!spawnGroup(core, viewerX, viewerZ, budget)) break
         changed = true
         count += 1
+        coreCount[core] += 1
       }
       if (changed) refreshActive()
     } else if (count > wanted + 8) {
@@ -1287,6 +2053,9 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
       for (let k = 0; k < count; k += 1) {
         const i = active[k]
         if (groupLeader[i] >= 0 || leaving[i] === 1) continue
+        // Only thin a core that is actually over its own target, or Veli's
+        // surplus is paid for out of Fort Kochi's crowd.
+        if (coreCount[coreOf[i]] <= coreWanted[coreOf[i]]) continue
         const d = Math.hypot(motion.x[i] - viewerX, motion.z[i] - viewerZ)
         if (d > worstD) {
           worstD = d

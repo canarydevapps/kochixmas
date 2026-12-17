@@ -23,7 +23,7 @@
  * tests), called only when a person picks a new destination.
  */
 
-import type { FortKochiLayout, RoadKind } from './layoutSource'
+import type { FortKochiLayout, RoadKind, Vec2 } from './layoutSource'
 import { polygonArea, polygonBounds, pointInPolygon } from './walkable'
 import type { WalkableField } from './walkable'
 
@@ -59,6 +59,18 @@ export interface NavGraphOptions {
   latticeReach?: number
   /** Areas smaller than this (m²) are not worth a lattice. */
   minAreaForLattice?: number
+  /**
+   * Ways a hand-built site publishes that OSM never surveyed — the Veli park
+   * spine, its entrance apron, the spurs into each court.
+   *
+   * These become real graph edges, not a lattice: a park's compound wall
+   * blocks line of sight everywhere except at its gates, so a 12 m lattice
+   * either side of the wall is only connected if two of its nodes happen to
+   * line up with a 3.4 m gate. They rarely do, and the park interior then
+   * becomes its own component and is pruned away. A published path THROUGH the
+   * gate states the connection instead of hoping for it.
+   */
+  extraWays?: readonly { points: readonly Vec2[]; kind: RoadKind; width: number }[]
 }
 
 const GRAPH_DEFAULTS = {
@@ -293,11 +305,24 @@ export function buildNavGraph(
     edgeWidthList.push(width)
   }
 
-  const inRegion = (x: number, z: number) =>
-    x >= field.minX && x <= field.maxX && z >= field.minZ && z <= field.maxZ
+  // Tested against the field's REGIONS, not its bounding box: a composite
+  // field covering Fort Kochi and Veli has a bbox that also spans 1.3 km of
+  // unrastered backwater, and a node there would be a node nobody can stand on.
+  const regions = field.regions
+  const regionOf = (x: number, z: number): number => {
+    for (let r = 0; r < regions.length; r++) {
+      const region = regions[r]
+      if (x >= region.minX && x <= region.maxX && z >= region.minZ && z <= region.maxZ) return r
+    }
+    return -1
+  }
+  const inRegion = (x: number, z: number) => regionOf(x, z) >= 0
 
-  // --- road network -------------------------------------------------------
-  for (const road of layout.roads) {
+  // --- road network, plus any ways a site publishes -----------------------
+  const ways: { points: readonly Vec2[]; kind: RoadKind; width: number }[] = []
+  for (const road of layout.roads) ways.push(road)
+  for (const way of options.extraWays ?? []) ways.push(way)
+  for (const road of ways) {
     const kindFactor = KIND_COST[road.kind] ?? 1
     const width = Math.max(2.2, road.width)
     let previous = -1
@@ -492,13 +517,37 @@ export function buildNavGraph(
     }
     componentSizes.push(size)
   }
-  let mainComponent = 0
-  for (let id = 1; id < componentSizes.length; id++) {
-    if (componentSizes[id] > componentSizes[mainComponent]) mainComponent = id
+  // The largest component IN EACH REGION, not the largest overall.
+  //
+  // WHY: with two festival cores 1.8 km apart there are two genuine components
+  // and no walkable ground between them. Keeping only the bigger one deletes
+  // Veli Ground wholesale — 400-odd nodes, the dance floor and the play park —
+  // and every agent there is left with no graph to route on. Per region, the
+  // guarantee this rule exists for still holds: inside a core, every node can
+  // reach every other, so nobody is ever stranded or routed into a gap.
+  const perRegion: Map<number, number>[] = regions.map(() => new Map<number, number>())
+  for (let i = 0; i < nodeCountRaw; i++) {
+    if (!keep[i] || component[i] < 0) continue
+    const r = regionOf(xs[i], zs[i])
+    if (r < 0) continue
+    const counts = perRegion[r]
+    counts.set(component[i], (counts.get(component[i]) ?? 0) + 1)
+  }
+  const kept = new Set<number>()
+  for (const counts of perRegion) {
+    let best = -1
+    let bestSize = 0
+    for (const [id, size] of counts) {
+      if (size > bestSize) {
+        bestSize = size
+        best = id
+      }
+    }
+    if (best >= 0) kept.add(best)
   }
   let pruned = 0
   for (let i = 0; i < nodeCountRaw; i++) {
-    if (keep[i] && component[i] !== mainComponent) {
+    if (keep[i] && !kept.has(component[i])) {
       keep[i] = 0
       pruned++
     }
@@ -581,7 +630,12 @@ export function buildNavGraph(
   )
 }
 
-let memoised: { graph: NavGraph; field: WalkableField } | null = null
+/**
+ * Keyed by field so two fields (one per core, or a composite and a part) do
+ * not evict each other — a single slot would rebuild the graph on every
+ * alternating call, which is 40 ms a time.
+ */
+const memoised = new WeakMap<WalkableField, NavGraph>()
 
 /** Memoised graph for a given field — every system shares one copy. */
 export function getNavGraph(
@@ -589,8 +643,9 @@ export function getNavGraph(
   field: WalkableField,
   options?: NavGraphOptions,
 ): NavGraph {
-  if (memoised && memoised.field === field) return memoised.graph
+  const hit = memoised.get(field)
+  if (hit) return hit
   const graph = buildNavGraph(layout, field, options)
-  memoised = { graph, field }
+  memoised.set(field, graph)
   return graph
 }

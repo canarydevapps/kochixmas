@@ -77,16 +77,16 @@ const PAVED_ROAD_KINDS = new Set(['footway', 'pedestrian', 'path', 'steps', 'cyc
  */
 export type Barrier =
   /** A wall or fence run. `thickness` is the masonry itself, default 0.3 m. */
-  | { kind: 'wall'; from: Vec2; to: Vec2; thickness?: number }
+  | { kind: 'wall'; from: readonly [number, number]; to: readonly [number, number]; thickness?: number }
   /** A round keep-out: a trunk, a speaker stack, a lighting tower's feet. */
-  | { kind: 'disc'; at: Vec2; radius: number }
+  | { kind: 'disc'; at: readonly [number, number]; radius: number }
   /** An axis-aligned footprint: a stage deck, a container, a generator. */
   | { kind: 'box'; minX: number; maxX: number; minZ: number; maxZ: number }
 
 /** A paved run a site publishes — a park spine, an apron, a perimeter loop. */
 export interface PavedRun {
-  from: Vec2
-  to: Vec2
+  from: readonly [number, number]
+  to: readonly [number, number]
   /** Full width in metres. */
   width: number
 }
@@ -866,7 +866,14 @@ export function buildWalkableField(
   for (const barrier of options.barriers ?? []) {
     if (barrier.kind === 'wall') {
       const half = (barrier.thickness ?? 0.3) * 0.5 + bodyMargin
-      strokeRing([barrier.from, barrier.to], half, false)
+      strokeRing(
+        [
+          [barrier.from[0], barrier.from[1]],
+          [barrier.to[0], barrier.to[1]],
+        ],
+        half,
+        false,
+      )
     } else if (barrier.kind === 'disc') {
       fillDisc(barrier.at[0], barrier.at[1], barrier.radius + bodyMargin)
     } else {

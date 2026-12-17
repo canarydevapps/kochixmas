@@ -45,6 +45,30 @@
  *   sim.groupId      Uint16Array   people walking together share a group id
  *                                  (useful for linking hands, matching outfits,
  *                                  a shared umbrella…). 0 = no group.
+ *   sim.core         Uint8Array    which festival core this person belongs to:
+ *                                  0 = the Parade Ground waterfront,
+ *                                  1 = Veli Ground, 1.8 km south. Names are in
+ *                                  `sim.flow.cores`. Nobody ever crosses between
+ *                                  them, so this is the cheapest possible cull
+ *                                  when the camera is at one of the two: skip a
+ *                                  whole core with one comparison per agent.
+ *   sim.intensity    Float32Array  0..1 animation energy, BEFORE that person's
+ *                                  own personality. On the DJ floor this is
+ *                                  `danceIntensityAt` at their own standing
+ *                                  place, so the rows against the barricade are
+ *                                  near 1.0 with their hands up and the back is
+ *                                  around 0.4, swaying and filming. Elsewhere it
+ *                                  is a low constant by behaviour. Scale jump
+ *                                  height, arm raising and step rate from it.
+ *
+ *                                  On the floor, `speed` is 0 and `behaviour` is
+ *                                  'dancing': those people hold an exact place
+ *                                  and must NOT be moved, nudged apart or had
+ *                                  their yaw recomputed. They are already facing
+ *                                  the decks — `yaw` is in the +Z-forward
+ *                                  convention of this contract, which is the DJ
+ *                                  module's `yawTowardsRig` turned by pi. Do not
+ *                                  apply that function on top of this yaw.
  *   sim.lod          Uint8Array    0 near · 1 mid · 2 far · 3 frozen. Use it to
  *                                  pick a mesh; distant agents are simulated
  *                                  more cheaply and must not be shown with
@@ -118,7 +142,8 @@ import { getNavGraph } from './navGraph'
 import type { NavGraph } from './navGraph'
 import { DEFAULT_STEERING, createAgentHash, rebuildAgentHash, stepAgent } from './steering'
 import type { AgentHash, SteeringParams } from './steering'
-import { getWalkableField } from './walkable'
+import { composeWalkableFields, getWalkableField } from './walkable'
+import { veliExtraWays, veliFieldOptions } from './veliSite'
 import type { Surface, WalkableField, WalkableOptions } from './walkable'
 
 /** Simulation rate. People do not need 60 Hz; their neighbours do not either. */
@@ -147,6 +172,10 @@ export interface CrowdAgentView {
   behaviour: Behaviour
   groupId: number
   lod: number
+  /** Which festival core this person belongs to. 0 = Parade Ground, 1 = Veli. */
+  core: number
+  /** 0..1 animation energy — hands up at the barricade, swaying at the back. */
+  intensity: number
 }
 
 export interface CrowdSimulationStats {
@@ -175,6 +204,10 @@ export interface CrowdSimulation {
   readonly speed: Float32Array
   readonly behaviour: Uint8Array
   readonly groupId: Uint16Array
+  /** Which festival core each agent belongs to — an index into `flow.cores`. */
+  readonly core: Uint8Array
+  /** 0..1 animation energy, per agent. See `CrowdAgentView.intensity`. */
+  readonly intensity: Float32Array
   readonly lod: Uint8Array
   readonly spawnVersion: Uint16Array
   readonly agents: readonly CrowdAgentView[]
@@ -196,14 +229,28 @@ export interface CrowdSimulation {
 }
 
 export interface CrowdSimulationOptions {
-  /** Hard ceiling on simulated people. 420 holds 30 fps on a mid Android. */
+  /**
+   * Hard ceiling on simulated people.
+   *
+   * 1200 by default, which is what the two cores ask for together: the DJ
+   * floor's own curve wants 639 at midnight, the play park ~90, and the
+   * peninsula 420. The simulation carries that easily — dancers are pinned and
+   * cost O(1) each — but the renderer must tier them; see `crowdTierSplit` in
+   * the dance contract, and `core`/`lod` here for culling.
+   */
   maxAgents?: number
   seed?: number
   /** Starting Kochi hour (decimal). */
   hour?: number
   steering?: Partial<SteeringParams>
-  /** Region and resolution of the walkable field. */
+  /** Region and resolution of the walkable field for the FIRST core. */
   region?: WalkableOptions
+  /**
+   * 1 = the historic peninsula alone; 2 (default) = the peninsula and Veli
+   * Ground. Veli costs 64 575 extra cells, about 11 % on top of the
+   * peninsula's 607 200, and ~15 ms more to build.
+   */
+  cores?: 1 | 2
 }
 
 /**
@@ -214,7 +261,7 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
   attach(layout: FortKochiLayout): void
   dispose(): void
 } {
-  const capacity = options.maxAgents ?? 420
+  const capacity = options.maxAgents ?? 1200
   const steering: SteeringParams = { ...DEFAULT_STEERING, ...options.steering }
 
   const activeIds = new Int32Array(capacity)
@@ -234,6 +281,8 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
       behaviour: 'idling',
       groupId: 0,
       lod: 3,
+      core: 0,
+      intensity: 0,
     })
   }
 
@@ -243,6 +292,8 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
   const placeholderSpeed = new Float32Array(capacity)
   const placeholderBehaviour = new Uint8Array(capacity)
   const placeholderGroup = new Uint16Array(capacity)
+  const placeholderCore = new Uint8Array(capacity)
+  const placeholderIntensity = new Float32Array(capacity)
 
   let field: WalkableField | null = null
   let graph: NavGraph | null = null
@@ -279,6 +330,8 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
     speed: placeholderSpeed,
     behaviour: placeholderBehaviour,
     groupId: placeholderGroup,
+    core: placeholderCore,
+    intensity: placeholderIntensity,
     lod,
     spawnVersion,
     agents,
@@ -303,6 +356,8 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
     speed: Float32Array
     behaviour: Uint8Array
     groupId: Uint16Array
+    core: Uint8Array
+    intensity: Float32Array
     field: WalkableField | null
     graph: NavGraph | null
     flow: CrowdFlow | null
@@ -310,8 +365,15 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
 
   function attach(layout: FortKochiLayout): void {
     if (disposed || sim.ready) return
-    field = getWalkableField(layout, options.region)
-    graph = getNavGraph(layout, field)
+    // Two rasters, not one: see `composeWalkableFields` for why a single
+    // rectangle spanning both cores costs 3.3x the build time for a kilometre
+    // and a half of empty backwater.
+    const peninsula = getWalkableField(layout, options.region)
+    field =
+      options.cores === 1
+        ? peninsula
+        : composeWalkableFields([peninsula, getWalkableField(layout, veliFieldOptions())])
+    graph = getNavGraph(layout, field, { extraWays: veliExtraWays() })
     flow = createCrowdFlow({
       layout,
       field,
@@ -329,6 +391,8 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
     sim.speed = flow.motion.speed
     sim.behaviour = flow.behaviourCode
     sim.groupId = flow.groupId
+    sim.core = flow.coreOf
+    sim.intensity = flow.intensity
     sim.field = field
     sim.graph = graph
     sim.flow = flow
@@ -347,6 +411,28 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
       stats.notes.push(
         `${graph.stats.latticeNodes} synthetic nodes laid across open ground ` +
           `(${graph.stats.areasWithLattice.join(', ')}) — OSM maps no ways over it`,
+      )
+    }
+    if (field.regions.length > 1) {
+      stats.notes.push(
+        `${field.regions.length} separate rasters (Fort Kochi, Veli Ground) — the ` +
+          'surveyed road network does join them, 1 925 m of real street, but the ' +
+          'ground between is not rastered, so there is no walking route from one ' +
+          'core to the other and nobody is given a destination in the other',
+      )
+    }
+    if (flow.stats.danceSlots > 0) {
+      stats.notes.push(
+        `${flow.stats.danceSlots} standing places laid on the DJ floor as a jittered ` +
+          '0.86 m lattice, ordered front-first by the dance contract\'s own ' +
+          'danceIntensityAt — the floor itself and its head-count curve are published, ' +
+          'the lattice is this layer\'s',
+      )
+    }
+    if (flow.stats.playZones > 0) {
+      stats.notes.push(
+        `${flow.stats.playZones} play-park zones and their capacities taken from the ` +
+          "park's own PLAY_ZONES and activityAt — no busyness curve fitted here",
       )
     }
     if (field.stats.discardedCells > 0) {
@@ -452,6 +538,8 @@ export function createCrowdSimulation(options: CrowdSimulationOptions = {}): Cro
       view.speed = motion.speed[i]
       view.behaviour = BEHAVIOURS[flow.behaviourCode[i]]
       view.groupId = flow.groupId[i]
+      view.core = flow.coreOf[i]
+      view.intensity = flow.intensity[i]
       view.lod = lod[i]
       if (previousActive[i] === 0) {
         previousActive[i] = 1
