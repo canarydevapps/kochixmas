@@ -1,6 +1,10 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect } from 'react'
+import { STATE, type PlayerState } from '../net/protocol'
+import type { RoomApi } from '../net/useRoom'
+import { setLocalPose } from '../player/localPose'
+import RemotePlayers from './RemotePlayers'
 import type { SourceId } from '../audio/sources'
 import type { MoverSpec, SpatialAudioApi } from '../audio/useSpatialAudio'
 import Fireworks from './Fireworks'
@@ -9,10 +13,13 @@ import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
 import Pappanji from './pappanji'
+import Stalls from './shops/Stalls'
+import { Stage, ledMessageAt, programmeAt } from './stage'
 import Traffic from './traffic'
 import type { VehicleKindId, VehicleState } from './traffic'
 import { VeliDj } from './veli/dj'
 import VeliPark from './veli/park'
+import type { AvatarAnimState } from './avatar/animations'
 import type { AvatarAppearance } from './avatar/AvatarRig'
 import type { Daylight } from './daylight'
 
@@ -99,6 +106,20 @@ const SOURCE_FOR_VEHICLE: Record<VehicleKindId, SourceId> = {
   icecreamVan: 'vehicle_car',
 }
 
+/**
+ * The animator has six states; the wire has four. Mapping is explicit and
+ * exhaustive so adding an emote fails the build here rather than silently
+ * broadcasting someone as standing still while they dance.
+ */
+const WIRE_STATE: Record<AvatarAnimState, PlayerState> = {
+  idle: STATE.IDLE,
+  walk: STATE.WALK,
+  jog: STATE.RUN,
+  wave: STATE.CHEER,
+  dance: STATE.CHEER,
+  cheer: STATE.CHEER,
+}
+
 /** You arrive just outside the canopy, facing the lit crown. */
 const SPAWN: [number, number, number] = [
   VELI_GROUND[0],
@@ -161,6 +182,10 @@ type SceneProps = {
    * Pappanji catch fire while everyone around them is still counting.
    */
   secondsToMidnight: number
+  /** The room socket. Reports 'offline' and renders nobody with no server. */
+  room: RoomApi
+  /** Players this visitor has blocked: neither heard nor seen. */
+  blockedIds: ReadonlySet<string>
 }
 
 export default function Scene({
@@ -171,8 +196,12 @@ export default function Scene({
   audio,
   phase,
   secondsToMidnight,
+  room,
+  blockedIds,
 }: SceneProps) {
   const night = daylight.nightFactor
+  // The evening's running order, keyed to the Kochi clock.
+  const programme = programmeAt(daylight.hour)
 
   // The sun/moon are modelled relative to the origin, so shift the key light to
   // wherever we are standing or its shadow frustum misses the world entirely.
@@ -269,6 +298,31 @@ export default function Scene({
       <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
 
       {/*
+        The stall band. Eleven stalls ring the tree at 19 m -- deliberately
+        inside the 34.6 m crown, in the warm pool of light, with 3.5 m of
+        headroom under the lowest rim. The ring is arc-limited to miss the
+        park's compound wall to the east and the dance floor to the west.
+        The other 66 stalls line the Parade Ground boundary.
+      */}
+      <Stalls night={night} />
+
+      {/*
+        The main stage, on the quiet 78 m north-east edge of the real Parade
+        Ground, facing down the ground's long axis with the Pappanji 85 m
+        straight ahead. The running order drives it: who is on the deck, the
+        lighting preset, the tempo and what the LED wall says all come from
+        the hour, so at 21:00 it is a folk set and by 23:30 it is the DJ build.
+      */}
+      <Stage
+        night={night}
+        cast={programme.act.cast}
+        preset={programme.act.lighting}
+        bpm={programme.bpm}
+        energy={programme.energy}
+        message={ledMessageAt(daylight.hour)}
+      />
+
+      {/*
         Traffic on the real street network, in proper left-hand lanes derived
         from the surveyed centrelines. Police close the grounds themselves on
         the night, so the simulation barricades Veli and Parade and keeps the
@@ -280,6 +334,9 @@ export default function Scene({
         center={VELI_GROUND}
         onVehicleStates={(states) => feedVehicleAudio(states, audio)}
       />
+
+      {/* Everyone else in the room. Nothing renders when there is no server. */}
+      <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={() => 0} />
 
       {/*
         The DJ rig, west of the tree. Like the park, it is already in surveyed
@@ -318,11 +375,13 @@ export default function Scene({
            */
           surfaceSpeedAt={(x, z) => (audio.surfaceAt(x, z) === 'sand' ? 0.65 : 1)}
           onMove={(report) => {
-            audio.setListener(
-              report.position.x,
-              report.position.z,
-              report.heading,
-            )
+            // One report, three consumers. The vector is reused by the
+            // controller, so everything here reads it immediately rather
+            // than keeping a reference.
+            const { x, z } = report.position
+            audio.setListener(x, z, report.heading)
+            setLocalPose(x, z, report.heading, report.speed)
+            room.publish(x, z, report.heading, WIRE_STATE[report.state])
           }}
         />
       ) : (

@@ -1,5 +1,5 @@
 import { Canvas } from '@react-three/fiber'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
@@ -7,12 +7,18 @@ import Countdown from './components/Countdown'
 import EntryPanel from './components/EntryPanel'
 import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
+import VoiceConsent from './components/VoiceConsent'
+import VoiceControls from './components/VoiceControls'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
 import { useDaylight } from './hooks/useDaylight'
 import { supportsWebGL } from './lib/webgl'
+import { useRoom } from './net/useRoom'
 import { appearanceOf, avatarPresetOrDefault } from './player/avatarPresets'
+import { localPose } from './player/localPose'
 import type { PlayerProfile } from './player/profile'
+import { useProximityVoice, type VoicePeerInput } from './voice/useProximityVoice'
+import type { RemotePlayerView } from './net/interpolation'
 import Scene from './world/Scene'
 
 /**
@@ -54,10 +60,41 @@ export default function App() {
    */
   const audio = useSpatialAudio({ autoUnlock: true })
 
+  /*
+   * The room connects only once you are actually in the world. With no server
+   * running it reports 'offline', sample() returns 0 and nothing throws, so the
+   * single-player experience is unaffected by a missing or sleeping backend.
+   */
+  const room = useRoom({
+    enabled: visitor !== null,
+    name: visitor?.name ?? '',
+    appearance: [2, 3, 170],
+    spawnX: localPose.x,
+    spawnZ: localPose.z,
+  })
+
+  /*
+   * Proximity voice rides the same socket. It is given closures rather than
+   * props so src/voice imports nothing from src/net or src/world, and it polls
+   * positions at 10 Hz instead of re-rendering on every frame of movement.
+   */
+  const voice = useProximityVoice({
+    selfId: room.selfId,
+    send: room.sendVoice,
+    subscribe: room.subscribeVoice,
+    getSnapshot: () => ({
+      self: localPose,
+      peers: readVoicePeers(room.sample),
+    }),
+  })
+
   // Third person only: the brief rules out an eye-level view, and the client
   // confirmed the framing against a GTA V screenshot.
   const inWorld = visitor !== null && canRender3D
   const appearance = appearanceOf(avatarPresetOrDefault(visitor?.avatarId))
+  // Blocked players are neither heard nor seen. The voice layer owns the list;
+  // the renderer is told, so a blocked person's body and name tag go too.
+  const blockedIds = useMemo(() => new Set(voice.blockedIds), [voice.blockedIds])
 
   return (
     <div className="relative h-full w-full bg-[#050912]">
@@ -73,6 +110,8 @@ export default function App() {
             inWorld={inWorld}
             appearance={appearance}
             audio={audio}
+            room={room}
+            blockedIds={blockedIds}
             phase={eveningPhase(countdown)}
             secondsToMidnight={
               countdown.arrived
@@ -108,6 +147,10 @@ export default function App() {
           />
         </div>
 
+        {inWorld && (
+          <VoiceControls voice={voice} />
+        )}
+
         {/*
           Touch steering. Shows itself only on a coarse pointer, and feeds the
           same input state the keyboard and gamepad write to, so the controller
@@ -115,6 +158,33 @@ export default function App() {
         */}
         {inWorld && <TouchJoystick />}
       </div>
+
+      <VoiceConsent
+        open={inWorld && voice.consentNeeded}
+        onAllow={() => void voice.enableMic()}
+        onDecline={voice.declineMic}
+      />
     </div>
   )
+}
+
+/*
+ * The room reuses its view array and the objects in it between frames, so this
+ * copies out the two fields voice needs rather than handing over references
+ * that will be overwritten under it. The target array is reused for the same
+ * reason — this runs ten times a second for the whole evening.
+ */
+const voicePeers: VoicePeerInput[] = []
+const peerViews: RemotePlayerView[] = []
+
+function readVoicePeers(
+  sample: (out: RemotePlayerView[]) => number,
+): readonly VoicePeerInput[] {
+  const n = sample(peerViews)
+  voicePeers.length = 0
+  for (let i = 0; i < n; i++) {
+    const v = peerViews[i]
+    voicePeers.push({ id: v.id, name: v.name, x: v.x, z: v.z })
+  }
+  return voicePeers
 }
