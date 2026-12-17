@@ -1,6 +1,7 @@
 import { OrbitControls, Stars } from '@react-three/drei'
-import { useThree } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect } from 'react'
+import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import FirstPerson from './FirstPerson'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
@@ -55,6 +56,28 @@ function OrbitCamera() {
   return null
 }
 
+/**
+ * Keeps the ears on the camera. The audio engine works in survey metres and
+ * needs a heading, so we hand it the camera's position and its yaw about Y
+ * every frame; the engine itself throttles the expensive work to ~22 Hz.
+ */
+function AudioListenerRig({ audio }: { audio: SpatialAudioApi }) {
+  const camera = useThree((state) => state.camera)
+
+  useFrame(() => {
+    // Yaw from the camera's forward vector: atan2(x, z) gives the heading we
+    // want without having to care about roll or the order Euler angles apply in.
+    const yaw = Math.atan2(
+      -(camera.matrixWorld.elements[8]),
+      -(camera.matrixWorld.elements[10]),
+    )
+    audio.setListener(camera.position.x, camera.position.z, yaw)
+    audio.tick(performance.now())
+  })
+
+  return null
+}
+
 type SceneProps = {
   daylight: Daylight
   /** Fireworks density — rises as midnight approaches, peaks at the finale. */
@@ -63,6 +86,8 @@ type SceneProps = {
   firstPerson: boolean
   /** On-screen walk button held down (touch devices). */
   walking: boolean
+  /** Shared audio engine, owned by App so the mixer UI can reach it too. */
+  audio: SpatialAudioApi
 }
 
 export default function Scene({
@@ -70,6 +95,7 @@ export default function Scene({
   intensity,
   firstPerson,
   walking,
+  audio,
 }: SceneProps) {
   const night = daylight.nightFactor
 
@@ -83,6 +109,8 @@ export default function Scene({
 
   return (
     <>
+      <AudioListenerRig audio={audio} />
+
       <color attach="background" args={[daylight.skyColor]} />
       <fog attach="fog" args={[daylight.fogColor, 110, CITY_RADIUS]} />
 

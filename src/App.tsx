@@ -1,6 +1,8 @@
 import { Canvas } from '@react-three/fiber'
 import { useState } from 'react'
+import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
+import AudioControls from './components/AudioControls'
 import Countdown from './components/Countdown'
 import EnterPanel from './components/EnterPanel'
 import StaticBackdrop from './components/StaticBackdrop'
@@ -30,6 +32,13 @@ export default function App() {
   const [canRender3D] = useState(supportsWebGL)
   const [visitor, setVisitor] = useState<string | null>(null)
   const [walking, setWalking] = useState(false)
+  /*
+   * Lives up here, not in Scene, because the mixer UI sits outside the Canvas
+   * while the per-frame listener update has to happen inside it. One engine,
+   * handed to both. Browsers refuse to start audio without a real gesture, so
+   * nothing is audible until someone taps.
+   */
+  const audio = useSpatialAudio({ autoUnlock: true })
 
   const firstPerson = visitor !== null && canRender3D
 
@@ -46,6 +55,7 @@ export default function App() {
             intensity={fireworkIntensity(countdown)}
             firstPerson={firstPerson}
             walking={walking}
+            audio={audio}
           />
         </Canvas>
       ) : (
@@ -62,6 +72,11 @@ export default function App() {
 
       {/* Overlay chrome sits above the countdown layer. */}
       <div className="pointer-events-none absolute inset-0 p-5 sm:p-8">
+        <AudioControls
+          className="absolute bottom-5 left-5 sm:bottom-8 sm:left-8"
+          onEnable={audio.unlock}
+        />
+
         <div className="flex justify-end">
           <EnterPanel
             visitor={visitor}
