@@ -157,7 +157,12 @@ export function kochiHour(date: Date): number {
 }
 
 export function computeDaylight(date: Date): Daylight {
-  const hour = kochiHour(date)
+  return computeDaylightForHour(kochiHour(date))
+}
+
+/** Same model, driven by an explicit hour — used by the `?hour=` preview override. */
+export function computeDaylightForHour(rawHour: number): Daylight {
+  const hour = Math.min(Math.max(rawHour, 0), 24)
 
   let lower = KEYFRAMES[0]
   let upper = KEYFRAMES[KEYFRAMES.length - 1]
