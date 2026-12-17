@@ -1,7 +1,7 @@
 ﻿import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import type { Group } from 'three'
-import { PROMENADE_DEPTH, PROMENADE_HEIGHT, PROMENADE_LENGTH, createRng } from './layout'
+import { PROMENADE_DEPTH, PROMENADE_HEIGHT, createRng } from './layout'
 
 const TRUNK_SEGMENTS = 7
 const FROND_COUNT = 9
@@ -52,8 +52,8 @@ function Palm({ lean, phase }: PalmProps) {
           const droop = 0.5 + (i % 3) * 0.16
           return (
             <group key={`frond-${i}`} rotation-y={angle}>
-              <mesh position={[0, -0.6, 2.6]} rotation-x={droop} castShadow>
-                <coneGeometry args={[0.55, 5.6, 4, 1, true]} />
+              <mesh position={[0, -0.6, 2.3]} rotation-x={droop} castShadow>
+                <coneGeometry args={[0.45, 4.8, 4, 1, true]} />
                 <meshStandardMaterial
                   color="#3f7f48"
                   roughness={0.9}
@@ -65,9 +65,9 @@ function Palm({ lean, phase }: PalmProps) {
           )
         })}
         {/* Coconut cluster */}
-        <mesh position={[0, -0.4, 0]} castShadow>
-          <sphereGeometry args={[0.5, 10, 8]} />
-          <meshStandardMaterial color="#3d3526" roughness={1} />
+        <mesh position={[0, -0.45, 0]} castShadow>
+          <sphereGeometry args={[0.36, 10, 8]} />
+          <meshStandardMaterial color="#7a6a46" roughness={1} />
         </mesh>
       </group>
     </group>
@@ -78,8 +78,10 @@ export default function Palms() {
   const palms = useMemo(() => {
     const rng = createRng(90909)
     return Array.from({ length: 26 }, (_, i) => {
-      const x = -PROMENADE_LENGTH / 2 + rng() * PROMENADE_LENGTH
-      const z = PROMENADE_DEPTH + 2 + rng() * 48
+      // Kept to the flanks so they frame the view instead of blocking it.
+      const side = rng() > 0.5 ? 1 : -1
+      const x = side * (58 + rng() * 55)
+      const z = PROMENADE_DEPTH + 3 + rng() * 46
       return {
         key: `palm-${i}`,
         position: [x, PROMENADE_HEIGHT, z] as [number, number, number],

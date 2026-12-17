@@ -10,56 +10,73 @@ import SkyLanterns from './SkyLanterns'
 import Skyline from './Skyline'
 import StringLights from './StringLights'
 import Water from './Water'
+import type { Daylight } from './daylight'
 
 type SceneProps = {
+  daylight: Daylight
   /** Fireworks density — rises as midnight approaches, peaks at the finale. */
   intensity: number
 }
 
-export default function Scene({ intensity }: SceneProps) {
+export default function Scene({ daylight, intensity }: SceneProps) {
+  const night = daylight.nightFactor
+
   return (
     <>
-      {/* Festive evening blue rather than black — the world has to be readable. */}
-      <color attach="background" args={['#0d1e3d']} />
-      <fog attach="fog" args={['#16294a', 110, 520]} />
+      <color attach="background" args={[daylight.skyColor]} />
+      <fog attach="fog" args={[daylight.fogColor, 110, 520]} />
 
-      {/* Bright enough to read every object, with warm bounce from the shore lamps. */}
-      <ambientLight intensity={1.15} color="#9db6e8" />
-      <hemisphereLight intensity={1.1} color="#6f8fd0" groundColor="#6b5a3e" />
+      {/* Light levels stay readable at every hour; only the colour shifts. */}
+      <ambientLight intensity={daylight.ambientIntensity} color={daylight.hemiSkyColor} />
+      <hemisphereLight
+        intensity={daylight.hemiIntensity}
+        color={daylight.hemiSkyColor}
+        groundColor={daylight.hemiGroundColor}
+      />
       <directionalLight
         castShadow
-        position={[-70, 60, 40]}
-        intensity={1.5}
-        color="#cfdcff"
+        position={daylight.lightPosition}
+        intensity={daylight.sunIntensity}
+        color={daylight.sunColor}
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={1}
-        shadow-camera-far={300}
-        shadow-camera-left={-120}
-        shadow-camera-right={120}
-        shadow-camera-top={120}
-        shadow-camera-bottom={-120}
+        shadow-camera-far={400}
+        shadow-camera-left={-130}
+        shadow-camera-right={130}
+        shadow-camera-top={130}
+        shadow-camera-bottom={-130}
         shadow-bias={-0.0005}
       />
 
-      {/* Moon */}
-      <mesh position={[-150, 95, -260]}>
-        <sphereGeometry args={[11, 24, 20]} />
-        <meshBasicMaterial color="#e8eeff" />
-      </mesh>
+      {daylight.showSun && (
+        <mesh position={daylight.sunDiscPosition}>
+          <sphereGeometry args={[13, 24, 20]} />
+          <meshBasicMaterial color="#fff4d2" toneMapped={false} />
+        </mesh>
+      )}
 
-      <Stars radius={320} depth={90} count={4000} factor={5} fade speed={0.4} />
+      {daylight.showMoon && (
+        <mesh position={[-130, 100, -160]}>
+          <sphereGeometry args={[11, 24, 20]} />
+          <meshBasicMaterial color="#f2f6ff" toneMapped={false} />
+        </mesh>
+      )}
 
-      <Water />
-      <Skyline />
-      <Promenade />
-      <StringLights />
-      <FestiveTrees />
+      {daylight.showStars && (
+        <Stars radius={320} depth={90} count={4000} factor={5} fade speed={0.4} />
+      )}
+
+      <Water color={daylight.waterColor} />
+      <Skyline night={night} />
+      <Promenade night={night} />
+      <StringLights night={night} />
+      <FestiveTrees night={night} />
       <Crowd />
-      <FishingNets />
+      <FishingNets night={night} />
       <Palms />
-      <Boats />
-      <SkyLanterns />
-      <Fireworks intensity={intensity} />
+      <Boats night={night} />
+      {night > 0.35 && <SkyLanterns />}
+      {night > 0.3 && <Fireworks intensity={intensity} />}
 
       <OrbitControls
         makeDefault

@@ -6,10 +6,11 @@ import { createRng } from './layout'
 type BoatProps = {
   phase: number
   lanternColor: string
+  night: number
 }
 
 /** A country boat with a lantern — bobs on the swell. */
-function Boat({ phase, lanternColor }: BoatProps) {
+function Boat({ phase, lanternColor, night }: BoatProps) {
   const hull = useRef<Group>(null)
 
   useFrame((state) => {
@@ -42,14 +43,18 @@ function Boat({ phase, lanternColor }: BoatProps) {
         <meshStandardMaterial
           color="#fff0cc"
           emissive={lanternColor}
-          emissiveIntensity={3}
+          emissiveIntensity={3 * night}
         />
       </mesh>
     </group>
   )
 }
 
-export default function Boats() {
+type BoatsProps = {
+  night: number
+}
+
+export default function Boats({ night }: BoatsProps) {
   const boats = useMemo(() => {
     const rng = createRng(5150)
     const lanterns = ['#ff9d3c', '#ffd36b', '#ff6f8b']
@@ -76,7 +81,11 @@ export default function Boats() {
           rotation-y={boat.rotationY}
           scale={boat.scale}
         >
-          <Boat phase={boat.phase} lanternColor={boat.lanternColor} />
+          <Boat
+            phase={boat.phase}
+            lanternColor={boat.lanternColor}
+            night={night}
+          />
         </group>
       ))}
     </group>

@@ -20,20 +20,33 @@ type Bulb = {
   color: Color
 }
 
+type FestiveTreesProps = {
+  night: number
+}
+
 /** Lit-up conical trees along the walkway, plus one big one at the centre. */
-export default function FestiveTrees() {
+export default function FestiveTrees({ night }: FestiveTreesProps) {
+  // Instance colours multiply the material colour, so this dims every bulb at once.
+  const dim = useMemo(() => new Color().setScalar(0.25 + 0.75 * night), [night])
+
   const { trees, bulbs } = useMemo(() => {
     const rng = createRng(1225)
     const palette = FESTIVE_COLORS.map((hex) => new Color(hex))
 
+    const mainX = -40
     const treeList: Tree[] = [
-      // The centrepiece, set back from the railing.
-      { key: 'tree-main', position: [0, PROMENADE_HEIGHT, PROMENADE_DEPTH + 6], scale: 2.4 },
+      // The centrepiece, offset so it frames the view instead of blocking it.
+      {
+        key: 'tree-main',
+        position: [mainX, PROMENADE_HEIGHT, PROMENADE_DEPTH - 2],
+        scale: 2.2,
+      },
     ]
 
     for (let i = 0; i < 10; i++) {
       const x = -100 + i * 22 + (rng() - 0.5) * 6
-      if (Math.abs(x) < 14) continue
+      // Leave the middle clear for the camera and keep clear of the centrepiece.
+      if (Math.abs(x) < 14 || Math.abs(x - mainX) < 16) continue
       treeList.push({
         key: `tree-${i}`,
         position: [x, PROMENADE_HEIGHT, PROMENADE_DEPTH - 3.2],
@@ -84,15 +97,20 @@ export default function FestiveTrees() {
             <octahedronGeometry args={[0.42, 0]} />
             <meshBasicMaterial color="#fff0a8" toneMapped={false} />
           </mesh>
-          {tree.scale > 2 && (
-            <pointLight position={[0, 5, 0]} intensity={70} distance={46} color="#ffd9a0" />
+          {tree.scale > 2 && night > 0.05 && (
+            <pointLight
+              position={[0, 5, 0]}
+              intensity={70 * night}
+              distance={46}
+              color="#ffd9a0"
+            />
           )}
         </group>
       ))}
 
       <Instances limit={bulbs.length} frustumCulled={false}>
         <sphereGeometry args={[0.13, 7, 6]} />
-        <meshBasicMaterial toneMapped={false} />
+        <meshBasicMaterial toneMapped={false} color={dim} />
         {bulbs.map((bulb, i) => (
           <Instance key={`tree-bulb-${i}`} position={bulb.position} color={bulb.color} />
         ))}

@@ -4,6 +4,7 @@ import Countdown from './components/Countdown'
 import StaticBackdrop from './components/StaticBackdrop'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
+import { useDaylight } from './hooks/useDaylight'
 import { supportsWebGL } from './lib/webgl'
 import Scene from './world/Scene'
 
@@ -22,6 +23,7 @@ function fireworkIntensity(countdown: CountdownValue): number {
 
 export default function App() {
   const countdown = useCountdown(EVENT.target)
+  const daylight = useDaylight()
   // Checked once on mount; a device does not grow a GPU mid-session.
   const [canRender3D] = useState(supportsWebGL)
 
@@ -31,9 +33,9 @@ export default function App() {
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [10, 15, 52], fov: 55, near: 0.1, far: 900 }}
+          camera={{ position: [16, 24, 62], fov: 55, near: 0.1, far: 900 }}
         >
-          <Scene intensity={fireworkIntensity(countdown)} />
+          <Scene daylight={daylight} intensity={fireworkIntensity(countdown)} />
         </Canvas>
       ) : (
         <StaticBackdrop />

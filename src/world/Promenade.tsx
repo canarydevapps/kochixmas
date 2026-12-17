@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Color } from 'three'
 import {
   PROMENADE_DEPTH,
   PROMENADE_HEIGHT,
@@ -10,7 +11,11 @@ const LAMP_SPACING = 11
 /** Every other lamp casts real light — the rest are emissive only, for frame rate. */
 const LIT_LAMP_STRIDE = 2
 
-export default function Promenade() {
+type PromenadeProps = {
+  night: number
+}
+
+export default function Promenade({ night }: PromenadeProps) {
   const lamps = useMemo(() => {
     const rng = createRng(4242)
     const count = Math.floor(PROMENADE_LENGTH / LAMP_SPACING)
@@ -21,6 +26,11 @@ export default function Promenade() {
       flicker: rng(),
     }))
   }, [])
+
+  const globeColor = useMemo(
+    () => new Color('#2b2d33').lerp(new Color('#fff4d6'), night),
+    [night],
+  )
 
   const railPosts = useMemo(() => {
     const count = Math.floor(PROMENADE_LENGTH / 3)
@@ -74,12 +84,13 @@ export default function Promenade() {
           </mesh>
           <mesh position-y={5.3}>
             <sphereGeometry args={[0.46, 14, 12]} />
-            <meshBasicMaterial color="#fff4d6" toneMapped={false} />
+            {/* Dark glass by day, hot bulb by night. */}
+            <meshBasicMaterial color={globeColor} toneMapped={false} />
           </mesh>
-          {lamp.lit && (
+          {lamp.lit && night > 0.05 && (
             <pointLight
               position={[0, 5.1, 0]}
-              intensity={70}
+              intensity={70 * night}
               distance={40}
               decay={1.7}
               color="#ffd9a4"

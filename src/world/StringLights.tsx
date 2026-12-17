@@ -18,8 +18,15 @@ type Bulb = {
   color: Color
 }
 
+type StringLightsProps = {
+  night: number
+}
+
 /** Festoon lights strung pole to pole along the promenade. */
-export default function StringLights() {
+export default function StringLights({ night }: StringLightsProps) {
+  // Instance colours multiply the material colour, so this dims every bulb at once.
+  const dim = useMemo(() => new Color().setScalar(0.22 + 0.78 * night), [night])
+
   const bulbs = useMemo(() => {
     const palette = FESTIVE_COLORS.map((hex) => new Color(hex))
     const spans = Math.floor(PROMENADE_LENGTH / SPAN)
@@ -64,7 +71,7 @@ export default function StringLights() {
     <Instances limit={all.length} frustumCulled={false}>
       <sphereGeometry args={[0.16, 8, 6]} />
       {/* Basic + untonemapped so every bulb reads as a hot point of colour. */}
-      <meshBasicMaterial toneMapped={false} />
+      <meshBasicMaterial toneMapped={false} color={dim} />
       {all.map((bulb, i) => (
         <Instance key={`bulb-${i}`} position={bulb.position} color={bulb.color} />
       ))}

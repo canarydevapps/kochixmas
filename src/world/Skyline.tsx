@@ -8,8 +8,12 @@ type Tower = {
   lit: boolean
 }
 
+type SkylineProps = {
+  night: number
+}
+
 /** Ernakulam across the water — distant, hazy, mostly silhouette and windows. */
-export default function Skyline() {
+export default function Skyline({ night }: SkylineProps) {
   const towers = useMemo(() => {
     const rng = createRng(606)
     const result: Tower[] = []
@@ -39,9 +43,10 @@ export default function Skyline() {
         <mesh key={tower.key} position={tower.position}>
           <boxGeometry args={tower.size} />
           <meshStandardMaterial
-            color="#243a5c"
-            emissive={tower.lit ? '#6f8fd0' : '#1b2a44'}
-            emissiveIntensity={tower.lit ? 1.1 : 0.3}
+            color="#38506f"
+            emissive={tower.lit ? '#8fb0e8' : '#1b2a44'}
+            // Windows only glow once it gets dark.
+            emissiveIntensity={(tower.lit ? 1.2 : 0.3) * night}
             roughness={1}
           />
         </mesh>

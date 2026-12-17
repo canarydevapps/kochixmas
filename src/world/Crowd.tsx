@@ -58,16 +58,16 @@ export default function Crowd() {
 
   return (
     <group>
-      {/* Bodies */}
+      {/* Bodies — slim capsules roughly 1.5 units tall, so they read as people. */}
       <Instances limit={COUNT} castShadow>
-        <capsuleGeometry args={[0.21, 0.62, 4, 8]} />
+        <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
         <meshStandardMaterial roughness={0.75} />
         {people.map((person, i) => (
           <Instance
             key={`body-${i}`}
             position={[
               person.position[0],
-              person.position[1] + 0.55 * person.height,
+              person.position[1] + 0.7 * person.height,
               person.position[2],
             ]}
             rotation-y={person.rotation}
@@ -79,14 +79,14 @@ export default function Crowd() {
 
       {/* Heads */}
       <Instances limit={COUNT} castShadow>
-        <sphereGeometry args={[0.155, 10, 8]} />
+        <sphereGeometry args={[0.17, 10, 8]} />
         <meshStandardMaterial roughness={0.8} />
         {people.map((person, i) => (
           <Instance
             key={`head-${i}`}
             position={[
               person.position[0],
-              person.position[1] + 1.12 * person.height,
+              person.position[1] + 1.52 * person.height,
               person.position[2],
             ]}
             color={person.skin}

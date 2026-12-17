@@ -11,9 +11,10 @@ type NetProps = {
   elevation: number
   lantern: boolean
   phase: number
+  night: number
 }
 
-function FishingNet({ elevation, lantern, phase }: NetProps) {
+function FishingNet({ elevation, lantern, phase, night }: NetProps) {
   const armRef = useRef<Group>(null)
 
   // The arm dips and lifts as the net is worked.
@@ -137,24 +138,33 @@ function FishingNet({ elevation, lantern, phase }: NetProps) {
       ))}
 
       {/* Working lantern on the deck */}
-      {lantern && (
+      {lantern && night > 0.05 && (
         <group position={[2.2, 5.6, DECK_Z - 1.6]}>
           <mesh>
             <sphereGeometry args={[0.3, 12, 10]} />
             <meshStandardMaterial
               color="#ffe6b0"
               emissive="#ff9d3c"
-              emissiveIntensity={2.8}
+              emissiveIntensity={2.8 * night}
             />
           </mesh>
-          <pointLight intensity={22} distance={26} decay={2} color="#ffb061" />
+          <pointLight
+            intensity={26 * night}
+            distance={26}
+            decay={2}
+            color="#ffb061"
+          />
         </group>
       )}
     </group>
   )
 }
 
-export default function FishingNets() {
+type FishingNetsProps = {
+  night: number
+}
+
+export default function FishingNets({ night }: FishingNetsProps) {
   const nets = useMemo(() => {
     const rng = createRng(1341)
     return [-92, -52, -14, 30, 72, 112].map((x, i) => ({
@@ -175,6 +185,7 @@ export default function FishingNets() {
             elevation={net.elevation}
             lantern={net.lantern}
             phase={net.phase}
+            night={night}
           />
         </group>
       ))}
