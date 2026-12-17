@@ -4,6 +4,7 @@ import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
 import type { Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
 import AvatarRig, { AVATAR_BASE_HEIGHT, avatarScaleFor } from './AvatarRig'
+import { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
 import {
   JOG_SPEED,
@@ -259,58 +260,16 @@ function collectColliders(root: Object3D, exclude: Object3D | null, out: Object3
   }
 }
 
-/**
- * Top speed, reached only after sustained running. A real sprint is 5-6 m/s;
- * above that the gait solver is extrapolating stride beyond anything it was
- * fitted to, and the legs start to windmill.
+/*
+ * SPRINT_SPEED, SPEED_RAMP and speedForHold now live in `./speed`, a pure
+ * module, because this file cannot be imported in Node -- it pulls in
+ * react-three-fiber -- and that made the movement curve untestable. There
+ * were also THREE separate `SPRINT_SPEED = 5.4` literals in the tree (here,
+ * body/gait.ts and audio/footsteps.ts); gait.ts owns it now and the others
+ * import it. Re-exported so existing importers are unaffected.
  */
-export const SPRINT_SPEED = 5.4
-
-/**
- * How long you have to keep moving before each stage arrives, in seconds.
- * Holding a direction should feel like a body getting going: a step or two at
- * a walk, then lengthening into a jog, then running, then flat out. A constant
- * speed from the first frame is the thing that makes a world feel like a
- * diagram rather than a place.
- */
-export const SPEED_RAMP = {
-  /** Walk only, no build-up at all. Long enough that nudging a key is a walk. */
-  walkUntil: 0.9,
-  /** Reaches jog speed here. */
-  jogAt: 2.6,
-  /** Reaches sprint here. */
-  sprintAt: 5.4,
-  /** Shift multiplies how fast the build-up accrues; it does not skip stages. */
-  runMultiplier: 2.8,
-  /** Momentum bleeds off this many times faster than it builds. */
-  decayRate: 2.2,
-  /** Stand still longer than this and you start from a walk again. */
-  resetAfter: 0.7,
-} as const
-
-/**
- * Ground speed for a given amount of sustained movement. Smoothstep between
- * stages rather than linear, so there is no detectable corner as you cross from
- * walking into jogging — you feel it lengthen, you do not see it switch.
- */
-export function speedForHold(
-  heldSeconds: number,
-  walk: number,
-  jog: number,
-  sprint: number,
-): number {
-  if (heldSeconds <= SPEED_RAMP.walkUntil) return walk
-  if (heldSeconds >= SPEED_RAMP.sprintAt) return sprint
-
-  if (heldSeconds < SPEED_RAMP.jogAt) {
-    const t =
-      (heldSeconds - SPEED_RAMP.walkUntil) / (SPEED_RAMP.jogAt - SPEED_RAMP.walkUntil)
-    return walk + (jog - walk) * t * t * (3 - 2 * t)
-  }
-
-  const t = (heldSeconds - SPEED_RAMP.jogAt) / (SPEED_RAMP.sprintAt - SPEED_RAMP.jogAt)
-  return jog + (sprint - jog) * t * t * (3 - 2 * t)
-}
+export { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
+// Re-exporting does not bind these locally; this file uses all three itself.
 
 /**
  * The Veli cluster (tree, park, DJ rig) is authored in the Fort Kochi survey

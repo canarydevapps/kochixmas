@@ -42,7 +42,8 @@ const SETTLE_SPEED = 0.25
 /** Cycles per second the gait creeps at while settling. Matches the solver. */
 const SETTLE_RATE = 1.05
 /** Top speed the controller will ever report, for normalising effort. */
-const SPRINT_SPEED = 5.4
+// Imported, not copied: there used to be three literals of this in the tree.
+import { SPRINT_SPEED } from '../world/avatar/body/gait'
 /** The avatar height the rig is drawn at 1:1. */
 const BASE_HEIGHT = 1.7
 

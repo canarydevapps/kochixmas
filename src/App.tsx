@@ -9,6 +9,7 @@ import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
 import VoiceConsent from './components/VoiceConsent'
 import VoiceControls from './components/VoiceControls'
+import { SocialOverlay } from './world/social'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCoarsePointer } from './hooks/useCoarsePointer'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
@@ -158,7 +159,7 @@ export default function App() {
         collide with the entry panel at every width under a laptop.
 
         Layers, bottom to top: canvas, Hud (z-10), interactive panels (z-20),
-        the OpenStreetMap credit (z-30, covered by nothing), the mic dialog
+        the OpenStreetMap credit (z-45, above photo mode's letterbox), the mic dialog
         (z-50). Each wrapper is `pointer-events-none` so a drag that starts on
         empty overlay still reaches the canvas and turns the camera; the panels
         themselves opt back in.
@@ -203,6 +204,13 @@ export default function App() {
       {inWorld && <TouchJoystick />}
 
       {/* ODbL. Required to be visible, so it outranks everything but the dialog. */}
+      {/*
+        Emote bar, crowd meter, the midnight prompt and the photo pill. Each
+        piece anchors itself absolutely, so it can sit anywhere in the root.
+        Binds 1-5, P, Enter and Esc, all ignored while a text field has focus.
+      */}
+      <SocialOverlay inWorld={inWorld} />
+
       <Attribution />
 
       <VoiceConsent

@@ -3,8 +3,11 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo} from 'react'
 import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
-import { setLocalPose } from '../player/localPose'
+import { localPose, setLocalPose } from '../player/localPose'
 import RemotePlayers from './RemotePlayers'
+import { PhotoModeRig, SocialLayer } from './social'
+import { EVENT } from '../event'
+import { serverNow } from '../net/serverClock'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
@@ -371,6 +374,31 @@ export default function Scene({
         />
 
         <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={() => 0} />
+
+        {/*
+          Emotes, name tags, the shared midnight count and the lantern release.
+          Mounted OUTSIDE VELI_TO_MARINE: like the room, it works in world
+          metres, so carrying it by the Veli offset would put every name tag
+          1.6 km north of the body it belongs to.
+
+          `getSecondsToMidnight` is passed as well as the prop on purpose. The
+          prop only changes when this component re-renders, which is once a
+          second -- right for the digit being drawn, wrong for the strike,
+          which has to land on a frame. Up to a second late is exactly what a
+          shared moment cannot be.
+        */}
+        <SocialLayer
+          active={inWorld}
+          selfId={room.selfId}
+          getSelf={() => localPose}
+          sample={room.sample}
+          groundHeight={() => 0}
+          blockedIds={blockedIds}
+          phase={phase}
+          secondsToMidnight={secondsToMidnight}
+          getSecondsToMidnight={() => (EVENT.target.getTime() - serverNow()) / 1000}
+        />
+        <PhotoModeRig getSelf={() => localPose} groundHeight={() => 0} />
 
         {/*
           The DJ rig, west of the tree. Like the park, it is already in surveyed

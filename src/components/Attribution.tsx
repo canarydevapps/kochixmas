@@ -19,7 +19,14 @@ export default function Attribution() {
       href="https://www.openstreetmap.org/copyright"
       target="_blank"
       rel="noreferrer noopener"
-      className="pointer-events-auto absolute bottom-[calc(0.5rem+env(safe-area-inset-bottom))] left-[calc(0.5rem+env(safe-area-inset-left))] z-30 flex min-h-6 items-center rounded-md bg-slate-950/45 px-1.5 text-[0.6rem] text-white/65 backdrop-blur-[2px] transition hover:bg-slate-950/70 hover:text-white hover:underline pointer-coarse:min-h-8 pointer-coarse:px-2"
+      /*
+       * z-45, not z-30: photo mode draws a full-screen letterbox at z-40 and
+       * would cover this. The ODbL requires the OpenStreetMap credit to be
+       * visible wherever the map data is shown, and photo mode is still
+       * showing it. Sits below the mic dialog at z-50, because a consent
+       * dialog outranks a viewfinder.
+       */
+      className="pointer-events-auto absolute bottom-[calc(0.5rem+env(safe-area-inset-bottom))] left-[calc(0.5rem+env(safe-area-inset-left))] z-45 flex min-h-6 items-center rounded-md bg-slate-950/45 px-1.5 text-[0.6rem] text-white/65 backdrop-blur-[2px] transition hover:bg-slate-950/70 hover:text-white hover:underline pointer-coarse:min-h-8 pointer-coarse:px-2"
     >
       Map data © OpenStreetMap contributors
     </a>
