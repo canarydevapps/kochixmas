@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import type { KeyboardEvent } from 'react'
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion'
 import { AVATAR_PRESETS, type AvatarPreset } from '../player/avatarPresets'
 import AvatarPreview from './AvatarPreview'
 
@@ -22,12 +23,14 @@ type AvatarPickerProps = {
 function AvatarCard({
   preset,
   selected,
+  spin,
   onSelect,
   onKeyDown,
   buttonRef,
 }: {
   preset: AvatarPreset
   selected: boolean
+  spin: boolean
   onSelect: () => void
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
   buttonRef: (element: HTMLButtonElement | null) => void
@@ -44,10 +47,10 @@ function AvatarCard({
       title={preset.description}
       onClick={onSelect}
       onKeyDown={onKeyDown}
-      className={`flex flex-col items-center gap-1 rounded-xl border p-1.5 transition outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 ${
+      className={`flex flex-col items-center gap-1 rounded-xl border p-1.5 transition ${
         selected
-          ? 'border-amber-300/80 bg-white/12 shadow-[0_0_18px_-6px_rgba(252,211,77,0.65)]'
-          : 'border-white/12 bg-white/4 hover:border-white/30 hover:bg-white/8'
+          ? 'border-amber-300/80 bg-white/15 shadow-[0_0_20px_-6px_rgba(252,211,77,0.7)]'
+          : 'border-white/15 bg-white/5 hover:border-white/35 hover:bg-white/10'
       }`}
     >
       {/* The description carries the detail; the visible label stays short. */}
@@ -56,13 +59,20 @@ function AvatarCard({
         preset={preset}
         // Only the chosen figure turns: it halves the GPU work of the picker
         // and doubles as a second, motion-based signal of what is selected.
-        spin={selected}
-        className="h-36 w-20 sm:h-40 sm:w-24"
+        spin={spin}
+        className="h-32 w-24 sm:h-36 sm:w-28"
       />
+      {/*
+        Selection has to survive without colour: a tick, a brighter label and a
+        glowing border, not a glowing border alone.
+      */}
       <span
         aria-hidden="true"
-        className={`text-[0.6rem] tracking-wide ${selected ? 'text-white' : 'text-white/55'}`}
+        className={`flex items-center gap-1 text-[0.62rem] tracking-wide ${
+          selected ? 'font-medium text-white' : 'text-white/60'
+        }`}
       >
+        {selected && <span className="text-amber-300">✓</span>}
         {preset.label}
       </span>
     </button>
@@ -71,6 +81,9 @@ function AvatarCard({
 
 export default function AvatarPicker({ value, onChange, className }: AvatarPickerProps) {
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
+  // A turntable is exactly the kind of continuous rotation that makes motion
+  // sickness worse, and the tick plus the border already say which is chosen.
+  const reducedMotion = usePrefersReducedMotion()
 
   const move = (from: number, step: number) => {
     // Wrap, as a radiogroup is expected to.
@@ -119,6 +132,7 @@ export default function AvatarPicker({ value, onChange, className }: AvatarPicke
           key={preset.id}
           preset={preset}
           selected={preset.id === value}
+          spin={preset.id === value && !reducedMotion}
           onSelect={() => onChange(preset.id)}
           onKeyDown={handleKeyDown(index)}
           buttonRef={(element) => {

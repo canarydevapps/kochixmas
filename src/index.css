@@ -1,5 +1,25 @@
 @import 'tailwindcss';
 
+/*
+ * One shared entrance for the overlay panels — the controls card, the voice
+ * card, the entry panel. Registered through @theme so it becomes a real utility
+ * (`animate-rise`) rather than an arbitrary value repeated in five files.
+ */
+@theme {
+  --animate-rise: rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 html,
 body,
 #root {
@@ -11,6 +31,12 @@ body {
   overscroll-behavior: none;
   font-family: ui-sans-serif, system-ui, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
+  /*
+   * Mobile Safari paints a grey flash on every tap of anything clickable, which
+   * on a dark overlay above a 3D world looks like a rendering fault. The focus
+   * ring and the :active styles carry the feedback instead.
+   */
+  -webkit-tap-highlight-color: transparent;
 }
 
 #root {
@@ -19,5 +45,43 @@ body {
 
 canvas {
   display: block;
+  /*
+   * The third-person controller reads raw pointer events off this element for
+   * look and zoom, so the browser must not claim them for scrolling or
+   * double-tap zoom first.
+   */
   touch-action: none;
+}
+
+/*
+ * A visible focus ring on every interactive control, as a floor rather than a
+ * per-component decision. Components may override it; none may lose it.
+ *
+ * :focus-visible, not :focus — a mouse click should not leave a ring behind,
+ * but every keyboard tab stop must be obvious against a moving night sky, so
+ * the ring is amber (the festival's own accent) and offset clear of the glass.
+ */
+:focus-visible {
+  outline: 2px solid rgb(252 211 77 / 0.9);
+  outline-offset: 2px;
+}
+
+/*
+ * Respecting the OS setting, globally.
+ *
+ * Tailwind's `motion-reduce:` variant handles anything we remember to mark; a
+ * blanket rule handles what we forget. The 3D canvas is deliberately NOT
+ * covered — the world itself is the content, and freezing the fireworks would
+ * leave nothing to look at. What goes is overlay motion: panels sliding,
+ * indicators pulsing, hovers easing.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *:not(canvas),
+  *:not(canvas)::before,
+  *:not(canvas)::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

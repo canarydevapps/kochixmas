@@ -3,13 +3,14 @@ import { useMemo, useState } from 'react'
 import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
-import Countdown from './components/Countdown'
 import EntryPanel from './components/EntryPanel'
+import Hud from './components/Hud'
 import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
 import VoiceConsent from './components/VoiceConsent'
 import VoiceControls from './components/VoiceControls'
 import { EVENT, FINALE_DURATION_MS } from './event'
+import { useCoarsePointer } from './hooks/useCoarsePointer'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
 import { useDaylight } from './hooks/useDaylight'
 import { supportsWebGL } from './lib/webgl'
@@ -66,6 +67,9 @@ function fireworkIntensity(countdown: CountdownValue): number {
 export default function App() {
   const countdown = useCountdown(EVENT.target)
   const daylight = useDaylight()
+  // Thumbs or a mouse. Decides which controls the help card teaches; the touch
+  // stick makes the same call for itself, so the two never disagree.
+  const coarsePointer = useCoarsePointer()
   // Checked once on mount; a device does not grow a GPU mid-session.
   const [canRender3D] = useState(supportsWebGL)
   const [visitor, setVisitor] = useState<PlayerProfile | null>(null)
@@ -141,40 +145,65 @@ export default function App() {
         <StaticBackdrop />
       )}
 
-      <Attribution />
+      {/*
+        THE OVERLAY. Every corner is spoken for, and each one earns its place:
 
-      <Countdown
+          top-left      the wordmark and the clock (Hud)
+          top-right     who you are — enter, leave, sound
+          bottom-left   the thumbstick, with the map credit beneath it
+          bottom-right  voice, and the people near you
+          bottom-centre the lobby countdown, which is gone once you walk
+
+        Nothing is centred at the TOP: that is the one place a wordmark would
+        collide with the entry panel at every width under a laptop.
+
+        Layers, bottom to top: canvas, Hud (z-10), interactive panels (z-20),
+        the OpenStreetMap credit (z-30, covered by nothing), the mic dialog
+        (z-50). Each wrapper is `pointer-events-none` so a drag that starts on
+        empty overlay still reaches the canvas and turns the camera; the panels
+        themselves opt back in.
+      */}
+      <Hud
         value={countdown}
-        showControlsHint={canRender3D}
-        firstPerson={inWorld}
+        inWorld={inWorld}
+        canRender3D={canRender3D}
+        coarsePointer={coarsePointer}
       />
 
-      {/* Overlay chrome sits above the countdown layer. */}
-      <div className="pointer-events-none absolute inset-0 p-5 sm:p-8">
-        <AudioControls
-          className="absolute bottom-5 left-5 sm:bottom-8 sm:left-8"
-          onEnable={audio.unlock}
+      {/*
+        Top-right, right-aligned, in reading order: who you are, then how loud
+        it is. The entry panel is 17rem, which clears a 320px screen with the
+        padding — it does not need a second mobile layout.
+      */}
+      <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
+        <EntryPanel
+          inWorld={inWorld}
+          onEnter={setVisitor}
+          onLeave={() => setVisitor(null)}
         />
 
-        <div className="flex justify-end">
-          <EntryPanel
-            inWorld={inWorld}
-            onEnter={setVisitor}
-            onLeave={() => setVisitor(null)}
-          />
-        </div>
-
-        {inWorld && (
-          <VoiceControls voice={voice} />
-        )}
-
-        {/*
-          Touch steering. Shows itself only on a coarse pointer, and feeds the
-          same input state the keyboard and gamepad write to, so the controller
-          never has to know where a movement came from.
-        */}
-        {inWorld && <TouchJoystick />}
+        <AudioControls onEnable={audio.unlock} />
       </div>
+
+      {/*
+        Bottom-right: the mic, and who is within earshot. Diagonally opposite
+        the thumbstick so a two-thumbed grip never has to choose between them.
+      */}
+      {inWorld && (
+        <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pt-3 pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-3 sm:pt-6 sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pl-6">
+          <VoiceControls voice={voice} />
+        </div>
+      )}
+
+      {/*
+        Touch steering. Shows itself only on a coarse pointer, and feeds the
+        same input state the keyboard and gamepad write to, so the controller
+        never has to know where a movement came from.
+      */}
+      {inWorld && <TouchJoystick />}
+
+      {/* ODbL. Required to be visible, so it outranks everything but the dialog. */}
+      <Attribution />
 
       <VoiceConsent
         open={inWorld && voice.consentNeeded}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   DEFAULT_AVATAR_ID,
@@ -25,8 +25,13 @@ import { AvatarSwatch } from './AvatarPreview'
  *
  * Three views, one panel:
  *   setup     — first visit, or "change your look": picker + name + Enter.
- *   saved     — returning: thumbnail, name, "Enter as X", edit icon.
+ *   saved     — returning: thumbnail, name, "Enter as X", edit button.
  *   editName  — saved, with the name swapped for an inline field.
+ *
+ * TOUCH: every control here is sized from the thumb up, not the cursor down.
+ * The `pointer-coarse:` variants push each hit area past 44px on a phone while
+ * leaving the desktop panel compact, so the same markup is comfortable with a
+ * mouse and usable one-handed at a festival.
  */
 
 type EntryPanelProps = {
@@ -39,13 +44,15 @@ type EntryPanelProps = {
 type View = 'setup' | 'saved' | 'editName'
 
 const PANEL =
-  'pointer-events-auto rounded-xl border border-white/15 bg-slate-950/65 text-white shadow-lg backdrop-blur-md'
+  'pointer-events-auto rounded-2xl border border-white/15 bg-slate-950/70 text-white shadow-[0_8px_32px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl motion-safe:animate-rise'
 const PRIMARY =
-  'rounded-lg bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-900 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40'
+  'flex min-h-9 items-center justify-center rounded-lg bg-white px-3 text-xs font-semibold text-slate-900 transition hover:bg-amber-100 active:bg-amber-200 disabled:cursor-not-allowed disabled:bg-white/40 disabled:text-slate-900/50 pointer-coarse:min-h-11 pointer-coarse:text-sm'
 const GHOST =
-  'rounded-md border border-white/15 px-2 py-1 text-[0.65rem] text-white/70 transition hover:bg-white/10 hover:text-white'
+  'flex min-h-8 items-center rounded-md border border-white/20 px-2.5 text-[0.7rem] text-white/75 transition hover:bg-white/10 hover:text-white pointer-coarse:min-h-10 pointer-coarse:px-3.5'
 const FIELD =
-  'min-w-0 rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-xs text-white placeholder-white/35 outline-none focus:border-amber-300/70'
+  'min-h-9 min-w-0 rounded-lg border border-white/20 bg-white/8 px-2.5 text-xs text-white placeholder-white/40 transition focus:border-amber-300/70 focus:bg-white/12 pointer-coarse:min-h-11 pointer-coarse:text-base'
+const QUIET_LINK =
+  'self-start rounded text-[0.68rem] text-white/50 underline-offset-2 transition hover:text-white hover:underline pointer-coarse:py-1.5 pointer-coarse:text-xs'
 
 function PencilIcon() {
   return (
@@ -74,16 +81,25 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
 
   const [draftName, setDraftName] = useState(() => profile?.name ?? '')
   const [avatarId, setAvatarId] = useState(() => profile?.avatarId ?? DEFAULT_AVATAR_ID)
+  /*
+   * Set only once someone has tried and failed to enter. WHY: a field that goes
+   * red the instant it is focused and empty is scolding a visitor for a mistake
+   * they have not made yet. Nothing is wrong until they say they are done.
+   */
+  const [showNameError, setShowNameError] = useState(false)
 
   const nameInput = useRef<HTMLInputElement>(null)
+  const headingId = useId()
+  const nameHintId = useId()
 
-  // Reaching for the field is the only reason anyone clicks the pencil, so put
-  // the caret there for them.
+  // Reaching for the field is the only reason anyone opens the inline editor,
+  // so put the caret there, with the old name selected and ready to replace.
   useEffect(() => {
     if (view === 'editName') nameInput.current?.select()
   }, [view])
 
   const preset = avatarPresetOrDefault(avatarId)
+  const nameOk = isValidName(draftName)
 
   /** Persist then hand up. Both callers want exactly this, in this order. */
   const commitAndEnter = (name: string, chosenAvatarId: string) => {
@@ -92,6 +108,7 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
     setDraftName(saved.name)
     setAvatarId(saved.avatarId)
     setView('saved')
+    setShowNameError(false)
     onEnter(saved)
   }
 
@@ -100,10 +117,19 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
   if (inWorld) {
     const shownName = profile?.name ?? draftName
     return (
-      <div className={`${PANEL} flex items-center gap-2 py-1.5 pr-1.5 pl-3 text-xs`}>
-        <span className="flex items-center gap-1.5">
-          <AvatarSwatch preset={preset} className="h-4 w-4" />
-          <span className="max-w-[8rem] truncate">{shownName}</span>
+      <div
+        className={`${PANEL} flex items-center gap-2 py-1.5 pr-1.5 pl-2.5 text-xs`}
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <AvatarSwatch preset={preset} className="h-5 w-5" />
+          {/*
+            Short on a phone on purpose: this chip and the clock pill opposite
+            have to share 320px between them, and a name is the only part of
+            either that can give.
+          */}
+          <span className="max-w-[4.5rem] truncate font-medium sm:max-w-[8rem]" title={shownName}>
+            {shownName}
+          </span>
         </span>
         <button type="button" onClick={onLeave} className={GHOST}>
           Leave
@@ -117,27 +143,74 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
   if (view === 'setup') {
     const submit = (event: FormEvent) => {
       event.preventDefault()
-      if (!isValidName(draftName)) return
+      if (!nameOk) {
+        setShowNameError(true)
+        nameInput.current?.focus()
+        return
+      }
       commitAndEnter(draftName, avatarId)
     }
 
     return (
-      <form onSubmit={submit} className={`${PANEL} w-[16.5rem] p-3 sm:w-72`}>
-        <p className="text-[0.6rem] tracking-[0.2em] text-white/45 uppercase">Who are you?</p>
+      <form
+        onSubmit={submit}
+        aria-labelledby={headingId}
+        className={`${PANEL} w-[17rem] max-w-full p-3.5 sm:w-[18.5rem]`}
+      >
+        <p
+          id={headingId}
+          className="text-[0.6rem] tracking-[0.2em] text-white/55 uppercase"
+        >
+          Who are you?
+        </p>
 
-        <AvatarPicker value={avatarId} onChange={setAvatarId} className="mt-2 justify-center" />
+        <AvatarPicker value={avatarId} onChange={setAvatarId} className="mt-2.5 justify-center" />
 
-        <div className="mt-3 flex items-center gap-1.5">
-          <input
-            value={draftName}
-            onChange={(event) => setDraftName(event.target.value)}
-            placeholder="your name"
-            aria-label="Your name"
-            autoComplete="nickname"
-            maxLength={NAME_MAX_LENGTH}
-            className={`${FIELD} flex-1`}
-          />
-          <button type="submit" className={PRIMARY} disabled={!isValidName(draftName)}>
+        <div className="mt-3 flex items-start gap-2">
+          <div className="flex min-w-0 flex-1 flex-col">
+            <input
+              ref={nameInput}
+              value={draftName}
+              onChange={(event) => {
+                setDraftName(event.target.value)
+                // Forgiving: the warning clears the moment it stops being true,
+                // rather than sitting there until the next submit.
+                if (showNameError && isValidName(event.target.value)) {
+                  setShowNameError(false)
+                }
+              }}
+              placeholder="your name"
+              aria-label="Your name"
+              aria-describedby={nameHintId}
+              aria-invalid={showNameError}
+              autoComplete="nickname"
+              autoCapitalize="words"
+              autoCorrect="off"
+              spellCheck={false}
+              // Phone keyboards show "Go" instead of a newline key, so Enter on
+              // a touch keyboard submits the form like it does on a laptop.
+              enterKeyHint="go"
+              maxLength={NAME_MAX_LENGTH}
+              className={`${FIELD} w-full ${showNameError ? 'border-amber-300/80' : ''}`}
+            />
+            <p
+              id={nameHintId}
+              className={`mt-1 text-[0.6rem] leading-tight ${
+                showNameError ? 'text-amber-200' : 'text-white/40'
+              }`}
+            >
+              {showNameError
+                ? 'Pick any name — one letter is enough.'
+                : `Shown above your head. Up to ${NAME_MAX_LENGTH} characters.`}
+            </p>
+          </div>
+
+          {/*
+            Never disabled. A dead button tells a visitor nothing about WHY it
+            is dead; a live one that explains itself on the first tap tells them
+            exactly what to fix. Validity is still enforced in `submit`.
+          */}
+          <button type="submit" className={PRIMARY}>
             Enter
           </button>
         </div>
@@ -149,9 +222,10 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
             onClick={() => {
               setDraftName(profile.name)
               setAvatarId(profile.avatarId)
+              setShowNameError(false)
               setView('saved')
             }}
-            className="mt-2 text-[0.65rem] text-white/45 underline-offset-2 transition hover:text-white/80 hover:underline"
+            className={`${QUIET_LINK} mt-2`}
           >
             Cancel
           </button>
@@ -172,7 +246,7 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
     const name = normalizeName(draftName)
     if (name.length === 0) {
       // Empty is a cancel, not an error: there is nothing to tell them that
-      // their own name field has not already told them.
+      // their own empty name field has not already told them.
       setDraftName(profile.name)
       setView('saved')
       return
@@ -184,9 +258,13 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
   }
 
   return (
-    <div className={`${PANEL} w-[15rem] p-2.5 sm:w-56`}>
-      <div className="flex items-center gap-2">
-        <AvatarSwatch preset={preset} className="h-9 w-9" />
+    <div
+      role="group"
+      aria-label="Your saved visitor profile"
+      className={`${PANEL} flex w-[15.5rem] max-w-full flex-col p-3 sm:w-60`}
+    >
+      <div className="flex items-center gap-2.5">
+        <AvatarSwatch preset={preset} className="h-10 w-10" />
 
         {editing ? (
           <input
@@ -205,28 +283,38 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
               }
             }}
             aria-label="Your name"
+            autoCapitalize="words"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="done"
             maxLength={NAME_MAX_LENGTH}
             className={`${FIELD} flex-1`}
           />
         ) : (
           <>
             <span className="min-w-0 flex-1">
-              <span className="block text-[0.55rem] tracking-[0.2em] text-white/40 uppercase">
+              <span className="block text-[0.55rem] tracking-[0.2em] text-white/50 uppercase">
                 Welcome back
               </span>
-              <span className="block truncate text-sm font-medium">{profile.name}</span>
+              <span className="block truncate text-sm font-semibold" title={profile.name}>
+                {profile.name}
+              </span>
             </span>
+            {/*
+              Icon AND word. A lone pencil in a corner panel is a guess; "Edit"
+              beside it is not, and the brief asked for obvious.
+            */}
             <button
               type="button"
               aria-label={`Edit your name, currently ${profile.name}`}
-              title="Edit your name"
               onClick={() => {
                 setDraftName(profile.name)
                 setView('editName')
               }}
-              className="shrink-0 rounded-md border border-white/15 p-1.5 text-white/65 transition hover:bg-white/10 hover:text-white"
+              className={`${GHOST} shrink-0 gap-1.5`}
             >
               <PencilIcon />
+              <span aria-hidden="true">Edit</span>
             </button>
           </>
         )}
@@ -236,10 +324,12 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
       <button
         type="button"
         onClick={() => commitAndEnter(editing ? draftName : profile.name, profile.avatarId)}
-        disabled={editing && !isValidName(draftName)}
-        className={`${PRIMARY} mt-2.5 w-full`}
+        disabled={editing && !nameOk}
+        className={`${PRIMARY} mt-3 w-full`}
       >
-        <span className="block truncate">Enter as {editing ? draftName : profile.name}</span>
+        <span className="block truncate">
+          Enter as {editing ? normalizeName(draftName) || profile.name : profile.name}
+        </span>
       </button>
 
       <button
@@ -247,9 +337,10 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
         onClick={() => {
           setDraftName(profile.name)
           setAvatarId(profile.avatarId)
+          setShowNameError(false)
           setView('setup')
         }}
-        className="mt-1.5 w-full text-[0.65rem] text-white/45 underline-offset-2 transition hover:text-white/80 hover:underline"
+        className={`${QUIET_LINK} mt-2 self-center`}
       >
         Change your look
       </button>

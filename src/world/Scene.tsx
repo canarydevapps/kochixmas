@@ -377,7 +377,15 @@ export default function Scene({
       */}
       <NightGrade night={night} />
 
-      <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={0.06} reflectorCapacity={24} />
+      {/*
+        The water sits 2.4 m BELOW the promenade, not 6 cm above it. The
+        walkway builds its walking surface at y=0 with a sea wall dropping
+        SEA_WALL_DROP = 2.4 m to the water, so level={0.06} had the promenade
+        nominally under water and the bridge deck standing 2.4 m in the air at
+        the end of the path. It also made the boat air-draft sum come out in
+        the wrong frame -- see the bridge mount below.
+      */}
+      <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={-2.4} reflectorCapacity={24} />
       <Walkway night={night} path={WALKWAY} waterSide="right" />
 
       {/*
@@ -403,7 +411,15 @@ export default function Scene({
         nothing, and the comment here used to claim the opposite.
         Rotating +x by PI/2 about Y gives -z, which is the walkway's axis.
       */}
-      <group position={[BRIDGE[0], 0, BRIDGE[1]]} rotation={[0, Math.PI / 2, 0]}>
+      {/*
+        Mounted at the WATERLINE, which is what the bridge module's contract
+        asks for: its deck then comes out at y=0, flush with the walkway. At
+        y=0 the deck was a 2.4 m step up off the end of the promenade, and its
+        1.97 m navigation clearance -- measured from its own origin -- was
+        really only 1.91 m over the water. Against a 1.942 m air draft that
+        was 3.2 cm of INTERFERENCE, not the 2.8 cm of margin it looked like.
+      */}
+      <group position={[BRIDGE[0], -2.4, BRIDGE[1]]} rotation={[0, Math.PI / 2, 0]}>
         <RainbowBridge night={night} />
       </group>
 

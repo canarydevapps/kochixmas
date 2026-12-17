@@ -76,13 +76,13 @@ export default function AudioControls({ className = '', onEnable }: AudioControl
         <button
           type="button"
           onClick={() => void enable()}
-          className="flex items-center gap-2 rounded-lg border border-white/15 bg-slate-950/60 px-3 py-2 text-xs text-white shadow-lg backdrop-blur-md transition hover:bg-slate-900/70"
+          className="flex min-h-9 items-center gap-2 rounded-lg border border-white/15 bg-slate-950/65 px-3 text-xs text-white shadow-lg backdrop-blur-md transition hover:bg-slate-900/80 pointer-coarse:min-h-11 pointer-coarse:px-4"
         >
           <SpeakerIcon muted />
           Turn on sound
         </button>
         {!hintSeen && (
-          <p className="max-w-[13rem] rounded-lg border border-white/10 bg-slate-950/55 px-3 py-2 text-right text-[0.65rem] leading-relaxed text-white/60 shadow-lg backdrop-blur-md">
+          <p className="max-w-[13rem] rounded-lg border border-white/10 bg-slate-950/55 px-3 py-2 text-right text-[0.65rem] leading-relaxed text-white/70 shadow-lg backdrop-blur-md">
             Headphones recommended — the sea, the stage and the crowd are placed
             around you in 3D.
           </p>
@@ -98,14 +98,14 @@ export default function AudioControls({ className = '', onEnable }: AudioControl
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={open ? 'Hide sound settings' : 'Sound settings'}
-        className="flex items-center gap-2 rounded-lg border border-white/15 bg-slate-950/60 px-2.5 py-1.5 text-xs text-white shadow-lg backdrop-blur-md transition hover:bg-slate-900/70"
+        className="flex min-h-9 items-center gap-2 rounded-lg border border-white/15 bg-slate-950/65 px-2.5 text-xs text-white shadow-lg backdrop-blur-md transition hover:bg-slate-900/80 pointer-coarse:min-h-11 pointer-coarse:px-3.5"
       >
         <SpeakerIcon muted={mix.muted} />
-        <span className="text-white/70">Sound</span>
+        <span className="text-white/80">Sound</span>
       </button>
 
       {open && (
-        <div className="w-56 rounded-lg border border-white/15 bg-slate-950/70 p-3 text-xs text-white shadow-xl backdrop-blur-md">
+        <div className="w-56 rounded-lg border border-white/15 bg-slate-950/75 p-3 text-xs text-white shadow-xl backdrop-blur-md motion-safe:animate-rise">
           <Slider
             label="Music"
             hint="Stage PA, chenda"
@@ -130,12 +130,12 @@ export default function AudioControls({ className = '', onEnable }: AudioControl
           <button
             type="button"
             onClick={() => engine.setMuted(!mix.muted)}
-            className="mt-1 w-full rounded-md border border-white/15 px-2 py-1.5 text-[0.7rem] text-white/75 transition hover:bg-white/10 hover:text-white"
+            className="mt-1 flex min-h-9 w-full items-center justify-center rounded-md border border-white/20 px-2 text-[0.7rem] text-white/80 transition hover:bg-white/10 hover:text-white pointer-coarse:min-h-11"
           >
             {mix.muted ? 'Unmute everything' : 'Mute everything'}
           </button>
           {!hintSeen && (
-            <p className="mt-2 border-t border-white/10 pt-2 text-[0.62rem] leading-relaxed text-white/50">
+            <p className="mt-2 border-t border-white/10 pt-2 text-[0.62rem] leading-relaxed text-white/60">
               Headphones recommended — sound is placed around your avatar, not
               the camera.{' '}
               <button type="button" onClick={dismissHint} className="underline underline-offset-2 hover:text-white/80">
@@ -162,7 +162,7 @@ function Slider({ label, hint, value, disabled, onChange }: SliderProps) {
     <label className={`mb-2.5 block ${disabled ? 'opacity-40' : ''}`}>
       <span className="flex items-baseline justify-between">
         <span className="text-[0.7rem] text-white/85">{label}</span>
-        <span className="text-[0.6rem] tabular-nums text-white/40">{Math.round(value * 100)}</span>
+        <span className="text-[0.6rem] tabular-nums text-white/55">{Math.round(value * 100)}</span>
       </span>
       <input
         type="range"
@@ -173,9 +173,9 @@ function Slider({ label, hint, value, disabled, onChange }: SliderProps) {
         disabled={disabled}
         aria-label={`${label} volume`}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="mt-1 h-1 w-full cursor-pointer appearance-none rounded-full bg-white/20 accent-white outline-none"
+        className="mt-1.5 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/25 accent-white pointer-coarse:h-2.5"
       />
-      <span className="mt-0.5 block text-[0.58rem] text-white/35">{hint}</span>
+      <span className="mt-0.5 block text-[0.58rem] text-white/50">{hint}</span>
     </label>
   )
 }

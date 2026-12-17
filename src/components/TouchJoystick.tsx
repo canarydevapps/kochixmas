@@ -129,7 +129,13 @@ export default function TouchJoystick({
 
   return (
     <div
-      className={`pointer-events-none fixed bottom-0 left-0 z-20 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] ${className}`}
+      /*
+       * Lifted ~2.5rem off the bottom rather than sitting in the corner. Two
+       * reasons, both learned the hard way: the OpenStreetMap credit lives in
+       * this corner and must stay readable, and a pad flush with the bottom
+       * edge of a phone fights the system's own swipe-up gesture.
+       */
+      className={`pointer-events-none fixed bottom-0 left-0 z-20 p-4 pb-[calc(2.25rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] ${className}`}
     >
       <div
         ref={pad}

@@ -71,12 +71,12 @@ export default function VoiceConsent({ open, onAllow, onDecline }: VoiceConsentP
         aria-modal="true"
         aria-labelledby="voice-consent-title"
         aria-describedby="voice-consent-body"
-        className="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-950/90 p-5 text-white shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-950/92 p-5 text-white shadow-2xl motion-safe:animate-rise"
       >
         <h2 id="voice-consent-title" className="text-base font-medium">
           Turn on your mic to talk to people near you
         </h2>
-        <div id="voice-consent-body" className="mt-2 space-y-2 text-xs leading-relaxed text-white/70">
+        <div id="voice-consent-body" className="mt-2 space-y-2 text-xs leading-relaxed text-white/75">
           <p>
             Your mic is off. Turn it on and people within about 10 metres can hear you — the closer
             you stand, the louder you are.
@@ -91,7 +91,7 @@ export default function VoiceConsent({ open, onAllow, onDecline }: VoiceConsentP
             ref={allowRef}
             type="button"
             onClick={onAllow}
-            className="rounded-lg bg-white/90 px-3.5 py-2 text-xs font-medium text-slate-900 transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            className="flex min-h-10 items-center rounded-lg bg-white px-4 text-xs font-semibold text-slate-900 transition hover:bg-amber-100 pointer-coarse:min-h-12 pointer-coarse:text-sm"
           >
             Allow
           </button>
@@ -99,12 +99,12 @@ export default function VoiceConsent({ open, onAllow, onDecline }: VoiceConsentP
             ref={declineRef}
             type="button"
             onClick={onDecline}
-            className="rounded-lg border border-white/15 px-3.5 py-2 text-xs text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            className="flex min-h-10 items-center rounded-lg border border-white/20 px-4 text-xs text-white/80 transition hover:bg-white/10 hover:text-white pointer-coarse:min-h-12 pointer-coarse:text-sm"
           >
             Not now
           </button>
         </div>
-        <p className="mt-3 text-[0.65rem] text-white/45">
+        <p className="mt-3 text-[0.65rem] text-white/55">
           Not now is fine — you&apos;ll still hear everyone around you. The mic button is in the
           corner whenever you change your mind.
         </p>
