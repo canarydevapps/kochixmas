@@ -33,20 +33,13 @@ export default function FestiveTrees({ night }: FestiveTreesProps) {
     const rng = createRng(1225)
     const palette = FESTIVE_COLORS.map((hex) => new Color(hex))
 
-    const mainX = -40
-    const treeList: Tree[] = [
-      // The centrepiece, offset so it frames the view instead of blocking it.
-      {
-        key: 'tree-main',
-        position: [mainX, PROMENADE_HEIGHT, PROMENADE_DEPTH - 2],
-        scale: 2.2,
-      },
-    ]
+    // No centrepiece here — the rain tree at Veli Ground is the hero tree.
+    const treeList: Tree[] = []
 
     for (let i = 0; i < 10; i++) {
       const x = -100 + i * 22 + (rng() - 0.5) * 6
-      // Leave the middle clear for the camera and keep clear of the centrepiece.
-      if (Math.abs(x) < 14 || Math.abs(x - mainX) < 16) continue
+      // Leave the middle clear for the camera.
+      if (Math.abs(x) < 14) continue
       treeList.push({
         key: `tree-${i}`,
         position: [x, PROMENADE_HEIGHT, PROMENADE_DEPTH - 3.2],

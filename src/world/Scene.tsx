@@ -9,14 +9,17 @@ import Fireworks from './Fireworks'
 import FishingNets from './FishingNets'
 import Palms from './Palms'
 import Promenade from './Promenade'
+import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
 import Skyline from './Skyline'
 import StringLights from './StringLights'
 import Water from './Water'
 import type { Daylight } from './daylight'
+import { PROMENADE_HEIGHT } from './layout'
 
-const ORBIT_POSITION: [number, number, number] = [16, 24, 62]
-const ORBIT_TARGET: [number, number, number] = [0, 8, -14]
+/** Framed so the rain tree reads as the hero, with the waterfront beyond it. */
+const ORBIT_POSITION: [number, number, number] = [30, 26, 108]
+const ORBIT_TARGET: [number, number, number] = [0, 13, 44]
 
 /** Puts the camera back where the orbit view expects it after a walkabout. */
 function OrbitCamera() {
@@ -99,6 +102,10 @@ export default function Scene({
       <Promenade night={night} />
       <StringLights night={night} />
       <FestiveTrees night={night} />
+      {/* Veli Ground's rain tree — the hero landmark. */}
+      <group position={[0, PROMENADE_HEIGHT, 52]}>
+        <RainTree night={night} />
+      </group>
       <Crowd />
       <FishingNets night={night} />
       <Palms />

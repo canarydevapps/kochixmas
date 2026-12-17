@@ -38,7 +38,7 @@ export default function App() {
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [16, 24, 62], fov: 55, near: 0.1, far: 900 }}
+          camera={{ position: [30, 26, 108], fov: 55, near: 0.1, far: 900 }}
         >
           <Scene
             daylight={daylight}
