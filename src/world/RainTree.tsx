@@ -35,7 +35,13 @@ const CANOPY_Y = 9
 const CANOPY_RADIUS = 20
 const CANOPY_SQUASH = 0.72
 
-const CANOPY_LIGHTS = 9000
+/**
+ * The dark canopy shell sits at this fraction of the canopy radius. Every bulb
+ * must land outside it, or the shell hides it and the dome goes bald in patches.
+ */
+const CANOPY_SHELL = 0.78
+
+const CANOPY_LIGHTS = 13000
 const STRANDS = 180
 const LIGHTS_PER_STRAND = 10
 const TRUNK_LIGHTS = 1100
@@ -145,11 +151,12 @@ function makeStarGeometry(outer: number, inner: number) {
 
 /** Canopy surface point for a direction, with lumps so it isn't a plain sphere. */
 function canopyPoint(theta: number, phi: number, jitter: number) {
+  // Lumps kept shallow so no bulb can dip inside the dark shell.
   const lumps =
     1 +
-    0.1 * Math.sin(theta * 3) +
-    0.07 * Math.cos(theta * 5 + 1.3) +
-    0.05 * Math.sin(phi * 4)
+    0.06 * Math.sin(theta * 3) +
+    0.04 * Math.cos(theta * 5 + 1.3) +
+    0.03 * Math.sin(phi * 4)
   const radius = CANOPY_RADIUS * lumps * jitter
   return new Vector3(
     radius * Math.sin(phi) * Math.cos(theta),
@@ -211,7 +218,8 @@ export default function RainTree({ night }: RainTreeProps) {
         const theta = rng() * Math.PI * 2
         // Biased towards the rim, where the canopy surface area actually is.
         const phi = Math.acos(1 - rng() * 0.97) * 0.99
-        const jitter = 0.9 + rng() * 0.13
+        // Always outside CANOPY_SHELL, so the shell never hides a bulb.
+        const jitter = 0.94 + rng() * 0.12
         write(
           canopyPoint(theta, phi, jitter),
           KIND_CANOPY,
@@ -248,7 +256,8 @@ export default function RainTree({ night }: RainTreeProps) {
         if (rng() < 0.55) {
           const h = rng() * TRUNK_HEIGHT
           const angle = h * 2.6 + rng() * 0.5
-          const radius = 1.5 - (h / TRUNK_HEIGHT) * 0.35
+          // Trunk tapers 2.1 -> 1.25, so wrap just outside that profile.
+          const radius = 2.25 - (h / TRUNK_HEIGHT) * 0.85
           write(
             new Vector3(Math.cos(angle) * radius, 0.4 + h, Math.sin(angle) * radius),
             KIND_TRUNK,
@@ -263,7 +272,8 @@ export default function RainTree({ night }: RainTreeProps) {
           write(
             new Vector3(
               Math.cos(angle) * reach,
-              TRUNK_HEIGHT + reach * 0.42 + (rng() - 0.5) * 0.4,
+              // Sit on top of the branch rather than inside it.
+              TRUNK_HEIGHT + reach * 0.42 + 0.95 + (rng() - 0.5) * 0.3,
               Math.sin(angle) * reach,
             ),
             KIND_TRUNK,
@@ -324,7 +334,7 @@ export default function RainTree({ night }: RainTreeProps) {
       const bellList = Array.from({ length: BELL_COUNT }, (_, i) => {
         const theta = rng() * Math.PI * 2
         const phi = Math.PI / 2 - rng() * 0.6
-        const anchor = canopyPoint(theta, phi, 0.78 + rng() * 0.18)
+        const anchor = canopyPoint(theta, phi, 0.86 + rng() * 0.14)
         return {
           key: `bell-${i}`,
           position: [
@@ -392,7 +402,7 @@ export default function RainTree({ night }: RainTreeProps) {
       {/* Dark canopy mass, so you can't see through to lights on the far side. */}
       <mesh position-y={CANOPY_Y} scale={[1, CANOPY_SQUASH, 1]}>
         <sphereGeometry
-          args={[CANOPY_RADIUS * 0.94, 36, 18, 0, Math.PI * 2, 0, Math.PI / 2]}
+          args={[CANOPY_RADIUS * CANOPY_SHELL, 36, 18, 0, Math.PI * 2, 0, Math.PI / 2]}
         />
         <meshStandardMaterial color="#17301c" roughness={1} flatShading side={2} />
       </mesh>

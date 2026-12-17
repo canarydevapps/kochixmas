@@ -80,8 +80,8 @@ export default function Palms() {
     return Array.from({ length: 26 }, (_, i) => {
       // Kept to the flanks so they frame the view instead of blocking it.
       const side = rng() > 0.5 ? 1 : -1
-      const x = side * (58 + rng() * 55)
-      const z = PROMENADE_DEPTH + 3 + rng() * 46
+      const x = side * (72 + rng() * 58)
+      const z = PROMENADE_DEPTH + 3 + rng() * 32
       return {
         key: `palm-${i}`,
         position: [x, PROMENADE_HEIGHT, z] as [number, number, number],
