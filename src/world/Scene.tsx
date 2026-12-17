@@ -152,7 +152,7 @@ export default function Scene({
           client's first complaint about this world was that it read as black.
         */}
         <meshStandardMaterial
-          color={night > 0.5 ? '#574f41' : '#9b8f78'}
+          color={night > 0.5 ? '#6b6150' : '#9b8f78'}
           roughness={1}
         />
       </mesh>

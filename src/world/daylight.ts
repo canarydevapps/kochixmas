@@ -49,12 +49,17 @@ const NIGHT: Omit<Keyframe, 'hour'> = {
   sky: '#0b1a35',
   fog: '#13243f',
   sun: '#b9cdf2',
-  hemiSky: '#51719f',
-  hemiGround: '#5b4c33',
+  hemiSky: '#6a8cbd',
+  hemiGround: '#7a6646',
   water: '#17334f',
-  sunIntensity: 1.1,
-  ambient: 1.0,
-  hemi: 1.0,
+  // Night levels are deliberately generous. The city's surfaces are genuinely
+  // dark pigments after dark (#2e2b27 ground, #1d1f25 tar), and light multiplies
+  // colour -- so at intensity 1.0 a dark material stays essentially black and
+  // the world reads as empty. These numbers lift those surfaces into visible
+  // range. This is a lit festival at night, not a dark one.
+  sunIntensity: 1.7,
+  ambient: 2.4,
+  hemi: 2.1,
   night: 1,
 }
 
