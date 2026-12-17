@@ -252,6 +252,59 @@ function collectColliders(root: Object3D, exclude: Object3D | null, out: Object3
   }
 }
 
+/**
+ * Top speed, reached only after sustained running. A real sprint is 5-6 m/s;
+ * above that the gait solver is extrapolating stride beyond anything it was
+ * fitted to, and the legs start to windmill.
+ */
+export const SPRINT_SPEED = 5.4
+
+/**
+ * How long you have to keep moving before each stage arrives, in seconds.
+ * Holding a direction should feel like a body getting going: a step or two at
+ * a walk, then lengthening into a jog, then running, then flat out. A constant
+ * speed from the first frame is the thing that makes a world feel like a
+ * diagram rather than a place.
+ */
+export const SPEED_RAMP = {
+  /** Walk only, no build-up at all. Long enough that nudging a key is a walk. */
+  walkUntil: 0.9,
+  /** Reaches jog speed here. */
+  jogAt: 2.6,
+  /** Reaches sprint here. */
+  sprintAt: 5.4,
+  /** Shift multiplies how fast the build-up accrues; it does not skip stages. */
+  runMultiplier: 2.8,
+  /** Momentum bleeds off this many times faster than it builds. */
+  decayRate: 2.2,
+  /** Stand still longer than this and you start from a walk again. */
+  resetAfter: 0.7,
+} as const
+
+/**
+ * Ground speed for a given amount of sustained movement. Smoothstep between
+ * stages rather than linear, so there is no detectable corner as you cross from
+ * walking into jogging — you feel it lengthen, you do not see it switch.
+ */
+export function speedForHold(
+  heldSeconds: number,
+  walk: number,
+  jog: number,
+  sprint: number,
+): number {
+  if (heldSeconds <= SPEED_RAMP.walkUntil) return walk
+  if (heldSeconds >= SPEED_RAMP.sprintAt) return sprint
+
+  if (heldSeconds < SPEED_RAMP.jogAt) {
+    const t =
+      (heldSeconds - SPEED_RAMP.walkUntil) / (SPEED_RAMP.jogAt - SPEED_RAMP.walkUntil)
+    return walk + (jog - walk) * t * t * (3 - 2 * t)
+  }
+
+  const t = (heldSeconds - SPEED_RAMP.jogAt) / (SPEED_RAMP.sprintAt - SPEED_RAMP.jogAt)
+  return jog + (sprint - jog) * t * t * (3 - 2 * t)
+}
+
 export default function ThirdPersonController({
   appearance,
   spawn = [0, 0, 0],
@@ -301,6 +354,10 @@ export default function ThirdPersonController({
   const position = useMemo(() => new Vector3(spawn[0], spawn[1], spawn[2]), [])
   const heading = useRef(spawnHeading)
   const speed = useRef(0)
+  /** Seconds of sustained movement. Drives the walk -> jog -> run build-up. */
+  const held = useRef(0)
+  /** Seconds since input stopped, so a momentary pause does not reset momentum. */
+  const idleFor = useRef(0)
   const yaw = useRef(spawnHeading)
   const pitch = useRef(cfg.pitch)
   const orbitYaw = useRef(spawnHeading)
@@ -491,14 +548,31 @@ export default function ThirdPersonController({
           shortestAngle(heading.current, targetHeading) * damp(AVATAR_MOTION.turnDamping, dt)
       }
 
-      const base = input.running ? jogSpeed : walkSpeed
+      // Momentum builds while you keep going. Shift accrues it faster, which
+      // means running is something you wind up into rather than a switch.
+      idleFor.current = 0
+      held.current += dt * (input.running ? SPEED_RAMP.runMultiplier : 1)
+      const base = speedForHold(held.current, walkSpeed, jogSpeed, SPRINT_SPEED)
       const surface = surfaceSpeedAt ? surfaceSpeedAt(position.x, position.z) : 1
       // Ease off while swinging round a hard turn, so the body does not slide
       // crabwise through the corner.
       const alignment = Math.sqrt(
         Math.max(0, Math.cos(shortestAngle(heading.current, targetHeading))),
       )
+      // A hard turn costs momentum, as it does on your feet. Without this you
+      // can sprint round a right angle, which reads as a vehicle, not a person.
+      held.current *= 0.4 + 0.6 * alignment
+
       targetSpeed = base * inputMagnitude * Math.max(0, surface) * alignment
+    } else {
+      idleFor.current += dt
+      if (idleFor.current > SPEED_RAMP.resetAfter) {
+        held.current = 0
+      } else {
+        // A brief pause -- stepping round something -- should not cost you the
+        // run-up you have earned.
+        held.current = Math.max(0, held.current - dt * SPEED_RAMP.decayRate)
+      }
     }
 
     const rate =
