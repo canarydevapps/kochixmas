@@ -25,14 +25,20 @@ const VELI_GROUND: [number, number] = [294.9, 1576.8]
 const WORLD_CENTER = VELI_GROUND
 const CITY_RADIUS = 520
 
+/*
+ * Framed like the reference photographs: taken from standing height, well back,
+ * looking slightly UP into the crown. The canopy is 69 m across but only 25 m
+ * to the apex, so any camera above the apex flattens it into a disc and throws
+ * away the mushroom silhouette that makes the tree recognisable.
+ */
 const ORBIT_POSITION: [number, number, number] = [
-  WORLD_CENTER[0] + 46,
-  32,
-  WORLD_CENTER[1] + 118,
+  WORLD_CENTER[0] + 34,
+  10.5,
+  WORLD_CENTER[1] + 148,
 ]
 const ORBIT_TARGET: [number, number, number] = [
   WORLD_CENTER[0],
-  14,
+  15,
   WORLD_CENTER[1],
 ]
 

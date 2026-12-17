@@ -3,6 +3,15 @@ import { useEffect, useRef } from 'react'
 import { PROMENADE_DEPTH, PROMENADE_HEIGHT, PROMENADE_LENGTH } from './layout'
 
 const EYE_HEIGHT = 1.68
+
+/** Veli Ground centre, where the rain tree stands. Survey metres, x east, z south. */
+const VELI_GROUND: [number, number] = [294.9, 1576.8]
+
+/**
+ * Just outside the canopy's 34.6 m half-spread, so you arrive looking up at the
+ * whole lit crown rather than standing inside it.
+ */
+const SPAWN: [number, number] = [VELI_GROUND[0], VELI_GROUND[1] + 44]
 const WALK_SPEED = 5.5
 const RUN_SPEED = 10
 const LOOK_SENSITIVITY = 0.0026
@@ -37,7 +46,11 @@ export default function FirstPerson({ walking }: FirstPersonProps) {
   // Drop in at the railing, facing the water.
   useEffect(() => {
     camera.rotation.order = 'YXZ'
-    camera.position.set(0, PROMENADE_HEIGHT + EYE_HEIGHT, 6)
+    // Spawn south of the rain tree, looking north at it. These are real survey
+    // metres: the world moved onto the Fort Kochi survey, so the old (0, 6)
+    // spawn now stands 1.6 km away in an empty field and shows a black screen.
+    camera.position.set(SPAWN[0], PROMENADE_HEIGHT + EYE_HEIGHT, SPAWN[1])
+    camera.lookAt(VELI_GROUND[0], 12, VELI_GROUND[1])
     yaw.current = 0
     pitch.current = -0.03
   }, [camera])
