@@ -9,6 +9,12 @@
 
 import type { PerfReport } from './probe.ts'
 import { round } from './stats.ts'
+import {
+  demandFor,
+  project,
+  NIGHT_BLOOM_BYTES_PER_PIXEL,
+  type DeviceClass,
+} from './budget.ts'
 
 export function formatReport(report: PerfReport): string {
   const out: string[] = []
@@ -99,4 +105,67 @@ export function formatReport(report: PerfReport): string {
 
 function pad(value: number, width: number): string {
   return String(value).padStart(width)
+}
+
+/**
+ * The arithmetic projection onto a device class, printed with its inputs.
+ *
+ * Kept separate from `formatReport` on purpose: that function prints only
+ * things that were measured, and this one prints only things that were
+ * calculated from assumptions. Mixing them would let a nameplate specification
+ * be read as an observation, which is the specific mistake this whole module
+ * is written to avoid.
+ */
+export function formatProjection(
+  report: PerfReport,
+  device: DeviceClass,
+  postBytesPerPixel: number = NIGHT_BLOOM_BYTES_PER_PIXEL,
+): string {
+  const demand = demandFor(
+    {
+      pixels: report.context.drawingBuffer[0] * report.context.drawingBuffer[1],
+      triangles: report.draws.triangles,
+      drawCalls: report.draws.calls,
+      // Read off the renderer rather than assumed: three stores the map size on
+      // the light, and the probe records whether shadows are on at all.
+      shadowMapSize: report.context.shadowMapSize,
+      shadowsEnabled: report.context.shadowMap.enabled,
+    },
+    device,
+    postBytesPerPixel,
+  )
+  const projection = project(demand, device)
+
+  const out: string[] = []
+  out.push('--- PROJECTION (arithmetic, NOT a measurement) ---')
+  out.push(`  device   ${projection.device}`)
+  out.push(
+    `  demand   ${(demand.pixels / 1e6).toFixed(2)} Mpx buffer, ` +
+      `${demand.triangles.toLocaleString()} triangles, ${demand.drawCalls} draw calls,`,
+  )
+  out.push(
+    `           ${(demand.postBytes / 1e6).toFixed(1)} MB/frame of post-processing traffic, ` +
+      `${(demand.shadowTexels / 1e6).toFixed(2)} Mtexel shadow map`,
+  )
+  out.push('')
+  for (const line of projection.lines) {
+    out.push(
+      `  ${line.ms.toFixed(2).padStart(7)} ms  ${(line.shareOf60Hz * 100)
+        .toFixed(0)
+        .padStart(4)}% of 60 Hz  ${(line.shareOf30Hz * 100).toFixed(0).padStart(4)}% of 30 Hz  ` +
+        `${line.limit}`,
+    )
+    out.push(`                                               ${line.note}`)
+  }
+  out.push('')
+  out.push(`  FLOOR    ${projection.floorMs} ms (GPU limits only; the CPU line runs alongside)`)
+  out.push(`  VERDICT  ${projection.verdict}`)
+  out.push('')
+  out.push(
+    '  Every device figure above is a nameplate specification, not a benchmark. No\n' +
+      '  frame rate here has been seen on a handset, and none should be quoted as if\n' +
+      '  it had. What the arithmetic can support is WHICH limit is nearest and by how\n' +
+      '  wide a factor.',
+  )
+  return out.join('\n')
 }

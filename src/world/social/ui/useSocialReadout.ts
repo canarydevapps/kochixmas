@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { socialBus, type SocialReadout } from '../bus'
 import type { MidnightPhase } from '../midnight'
+import type { PhotoAspectId } from '../photo'
 
 /** 4 Hz. Fast enough that the "12 counting" number never looks stuck, slow
  *  enough to be free. */
@@ -32,6 +33,10 @@ export type SocialSnapshot = {
   tagsDrawn: number
   lanterns: number
   photoActive: boolean
+  /** Photo mode's own settings, read from the bus rather than mirrored into a
+   *  component's state — see the note on `same()` below. */
+  photoAspect: PhotoAspectId
+  photoGrid: boolean
 }
 
 function snapshot(readout: SocialReadout): SocialSnapshot {
@@ -50,6 +55,8 @@ function snapshot(readout: SocialReadout): SocialSnapshot {
     tagsDrawn: readout.tagsDrawn,
     lanterns: readout.lanterns,
     photoActive: readout.photoActive,
+    photoAspect: socialBus.photo.aspect,
+    photoGrid: socialBus.photo.grid,
   }
 }
 
@@ -64,7 +71,9 @@ function same(a: SocialSnapshot, b: SocialSnapshot): boolean {
     a.emoteCooldown === b.emoteCooldown &&
     a.tagsDrawn === b.tagsDrawn &&
     a.lanterns === b.lanterns &&
-    a.photoActive === b.photoActive
+    a.photoActive === b.photoActive &&
+    a.photoAspect === b.photoAspect &&
+    a.photoGrid === b.photoGrid
   )
 }
 

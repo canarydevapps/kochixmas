@@ -34,8 +34,17 @@ export type PhotoModeOverlayProps = {
 
 export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
   const readout = useSocialReadout()
-  const [aspect, setAspect] = useState<PhotoAspectId>(socialBus.photo.aspect)
-  const [grid, setGrid] = useState(socialBus.photo.grid)
+  /*
+   * Aspect and grid are read from the BUS, through the readout, rather than
+   * mirrored into component state.
+   *
+   * They were mirrored, and the two drifted the moment anything but these
+   * buttons set them — the keyboard, a saved preference, a test harness — which
+   * showed up as a letterbox drawn for one aspect while the capture cropped to
+   * another. The bus is the single owner; this component is a view of it.
+   */
+  const aspect: PhotoAspectId = readout.photoAspect
+  const grid = readout.photoGrid
   const [flash, setFlash] = useState(false)
   const [viewport, setViewport] = useState(() => readViewport())
 
@@ -142,8 +151,8 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
               type="button"
               aria-pressed={aspect === option.id}
               onClick={() => {
-                setAspect(option.id)
                 socialBus.photo.aspect = option.id
+                socialBus.emit({ kind: 'readout' })
               }}
               className={`rounded-xl px-2.5 py-1.5 text-[0.68rem] font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
                 aspect === option.id
@@ -161,9 +170,8 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
             type="button"
             aria-pressed={grid}
             onClick={() => {
-              const next = !grid
-              setGrid(next)
-              socialBus.photo.grid = next
+              socialBus.photo.grid = !grid
+              socialBus.emit({ kind: 'readout' })
             }}
             className={`rounded-xl px-2.5 py-1.5 text-[0.68rem] font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
               grid ? 'bg-white/15 text-stone-100' : 'text-stone-300 hover:bg-white/10'

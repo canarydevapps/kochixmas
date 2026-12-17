@@ -48,6 +48,14 @@ export type DeviceClass = {
    * more expensive per fragment than that figure implies.
    */
   fragmentsPerSecond: number
+  /**
+   * Fragments per second for a DEPTH-ONLY pass -- the shadow map. Much higher
+   * than the shaded rate: no texture fetches, no lighting, no colour write,
+   * and on a tiler the depth buffer never leaves on-chip memory. Roughly four
+   * times, which is why using the shaded rate for the shadow line made the
+   * shadow map look like the dominant cost when it is not.
+   */
+  depthFragmentsPerSecond: number
   /** Triangles per second through the vertex stage and the binner. */
   trianglesPerSecond: number
   /**
@@ -78,6 +86,7 @@ export const MIDRANGE_ANDROID: DeviceClass = {
   // ~2 Gpx/s of trivial fill; a lit, shadowed standard material costs roughly
   // 4x that, so budget 500 Mpx/s of real shading.
   fragmentsPerSecond: 5e8,
+  depthFragmentsPerSecond: 2e9,
   trianglesPerSecond: 2.5e8,
   // 1080x2400 panel -> ~360x800 CSS px -> 720x1600 at this app's dpr clamp of 2.
   drawingBufferPixels: 720 * 1600,
@@ -88,6 +97,7 @@ export const FLAGSHIP_ANDROID: DeviceClass = {
   name: 'Flagship Android (Adreno 750 class, LPDDR5X)',
   bandwidthBytesPerSecond: 4.0e10,
   fragmentsPerSecond: 4e9,
+  depthFragmentsPerSecond: 1.6e10,
   trianglesPerSecond: 2e9,
   // 1440x3200 panel -> ~480x1067 CSS px -> 960x2134 at a dpr clamp of 2.
   drawingBufferPixels: 960 * 2134,
@@ -166,7 +176,7 @@ export function postTrafficBytes(input: {
 export function project(demand: FrameDemand, device: DeviceClass): Projection {
   const bandwidthMs = (demand.postBytes / device.bandwidthBytesPerSecond) * 1000
   const fillMs = (demand.pixels / device.fragmentsPerSecond) * 1000
-  const shadowMs = (demand.shadowTexels / device.fragmentsPerSecond) * 1000
+  const shadowMs = (demand.shadowTexels / device.depthFragmentsPerSecond) * 1000
   const triangleMs = (demand.triangles / device.trianglesPerSecond) * 1000
   /*
    * Draw-call cost is CPU, not GPU, and on a phone it is the browser's
@@ -182,7 +192,8 @@ export function project(demand: FrameDemand, device: DeviceClass): Projection {
     line('Scene fill', fillMs,
       'One shaded fragment per drawing-buffer pixel, overdraw not counted.'),
     line('Shadow map', shadowMs,
-      'Depth-only, so cheaper per texel than this assumes -- an upper bound.'),
+      'Depth-only at ~4x the shaded fill rate. Re-rendered EVERY frame while ' +
+        'shadowMap.autoUpdate is true, which is three\'s default.'),
     line('Triangle throughput', triangleMs,
       'Vertex stage and binning. Instanced geometry counted per instance.'),
     line('Draw-call submission (CPU)', callMs,

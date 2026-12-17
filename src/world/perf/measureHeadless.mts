@@ -243,7 +243,13 @@ async function main(): Promise<void> {
            attribute: ${attributionFrames > 0},
          })
          window.__report = report
-         return perf.formatReport(report)
+         return [
+           perf.formatReport(report),
+           '',
+           perf.formatProjection(report, perf.MIDRANGE_ANDROID),
+           '',
+           perf.formatProjection(report, perf.FLAGSHIP_ANDROID),
+         ].join('\n')
        })()`,
       300_000,
     )

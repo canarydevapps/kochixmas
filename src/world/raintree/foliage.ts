@@ -95,7 +95,7 @@ const FAR_STRIDE = 61
 /** Metres at which a distant bulb's contribution has halved. */
 const FAR_SCALE = 9
 /** Tuned so the darkest leaf clears black without flattening the near field. */
-const FAR_GAIN = 0.000052
+const FAR_GAIN = 0.000031
 
 /**
  * How far out a leaf may reach, as a function of how near the rim it is.

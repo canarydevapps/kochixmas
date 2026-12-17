@@ -23,13 +23,23 @@
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three'
 import { LIMBS, TRUNK_HEIGHT, trunkRadius } from './crown'
 
-/** Bark base colour, as linear-ish sRGB components the vertex colour scales. */
-const BARK = [0.345, 0.275, 0.207] as const
-/** Damp, mossy green at the foot of the bole. */
-const MOSS = [0.24, 0.3, 0.2] as const
+/**
+ * Bark, and the moss at its foot — IN LINEAR LIGHT.
+ *
+ * Vertex colours are not colour-managed: three.js hands them to the shader
+ * exactly as given and multiplies them into a linear-light pipeline. These
+ * started life as the sRGB components of #4a3b2c and #3d4a33, which made the
+ * bole render five times too bright — a two-century rain tree that looked
+ * like a pale plastic pipe, washed out further by the tree's own point light
+ * sitting four metres above the fork. These are those same two colours put
+ * through the sRGB-to-linear transfer function, which is what the old
+ * `meshStandardMaterial color="#4a3b2c"` was doing for free.
+ */
+const BARK = [0.0684, 0.0439, 0.0251] as const
+const MOSS = [0.0467, 0.0684, 0.0331] as const
 
 const TRUNK_RINGS = 22
-const TRUNK_SEGMENTS = 28
+const TRUNK_SEGMENTS = 34
 /** Primaries get more sides and more rings than the secondaries. */
 const LIMB_SIDES = [7, 5] as const
 const LIMB_STEPS = [12, 7] as const
@@ -58,8 +68,11 @@ function barkColor(
   theta: number,
   damp: number,
 ) {
-  // Ridges catch up to 45% more light, crevices lose up to 40%.
-  const lit = 1 + (relief > 0 ? 0.45 * Math.min(1, relief) : 0.4 * Math.max(-1, relief))
+  // Ridges catch light, crevices lose it, and the response is steep: the
+  // relief of real bark is almost all in the shadow line down a crevice, and
+  // a gentle ramp over it reads as a smooth cylinder with a faint pattern.
+  const r = relief * 1.7
+  const lit = 1 + (r > 0 ? 0.55 * Math.min(1, r) : 0.5 * Math.max(-1, r))
   // Patchy weathering, so the bole is not one tone all the way round.
   const patch =
     0.88 +

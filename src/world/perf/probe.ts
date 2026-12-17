@@ -31,7 +31,7 @@
 
 import { addAfterEffect, addEffect, type RootStore } from '@react-three/fiber'
 import { Vector2 } from 'three'
-import type { Scene, WebGLRenderer } from 'three'
+import type { Object3D, Scene, WebGLRenderer } from 'three'
 import { Calibration, CALIBRATION_FRAGMENTS } from './calibration.ts'
 import { GpuTimer, type GpuSample } from './gpuTimer.ts'
 import { censusOf, hideDrawablesNow, type CensusNode } from './sceneCensus.ts'
@@ -74,6 +74,8 @@ export type PerfReport = {
     dpr: number
     megapixels: number
     shadowMap: { enabled: boolean; type: number }
+    /** Longest edge of the largest shadow map in the scene, texels. */
+    shadowMapSize: number
     hour: number | null
   }
   calibration: {
@@ -208,38 +210,19 @@ export async function runPerfProbe(
     if (attribute && timer?.available) {
       for (const node of census) {
         if (node.triangles < minTriangles && node.drawables === 0) continue
-        /*
-         * A FRESH with-and-without PAIR for every subtree, measured back to
-         * back, rather than one baseline taken at the start of the run.
-         *
-         * The first version used the single baseline, and on a machine shared
-         * with nine other agents it produced a table in which every subtree
-         * cost about 21 ms -- the whole table was the machine's load drifting
-         * between the baseline and the measurement, and none of it was the
-         * scene. Two phases per subtree costs twice the time and is the only
-         * version of this that means anything.
-         */
-        const present = await measurePhase(timer, renderer, attributionFrames, systems)
-        /*
-         * `hideDrawablesNow`, not `visible = false` on the group: a group that
-         * contains a light must keep its light, or three recompiles every
-         * program in the scene and the phase times out. And the explicit
-         * restore, not the `hideDrawables(object, body)` form, because the
-         * body here is async -- see sceneCensus.ts.
-         */
-        const restore = hideDrawablesNow(node.object)
-        let absent: PhaseResult
-        try {
-          absent = await measurePhase(timer, renderer, attributionFrames, systems)
-        } finally {
-          restore()
-        }
+        const paired = await measureAlternating(
+          timer,
+          renderer,
+          attributionFrames * 2,
+          node.object,
+          systems,
+        )
         attribution.push({
           label: node.label,
-          gpuMs: round(summarise(present.gpu).median - summarise(absent.gpu).median, 3),
+          gpuMs: round(paired.gpuMs, 3),
           gpuBaselines: 0, // filled in below, once the baseline ms is known
-          calls: present.draws.calls - absent.draws.calls,
-          triangles: present.draws.triangles - absent.draws.triangles,
+          calls: paired.calls,
+          triangles: paired.triangles,
         })
       }
     } else if (attribute) {
@@ -310,6 +293,7 @@ export async function runPerfProbe(
           enabled: renderer.shadowMap.enabled,
           type: renderer.shadowMap.type,
         },
+        shadowMapSize: largestShadowMap(scene),
         hour: readHourParam(),
       },
       calibration: {
@@ -452,6 +436,148 @@ function measurePhase(
   })
 }
 
+/**
+ * The difference one subtree makes, measured by turning it on and off ON
+ * ALTERNATE FRAMES.
+ *
+ * WHY NOT TWO PHASES. The obvious design -- measure the frame, hide the
+ * subtree, measure again, subtract -- works on a quiet machine and fails
+ * completely on this one. Nine other agents are building, benchmarking and
+ * rendering; the GPU's throughput drifts by tens of percent over the few
+ * seconds a pair of phases takes, and the drift lands entirely in the
+ * difference. The two-phase version of this function produced a table in which
+ * subtrees had NEGATIVE costs down to -12 ms, and a subtree whose census said
+ * 745,000 triangles came out cheaper than nothing. None of that was the scene.
+ *
+ * Alternating cancels it. Odd frames draw the subtree, even frames do not, and
+ * the two samples are never more than one frame -- tens of milliseconds --
+ * apart, so whatever the machine is doing it is doing to both halves equally.
+ * The median of each half is then a fair comparison and the difference is the
+ * subtree.
+ *
+ * THE ONE SUBTLETY. GPU timing results arrive several frames after the frame
+ * they describe, so a sample cannot be attributed to a state by when it is
+ * COLLECTED. `GpuSample.frame` carries the frame the span was opened on, and
+ * `states[]` records what each frame was, so every sample is attributed to the
+ * state it actually measured.
+ *
+ * Hiding costs the renderer a little work of its own -- it rebuilds its render
+ * list when visibility changes -- and that cost falls on the hidden frames, so
+ * if anything this UNDERSTATES the subtree slightly. Better that way round.
+ */
+function measureAlternating(
+  timer: GpuTimer | null,
+  renderer: WebGLRenderer,
+  frames: number,
+  subtree: Object3D,
+  systems?: SystemTimers | null,
+): Promise<{ gpuMs: number; calls: number; triangles: number }> {
+  return new Promise((resolve, reject) => {
+    if (!timer?.available) {
+      resolve({ gpuMs: 0, calls: 0, triangles: 0 })
+      return
+    }
+    const states: boolean[] = []
+    const shownGpu: number[] = []
+    const hiddenGpu: number[] = []
+    const scratch: GpuSample[] = []
+    let shownCalls = 0
+    let shownTriangles = 0
+    let shownFrames = 0
+    let hiddenCalls = 0
+    let hiddenTriangles = 0
+    let hiddenFrames = 0
+    let counted = 0
+    let restore: (() => void) | null = null
+    let hiddenThisFrame = false
+
+    const finish = (): void => {
+      restore?.()
+      restore = null
+    }
+
+    const stopBefore = addEffect(() => {
+      systems?.refresh()
+      // Hide on every other frame. The subtree is restored at the top of the
+      // next frame, so it is never left hidden between measurements.
+      restore?.()
+      restore = null
+      hiddenThisFrame = counted % 2 === 1
+      if (hiddenThisFrame) restore = hideDrawablesNow(subtree)
+      states[counted] = hiddenThisFrame
+      renderer.info.reset()
+      timer.begin()
+      return true
+    })
+
+    const stopAfter = addAfterEffect(() => {
+      timer.end()
+      const render = renderer.info.render
+      if (hiddenThisFrame) {
+        hiddenCalls += render.calls
+        hiddenTriangles += render.triangles
+        hiddenFrames++
+      } else {
+        shownCalls += render.calls
+        shownTriangles += render.triangles
+        shownFrames++
+      }
+      timer.poll(scratch)
+      for (const sample of scratch) {
+        ;(states[sample.frame] === true ? hiddenGpu : shownGpu).push(sample.ms)
+      }
+      counted++
+      if (counted >= frames) {
+        window.clearTimeout(deadline)
+        stopBefore()
+        stopAfter()
+        finish()
+        void drainInto(timer, states, shownGpu, hiddenGpu).then(() => {
+          resolve({
+            gpuMs: summarise(shownGpu).median - summarise(hiddenGpu).median,
+            calls: Math.round(
+              shownCalls / Math.max(shownFrames, 1) - hiddenCalls / Math.max(hiddenFrames, 1),
+            ),
+            triangles: Math.round(
+              shownTriangles / Math.max(shownFrames, 1) -
+                hiddenTriangles / Math.max(hiddenFrames, 1),
+            ),
+          })
+        })
+      }
+      return true
+    })
+
+    const deadline = window.setTimeout(
+      () => {
+        stopBefore()
+        stopAfter()
+        finish()
+        reject(new Error(`perf: alternating phase of ${frames} frames did not complete`))
+      },
+      frames * 500 + 5000,
+    )
+  })
+}
+
+/** Poll out the late samples and file each one under the state it measured. */
+async function drainInto(
+  timer: GpuTimer,
+  states: readonly boolean[],
+  shown: number[],
+  hidden: number[],
+): Promise<void> {
+  const scratch: GpuSample[] = []
+  for (let i = 0; i < 20; i++) {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    timer.poll(scratch)
+    for (const sample of scratch) {
+      ;(states[sample.frame] === true ? hidden : shown).push(sample.ms)
+    }
+    if (scratch.length === 0 && i > 3) return
+  }
+}
+
 /** Same loop, but the fixed calibration workload is what is inside the span. */
 function measureCalibration(
   timer: GpuTimer | null,
@@ -522,6 +648,24 @@ function roundSummary(summary: Summary): Summary {
 
 function median2(a: number, b: number): number {
   return (a + b) / 2
+}
+
+/**
+ * The biggest shadow map any light in the scene asks for.
+ *
+ * Read off the scene rather than hard-coded: the key light's `shadow.mapSize`
+ * is a prop in `Scene.tsx` and will change without telling this module. The
+ * largest is the one that matters -- it is rendered every frame that
+ * `shadowMap.autoUpdate` is true, which is three's default.
+ */
+function largestShadowMap(scene: Scene): number {
+  let largest = 0
+  scene.traverse((object) => {
+    const light = object as { castShadow?: boolean; shadow?: { mapSize?: { x: number; y: number } } }
+    if (light.castShadow !== true || !light.shadow?.mapSize) return
+    largest = Math.max(largest, light.shadow.mapSize.x, light.shadow.mapSize.y)
+  })
+  return largest
 }
 
 function readHourParam(): number | null {

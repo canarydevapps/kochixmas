@@ -45,7 +45,7 @@ export { findRootStore, allRootStores, waitForRoot, rendererName } from './attac
 export { runPerfProbe, type PerfReport, type ProbeOptions } from './probe.ts'
 export { withoutPostProcessing, hasPostProcessing } from './bypass.ts'
 export { selfTest, type SelfTestResult } from './selfTest.ts'
-export { formatReport } from './format.ts'
+export { formatReport, formatProjection } from './format.ts'
 export {
   project,
   postTrafficBytes,

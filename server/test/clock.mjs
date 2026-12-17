@@ -202,6 +202,43 @@ try {
   )
 
   // =========================================================================
+  section('primeServerClock() — the path that closes the pre-sync window')
+  // =========================================================================
+  // The real module the countdown calls on mount, against the real server. This
+  // is what decides whether a visitor arriving at 23:59:50 reads the last ten
+  // seconds on the shared clock or on their own phone's.
+  const { serverClock } = await jiti.import('../../src/net/serverClock.ts')
+  const { primeServerClock } = await jiti.import('../../src/net/timeSync.ts')
+
+  equal('before priming, the clock is the device clock', serverClock.now() - Date.now(), 0)
+  equal('...and says so', serverClock.synced, false)
+
+  const primed = await primeServerClock(server.url)
+  check('priming over HTTP succeeds', primed)
+  equal('...and the clock now reports itself synced', serverClock.synced, true)
+  const primedError = Math.abs(serverClock.now() - Date.now())
+  note('error after priming (true offset is 0)', `${primedError.toFixed(3)} ms`)
+  // The warm-up probe matters here: feeding the connection-setup sample in left
+  // a 15.6 ms residual, because the estimator adopts its first sample outright.
+  check(
+    'priming lands within 5 ms, having discarded the connection-setup probe',
+    primedError < 5,
+    `${primedError.toFixed(3)} ms — is the warm-up probe still being discarded?`,
+  )
+  check('...from more than one sample', serverClock.read().sampleCount >= 2)
+
+  // Idempotent: the countdown's effect runs twice under React StrictMode.
+  const again = await primeServerClock()
+  equal('priming again is a no-op, not four more requests', again, serverClock.synced)
+
+  // And it must not throw where there is no server at all — that is the
+  // single-player case, and it has to keep working.
+  const { resetPrimeForTests } = await jiti.import('../../src/net/timeSync.ts')
+  resetPrimeForTests()
+  const noServer = await primeServerClock('ws://127.0.0.1:1')
+  equal('priming against nothing fails quietly', noServer, false)
+
+  // =========================================================================
   section('Estimator behaviour (synthetic, so the edges can be driven exactly)')
   // =========================================================================
   const unit = new ServerClock(() => 1_000_000)

@@ -1814,37 +1814,35 @@ describe('detail scatter', () => {
     const normals = attr(geometry, 'normal')
     const indices = geometry.index?.array as Uint16Array
     expect(geometry.getAttribute('position').count).toBe(4)
-    expect(Array.from(indices)).toEqual([0, 1, 2, 0, 2, 3])
+    expect(Array.from(indices)).toEqual([0, 2, 1, 0, 3, 2])
     expectSaneIndexedGeometry({ positions, normals, indices }, 'litter')
     expectUnitNormals(normals, 'litter normals')
     for (let i = 1; i < positions.length; i += 3) expect(positions[i]).toBe(0)
 
     /*
-     * FINDING: the litter quad's WINDING DISAGREES WITH ITS OWN NORMALS.
+     * FIXED. The litter quad's winding used to DISAGREE WITH ITS OWN NORMALS:
+     * corners (-0.5,0,-0.5), (0.5,0,-0.5), (0.5,0,0.5), (-0.5,0,0.5) indexed
+     * [0,1,2, 0,2,3] give (v1-v0) x (v2-v0) = (0,-1,0), the front face
+     * pointing DOWN, while every vertex normal points UP. Both triangles.
      *
-     * The corners run (-0.5, 0, -0.5), (0.5, 0, -0.5), (0.5, 0, 0.5),
-     * (-0.5, 0, 0.5) with indices [0,1,2, 0,2,3], so
-     * (v1 - v0) x (v2 - v0) = (0, -1, 0) — the front face points DOWN — while
-     * every vertex normal is (0, 1, 0), pointing UP. Both triangles disagree.
+     * It was invisible only because `createScatterMaterial` sets DoubleSide,
+     * so the back face rasterised anyway and the up-facing normals lit it.
+     * Anyone switching that to FrontSide for a draw-call saving would have
+     * made all 240 pieces vanish when seen from above -- the only angle a
+     * walking player ever has.
      *
-     * It is INVISIBLE in production, and only because of the material: the
-     * litter mesh is drawn with `createScatterMaterial`, which sets
-     * `side: DoubleSide`, so the back face rasterises anyway and the up-facing
-     * normals light it correctly. Swap that to the default FrontSide for a
-     * draw-call saving and all 240 pieces of litter disappear when seen from
-     * above, which is the only angle a walking player ever sees them from.
-     * Reversing the index to [0,2,1, 0,3,2] is the one-line fix.
-     *
-     * NOT fixed here — this file owns no production code. The current state is
-     * pinned so the fix is noticed, and the mitigation is pinned alongside it.
+     * The index is now [0,2,1, 0,3,2] and the two must AGREE. The DoubleSide
+     * assertion below stays: it is no longer load-bearing, but if someone
+     * changes it the winding is what will be keeping the litter visible, and
+     * this test is where that is written down.
      */
     const report = windingAgreement({ positions, normals, indices }, 'litter')
     expect(report.total).toBe(2)
     expect(report.degenerate).toBe(0)
     expect(
       report.disagreeing,
-      'litter winding changed — if it is now 0 the bug above is FIXED; update this test',
-    ).toBe(2)
+      'litter winding must agree with its normals — see the note above',
+    ).toBe(0)
     expect(
       createScatterMaterial({
         color: new Color('#cfc8b8'),
@@ -1854,7 +1852,7 @@ describe('detail scatter', () => {
         tintMode: 1,
         wash: 0.02,
       }).material.side,
-      'litter is only visible because the material is DoubleSide — see the note above',
+      'litter material side changed — winding now carries visibility; see the note above',
     ).toBe(DoubleSide)
   })
 

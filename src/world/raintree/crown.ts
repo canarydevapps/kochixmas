@@ -387,11 +387,17 @@ export function trunkRadius(y: number, theta: number) {
   }
 
   // Bark. Coarse flutes plus a finer ridge, both creeping with height.
+  //
+  // Deeper than it first was. Measured against a screenshot from two metres
+  // the original amplitudes gave a relief of about +/-12% in the vertex tone,
+  // which at night, under the tree's own point light, is invisible: the bole
+  // read as a smooth dark cone. On a 2.5 m trunk these put a good 15 cm
+  // between the crown of a ridge and the bottom of the crevice beside it.
   const twist = y * 0.11
   const ridges =
-    0.052 * Math.sin(theta * 7 + twist * 2.1 + 0.4) +
-    0.034 * Math.sin(theta * 13 - twist * 1.4 + 2.7) +
-    0.019 * Math.sin(theta * 23 + twist * 3.3 + 5.1)
+    0.082 * Math.sin(theta * 7 + twist * 2.1 + 0.4) +
+    0.053 * Math.sin(theta * 13 - twist * 1.4 + 2.7) +
+    0.028 * Math.sin(theta * 23 + twist * 3.3 + 5.1)
 
   // Two old scars: healed-over wounds that bulge and then pinch.
   const scar =

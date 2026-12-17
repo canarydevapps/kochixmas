@@ -62,6 +62,8 @@ import {
   type Camera,
   type TextureDataType,
   type WebGLRenderer,
+  Sphere,
+  Vector3,
 } from 'three'
 
 /**
@@ -385,6 +387,17 @@ function fullscreenTriangle(): BufferGeometry {
     'position',
     new BufferAttribute(new Float32Array([-1, -1, 3, -1, -1, 3]), 2),
   )
+  /*
+   * Hand three a bounding sphere rather than letting it compute one.
+   *
+   * computeBoundingSphere() reads getZ(), which is undefined for itemSize 2,
+   * so the radius comes out NaN and three logs an error EVERY FRAME the bloom
+   * runs. Setting `frustumCulled = false` on the mesh looks like it should
+   * prevent this and does not: WebGLRenderer.projectObject skips only the
+   * FRUSTUM test on that flag, then still calls computeBoundingSphere() for
+   * the depth sort key, leaving the mesh with a NaN sort key as well.
+   */
+  geometry.boundingSphere = new Sphere(new Vector3(), 2)
   return geometry
 }
 

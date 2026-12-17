@@ -64,6 +64,15 @@ function App() {
       k++
     }, 700)
     const tick = window.setInterval(() => { clock.seconds -= 0.5 }, 250)
+    if (params.get('photo') === '1') {
+      window.setTimeout(() => {
+        socialBus.openPhoto()
+        socialBus.photo.aspect = (params.get('aspect') ?? 'square') as 'square'
+      }, 1200)
+    }
+    if (params.get('shot') === '1') {
+      window.setTimeout(() => socialBus.requestCapture(), 3000)
+    }
     return () => { window.clearInterval(emotes); window.clearInterval(tick) }
   }, [])
 

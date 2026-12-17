@@ -10056,11 +10056,11 @@ function buildLitterGeometry() {
 	geometry.setAttribute("normal", new BufferAttribute(normals, 3));
 	geometry.setIndex(new BufferAttribute(new Uint16Array([
 		0,
+		2,
 		1,
-		2,
 		0,
-		2,
-		3
+		3,
+		2
 	]), 1));
 	return geometry;
 }
@@ -14813,7 +14813,7 @@ function relaxSpacing(xs, zs, n, minSep, iterations, clamp) {
 * so a world nobody has walked into runs the code it ran before.
 *
 * Everything in this file moves scalars: the whole crowd steps every frame in a
-* measured 0.83 ms at 880 people with nobody in the world and 0.94 ms with the
+* measured 0.355 ms at 880 people in node, and the same 0.353 ms with the
 * player standing in the middle of the dance floor, while the expensive matrix
 * work is rate-limited by distance in `CrowdInstances`. The one import that
 * reaches three.js is ./promenade.ts, and it reaches it once, at build time,
@@ -16512,17 +16512,27 @@ function repairAfterShove(world, agent, group) {
 * per person, and it runs at full rate regardless of what the renderer's LOD
 * skips, because it is the cheapest part of the frame.
 *
-* MEASURED, not estimated. In node, 880 agents in 222 groups with 780 visible:
-* 0.83 ms a frame with no player in the world, 0.91 ms with one walking the
-* promenade and 0.94 ms with one standing in the dance crush — so the player
-* costs about 13% on top, worst case, and the crowd-wide cost of them being
-* there at all is one squared distance and a compare per agent. (The 1.15 ms
-* this note used to quote was measured in the browser on the same crowd before
-* the player existed; the same ratio puts the browser's worst case near
-* 1.3 ms.) The cost is dominated by the per-agent steering block below —
-* trigonometry per visible person — which is why dancers and hidden agents skip
-* it entirely, and why the dance floor only pays for the player when
-* `floorNear` says they are standing on it.
+* MEASURED, not estimated. In node, 880 agents in 222 groups with 780 visible,
+* interleaving the cases over 22 runs of 1500 frames each and taking the best
+* each ever achieved — this machine's load swings the absolute figures by three
+* times, so anything but a minimum-of-N compares the load and not the code:
+*
+*     no player in the world              0.355 ms
+*     player standing in the dance crush  0.353 ms
+*     player walking the promenade        0.341 ms
+*     player standing under the crown     0.304 ms
+*
+* which is to say the player costs nothing measurable. That is by construction
+* rather than by luck: for the overwhelming majority of the crowd, every frame,
+* being near the player is one squared distance and a compare; the dance floor
+* pays only when `floorNear` says somebody is standing on it; and the only
+* quadratic work, `separateNearPlayer`, runs over the thirty-odd people inside
+* three metres and nobody else. (The 1.15 ms this note used to quote was
+* measured in the browser on the same crowd before any of this existed; node
+* measured that build at 0.386 ms, so the browser's figure should be unchanged.)
+*
+* The cost is dominated by the per-agent steering block below — trigonometry
+* per visible person — which is why dancers and hidden agents skip it entirely.
 */
 function stepCrowd(world, dt) {
 	world.time += dt;
@@ -18078,6 +18088,7 @@ function fullscreenTriangle() {
 		-1,
 		3
 	]), 2));
+	geometry.boundingSphere = new Sphere(new Vector3(), 2);
 	return geometry;
 }
 function makeTarget(width, height, type, depth = false) {
@@ -28936,7 +28947,7 @@ function trunkRadius(y, theta) {
 		buttress = Math.max(buttress, Math.pow(lobe, 1.6) * weight);
 	}
 	const twist = y * .11;
-	const ridges = .052 * Math.sin(theta * 7 + twist * 2.1 + .4) + .034 * Math.sin(theta * 13 - twist * 1.4 + 2.7) + .019 * Math.sin(theta * 23 + twist * 3.3 + 5.1);
+	const ridges = .082 * Math.sin(theta * 7 + twist * 2.1 + .4) + .053 * Math.sin(theta * 13 - twist * 1.4 + 2.7) + .028 * Math.sin(theta * 23 + twist * 3.3 + 5.1);
 	const scar = .1 * Math.exp(-(((y - 2.6) / 1.1) ** 2) - (Math.sin((theta - 1.2) * .5) * 2.4) ** 2) + .07 * Math.exp(-(((y - 5.1) / .9) ** 2) - (Math.sin((theta + 2.4) * .5) * 2.6) ** 2);
 	return core * (1 + ridges + scar) + core * .72 * buttress * fade;
 }
@@ -29159,7 +29170,7 @@ var GLOW_GAIN = .13;
 */
 var FAR_STRIDE = 61;
 /** Tuned so the darkest leaf clears black without flattening the near field. */
-var FAR_GAIN = 52e-6;
+var FAR_GAIN = 31e-6;
 /**
 * How far out a leaf may reach, as a function of how near the rim it is.
 *
@@ -30190,20 +30201,30 @@ function buildDappleTexture() {
 * The whole lot is one indexed BufferGeometry, so all the wood in the tree is
 * a single draw call — down from nine.
 */
-/** Bark base colour, as linear-ish sRGB components the vertex colour scales. */
+/**
+* Bark, and the moss at its foot — IN LINEAR LIGHT.
+*
+* Vertex colours are not colour-managed: three.js hands them to the shader
+* exactly as given and multiplies them into a linear-light pipeline. These
+* started life as the sRGB components of #4a3b2c and #3d4a33, which made the
+* bole render five times too bright — a two-century rain tree that looked
+* like a pale plastic pipe, washed out further by the tree's own point light
+* sitting four metres above the fork. These are those same two colours put
+* through the sRGB-to-linear transfer function, which is what the old
+* `meshStandardMaterial color="#4a3b2c"` was doing for free.
+*/
 var BARK = [
-	.345,
-	.275,
-	.207
+	.0684,
+	.0439,
+	.0251
 ];
-/** Damp, mossy green at the foot of the bole. */
 var MOSS = [
-	.24,
-	.3,
-	.2
+	.0467,
+	.0684,
+	.0331
 ];
 var TRUNK_RINGS = 22;
-var TRUNK_SEGMENTS = 28;
+var TRUNK_SEGMENTS = 34;
 /** Primaries get more sides and more rings than the secondaries. */
 var LIMB_SIDES = [7, 5];
 var LIMB_STEPS = [12, 7];
@@ -30215,7 +30236,8 @@ var LIMB_STEPS = [12, 7];
 * reads from — a trunk shaded only by its silhouette looks like a dowel.
 */
 function barkColor(out, relief, y, theta, damp) {
-	const lit = 1 + (relief > 0 ? .45 * Math.min(1, relief) : .4 * Math.max(-1, relief));
+	const r = relief * 1.7;
+	const lit = 1 + (r > 0 ? .55 * Math.min(1, r) : .5 * Math.max(-1, r));
 	const patch = .88 + .22 * Math.sin(theta * 3.1 + y * .42) * Math.sin(y * .9 + 1.7) + .08 * Math.sin(theta * 11 - y * 1.3);
 	const shade = Math.max(.35, Math.min(1.5, lit * patch));
 	const moss = damp * Math.max(0, .55 + .45 * Math.sin(theta * 2 + .8));
@@ -30278,7 +30300,7 @@ function buildWoodGeometry() {
 			pushVertex(x, y, z, nx, ny, nz);
 		}
 	}
-	const stride = 29;
+	const stride = 35;
 	for (let i = 0; i < TRUNK_RINGS; i++) for (let j = 0; j < TRUNK_SEGMENTS; j++) {
 		const a = trunkFirst + i * stride + j;
 		const b = a + stride;
@@ -40541,20 +40563,13 @@ async function runPerfProbe(store, options = {}) {
 		const attribution = [];
 		if (attribute && timer?.available) for (const node of census) {
 			if (node.triangles < minTriangles && node.drawables === 0) continue;
-			const present = await measurePhase(timer, renderer, attributionFrames, systems);
-			const restore = hideDrawablesNow(node.object);
-			let absent;
-			try {
-				absent = await measurePhase(timer, renderer, attributionFrames, systems);
-			} finally {
-				restore();
-			}
+			const paired = await measureAlternating(timer, renderer, attributionFrames * 2, node.object, systems);
 			attribution.push({
 				label: node.label,
-				gpuMs: round(summarise(present.gpu).median - summarise(absent.gpu).median, 3),
+				gpuMs: round(paired.gpuMs, 3),
 				gpuBaselines: 0,
-				calls: present.draws.calls - absent.draws.calls,
-				triangles: present.draws.triangles - absent.draws.triangles
+				calls: paired.calls,
+				triangles: paired.triangles
 			});
 		}
 		else if (attribute) warnings.push("Attribution skipped: it needs GPU timing to mean anything.");
@@ -40585,6 +40600,7 @@ async function runPerfProbe(store, options = {}) {
 					enabled: renderer.shadowMap.enabled,
 					type: renderer.shadowMap.type
 				},
+				shadowMapSize: largestShadowMap(scene),
 				hour: readHourParam()
 			},
 			calibration: {
@@ -40696,6 +40712,121 @@ function measurePhase(timer, renderer, frames, systems) {
 		});
 	});
 }
+/**
+* The difference one subtree makes, measured by turning it on and off ON
+* ALTERNATE FRAMES.
+*
+* WHY NOT TWO PHASES. The obvious design -- measure the frame, hide the
+* subtree, measure again, subtract -- works on a quiet machine and fails
+* completely on this one. Nine other agents are building, benchmarking and
+* rendering; the GPU's throughput drifts by tens of percent over the few
+* seconds a pair of phases takes, and the drift lands entirely in the
+* difference. The two-phase version of this function produced a table in which
+* subtrees had NEGATIVE costs down to -12 ms, and a subtree whose census said
+* 745,000 triangles came out cheaper than nothing. None of that was the scene.
+*
+* Alternating cancels it. Odd frames draw the subtree, even frames do not, and
+* the two samples are never more than one frame -- tens of milliseconds --
+* apart, so whatever the machine is doing it is doing to both halves equally.
+* The median of each half is then a fair comparison and the difference is the
+* subtree.
+*
+* THE ONE SUBTLETY. GPU timing results arrive several frames after the frame
+* they describe, so a sample cannot be attributed to a state by when it is
+* COLLECTED. `GpuSample.frame` carries the frame the span was opened on, and
+* `states[]` records what each frame was, so every sample is attributed to the
+* state it actually measured.
+*
+* Hiding costs the renderer a little work of its own -- it rebuilds its render
+* list when visibility changes -- and that cost falls on the hidden frames, so
+* if anything this UNDERSTATES the subtree slightly. Better that way round.
+*/
+function measureAlternating(timer, renderer, frames, subtree, systems) {
+	return new Promise((resolve, reject) => {
+		if (!timer?.available) {
+			resolve({
+				gpuMs: 0,
+				calls: 0,
+				triangles: 0
+			});
+			return;
+		}
+		const states = [];
+		const shownGpu = [];
+		const hiddenGpu = [];
+		const scratch = [];
+		let shownCalls = 0;
+		let shownTriangles = 0;
+		let shownFrames = 0;
+		let hiddenCalls = 0;
+		let hiddenTriangles = 0;
+		let hiddenFrames = 0;
+		let counted = 0;
+		let restore = null;
+		let hiddenThisFrame = false;
+		const finish = () => {
+			restore?.();
+			restore = null;
+		};
+		const stopBefore = addEffect(() => {
+			systems?.refresh();
+			restore?.();
+			restore = null;
+			hiddenThisFrame = counted % 2 === 1;
+			if (hiddenThisFrame) restore = hideDrawablesNow(subtree);
+			states[counted] = hiddenThisFrame;
+			renderer.info.reset();
+			timer.begin();
+			return true;
+		});
+		const stopAfter = addAfterEffect(() => {
+			timer.end();
+			const render = renderer.info.render;
+			if (hiddenThisFrame) {
+				hiddenCalls += render.calls;
+				hiddenTriangles += render.triangles;
+				hiddenFrames++;
+			} else {
+				shownCalls += render.calls;
+				shownTriangles += render.triangles;
+				shownFrames++;
+			}
+			timer.poll(scratch);
+			for (const sample of scratch) (states[sample.frame] === true ? hiddenGpu : shownGpu).push(sample.ms);
+			counted++;
+			if (counted >= frames) {
+				window.clearTimeout(deadline);
+				stopBefore();
+				stopAfter();
+				finish();
+				drainInto(timer, states, shownGpu, hiddenGpu).then(() => {
+					resolve({
+						gpuMs: summarise(shownGpu).median - summarise(hiddenGpu).median,
+						calls: Math.round(shownCalls / Math.max(shownFrames, 1) - hiddenCalls / Math.max(hiddenFrames, 1)),
+						triangles: Math.round(shownTriangles / Math.max(shownFrames, 1) - hiddenTriangles / Math.max(hiddenFrames, 1))
+					});
+				});
+			}
+			return true;
+		});
+		const deadline = window.setTimeout(() => {
+			stopBefore();
+			stopAfter();
+			finish();
+			reject(/* @__PURE__ */ new Error(`perf: alternating phase of ${frames} frames did not complete`));
+		}, frames * 500 + 5e3);
+	});
+}
+/** Poll out the late samples and file each one under the state it measured. */
+async function drainInto(timer, states, shown, hidden) {
+	const scratch = [];
+	for (let i = 0; i < 20; i++) {
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		timer.poll(scratch);
+		for (const sample of scratch) (states[sample.frame] === true ? hidden : shown).push(sample.ms);
+		if (scratch.length === 0 && i > 3) return;
+	}
+}
 /** Same loop, but the fixed calibration workload is what is inside the span. */
 function measureCalibration(timer, calibration, frames) {
 	return new Promise((resolve, reject) => {
@@ -40749,6 +40880,23 @@ function roundSummary(summary) {
 function median2(a, b) {
 	return (a + b) / 2;
 }
+/**
+* The biggest shadow map any light in the scene asks for.
+*
+* Read off the scene rather than hard-coded: the key light's `shadow.mapSize`
+* is a prop in `Scene.tsx` and will change without telling this module. The
+* largest is the one that matters -- it is rendered every frame that
+* `shadowMap.autoUpdate` is true, which is three's default.
+*/
+function largestShadowMap(scene) {
+	let largest = 0;
+	scene.traverse((object) => {
+		const light = object;
+		if (light.castShadow !== true || !light.shadow?.mapSize) return;
+		largest = Math.max(largest, light.shadow.mapSize.x, light.shadow.mapSize.y);
+	});
+	return largest;
+}
 function readHourParam() {
 	const raw = new URLSearchParams(window.location.search).get("hour");
 	if (raw === null) return null;
@@ -40790,6 +40938,150 @@ async function withoutPostProcessing(store, body) {
 /** True when something has claimed the render loop, i.e. there is a pass to bypass. */
 function hasPostProcessing(store) {
 	return store.getState().internal.subscribers.some((subscription) => subscription.priority > 0);
+}
+// src/world/perf/budget.ts
+/**
+* Projecting this scene onto a phone we do not have.
+*
+* READ THIS BEFORE QUOTING ANY NUMBER OUT OF THIS FILE. Nothing here is a
+* measurement. It is arithmetic over three throughput limits -- memory
+* bandwidth, fill rate and triangle rate -- using device figures that are
+* NAMEPLATE SPECIFICATIONS, not benchmarks. The honest use of it is:
+*
+*   - to find which of the three limits this scene is nearest to, because the
+*     fix for a bandwidth problem and the fix for a triangle problem are
+*     different work and you want to know which one you are doing;
+*   - to size the gap. "Comfortably inside" and "three times over" are
+*     conclusions arithmetic can support. "47 fps" is not, and this file will
+*     not produce one.
+*
+* A real phone measurement beats every line of this and should replace it the
+* moment anyone can run the page on a handset. Until then, a projection that
+* shows its working is better than a guess that does not.
+*
+* WHY BANDWIDTH FIRST. Mobile GPUs are tile-based deferred renderers. They are
+* built around not paying for bandwidth: geometry is binned, a tile of colour
+* and depth lives in on-chip memory, and only the resolved tile is written out.
+* A forward-rendered scene plays to that strength. A FULL-SCREEN PASS DOES THE
+* OPPOSITE: it reads a whole render target back in and writes a whole one out,
+* at main-memory bandwidth, every frame, and the tiler cannot help. On a phone
+* sharing a 12-17 GB/s LPDDR4X bus with the CPU, that is why post-processing is
+* the first thing to measure and usually the first thing to cut.
+*/
+/**
+* A 2022-2024 midrange handset: Snapdragon 6-series / Dimensity 700-900 class,
+* Adreno 619-644 or Mali-G57 class, LPDDR4X.
+*
+* Every figure is a conservative reading of that class's published
+* specifications, deliberately on the pessimistic side, because a festival
+* phone is warm, on battery saver, and three apps deep.
+*/
+var MIDRANGE_ANDROID = {
+	name: "Mid-range Android (Adreno 619 / Mali-G57 class, LPDDR4X)",
+	bandwidthBytesPerSecond: 85e8,
+	fragmentsPerSecond: 5e8,
+	depthFragmentsPerSecond: 2e9,
+	trianglesPerSecond: 25e7,
+	drawingBufferPixels: 1152e3
+};
+/** A current flagship, for contrast. Same caveats. */
+var FLAGSHIP_ANDROID = {
+	name: "Flagship Android (Adreno 750 class, LPDDR5X)",
+	bandwidthBytesPerSecond: 4e10,
+	fragmentsPerSecond: 4e9,
+	depthFragmentsPerSecond: 16e9,
+	trianglesPerSecond: 2e9,
+	drawingBufferPixels: 2048640
+};
+/**
+* Bytes of main-memory traffic a full-screen chain costs per frame.
+*
+* The model: every render target is written once and read once per pass it
+* takes part in, at `bytesPerPixel` for its format. Half-float RGBA is 8 bytes
+* a pixel, which is the figure that makes an HDR scene target expensive -- a
+* 1.5 Mpx half-float colour buffer is 12 MB to write and 12 MB to read back,
+* 24 MB a frame before a single blur tap.
+*
+* Conservative in one direction and optimistic in another: it ignores texture
+* cache hits between neighbouring taps (which help a lot on a blur), and it
+* ignores depth and stencil traffic (which hurt). Treat it as the right order
+* of magnitude.
+*/
+function postTrafficBytes(input) {
+	return input.fullScreenPasses * input.framePixels * input.frameBytesPerPixel * 2 + input.mipPixels * input.mipBytesPerPixel * 2;
+}
+/** Project a measured demand onto a device class. */
+function project(demand, device) {
+	const bandwidthMs = demand.postBytes / device.bandwidthBytesPerSecond * 1e3;
+	const fillMs = demand.pixels / device.fragmentsPerSecond * 1e3;
+	const shadowMs = demand.shadowTexels / device.depthFragmentsPerSecond * 1e3;
+	const triangleMs = demand.triangles / device.trianglesPerSecond * 1e3;
+	const callMs = demand.drawCalls * .02;
+	const lines = [
+		line("Post-processing bandwidth", bandwidthMs, "Full-screen reads and writes. The tiler cannot help with these."),
+		line("Scene fill", fillMs, "One shaded fragment per drawing-buffer pixel, overdraw not counted."),
+		line("Shadow map", shadowMs, "Depth-only at ~4x the shaded fill rate. Re-rendered EVERY frame while shadowMap.autoUpdate is true, which is three's default."),
+		line("Triangle throughput", triangleMs, "Vertex stage and binning. Instanced geometry counted per instance."),
+		line("Draw-call submission (CPU)", callMs, "Browser-side GL command cost, ~20 us a call. Runs alongside the GPU.")
+	].sort((a, b) => b.ms - a.ms);
+	const floorMs = round(bandwidthMs + fillMs + shadowMs + triangleMs, 2);
+	return {
+		device: device.name,
+		demand,
+		lines,
+		floorMs,
+		verdict: verdictFor(floorMs, lines)
+	};
+}
+function line(limit, ms, note) {
+	return {
+		limit,
+		ms: round(ms, 2),
+		shareOf60Hz: round(ms / 16.67, 2),
+		shareOf30Hz: round(ms / 33.33, 2),
+		note
+	};
+}
+function verdictFor(floorMs, lines) {
+	const worst = lines[0];
+	const dominant = `${worst.limit} dominates at ${worst.ms} ms of the ${floorMs} ms floor`;
+	if (floorMs < 11) return `${dominant}. Arithmetic leaves room at 60 Hz, with margin for the work this model does not count (overdraw, texture cache misses, thermal throttling).`;
+	if (floorMs < 22) return `${dominant}. 60 Hz is not supportable by this arithmetic; 30 Hz has room. Lock the frame rate rather than letting it hunt.`;
+	if (floorMs < 40) return `${dominant}. 30 Hz is marginal before overdraw and throttling are counted. Reduce the dominant limit before adding anything.`;
+	return `${dominant}. This arithmetic does not reach 30 Hz. The dominant limit has to come down by a factor, not a percentage.`;
+}
+/**
+* Build a `FrameDemand` from a measured report, scaled to a device's screen.
+*
+* THE SCALING IS THE WHOLE POINT, and it is also the step most likely to be got
+* wrong. Fill cost and post-processing traffic are per PIXEL, so they move with
+* the drawing buffer; triangles and draw calls are per OBJECT and do not move
+* with it at all. Multiplying everything by the pixel ratio would overstate a
+* phone's triangle cost by three or four times and send someone off to
+* decimate geometry that was never the problem.
+*
+* A phone's drawing buffer is usually SMALLER than a desktop browser window,
+* not larger, despite the denser panel: a 1080x2400 handset reports about
+* 360x800 CSS pixels, and this app clamps `dpr` to 2, so the buffer is roughly
+* 720x1600 = 1.15 Mpx against a desktop window's 1.5 Mpx or more. Phones are
+* slower at a smaller frame, which is why fill is rarely the headline and
+* bandwidth usually is.
+*
+* `postBytesPerPixel` is the per-pixel traffic the post chain adds, which has
+* to be worked out from the chain itself rather than measured -- for this
+* project's night bloom it is 20 bytes: an 8-byte half-float scene target
+* written, the same read back by the bright pass, and read again by the
+* composite, less the 4-byte canvas write that would have happened anyway.
+*/
+function demandFor(measured, device, postBytesPerPixel) {
+	const pixels = device.drawingBufferPixels;
+	return {
+		pixels,
+		triangles: measured.triangles,
+		drawCalls: measured.drawCalls,
+		postBytes: pixels * postBytesPerPixel,
+		shadowTexels: measured.shadowsEnabled ? measured.shadowMapSize ** 2 : 0
+	};
 }
 // src/world/perf/format.ts
 function formatReport(report) {
@@ -40835,6 +41127,41 @@ function formatReport(report) {
 }
 function pad(value, width) {
 	return String(value).padStart(width);
+}
+/**
+* The arithmetic projection onto a device class, printed with its inputs.
+*
+* Kept separate from `formatReport` on purpose: that function prints only
+* things that were measured, and this one prints only things that were
+* calculated from assumptions. Mixing them would let a nameplate specification
+* be read as an observation, which is the specific mistake this whole module
+* is written to avoid.
+*/
+function formatProjection(report, device, postBytesPerPixel = 20) {
+	const demand = demandFor({
+		pixels: report.context.drawingBuffer[0] * report.context.drawingBuffer[1],
+		triangles: report.draws.triangles,
+		drawCalls: report.draws.calls,
+		shadowMapSize: report.context.shadowMapSize,
+		shadowsEnabled: report.context.shadowMap.enabled
+	}, device, postBytesPerPixel);
+	const projection = project(demand, device);
+	const out = [];
+	out.push("--- PROJECTION (arithmetic, NOT a measurement) ---");
+	out.push(`  device   ${projection.device}`);
+	out.push(`  demand   ${(demand.pixels / 1e6).toFixed(2)} Mpx buffer, ${demand.triangles.toLocaleString()} triangles, ${demand.drawCalls} draw calls,`);
+	out.push(`           ${(demand.postBytes / 1e6).toFixed(1)} MB/frame of post-processing traffic, ${(demand.shadowTexels / 1e6).toFixed(2)} Mtexel shadow map`);
+	out.push("");
+	for (const line of projection.lines) {
+		out.push(`  ${line.ms.toFixed(2).padStart(7)} ms  ${(line.shareOf60Hz * 100).toFixed(0).padStart(4)}% of 60 Hz  ${(line.shareOf30Hz * 100).toFixed(0).padStart(4)}% of 30 Hz  ${line.limit}`);
+		out.push(`                                               ${line.note}`);
+	}
+	out.push("");
+	out.push(`  FLOOR    ${projection.floorMs} ms (GPU limits only; the CPU line runs alongside)`);
+	out.push(`  VERDICT  ${projection.verdict}`);
+	out.push("");
+	out.push("  Every device figure above is a nameplate specification, not a benchmark. No\n  frame rate here has been seen on a handset, and none should be quoted as if\n  it had. What the arithmetic can support is WHICH limit is nearest and by how\n  wide a factor.");
+	return out.join("\n");
 }
 // src/world/perf/selfTest.ts
 /**
@@ -40985,148 +41312,6 @@ function verify(report) {
 	} else lines.push("ok   GPU timing unavailable on this browser -- skipped those checks");
 	return lines.sort((a, b) => Number(a.startsWith("ok")) - Number(b.startsWith("ok")));
 }
-// src/world/perf/budget.ts
-/**
-* Projecting this scene onto a phone we do not have.
-*
-* READ THIS BEFORE QUOTING ANY NUMBER OUT OF THIS FILE. Nothing here is a
-* measurement. It is arithmetic over three throughput limits -- memory
-* bandwidth, fill rate and triangle rate -- using device figures that are
-* NAMEPLATE SPECIFICATIONS, not benchmarks. The honest use of it is:
-*
-*   - to find which of the three limits this scene is nearest to, because the
-*     fix for a bandwidth problem and the fix for a triangle problem are
-*     different work and you want to know which one you are doing;
-*   - to size the gap. "Comfortably inside" and "three times over" are
-*     conclusions arithmetic can support. "47 fps" is not, and this file will
-*     not produce one.
-*
-* A real phone measurement beats every line of this and should replace it the
-* moment anyone can run the page on a handset. Until then, a projection that
-* shows its working is better than a guess that does not.
-*
-* WHY BANDWIDTH FIRST. Mobile GPUs are tile-based deferred renderers. They are
-* built around not paying for bandwidth: geometry is binned, a tile of colour
-* and depth lives in on-chip memory, and only the resolved tile is written out.
-* A forward-rendered scene plays to that strength. A FULL-SCREEN PASS DOES THE
-* OPPOSITE: it reads a whole render target back in and writes a whole one out,
-* at main-memory bandwidth, every frame, and the tiler cannot help. On a phone
-* sharing a 12-17 GB/s LPDDR4X bus with the CPU, that is why post-processing is
-* the first thing to measure and usually the first thing to cut.
-*/
-/**
-* A 2022-2024 midrange handset: Snapdragon 6-series / Dimensity 700-900 class,
-* Adreno 619-644 or Mali-G57 class, LPDDR4X.
-*
-* Every figure is a conservative reading of that class's published
-* specifications, deliberately on the pessimistic side, because a festival
-* phone is warm, on battery saver, and three apps deep.
-*/
-var MIDRANGE_ANDROID = {
-	name: "Mid-range Android (Adreno 619 / Mali-G57 class, LPDDR4X)",
-	bandwidthBytesPerSecond: 85e8,
-	fragmentsPerSecond: 5e8,
-	trianglesPerSecond: 25e7,
-	drawingBufferPixels: 1152e3
-};
-/** A current flagship, for contrast. Same caveats. */
-var FLAGSHIP_ANDROID = {
-	name: "Flagship Android (Adreno 750 class, LPDDR5X)",
-	bandwidthBytesPerSecond: 4e10,
-	fragmentsPerSecond: 4e9,
-	trianglesPerSecond: 2e9,
-	drawingBufferPixels: 2048640
-};
-/**
-* Bytes of main-memory traffic a full-screen chain costs per frame.
-*
-* The model: every render target is written once and read once per pass it
-* takes part in, at `bytesPerPixel` for its format. Half-float RGBA is 8 bytes
-* a pixel, which is the figure that makes an HDR scene target expensive -- a
-* 1.5 Mpx half-float colour buffer is 12 MB to write and 12 MB to read back,
-* 24 MB a frame before a single blur tap.
-*
-* Conservative in one direction and optimistic in another: it ignores texture
-* cache hits between neighbouring taps (which help a lot on a blur), and it
-* ignores depth and stencil traffic (which hurt). Treat it as the right order
-* of magnitude.
-*/
-function postTrafficBytes(input) {
-	return input.fullScreenPasses * input.framePixels * input.frameBytesPerPixel * 2 + input.mipPixels * input.mipBytesPerPixel * 2;
-}
-/** Project a measured demand onto a device class. */
-function project(demand, device) {
-	const bandwidthMs = demand.postBytes / device.bandwidthBytesPerSecond * 1e3;
-	const fillMs = demand.pixels / device.fragmentsPerSecond * 1e3;
-	const shadowMs = demand.shadowTexels / device.fragmentsPerSecond * 1e3;
-	const triangleMs = demand.triangles / device.trianglesPerSecond * 1e3;
-	const callMs = demand.drawCalls * .02;
-	const lines = [
-		line("Post-processing bandwidth", bandwidthMs, "Full-screen reads and writes. The tiler cannot help with these."),
-		line("Scene fill", fillMs, "One shaded fragment per drawing-buffer pixel, overdraw not counted."),
-		line("Shadow map", shadowMs, "Depth-only, so cheaper per texel than this assumes -- an upper bound."),
-		line("Triangle throughput", triangleMs, "Vertex stage and binning. Instanced geometry counted per instance."),
-		line("Draw-call submission (CPU)", callMs, "Browser-side GL command cost, ~20 us a call. Runs alongside the GPU.")
-	].sort((a, b) => b.ms - a.ms);
-	const floorMs = round(bandwidthMs + fillMs + shadowMs + triangleMs, 2);
-	return {
-		device: device.name,
-		demand,
-		lines,
-		floorMs,
-		verdict: verdictFor(floorMs, lines)
-	};
-}
-function line(limit, ms, note) {
-	return {
-		limit,
-		ms: round(ms, 2),
-		shareOf60Hz: round(ms / 16.67, 2),
-		shareOf30Hz: round(ms / 33.33, 2),
-		note
-	};
-}
-function verdictFor(floorMs, lines) {
-	const worst = lines[0];
-	const dominant = `${worst.limit} dominates at ${worst.ms} ms of the ${floorMs} ms floor`;
-	if (floorMs < 11) return `${dominant}. Arithmetic leaves room at 60 Hz, with margin for the work this model does not count (overdraw, texture cache misses, thermal throttling).`;
-	if (floorMs < 22) return `${dominant}. 60 Hz is not supportable by this arithmetic; 30 Hz has room. Lock the frame rate rather than letting it hunt.`;
-	if (floorMs < 40) return `${dominant}. 30 Hz is marginal before overdraw and throttling are counted. Reduce the dominant limit before adding anything.`;
-	return `${dominant}. This arithmetic does not reach 30 Hz. The dominant limit has to come down by a factor, not a percentage.`;
-}
-/**
-* Build a `FrameDemand` from a measured report, scaled to a device's screen.
-*
-* THE SCALING IS THE WHOLE POINT, and it is also the step most likely to be got
-* wrong. Fill cost and post-processing traffic are per PIXEL, so they move with
-* the drawing buffer; triangles and draw calls are per OBJECT and do not move
-* with it at all. Multiplying everything by the pixel ratio would overstate a
-* phone's triangle cost by three or four times and send someone off to
-* decimate geometry that was never the problem.
-*
-* A phone's drawing buffer is usually SMALLER than a desktop browser window,
-* not larger, despite the denser panel: a 1080x2400 handset reports about
-* 360x800 CSS pixels, and this app clamps `dpr` to 2, so the buffer is roughly
-* 720x1600 = 1.15 Mpx against a desktop window's 1.5 Mpx or more. Phones are
-* slower at a smaller frame, which is why fill is rarely the headline and
-* bandwidth usually is.
-*
-* `postBytesPerPixel` is the per-pixel traffic the post chain adds, which has
-* to be worked out from the chain itself rather than measured -- for this
-* project's night bloom it is 20 bytes: an 8-byte half-float scene target
-* written, the same read back by the bright pass, and read again by the
-* composite, less the 4-byte canvas write that would have happened anyway.
-*/
-function demandFor(measured, device, postBytesPerPixel) {
-	const pixels = device.drawingBufferPixels;
-	return {
-		pixels,
-		triangles: measured.triangles,
-		drawCalls: measured.drawCalls,
-		postBytes: pixels * postBytesPerPixel,
-		shadowTexels: measured.shadowsEnabled ? measured.shadowMapSize ** 2 : 0
-	};
-}
 // src/world/perf/index.ts
 var perf_exports = /* @__PURE__ */ __exportAll({
 	CALIBRATION_FRAGMENTS: () => CALIBRATION_FRAGMENTS,
@@ -41141,6 +41326,7 @@ var perf_exports = /* @__PURE__ */ __exportAll({
 	censusOf: () => censusOf,
 	demandFor: () => demandFor,
 	findRootStore: () => findRootStore,
+	formatProjection: () => formatProjection,
 	formatReport: () => formatReport,
 	gpuTimingAvailable: () => gpuTimingAvailable,
 	hasPostProcessing: () => hasPostProcessing,

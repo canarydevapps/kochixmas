@@ -151,7 +151,12 @@ export function buildLitterGeometry(): BufferGeometry {
   const geometry = new BufferGeometry()
   geometry.setAttribute('position', new BufferAttribute(positions, 3))
   geometry.setAttribute('normal', new BufferAttribute(normals, 3))
-  geometry.setIndex(new BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1))
+  // Wound to agree with the +y vertex normals. The old [0,1,2, 0,2,3] gave a
+  // geometric normal of (0,-1,0) against vertex normals of (0,1,0) -- both
+  // triangles backwards. It only looked right because the material is
+  // DoubleSide; the moment anyone makes that FrontSide to save a draw call,
+  // every piece of litter disappears when viewed from above.
+  geometry.setIndex(new BufferAttribute(new Uint16Array([0, 2, 1, 0, 3, 2]), 1))
   return geometry
 }
 
