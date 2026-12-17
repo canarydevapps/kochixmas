@@ -8,6 +8,10 @@ import RemotePlayers from './RemotePlayers'
 import type { SourceId } from '../audio/sources'
 import type { MoverSpec, SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
+import { Backwaters } from './marine/water'
+import Walkway from './marine/walkway'
+import RainbowBridge from './marine/bridge'
+import { TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER } from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
@@ -38,8 +42,25 @@ const VELI_GROUND: [number, number] = [294.9, 1576.8]
  * Veli Ground is the current focus (tree, DJ to its west, play park to its east).
  * Parade Ground, 1.6 km north, comes in as a second zone once its own pieces land.
  */
-const WORLD_CENTER = VELI_GROUND
-const CITY_RADIUS = 520
+/**
+ * The world is now measured from Marine Drive Ground, the origin of
+ * `marine/survey.ts`. The festival modules below were written against Veli
+ * Ground in the old Fort Kochi frame, so they are carried here by a single
+ * group offset rather than rewritten -- one transform, in one place, instead
+ * of edits scattered through eight modules.
+ */
+const WORLD_CENTER: [number, number] = [TREE[0], TREE[1]]
+/**
+ * Carries the whole Veli cluster -- tree, DJ, park, stalls, stage -- onto the
+ * composed site in ONE transform. Their arrangement relative to each other is
+ * the real surveyed one and stays untouched; only the cluster moves.
+ */
+const VELI_TO_MARINE: [number, number, number] = [
+  TREE[0] - VELI_GROUND[0],
+  0,
+  TREE[1] - VELI_GROUND[1],
+]
+const CITY_RADIUS = 940
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -47,16 +68,8 @@ const CITY_RADIUS = 520
  * to the apex, so any camera above the apex flattens it into a disc and throws
  * away the mushroom silhouette that makes the tree recognisable.
  */
-const ORBIT_POSITION: [number, number, number] = [
-  WORLD_CENTER[0] + 34,
-  10.5,
-  WORLD_CENTER[1] + 148,
-]
-const ORBIT_TARGET: [number, number, number] = [
-  WORLD_CENTER[0],
-  15,
-  WORLD_CENTER[1],
-]
+const ORBIT_POSITION: [number, number, number] = [-70, 268, 556]
+const ORBIT_TARGET: [number, number, number] = [10, 0, -172]
 
 /*
  * Vehicle audio. The traffic renderer reuses its state array and the objects
@@ -123,9 +136,9 @@ const WIRE_STATE: Record<AvatarAnimState, PlayerState> = {
 
 /** You arrive just outside the canopy, facing the lit crown. */
 const SPAWN: [number, number, number] = [
-  VELI_GROUND[0],
+  TREE[0],
   0,
-  VELI_GROUND[1] + 44,
+  TREE[1] + 44,
 ]
 
 /** Puts the camera back where the orbit view expects it after a walkabout. */
@@ -217,7 +230,7 @@ export default function Scene({
       <AudioListenerRig audio={audio} />
 
       <color attach="background" args={[daylight.skyColor]} />
-      <fog attach="fog" args={[daylight.fogColor, 110, CITY_RADIUS]} />
+      <fog attach="fog" args={[daylight.fogColor, 320, 1750]} />
 
       {/* Light levels stay readable at every hour; only the colour shifts. */}
       <ambientLight intensity={daylight.ambientIntensity} color={daylight.hemiSkyColor} />
@@ -269,7 +282,7 @@ export default function Scene({
       <FortKochiCity night={night} radius={CITY_RADIUS} center={WORLD_CENTER} />
 
       {/* The hero landmark, on its real spot at the centre of Veli Ground. */}
-      <group position={[VELI_GROUND[0], 0, VELI_GROUND[1]]}>
+      <group position={[TREE[0], 0, TREE[1]]}>
         <RainTree night={night} />
       </group>
 
@@ -282,40 +295,67 @@ export default function Scene({
         `phase` is what fills the floor -- 38 dancers early, 319 by mid-evening,
         front-biased and facing the decks.
       */}
-      <Crowd night={night} phase={phase} density={1} center={VELI_GROUND} />
+      <Crowd night={night} phase={phase} density={1} center={WORLD_CENTER} />
 
       {/*
-        The Pappanji at the Parade Ground, on the area centroid of the real
-        surveyed outline. It is 1.6 km north of here, so it is beyond the fog
-        from Veli Ground -- it exists and burns on time, but you cannot yet
-        travel to watch it. That journey is the next thing to build.
+        Everything below was written in the old Fort Kochi frame, against Veli
+        Ground and the Parade Ground. Rather than rewrite eight modules'
+        coordinates -- and risk the silent off-by-a-kilometre that has bitten
+        this project twice -- they are carried onto the Marine Drive site by
+        ONE offset, declared once, in one place.
       */}
-      <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
+      <group position={VELI_TO_MARINE}>
+        {/*
+          The Pappanji at the Parade Ground, on the area centroid of the real
+          surveyed outline. It is 1.6 km north of here, so it is beyond the fog
+          from Veli Ground -- it exists and burns on time, but you cannot yet
+          travel to watch it. That journey is the next thing to build.
+        */}
+        <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
 
-      {/*
-        The stall band. Eleven stalls ring the tree at 19 m -- deliberately
-        inside the 34.6 m crown, in the warm pool of light, with 3.5 m of
-        headroom under the lowest rim. The ring is arc-limited to miss the
-        park's compound wall to the east and the dance floor to the west.
-        The other 66 stalls line the Parade Ground boundary.
-      */}
-      <Stalls night={night} />
+        {/*
+          The stall band. Eleven stalls ring the tree at 19 m -- deliberately
+          inside the 34.6 m crown, in the warm pool of light, with 3.5 m of
+          headroom under the lowest rim. The ring is arc-limited to miss the
+          park's compound wall to the east and the dance floor to the west.
+          The other 66 stalls line the Parade Ground boundary.
+        */}
+        <Stalls night={night} />
 
-      {/*
-        The main stage, on the quiet 78 m north-east edge of the real Parade
-        Ground, facing down the ground's long axis with the Pappanji 85 m
-        straight ahead. The running order drives it: who is on the deck, the
-        lighting preset, the tempo and what the LED wall says all come from
-        the hour, so at 21:00 it is a folk set and by 23:30 it is the DJ build.
-      */}
-      <Stage
-        night={night}
-        cast={programme.act.cast}
-        preset={programme.act.lighting}
-        bpm={programme.bpm}
-        energy={programme.energy}
-        message={ledMessageAt(daylight.hour)}
-      />
+        {/*
+          The main stage, on the quiet 78 m north-east edge of the real Parade
+          Ground, facing down the ground's long axis with the Pappanji 85 m
+          straight ahead. The running order drives it: who is on the deck, the
+          lighting preset, the tempo and what the LED wall says all come from
+          the hour, so at 21:00 it is a folk set and by 23:30 it is the DJ build.
+        */}
+        <Stage
+          night={night}
+          cast={programme.act.cast}
+          preset={programme.act.lighting}
+          bpm={programme.bpm}
+          energy={programme.energy}
+          message={ledMessageAt(daylight.hour)}
+        />
+
+        <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={() => 0} />
+
+        {/*
+          The DJ rig, west of the tree. Like the park, it is already in surveyed
+          metres and placed relative to the trunk, so it mounts with no transform.
+        */}
+        <VeliDj night={night} phase={phase} />
+
+        {/*
+          The play park, east of the tree. Mounted with NO transform on purpose:
+          it is already built in surveyed world metres, and its published crowd
+          zones are in the same frame, so wrapping it in a positioned group would
+          desync the park from its own zone contract.
+        */}
+        <VeliPark night={night} phase={phase} />
+
+        {/* Sky events follow the view, so they read wherever the player stands. */}
+      </group>
 
       {/*
         Traffic on the real street network, in proper left-hand lanes derived
@@ -326,28 +366,26 @@ export default function Scene({
       <Traffic
         night={night}
         phase={phase}
-        center={VELI_GROUND}
+        center={WORLD_CENTER}
         onVehicleStates={(states) => feedVehicleAudio(states, audio)}
       />
 
       {/* Everyone else in the room. Nothing renders when there is no server. */}
-      <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={() => 0} />
 
       {/*
-        The DJ rig, west of the tree. Like the park, it is already in surveyed
-        metres and placed relative to the trunk, so it mounts with no transform.
+        Marine Drive. These three are written in the survey frame that this
+        scene is now measured in, so they carry no transform at all -- the
+        bridge deck meets the walkway at [71.27, 226.28] because that is one
+        shared OpenStreetMap node, not because anything was nudged.
       */}
-      <VeliDj night={night} phase={phase} />
+      <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={0.06} reflectorCapacity={24} />
+      <Walkway night={night} path={WALKWAY} waterSide="right" />
+      {/* Deck runs north-south along the walkway, so yaw is 0: the arch stands
+          across the channel exactly as the reference shows it, unrotated. */}
+      <group position={[BRIDGE[0], 0, BRIDGE[1]]}>
+        <RainbowBridge night={night} />
+      </group>
 
-      {/*
-        The play park, east of the tree. Mounted with NO transform on purpose:
-        it is already built in surveyed world metres, and its published crowd
-        zones are in the same frame, so wrapping it in a positioned group would
-        desync the park from its own zone contract.
-      */}
-      <VeliPark night={night} phase={phase} />
-
-      {/* Sky events follow the view, so they read wherever the player stands. */}
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
         {night > 0.35 && <SkyLanterns />}
         {night > 0.3 && <Fireworks intensity={intensity} />}

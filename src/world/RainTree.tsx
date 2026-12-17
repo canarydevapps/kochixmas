@@ -7,6 +7,7 @@ import {
   BufferGeometry,
   Color,
   DoubleSide,
+  MeshLambertMaterial,
   Object3D,
   Points,
   Shape,
@@ -16,75 +17,41 @@ import {
   type ShaderMaterial,
 } from 'three'
 import { createRng } from './layout'
+import {
+  BRANCH_BASE_RADIUS,
+  BRANCH_COUNT,
+  BRANCH_LENGTH,
+  BRANCH_TILT,
+  BRANCH_TIP_RADIUS,
+  CANOPY_RADIUS,
+  TREE_HEIGHT,
+  TRUNK_BASE_RADIUS,
+  TRUNK_HEIGHT,
+  TRUNK_TOP_RADIUS,
+  buildShellGeometry,
+  canopyPoint,
+  outwardFrom,
+} from './raintree/crown'
+import { buildFoliage, buildTwigs } from './raintree/foliage'
+import { LEAF_ALPHA_TEST, buildLeafAtlas } from './raintree/leafTexture'
 
 /**
  * The rain tree at Veli Ground, Fort Kochi — a ~200-year-old Samanea saman
  * about 80 ft (24 m) tall, buried under lights every New Year.
  *
- * The shape here is measured off the reference photographs rather than
- * guessed. Silhouettes were traced from the five-year strip (2019 green,
- * 2022 white, 2023 red, 2024 blue, 2025 gold) and the 2023 red night shot:
+ * The crown's measured shape lives in `raintree/crown.ts`; the leaves and the
+ * secondary branching in `raintree/foliage.ts`; the bipinnate leaf atlas in
+ * `raintree/leafTexture.ts`. What is left here is the light rig, which is the
+ * part of the tree people actually come to see.
  *
- *   year   lit width : full height
- *   2019      2.95
- *   2022      2.77
- *   2023      2.67
- *   2024      2.76
- *   2025      2.79          -> median 2.79
- *
- * So the crown is nearly three times as wide as the tree is tall: an
- * umbrella, not a half-ball. At 24 m tall that is ~66 m across, which is what
- * CANOPY_RADIUS plus the hanging fringe gives.
- *
- * Decoration follows this season's real plan: ~2,000 string-light sets
- * (the dense curtain field below), 170 stars, 150 clay bells and 100+ dancing
+ * Decoration follows this season's real plan: ~2,000 string-light sets (the
+ * dense curtain field below), 170 stars, 150 clay bells and 100+ dancing
  * balls, with a big green tree-of-lights frame at the base.
  *
- * Every bulb, curtain strand and dancing ball is a single Points draw call —
- * this has to stay cheap enough for a mid-range Android phone at 30 fps.
+ * Every bulb, curtain strand and dancing ball is a single Points draw call;
+ * every leaf in the tree is a second one. This has to stay cheap enough for a
+ * mid-range Android phone.
  */
-
-/** Height of the foliage apex. The real tree is about 80 ft. */
-const TREE_HEIGHT = 24
-
-/**
- * The lowest point of the crown. Traced from the photographs the drooping rim
- * sits at 0.35-0.38 of the tree's full height, so ~9 m.
- */
-const CANOPY_RIM_Y = 9
-const CROWN_RISE = TREE_HEIGHT - CANOPY_RIM_Y
-
-/**
- * Half the crown spread. With the radial lumps and the fringe this works out
- * at a 34.6 m half-spread against a 25.0 m apex — 2.77 wide to tall, which
- * lands on the 2.79 median of the five traced years.
- */
-const CANOPY_RADIUS = 31
-
-/**
- * Everything on the crown is scaled about this point on the trunk axis, which
- * sits below the rim. Because the dome is star-shaped about it, scaling by
- * less than 1 gives a surface strictly inside the lit one — that is how the
- * dark shell is guaranteed never to swallow a bulb.
- */
-const CANOPY_ANCHOR_Y = 5.5
-
-/** The dark shell is this much of the lit surface, measured from the anchor. */
-const SHELL_SCALE = 0.95
-
-/** Stout low bole; rain trees fork early and spread from there. */
-const TRUNK_HEIGHT = 7.2
-const TRUNK_BASE_RADIUS = 2.5
-const TRUNK_TOP_RADIUS = 1.5
-const BRANCH_COUNT = 7
-const BRANCH_LENGTH = 13
-const BRANCH_BASE_RADIUS = 0.75
-const BRANCH_TIP_RADIUS = 0.3
-/**
- * Radians above horizontal. Steep enough that every limb tip finishes under
- * the dark shell, and that the limbs clear the green frame at the base.
- */
-const BRANCH_TILT = 0.88
 
 /**
  * In the photographs the lights are not a scatter — they are vertical curtain
@@ -119,6 +86,47 @@ const KIND_CANOPY = 0
 const KIND_GREEN = 1
 const KIND_TAIL = 2
 const KIND_BALL = 3
+
+/**
+ * Leaf albedo, and the single most important number in this file.
+ *
+ * The canopy used to be #17301c. Put through the renderer's ACES filmic chain
+ * that is a 2% surface: at night it resolved to near-black whatever the lights
+ * did, which is what made the tree read as a stack of black sheets. This is a
+ * real rain-tree green at 23% relative luminance — the same order as the city
+ * grass, which was lifted from #1f2c1c to #718c57 for exactly this reason.
+ *
+ * The leaf atlas multiplies it, and the atlas averages about 0.62 in linear
+ * light over its opaque texels, so the colour here is deliberately well above
+ * where the leaves should finally land.
+ */
+const FOLIAGE_COLOR = '#9fbe6e'
+
+/**
+ * The interior. Deliberately darker than the leaves — that contrast through
+ * the gaps is what gives the crown depth — but three times the luminance of
+ * the old shell, so a gap reads as shadow rather than a hole cut in the world.
+ */
+const SHELL_COLOR = '#74955a'
+
+const BARK_COLOR = '#4a3b2c'
+
+/**
+ * How bright the baked bulb light is allowed to make a leaf at full night.
+ * Pushed much past this the gold and white themes wash the leaves to near
+ * white and the canopy loses the theme's hue, which is the thing worth having.
+ */
+const FOLIAGE_GLOW = 1.4
+
+/**
+ * Back-lit translucency. A rain tree's leaflets are thin enough to glow when
+ * the sun or moon is behind them, and that is most of what the underside of a
+ * canopy looks like from directly below — the one view a visitor walking the
+ * ground gets. It also rescues the shaded underside at noon, which the
+ * hemisphere light alone leaves at about 2% luminance: properly dark for a
+ * dense tree, but unreadable on a screen.
+ */
+const FOLIAGE_TRANSLUCENCY = 0.5
 
 /** One theme per year, as the tree has actually been decorated. */
 export const TREE_THEMES = [
@@ -226,136 +234,6 @@ function makeStarGeometry(outer: number, inner: number) {
   return new ShapeGeometry(shape)
 }
 
-/**
- * Height of the crown at radius `u` (0 at the trunk, 1 at the rim), as a
- * fraction of CROWN_RISE.
- *
- * This is fitted to the traced silhouettes, not to a sphere. Normalised crown
- * height averaged over the five years came out:
- *
- *   u    0.0   0.2   0.3   0.4   0.5   0.6   0.7   0.9
- *   h    1.00  0.97  0.93  0.85  0.73  0.60  0.50  0.36
- *
- * A hemisphere would read 1.00 / 0.98 / 0.95 / 0.92 / 0.87 / 0.80 / 0.71 /
- * 0.44 — far too tall and round through the middle. The real crown is a
- * rounded cap out to ~0.6 of the spread and then a long, almost flat skirt
- * that only falls away at the very edge: the mushroom profile the client
- * asked for.
- */
-function domeProfile(u: number) {
-  if (u <= 0.6) {
-    // Rounded cap: 1.00 at the trunk down to 0.60 at the shoulder.
-    const t = u / 0.6
-    return 1 - 0.4 * t * t
-  }
-  if (u <= 0.9) {
-    // The skirt. Straight line through the measured 0.50 at u=0.7 and
-    // 0.44 at u=0.8 — this near-horizontal run is what makes it an umbrella.
-    return 0.6 - 0.8 * (u - 0.6)
-  }
-  // The last tenth of the spread drops away quickly: the drooping rim.
-  const t = (u - 0.9) / 0.1
-  return 0.36 * Math.sqrt(Math.max(0, 1 - t * t))
-}
-
-/**
- * The lit crown surface for a radius/angle, before scaling.
- *
- * The lumps are deliberately big and multi-frequency, and they get stronger
- * towards the rim: in the photographs the edge is ragged, dipping and rising
- * by metres, and nowhere near a clean circle. The vertical wobble fades to
- * nothing at u = 0 so the apex stays a single clean point.
- */
-function rawSurface(u: number, theta: number, target: Vector3) {
-  const ramp = 0.35 + 0.65 * u
-
-  const radialLump =
-    1 +
-    ramp *
-      (0.055 * Math.sin(theta * 3 + 0.9) +
-        0.04 * Math.sin(theta * 5 + 2.4) +
-        0.026 * Math.sin(theta * 8 + 4.1) +
-        0.03 * Math.sin(theta * 6 + u * 5))
-
-  // Up to ~2.1 m of dip and rise in the silhouette.
-  const wobble =
-    Math.min(1, u / 0.12) *
-    ramp *
-    (0.95 * Math.sin(theta * 3 + 2.2) +
-      0.7 * Math.sin(theta * 5 + 0.6) +
-      0.45 * Math.sin(theta * 8 + 3.9))
-
-  const radius = CANOPY_RADIUS * u * radialLump
-  return target.set(
-    radius * Math.cos(theta),
-    CANOPY_RIM_Y + CROWN_RISE * domeProfile(u) + wobble,
-    radius * Math.sin(theta),
-  )
-}
-
-/**
- * A crown point scaled about the anchor on the trunk axis. `scale` of 1 is the
- * lit surface, SHELL_SCALE is the dark shell. Anything >= 1 is outside the
- * shell and therefore can never be hidden by it.
- */
-function canopyPoint(u: number, theta: number, scale: number, target = new Vector3()) {
-  rawSurface(u, theta, target)
-  target.x *= scale
-  target.z *= scale
-  target.y = CANOPY_ANCHOR_Y + (target.y - CANOPY_ANCHOR_Y) * scale
-  return target
-}
-
-/** Outward direction at a crown point, used to face the stars out of the dome. */
-function outwardFrom(point: Vector3, target: Vector3) {
-  return target
-    .set(point.x, point.y - CANOPY_ANCHOR_Y, point.z)
-    .normalize()
-    .add(point)
-}
-
-/**
- * The dark canopy mass. Built from the same surface function as the bulbs so
- * the lumps line up exactly, then pulled in to SHELL_SCALE about the anchor.
- */
-function buildShellGeometry() {
-  const rings = 18
-  const segments = 56
-  const positions = new Float32Array((rings + 1) * (segments + 1) * 3)
-  const indices: number[] = []
-  const point = new Vector3()
-
-  let v = 0
-  for (let i = 0; i <= rings; i++) {
-    const u = i / rings
-    for (let j = 0; j <= segments; j++) {
-      const theta = (j / segments) * Math.PI * 2
-      canopyPoint(u, theta, SHELL_SCALE, point)
-      positions[v * 3] = point.x
-      positions[v * 3 + 1] = point.y
-      positions[v * 3 + 2] = point.z
-      v++
-    }
-  }
-
-  const stride = segments + 1
-  for (let i = 0; i < rings; i++) {
-    for (let j = 0; j < segments; j++) {
-      const a = i * stride + j
-      const b = a + stride
-      // Ring 0 collapses to the apex, so it only needs one triangle.
-      if (i > 0) indices.push(a, b, a + 1)
-      indices.push(b, b + 1, a + 1)
-    }
-  }
-
-  const geom = new BufferGeometry()
-  geom.setAttribute('position', new BufferAttribute(positions, 3))
-  geom.setIndex(indices)
-  geom.computeVertexNormals()
-  return geom
-}
-
 type RainTreeProps = {
   /** 0 = daylight (lights off), 1 = night. */
   night: number
@@ -375,6 +253,10 @@ export default function RainTree({ night }: RainTreeProps) {
     geometry,
     shellGeometry,
     uniforms,
+    foliageUniforms,
+    foliageGeometry,
+    foliageMaterial,
+    twigGeometry,
     starGeometry,
     apexGeometry,
     stars,
@@ -392,6 +274,15 @@ export default function RainTree({ night }: RainTreeProps) {
     const sparkles: number[] = []
     const bobs: number[] = []
 
+    /**
+     * Canopy bulbs only — the curtains, their tails and the loose fill. These
+     * are the lights that are physically among the leaves, and they are the
+     * ones the foliage bake gathers from. The trunk wrap and the green frame
+     * at the base are metres below the lowest leaf and would only smear a
+     * false glow across the underside.
+     */
+    const canopyBulbs: number[] = []
+
     const write = (
       point: Vector3,
       kind: number,
@@ -407,6 +298,9 @@ export default function RainTree({ night }: RainTreeProps) {
       kinds.push(kind)
       sparkles.push(sparkle)
       bobs.push(bob)
+      if (kind === KIND_CANOPY || kind === KIND_TAIL) {
+        canopyBulbs.push(point.x, point.y, point.z)
+      }
     }
 
     const grey = (value: number) => new Color(value, value, value)
@@ -424,7 +318,7 @@ export default function RainTree({ night }: RainTreeProps) {
       // Biased towards the top: that is where the strands visibly converge.
       const uStart = 0.03 + 0.5 * Math.pow(rng(), 1.6)
       const uEnd = Math.min(1, 0.86 + rng() * 0.17)
-      // Sitting just proud of the lit surface keeps the line clear of the shell.
+      // Sitting just proud of the lit surface keeps the line clear of the leaves.
       const lift = 1.004 + rng() * 0.02
 
       let tail = new Vector3()
@@ -504,7 +398,7 @@ export default function RainTree({ night }: RainTreeProps) {
         const spin = rng() * Math.PI * 2
         // Wrapped around the limb on its own surface, not buried inside the
         // cylinder — a bulb inside the limb is as invisible as one inside the
-        // canopy shell. e1/e2 are the two unit normals of the limb axis.
+        // canopy. e1/e2 are the two unit normals of the limb axis.
         const limbRadius =
           BRANCH_BASE_RADIUS -
           (reach / BRANCH_LENGTH) * (BRANCH_BASE_RADIUS - BRANCH_TIP_RADIUS)
@@ -649,6 +543,114 @@ export default function RainTree({ night }: RainTreeProps) {
       CANOPY_RADIUS * 1.25,
     )
 
+    // --- Leaves ------------------------------------------------------------
+    // Built after the bulbs, because every leaf vertex bakes how much bulb
+    // light reaches it. Twigs first: some of the leaf clusters hang off them.
+    // Its own random stream, deliberately. Drawing the leaves from the shared
+    // one would have shifted every number after them, and quietly moved all
+    // 170 stars and 150 bells that are already signed off. The light rig's
+    // output is byte-for-byte what it was before the leaves existed.
+    const leafRng = createRng(1886 ^ 0x1eaf)
+    const twigs = buildTwigs(leafRng)
+    const foliage = buildFoliage(leafRng, Float32Array.from(canopyBulbs), twigs.twigs)
+    const atlas = buildLeafAtlas(leafRng)
+
+    const sharedUniforms = {
+      uTime: { value: 0 },
+      uMix: { value: 0 },
+      uColorA: { value: new Color(TREE_THEMES[0].color) },
+      uColorB: { value: new Color(TREE_THEMES[1].color) },
+      uPulse: { value: 1 },
+    }
+
+    /**
+     * The foliage shares the light rig's theme uniforms by reference, so the
+     * leaves cross-fade red -> blue -> gold with the bulbs in the same frame,
+     * from the same two Colors, with no second update path to keep in step.
+     */
+    const foliageGlow = {
+      uColorA: sharedUniforms.uColorA,
+      uColorB: sharedUniforms.uColorB,
+      uMix: sharedUniforms.uMix,
+      uGlow: { value: 0 },
+    }
+
+    /**
+     * Lambert, not standard: the canopy is thousands of alpha-tested quads and
+     * the fill cost is all that matters here. A rough dielectric leaf gains
+     * nothing from a GGX lobe.
+     *
+     * The injected term is the whole lighting trick. `aGlow` is how much of
+     * the 2,000 bulbs' light reaches this vertex, measured once at build time;
+     * multiplying it by the live theme colour is what makes a bulb appear to
+     * light the leaves around it without a single extra three.js light.
+     */
+    const leafMaterial = new MeshLambertMaterial({
+      color: new Color(FOLIAGE_COLOR),
+      map: atlas.texture,
+      alphaTest: LEAF_ALPHA_TEST,
+      side: DoubleSide,
+    })
+    leafMaterial.customProgramCacheKey = () => 'canary-raintree-foliage'
+    leafMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uColorA = foliageGlow.uColorA
+      shader.uniforms.uColorB = foliageGlow.uColorB
+      shader.uniforms.uMix = foliageGlow.uMix
+      shader.uniforms.uGlow = foliageGlow.uGlow
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           attribute float aGlow;
+           attribute float aShade;
+           varying float vGlow;
+           varying float vShade;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           vGlow = aGlow;
+           vShade = aShade;`,
+        )
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform vec3 uColorA;
+           uniform vec3 uColorB;
+           uniform float uMix;
+           uniform float uGlow;
+           varying float vGlow;
+           varying float vShade;`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+           // Self-shading: deep leaves and the mottling of the mass.
+           diffuseColor.rgb *= vShade;
+           // Bulb light. Mostly the bulb's own colour, because a bright close
+           // source washes a thin leaf out, with enough of the leaf's green
+           // left in it that the canopy never turns into coloured paper.
+           vec3 bulb = mix(uColorA, uColorB, uMix);
+           totalEmissiveRadiance += bulb * (vGlow * uGlow) * (0.55 + 0.9 * diffuseColor.rgb);`,
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+           #if ( NUM_DIR_LIGHTS > 0 )
+             // Light coming through the leaf from behind. directionalLights[0]
+             // is the scene's one key light, pointing at the sun by day and the
+             // moon by night; its .direction already points towards the light.
+             float backlit = max(0.0, -dot(geometryNormal, directionalLights[0].direction));
+             reflectedLight.indirectDiffuse +=
+               directionalLights[0].color * (backlit * backlit * ${FOLIAGE_TRANSLUCENCY.toFixed(3)} * vShade)
+               * diffuseColor.rgb;
+           #endif`,
+        )
+    }
+
     // --- 170 stars pinned across the whole crown ---------------------------
     // Area-weighted (sqrt) so they cover the dome evenly from apex to rim,
     // which is how they are strung in the photographs — not just near the top.
@@ -717,13 +719,11 @@ export default function RainTree({ night }: RainTreeProps) {
     return {
       geometry: geom,
       shellGeometry: buildShellGeometry(),
-      uniforms: {
-        uTime: { value: 0 },
-        uMix: { value: 0 },
-        uColorA: { value: new Color(TREE_THEMES[0].color) },
-        uColorB: { value: new Color(TREE_THEMES[1].color) },
-        uPulse: { value: 1 },
-      },
+      uniforms: sharedUniforms,
+      foliageUniforms: foliageGlow,
+      foliageGeometry: foliage.geometry,
+      foliageMaterial: leafMaterial,
+      twigGeometry: twigs.geometry,
       starGeometry: makeStarGeometry(1.25, 0.5),
       apexGeometry: makeStarGeometry(2.6, 1.05),
       stars: starList,
@@ -734,9 +734,24 @@ export default function RainTree({ night }: RainTreeProps) {
 
   const themeIndex = useRef(0)
   const themeClock = useRef(0)
+  /**
+   * The foliage's glow strength, held by reference so the frame loop is not
+   * writing into a value produced by `useMemo`. It is the very same uniform
+   * object the leaf shader was compiled against, so setting `.value` here is
+   * what the leaves read next frame.
+   */
+  const foliageGlowRef = useRef(foliageUniforms.uGlow)
 
   useFrame((state, rawDelta) => {
     const delta = Math.min(rawDelta, 0.05)
+
+    // Slow breathing pulse; lights fade out in daylight. Updated before the
+    // bail-out below, so the leaves follow the hour even on a frame where the
+    // bulb material has not been attached yet.
+    const breathe = 0.9 + Math.sin(state.clock.elapsedTime * 0.9) * 0.1
+    // The leaves breathe with the bulbs that light them.
+    foliageGlowRef.current.value = breathe * night * FOLIAGE_GLOW
+
     const material = materialRef.current
     if (!material) return
 
@@ -757,8 +772,6 @@ export default function RainTree({ night }: RainTreeProps) {
         ? 0
         : (themeClock.current - THEME_HOLD) / THEME_FADE
 
-    // Slow breathing pulse; lights fade out in daylight.
-    const breathe = 0.9 + Math.sin(state.clock.elapsedTime * 0.9) * 0.1
     material.uniforms.uPulse.value = breathe * night
   })
 
@@ -769,9 +782,18 @@ export default function RainTree({ night }: RainTreeProps) {
 
   return (
     <group>
-      {/* Dark canopy mass, so you can't see through to lights on the far side. */}
+      {/*
+        The interior. Not the canopy — the leaves are. This only stops you
+        seeing the far side's bulbs through a gap in the near foliage, so it
+        sits well inside the leaf mass and is vertex-mottled rather than flat.
+      */}
       <mesh geometry={shellGeometry}>
-        <meshStandardMaterial color="#17301c" roughness={1} flatShading side={DoubleSide} />
+        <meshLambertMaterial
+          color={SHELL_COLOR}
+          vertexColors
+          flatShading
+          side={DoubleSide}
+        />
       </mesh>
 
       {/* Stout low bole */}
@@ -779,10 +801,10 @@ export default function RainTree({ night }: RainTreeProps) {
         <cylinderGeometry
           args={[TRUNK_TOP_RADIUS, TRUNK_BASE_RADIUS, TRUNK_HEIGHT, 14]}
         />
-        <meshStandardMaterial color="#4a3b2c" roughness={1} />
+        <meshStandardMaterial color={BARK_COLOR} roughness={1} />
       </mesh>
 
-      {/* Main limbs lifting into the crown, all finishing under the shell */}
+      {/* Main limbs lifting into the crown, all finishing under the leaves */}
       {branches.map((branch) => (
         <mesh
           key={branch.key}
@@ -793,9 +815,17 @@ export default function RainTree({ night }: RainTreeProps) {
           <cylinderGeometry
             args={[BRANCH_TIP_RADIUS, BRANCH_BASE_RADIUS, BRANCH_LENGTH, 8]}
           />
-          <meshStandardMaterial color="#4a3b2c" roughness={1} />
+          <meshStandardMaterial color={BARK_COLOR} roughness={1} />
         </mesh>
       ))}
+
+      {/* Secondary branching, so from underneath there are limbs and not a lid */}
+      <mesh geometry={twigGeometry} castShadow>
+        <meshLambertMaterial color={BARK_COLOR} />
+      </mesh>
+
+      {/* Every leaf in the tree, in one draw call */}
+      <mesh geometry={foliageGeometry} material={foliageMaterial} castShadow />
 
       {/* Every bulb, curtain strand and dancing ball, in one draw call */}
       <points ref={pointsRef} geometry={geometry} frustumCulled={false}>

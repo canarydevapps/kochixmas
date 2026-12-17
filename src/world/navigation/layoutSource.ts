@@ -12,7 +12,7 @@
  * a test harness via `setLayout()`.
  */
 
-import layoutUrl from '../../../data/fort-kochi-layout.json?url'
+import layoutUrl from '../../../data/marine-drive-layout.json?url'
 
 /** `[x, z]` in metres. x = east, z = south (north is -z). Origin = Parade Ground centre. */
 export type Vec2 = [number, number]

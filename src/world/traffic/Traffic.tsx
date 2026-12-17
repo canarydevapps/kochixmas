@@ -45,7 +45,7 @@ import {
   type BufferGeometry,
   type Material,
 } from 'three'
-import layoutUrl from '../../../data/fort-kochi-layout.json?url'
+import layoutUrl from '../../../data/marine-drive-layout.json?url'
 import Barricades, { buildBarricades } from './barricades'
 import { TrafficSim, type StaticObstacle } from './driving'
 import { buildParkedVehicles } from './parked'

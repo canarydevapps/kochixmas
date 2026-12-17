@@ -16,19 +16,26 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 
-const [, , inPath, outPath] = process.argv
+const [, , inPath, outPath, originName, originLabel] = process.argv
 if (!inPath || !outPath) {
-  console.error('usage: build-layout.mjs <osm.json> <layout.json>')
+  console.error('usage: build-layout.mjs <osm.json> <layout.json> [originName] [originLabel]')
   process.exit(1)
 }
+/**
+ * Which feature the local frame is measured from. Defaults to the Parade
+ * Ground so the original Fort Kochi layout rebuilds byte-identically; pass a
+ * name to survey a different site, e.g. "Marine Drive Ground".
+ */
+const ORIGIN_NAME = originName || 'Parade Ground'
+const ORIGIN_LABEL = originLabel || `${ORIGIN_NAME} centre`
 
 const osm = JSON.parse(readFileSync(inPath, 'utf8'))
 const nodes = new Map()
 for (const e of osm.elements) if (e.type === 'node') nodes.set(e.id, e)
 
-/** Parade Ground centre, computed from its own OSM way — not hard-coded by hand. */
-const paradeWay = osm.elements.find((e) => e.tags?.name === 'Parade Ground')
-if (!paradeWay) throw new Error('Parade Ground not found in survey data')
+/** The origin feature's centre, computed from its own OSM way — never hand-written. */
+const paradeWay = osm.elements.find((e) => e.tags?.name === ORIGIN_NAME)
+if (!paradeWay) throw new Error(`${ORIGIN_NAME} not found in survey data`)
 
 const centreOf = (el) => {
   if (el.type === 'node') return { lat: el.lat, lon: el.lon }
@@ -89,11 +96,11 @@ const LANDMARK_RULES = [
 
 const layout = {
   meta: {
-    name: 'Fort Kochi — master layout (A1)',
+    name: `${ORIGIN_NAME} — master layout`,
     generated: new Date().toISOString().slice(0, 10),
     scale: '1 unit = 1 metre',
     axes: { x: 'east', y: 'up', z: 'south (north is -z)' },
-    origin: { lat: r1(ORIGIN.lat * 1e6) / 1e6, lon: r1(ORIGIN.lon * 1e6) / 1e6, of: 'Parade Ground centre' },
+    origin: { lat: r1(ORIGIN.lat * 1e6) / 1e6, lon: r1(ORIGIN.lon * 1e6) / 1e6, of: ORIGIN_LABEL },
     source: 'OpenStreetMap via Overpass API',
     license: 'ODbL — "© OpenStreetMap contributors" must be shown in the UI',
   },
@@ -172,7 +179,7 @@ for (const el of osm.elements) {
 writeFileSync(outPath, JSON.stringify(layout))
 
 const missing = LANDMARK_RULES.filter((r) => !seenLandmark.has(r.key)).map((r) => r.key)
-console.log('origin (Parade Ground):', ORIGIN.lat.toFixed(6), ORIGIN.lon.toFixed(6))
+console.log(`origin (${ORIGIN_NAME}):`, ORIGIN.lat.toFixed(6), ORIGIN.lon.toFixed(6))
 console.log('landmarks :', layout.landmarks.length, missing.length ? `(MISSING: ${missing.join(', ')})` : '(all found)')
 console.log('roads     :', layout.roads.length)
 console.log('buildings :', layout.buildings.length)

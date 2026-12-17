@@ -191,7 +191,9 @@ export default function Terrain({ night, radius, center }: TerrainProps) {
       // of the resulting pixel: ground 43%, grass 39%, pitch 42%, paving 40%.
       // The earlier physically-plausible values landed at 4-9% and read black.
       // If daylight.ts' night intensities drop, these need re-tuning.
-      ground: new Color('#9b8f78').lerp(new Color('#978b73'), night),
+      // Marine Drive's land is vegetated, not sand: the previous pale tan read as
+      // a grey wash across the whole frame once the fog range opened up.
+      ground: new Color('#6e7a56').lerp(new Color('#5c6747'), night),
       sand: new Color('#dcc9a4').lerp(new Color('#b5a68a'), night),
       grass: new Color('#5f7c48').lerp(new Color('#718c57'), night),
       pitch: new Color('#71954f').lerp(new Color('#739357'), night),

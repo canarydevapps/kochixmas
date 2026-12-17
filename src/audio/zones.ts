@@ -162,7 +162,7 @@ export interface WorldGeometry {
  */
 function layoutModules(): Record<string, () => Promise<unknown>> {
   try {
-    return import.meta.glob('/data/fort-kochi-layout.json')
+    return import.meta.glob('/data/marine-drive-layout.json')
   } catch {
     return {}
   }

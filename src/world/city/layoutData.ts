@@ -1,16 +1,16 @@
 /**
- * Typed access to the master survey in `data/fort-kochi-layout.json`.
+ * Typed access to the master survey in `data/marine-drive-layout.json`.
  *
  * The survey is the single source of truth for where Fort Kochi actually is:
  * nothing in here invents geometry, it only reshapes what A1 extracted from
  * OpenStreetMap. Coordinates are metres on a local tangent plane with the
- * Parade Ground centre at the origin, x east and z south (north is -z), which
+ * Marine Drive Ground centre at the origin, x east and z south (north is -z), which
  * is exactly three.js' ground plane.
  *
  * Source data © OpenStreetMap contributors, ODbL.
  */
 import { ShapeUtils, Vector2 } from 'three'
-import rawLayout from '../../../data/fort-kochi-layout.json'
+import rawLayout from '../../../data/marine-drive-layout.json'
 
 export type Point = readonly [number, number]
 export type Ring = readonly Point[]

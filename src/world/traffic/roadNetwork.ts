@@ -1,6 +1,6 @@
 /**
  * A drivable lane graph built from the real Fort Kochi road polylines in
- * `data/fort-kochi-layout.json`.
+ * `data/marine-drive-layout.json`.
  *
  * WHY A SEPARATE GRAPH
  * The layout file stores OSM ways: one polyline per way, with ways meeting at
