@@ -35,7 +35,18 @@ export default defineConfig({
           root: import.meta.dirname,
           include: ['tests/unit/**/*.test.ts'],
           environment: 'node',
-          testTimeout: 20_000,
+          /*
+           * 60 s, not the 5 s default and not the 20 s this started at. These
+           * are not micro-tests: several of them raster the real 880x690 m
+           * survey, build the real nav graph, or fuzz tens of thousands of
+           * controller positions against it. On an unloaded box the whole
+           * project runs in well under a minute; on this one, with fourteen
+           * agents building at once, the field raster alone has been measured
+           * between 600 ms and 1.2 s and the controller fuzz in
+           * playerNav.test.ts went over 20 s. A budget that fails on machine
+           * load teaches people to ignore red, which is worse than a slow test.
+           */
+          testTimeout: 60_000,
         },
       },
       {

@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-nwr4M8im.js";
 import { f as useFrame, g as require_react, m as require_jsx_runtime, o as Canvas } from "./r3f-KJj2jny5.js";
 import { t as require_client } from "./react-DZdFA0na.js";
-import { A as CANOPY_HALF_SPREAD, C as CHANNEL, D as WALKWAY, E as TREE, F as RIG_ORIGIN, I as SPEAKER_STACKS, L as suggestedCrowdCount, M as DANCE_ZONE_POLYGON, N as RAIN_TREE_CENTRE, O as DJ_SEED, P as RIG_FOOTPRINT, R as localPose, S as BRIDGE, T as OPEN_WATER, _ as AvatarRig, a as decodeServerMessage, b as WALK_SPEED, c as encodeHello, d as encodeVoice, f as toPlayerState, g as setJoystickAxes, h as releaseJoystick, i as STATE, j as DANCE_ZONE_CENTRE, k as createBeatClock, l as encodeMove, m as computeDaylightForHour, n as PING_INTERVAL_MS, o as dequantPos, p as computeDaylight, s as dequantYaw, t as Scene, u as encodePing, v as GAIT_PARAM_DAMP, w as JETTY, x as strideLengthFor, y as JOG_SPEED } from "./perf-BehBYjik.js";
+import { A as DANCE_ZONE_CENTRE, C as JETTY, D as DJ_SEED, E as WALKWAY, F as SPEAKER_STACKS, I as suggestedCrowdCount, L as localPose, M as RAIN_TREE_CENTRE, N as RIG_FOOTPRINT, O as createBeatClock, P as RIG_ORIGIN, S as CHANNEL, T as TREE, _ as AvatarRig, a as decodeServerMessage, b as strideLengthFor, c as encodeHello, d as encodeVoice, f as toPlayerState, g as setJoystickAxes, h as releaseJoystick, i as STATE, j as DANCE_ZONE_POLYGON, k as CANOPY_HALF_SPREAD, l as encodeMove, m as computeDaylightForHour, n as PING_INTERVAL_MS, o as dequantPos, p as computeDaylight, s as dequantYaw, t as Scene, u as encodePing, v as GAIT_PARAM_DAMP, w as OPEN_WATER, x as BRIDGE, y as WALK_SPEED } from "./perf-DdXXLZtw.js";
 // \0vite/modulepreload-polyfill.js
 (function polyfill() {
 	const relList = document.createElement("link").relList;
@@ -2356,7 +2356,8 @@ function createDjMusic(engine) {
 			const directGain = .42 + .58 * facing;
 			const directTone = .3 + .7 * facing;
 			const gain = reach * def.gain * directGain * (.55 + .45 * clamp(phase, 0, 1));
-			if (!(gain > 8e-4)) {
+			const mix = engine.getMix();
+			if (!(gain > 8e-4 && !mix.muted && mix.music > 5e-4)) {
 				if (scheduling) silence();
 				return;
 			}
@@ -2509,13 +2510,15 @@ function createFireworkAudio(engine) {
 *     footstep. Each surface has six independent renderings and the engine
 *     picks one per step (see footstepSynth.ts).
 *
-* HOW THE CADENCE IS KEPT HONEST. The renderer's gait solver (world/avatar/
-* animations.ts) advances its cycle by `speed / (2 * stride)` with `stride`
-* eased toward `strideLengthFor(speed)`, and plants the right foot as the
-* cycle wraps through 0 and the left as it passes 0.5. This module runs the
-* same arithmetic with the same constants, taken from that module rather than
-* copied, so the step RATE is the renderer's step rate by construction at
-* every speed, including through the walk -> jog -> sprint ramp.
+* HOW THE CADENCE IS KEPT HONEST. The renderer's gait solver
+* (world/avatar/body/gait.ts) advances its cycle by `speed / (2 * stride)`
+* with `stride` eased toward `strideLengthFor(speed)` at `GAIT_PARAM_DAMP`,
+* and plants the right foot as the cycle wraps through 0 and the left as it
+* passes 0.5. This module runs that same arithmetic, with the stride curve and
+* the damping IMPORTED from that module rather than copied, so the step rate
+* is the renderer's step rate by construction at every speed — including
+* through the walk -> jog -> sprint ramp, and including whatever the stride
+* curve is retuned to next.
 *
 * WHAT IT STILL CANNOT DO. It does not know the renderer's *phase*, only its
 * rate: the controller reports position and speed, not heel strikes. So the
@@ -2527,27 +2530,11 @@ function createFireworkAudio(engine) {
 /** Below this the body counts as stopping, and takes one settling step. */
 var SETTLE_SPEED = .25;
 /** Cycles per second the gait creeps at while settling. Matches the solver. */
-var SETTLE_RATE = 1.1;
-/** Duty cycle — the fraction of the cycle a foot is planted. */
-var DUTY_SLOW = .6;
-var GAIT_SLOW_SPEED = .5;
+var SETTLE_RATE = 1.05;
 /** Top speed the controller will ever report, for normalising effort. */
 var SPRINT_SPEED = 5.4;
 /** The avatar height the rig is drawn at 1:1. */
 var BASE_HEIGHT = 1.7;
-/** Duty cycle at a speed, matching `gaitParamsFor`. */
-function dutyFor(speed) {
-	return DUTY_SLOW + -.09999999999999998 * clamp((Math.abs(speed) - GAIT_SLOW_SPEED) / (JOG_SPEED - GAIT_SLOW_SPEED), 0, 1);
-}
-/**
-* True when both feet are down — the only point in the cycle a stopping body
-* is allowed to stop at. Mirrors the solver: the right foot is in stance for
-* phase < duty, the left for (phase + 0.5 mod 1) < duty.
-*/
-function bothPlanted(phase, duty) {
-	const left = phase >= .5 ? phase - .5 : phase + .5;
-	return phase < duty && left < duty;
-}
 function createFootsteps(engine) {
 	let phase = .27;
 	let stride = strideLengthFor(WALK_SPEED);
@@ -2557,6 +2544,12 @@ function createFootsteps(engine) {
 	let lastSurface = "grass";
 	/** Alternates every plant: a real gait is not perfectly symmetric. */
 	let right = true;
+	/**
+	* Whether the one settling step is still owed. A body that stops mid-stride
+	* puts the airborne foot down; it does not then keep stepping on the spot,
+	* so this is spent on the next plant and only renewed by moving again.
+	*/
+	let settleOwed = false;
 	const plant = (pose, surfaceAt) => {
 		const side = right ? 1 : -1;
 		const sx = Math.cos(pose.heading) * side * .17;
@@ -2586,11 +2579,10 @@ function createFootsteps(engine) {
 			const target = strideLengthFor(localSpeed);
 			stride += (target - stride) * (1 - Math.exp(-GAIT_PARAM_DAMP * step));
 			let cycles = localSpeed / (2 * Math.max(.05, stride)) * step;
-			const duty = dutyFor(localSpeed);
 			if (localSpeed < SETTLE_SPEED) {
-				if (bothPlanted(phase, duty)) cycles = 0;
-				else cycles = Math.max(cycles, SETTLE_RATE * step);
-			}
+				if (!settleOwed) return 0;
+				cycles = Math.max(cycles, SETTLE_RATE * step);
+			} else settleOwed = true;
 			if (cycles <= 0) return 0;
 			let fired = 0;
 			let remaining = cycles;
@@ -2606,6 +2598,10 @@ function createFootsteps(engine) {
 				phase = next >= 1 ? 0 : .5;
 				plant(pose, surfaceAt);
 				fired++;
+				if (localSpeed < SETTLE_SPEED) {
+					settleOwed = false;
+					break;
+				}
 			}
 			if (phase >= 1) phase -= Math.floor(phase);
 			return fired;
@@ -2618,6 +2614,7 @@ function createFootsteps(engine) {
 			phase = .27;
 			stride = strideLengthFor(WALK_SPEED);
 			right = true;
+			settleOwed = false;
 		},
 		stats: () => ({
 			steps,
@@ -2780,6 +2777,21 @@ function bedLevelAt(x, z) {
 	let level = 0;
 	for (const zone of ZONES) level += w[zone.id] * zone.bedTrim;
 	return level;
+}
+/**
+* True on the dance floor proper — the trapezoid, not the zone's circle. Used
+* to decide when the crowd is close enough to be shouting over the PA.
+*/
+function isOnDanceFloor(x, z) {
+	let inside = false;
+	for (let i = 0, j = DANCE_FLOOR.length - 1; i < DANCE_FLOOR.length; j = i++) {
+		const a = DANCE_FLOOR[i];
+		const b = DANCE_FLOOR[j];
+		if (a[1] > z !== b[1] > z) {
+			if (x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1] || 1e-9) + a[0]) inside = !inside;
+		}
+	}
+	return inside;
 }
 // src/audio/useSpatialAudio.ts
 /** Crowd is measured inside this radius — the spec's 15 m. */
@@ -2959,7 +2971,9 @@ function useSpatialAudio(options = {}) {
 					z: p.z
 				});
 			}
-			const floorGain = clamp(suggestedCrowdCount(phase) / 260, 0, 1.25);
+			const dancers = suggestedCrowdCount(phase);
+			const onFloor = isOnDanceFloor(l.x, l.z);
+			const floorGain = clamp(dancers / 260, 0, 1.25) * (onFloor ? 1.45 : 1);
 			for (let i = 0; i < floorKnots.length; i++) {
 				const k = floorKnots[i];
 				if (!k) continue;
@@ -5352,11 +5366,14 @@ var MAX_FAR_RENDER_DELAY_MS = 1400;
 /** The server's broadcast period. Gaps are measured against this. */
 var TICK_PERIOD_MS = 100;
 /**
-* How much of a track's own arrival interval to hold as buffer, as a multiple.
-* 1.3 keeps renderTime bracketed by two real samples even when one arrives a
-* third of an interval late, which is most of the lateness there is.
+* How much of a track's worst recent gap to hold as buffer, as a multiple.
+*
+* The window's maximum is a sample of a distribution, not its bound, so the
+* next gap can always be a little worse than any seen so far. 1.4 covers that
+* without inventing lag: on a clean link it puts the buffer at 140 ms, and on
+* the slowest tier at 1.1 s against an 800 ms packet interval.
 */
-var INTERVAL_HEADROOM = 1.3;
+var INTERVAL_HEADROOM = 1.4;
 /**
 * How many recent arrival gaps a track's interval is the MAXIMUM of.
 *
@@ -5373,28 +5390,65 @@ var INTERVAL_HEADROOM = 1.3;
 *  - A MAXIMUM over a window covers a recurring worst case for as long as it
 *    keeps recurring, and forgets it within a window once it stops.
 *
-* Twelve gaps is 1.2 s at the full tick rate: long enough that ordinary jitter
-* keeps the buffer honest, short enough that a player walking towards you out
-* of a slow tier gets their tight buffer back within a second or so.
+* Twenty-four gaps is 2.4 s at the full tick rate. Twelve was not enough, and
+* the way it failed is instructive: the window's maximum was an UNDERESTIMATE
+* of the link's worst gap, because over only 1.2 s a link whose gaps run to
+* 180 ms had often shown nothing worse than 140. The buffer was then sized for
+* 140, and starved the moment a 180 turned up — once every six seconds or so,
+* as a 7 cm jump.
+*
+* The cost of the longer window is that a player PROMOTED from a slow tier —
+* someone walking towards you — keeps their long buffer until the slow gaps age
+* out, which is a couple of seconds. They are drawn further in the past than
+* they need to be for that time, which is the cheap direction to be wrong in.
 */
-var GAP_WINDOW = 12;
+var GAP_WINDOW = 24;
+/** Longest frame interval the buffer slew will credit. A backgrounded tab comes
+*  back with minutes on the clock, and spending all of it in one step is
+*  exactly the discontinuity the slew exists to prevent. */
+var MAX_SLEW_ELAPSED_MS = 100;
 /**
-* How far the de-jittered timeline may fall behind raw arrivals before it is
-* pulled towards them, and how hard. This only fires on a sustained drift
-* between the two clocks' RATES — a phone crystal against a server crystal is
-* tens of parts per million, so this is a slow correction for a slow problem,
-* and it is deliberately the gentlest adjustment here because it is the one
-* that can move an avatar for a reason the player cannot see.
+* How far the measured latency may sit above the lowest seen before the
+* timeline is pulled towards it, and how hard.
+*
+* This fires only on a sustained drift between the two machines' clock RATES —
+* a phone crystal against a server crystal is tens of parts per million — so it
+* is a slow correction for a slow problem. The threshold keeps ordinary jitter,
+* which is transient, from dragging the timeline late.
 */
 var BASELINE_PULL_THRESHOLD_MS = 250;
 var BASELINE_PULL = .02;
+/** How much of a newly discovered lower latency to take per packet. The
+*  correction applies to the whole timeline, so taking it gradually keeps it
+*  from landing as one frame of movement. */
+var OFFSET_FALL = .2;
 /**
-* How much of the discrepancy to take back when a frame arrives earlier than
-* the de-jittered timeline expected. A quarter: fast enough to find a link's
-* true minimum latency in under a second, gentle enough that finding it is not
-* itself visible as a lurch.
+* THE BUFFER LENGTH IS SLEWED, and this is the last piece of the puzzle.
+*
+* `renderTime = now - delay`. So ANY change in `delay` moves renderTime by more
+* or less than real time, and the avatar sprints or stalls for exactly one
+* frame. This was the final artefact in this file, and it survived three wrong
+* diagnoses: the stamps were already perfectly even and the buffer already
+* covered every gap, and still a 4 cm step appeared about once every few
+* seconds — because the gap window's maximum had changed and the buffer had
+* resized itself underneath the renderer, by 13 ms, in one frame.
+*
+* So the delay moves at a limited rate, as a fraction of real time:
+*
+*   GROW  (renderTime advances more slowly — the avatar briefly slows down)
+*         Allowed to be fairly quick. A buffer that has not grown enough yet
+*         STARVES, and starving is a full stop followed by a catch-up sprint,
+*         which is far more visible than moving at half speed for a moment.
+*   SHRINK (renderTime advances faster — the avatar briefly speeds up)
+*         Kept slow. There is never any urgency about shrinking a buffer: being
+*         over-buffered costs only a little lag that nobody can see.
+*
+* At these rates the drawn speed stays within -50%/+10% of true for the short
+* periods when the buffer is moving, which on a 2.3 cm frame is a few
+* millimetres.
 */
-var ANCHOR_PULL = .25;
+var DELAY_GROW = .5;
+var DELAY_SHRINK = .1;
 /**
 * Above this, a track is treated as deliberately slowed by the server rather
 * than merely jittery, and gets a buffer sized to its own interval.
@@ -5484,6 +5538,9 @@ var RemoteTracks = class {
 	* evenly, so every bit of unevenness here is the network.
 	*/
 	jitterMs = 0;
+	/** Local time of the previous `sample()` call, for rate-limiting buffer
+	*  changes. Zero before the first frame. */
+	lastNow = 0;
 	get size() {
 		return this.tracks.size;
 	}
@@ -5511,10 +5568,11 @@ var RemoteTracks = class {
 		const ceiling = track.intervalMs <= SLOW_TRACK_THRESHOLD_MS ? 260 : MAX_FAR_RENDER_DELAY_MS;
 		return clampDelay(track.intervalMs * INTERVAL_HEADROOM, ceiling);
 	}
-	/** This track's buffer, for diagnostics and for the tests. */
+	/** This track's buffer as actually in use, for diagnostics and for tests. */
 	trackDelayMs(id) {
 		const track = this.tracks.get(id);
-		return track === void 0 ? this.renderDelayMs : this.delayFor(track);
+		if (track === void 0) return this.renderDelayMs;
+		return track.currentDelayMs === 0 ? this.delayFor(track) : track.currentDelayMs;
 	}
 	/** This track's smoothed arrival interval, in milliseconds. */
 	trackIntervalMs(id) {
@@ -5543,11 +5601,13 @@ var RemoteTracks = class {
 			count: 0,
 			lastSampleAt: 0,
 			intervalMs: TICK_PERIOD_MS,
+			currentDelayMs: 0,
 			gaps: new Array(GAP_WINDOW).fill(TICK_PERIOD_MS),
 			gapHead: 0,
 			gapCount: 0,
-			lastServerTime: 0,
 			lastArrivalAt: 0,
+			offsetMs: 0,
+			offsetKnown: false,
 			baseline: 0
 		});
 	}
@@ -5597,15 +5657,15 @@ var RemoteTracks = class {
 		const track = this.tracks.get(id);
 		if (track === void 0) return;
 		let stamp;
-		if (track.count === 0) stamp = t;
-		else {
-			const serverDelta = serverTime - track.lastServerTime;
-			const arrivalGap = t - track.lastArrivalAt;
-			const spacing = track.lastServerTime > 0 && Number.isFinite(serverDelta) && serverDelta > 0 && serverDelta < MAX_TRACKED_GAP_MS ? serverDelta : arrivalGap;
-			stamp = track.baseline + spacing;
-			if (t < stamp) stamp += (t - stamp) * ANCHOR_PULL;
-			else if (t - stamp > BASELINE_PULL_THRESHOLD_MS) stamp += (t - stamp) * BASELINE_PULL;
-		}
+		if (Number.isFinite(serverTime) && serverTime > 0) {
+			const observed = t - serverTime;
+			if (!track.offsetKnown) {
+				track.offsetMs = observed;
+				track.offsetKnown = true;
+			} else if (observed < track.offsetMs) track.offsetMs += (observed - track.offsetMs) * OFFSET_FALL;
+			else if (observed - track.offsetMs > BASELINE_PULL_THRESHOLD_MS) track.offsetMs += (observed - track.offsetMs) * BASELINE_PULL;
+			stamp = serverTime + track.offsetMs;
+		} else stamp = track.count === 0 ? t : Math.max(t, track.baseline);
 		if (track.count > 0) {
 			const newest = track.samples[track.head];
 			if (stamp < newest.t) return;
@@ -5632,7 +5692,6 @@ var RemoteTracks = class {
 		slot.state = state;
 		if (track.count < SAMPLE_CAPACITY) track.count++;
 		track.baseline = stamp;
-		track.lastServerTime = serverTime;
 		track.lastArrivalAt = t;
 		track.lastSampleAt = t;
 	}
@@ -5650,11 +5709,20 @@ var RemoteTracks = class {
 	* @param now local Date.now() — passed in so the caller can keep one clock.
 	*/
 	sample(now, out) {
+		const elapsed = this.lastNow === 0 ? 0 : Math.min(MAX_SLEW_ELAPSED_MS, Math.max(0, now - this.lastNow));
+		this.lastNow = now;
 		let written = 0;
 		for (const track of this.tracks.values()) {
 			if (track.count === 0) continue;
 			if (now - track.lastSampleAt > STALE_MS) continue;
-			const renderTime = now - this.delayFor(track);
+			const wanted = this.delayFor(track);
+			if (track.currentDelayMs === 0) track.currentDelayMs = wanted;
+			else {
+				const difference = wanted - track.currentDelayMs;
+				const step = elapsed * (difference > 0 ? DELAY_GROW : DELAY_SHRINK);
+				track.currentDelayMs += Math.abs(difference) <= step ? difference : Math.sign(difference) * step;
+			}
+			const renderTime = now - track.currentDelayMs;
 			const newest = this.at(track, 0);
 			let x = newest.x;
 			let z = newest.z;

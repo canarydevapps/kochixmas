@@ -1271,6 +1271,12 @@ function buildAndStep(centerX: number, centerZ: number, count: number, seed: num
  * x 10..54, z -165..-116 is not in this survey at all — see the findings note on
  * `promenadeFlowWindow`.) These exist so that the "nobody is trapped" assertion
  * below cannot pass vacuously.
+ *
+ * The building point is deliberately 220 m south-west of the walkway: every
+ * surveyed footprint in the strip x 70..140, z -85..-10 ALSO reads as water,
+ * because the composed `OPEN_WATER` ring from `marine/composition` overlaps
+ * them. `insideBuilding` and `insideWater` are not disjoint, so a fixture that
+ * needed them to be would be testing the composition, not the predicate.
  */
 const INSIDE_A_BUILDING = { x: -16, z: -221 }
 const IN_THE_BACKWATERS = { x: -60, z: -190 }

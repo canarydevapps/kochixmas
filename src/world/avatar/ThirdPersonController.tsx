@@ -659,7 +659,14 @@ export default function ThirdPersonController({
 
     // The same `speed.current` that moved the body above sets the stride
     // cadence — converted to rig-local metres for short or tall avatars.
-    const pose = updateAnimator(animator, nextState, speed.current / rigScale, dt, time)
+    // The 7th argument is the body's heading, and it is not optional in
+    // practice. Without it a planted foot slides 0.371 m/s through a
+    // sustained 0.9 rad/s turn, because the solver pins feet in BODY space
+    // and cannot hold them still in the world while the pelvis rotates over
+    // them. With it, 0.012 m/s -- and the body leans into corners.
+    const pose = updateAnimator(
+      animator, nextState, speed.current / rigScale, dt, time, undefined, heading.value,
+    )
 
     const rigHandle = rig.current
     if (rigHandle) {

@@ -1,7 +1,7 @@
 /*
  * Take the measurement in a Chrome of our own, from the command line.
  *
- *     node src/world/perf/measureHeadless.mts [url]
+ *     node src/world/perf/measureHeadless.mts [url] [distDir] [frames] [attrFrames]
  *
  * WHY NOT JUST OPEN A TAB. Ten agents share one browser on this machine, and
  * all of a browser's tabs share ONE GPU process. With six tabs each rendering
@@ -82,6 +82,16 @@ type Pending = {
 async function main(): Promise<void> {
   const url = process.argv[2] ?? DEFAULT_URL
   const distDir = process.argv[3] ?? 'dist-perf'
+  /*
+   * Low by default. On a machine where several other WebGL contexts are live
+   * this page runs at a few frames a second, and a phase is counted in FRAMES,
+   * not seconds -- 90 frames at 4 fps is twenty-two seconds of one phase. The
+   * statistics do not need many samples to give a usable median, and a run
+   * that finishes is worth more than a run with tighter error bars that never
+   * returns.
+   */
+  const frames = Number(process.argv[4] ?? 30)
+  const attributionFrames = Number(process.argv[5] ?? 10)
   const binary = findChrome()
   const port = 9800 + Math.floor(Math.random() * 180)
   const profileDir = mkdtempSync(join(tmpdir(), 'canary-perf-'))
@@ -152,7 +162,7 @@ async function main(): Promise<void> {
     await call('Runtime.enable')
     await call('Page.navigate', { url })
 
-    const evaluate = async <T>(expression: string, timeoutMs = 180_000): Promise<T> => {
+    const evaluate = async <T,>(expression: string, timeoutMs = 180_000): Promise<T> => {
       const result = await call('Runtime.evaluate', {
         expression,
         awaitPromise: true,
@@ -222,8 +232,8 @@ async function main(): Promise<void> {
       `(async () => {
          const perf = window.__perfHarness
          const report = await perf.runPerfProbe(window.__store, {
-           frames: 90,
-           attributionFrames: 30,
+           frames: ${frames},
+           attributionFrames: ${attributionFrames},
          })
          window.__report = report
          return perf.formatReport(report)

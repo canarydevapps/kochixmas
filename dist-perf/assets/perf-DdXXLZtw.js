@@ -430,17 +430,18 @@ var CHANNEL = [
 * boat can run from under the bridge straight out into open water.
 */
 var OPEN_WATER = [
-	[118, -430],
+	[56, -430],
 	[560, -430],
 	[560, 470],
-	[150, 470],
-	[138, 400],
-	[128, 120],
-	[122, -173],
+	[104, 470],
+	[101, 400],
+	[81, 250],
+	[66, 120],
+	[54, -173],
 	[210, -173],
 	[210, -199],
-	[120, -199],
-	[116, -330]
+	[54, -199],
+	[54, -330]
 ];
 /** The boat jetty, reaching out from the right-hand shore. Bottom-right. */
 var JETTY = [[150, 250], [214, 268]];
@@ -473,123 +474,6 @@ var BOAT_LANES = [
 		[386, -200]
 	]
 ];
-// src/world/avatar/body/pose.ts
-/**
-* The pose vector: every joint channel the player body can be driven through.
-*
-* One flat `Record<PoseKey, number>` rather than nested objects, because the
-* whole animation system blends poses channel-by-channel and allocates nothing
-* per frame. Adding a channel here automatically widens `AvatarPose`,
-* `createPose`, `copyPose` and `blendPose` — they are all derived from this
-* list, so they can never drift apart from it.
-*
-* SIGN CONVENTIONS (skeleton.ts turns these into Euler angles):
-*  - pitch  positive moves the far end of the segment toward the facing
-*           direction (-Z). True for segments that hang down (arms, legs) and
-*           for ones that point up (spine, head) alike — the skeleton flips
-*           rotation.x for the upward ones so authors only think "forward".
-*  - roll   positive moves the far end AWAY from the body midline (abduction).
-*           Mirrored per side by the skeleton. For spine/chest/head, positive
-*           means leaning to the avatar's own right.
-*  - yaw    positive turns to the avatar's left.
-* Radians everywhere; `hipsOffsetY` is metres.
-*/
-var POSE_KEYS = [
-	"hipsOffsetY",
-	"hipsPitch",
-	"hipsRoll",
-	"hipsYaw",
-	"spinePitch",
-	"spineRoll",
-	"spineYaw",
-	"torsoPitch",
-	"torsoRoll",
-	"torsoYaw",
-	"neckPitch",
-	"neckRoll",
-	"neckYaw",
-	"headPitch",
-	"headRoll",
-	"headYaw",
-	"leftClaviclePitch",
-	"leftClavicleYaw",
-	"rightClaviclePitch",
-	"rightClavicleYaw",
-	"leftArmPitch",
-	"leftArmRoll",
-	"leftArmYaw",
-	"leftForearmPitch",
-	"leftForearmRoll",
-	"leftHandPitch",
-	"leftHandRoll",
-	"rightArmPitch",
-	"rightArmRoll",
-	"rightArmYaw",
-	"rightForearmPitch",
-	"rightForearmRoll",
-	"rightHandPitch",
-	"rightHandRoll",
-	"leftThighPitch",
-	"leftThighRoll",
-	"leftShinPitch",
-	"leftFootPitch",
-	"leftFootYaw",
-	"leftFootRoll",
-	"leftToePitch",
-	"rightThighPitch",
-	"rightThighRoll",
-	"rightShinPitch",
-	"rightFootPitch",
-	"rightFootYaw",
-	"rightFootRoll",
-	"rightToePitch",
-	"hairPitch",
-	"hairYaw",
-	"hemPitch",
-	"hemRoll"
-];
-function createPose$2() {
-	const pose = {};
-	for (const key of POSE_KEYS) pose[key] = 0;
-	return pose;
-}
-var clamp$4 = (value, min, max) => value < min ? min : value > max ? max : value;
-/** Ease-in-out. A crossfade driven through this has zero velocity at both
-*  ends, so nothing pops in or out. */
-function smoothstep$1(t) {
-	const k = clamp$4(t, 0, 1);
-	return k * k * (3 - 2 * k);
-}
-/** Linear per-channel blend. Every channel is a small angle far from +-PI, so
-*  there is no wrap-around to worry about. */
-function blendPose(a, b, t, out) {
-	const k = clamp$4(t, 0, 1);
-	for (const key of POSE_KEYS) out[key] = a[key] + (b[key] - a[key]) * k;
-	return out;
-}
-/**
-* Piecewise-linear lookup over a rising table of breakpoints. Used for every
-* gait parameter, so each one is authored as "what it is at walk / jog / run /
-* sprint" rather than as a formula nobody can read.
-*
-* `xs` must be sorted ascending. Outside the table the end value is held.
-*/
-function sampleCurve(xs, ys, x) {
-	const n = xs.length;
-	if (n === 0) return 0;
-	if (x <= xs[0]) return ys[0];
-	const last = n - 1;
-	if (x >= xs[last]) return ys[last];
-	let i = 1;
-	while (i < last && xs[i] < x) i++;
-	const x0 = xs[i - 1];
-	const x1 = xs[i];
-	const y0 = ys[i - 1];
-	const y1 = ys[i];
-	const span = x1 - x0;
-	if (span <= 0) return y1;
-	return y0 + (y1 - y0) * (x - x0) / span;
-}
 // src/world/avatar/body/skeleton.ts
 /** The height the body is modelled at. `appearance.height` scales from it. */
 var BASE_HEIGHT = 1.7;
@@ -872,6 +756,123 @@ function applyPoseToJoints(joints, pose) {
 	if (rightFoot) rightFoot.rotation.set(pose.rightFootPitch, pose.rightFootYaw, pose.rightFootRoll);
 	const rightToe = joints.rightToe;
 	if (rightToe) rightToe.rotation.set(pose.rightToePitch, 0, 0);
+}
+// src/world/avatar/body/pose.ts
+/**
+* The pose vector: every joint channel the player body can be driven through.
+*
+* One flat `Record<PoseKey, number>` rather than nested objects, because the
+* whole animation system blends poses channel-by-channel and allocates nothing
+* per frame. Adding a channel here automatically widens `AvatarPose`,
+* `createPose`, `copyPose` and `blendPose` — they are all derived from this
+* list, so they can never drift apart from it.
+*
+* SIGN CONVENTIONS (skeleton.ts turns these into Euler angles):
+*  - pitch  positive moves the far end of the segment toward the facing
+*           direction (-Z). True for segments that hang down (arms, legs) and
+*           for ones that point up (spine, head) alike — the skeleton flips
+*           rotation.x for the upward ones so authors only think "forward".
+*  - roll   positive moves the far end AWAY from the body midline (abduction).
+*           Mirrored per side by the skeleton. For spine/chest/head, positive
+*           means leaning to the avatar's own right.
+*  - yaw    positive turns to the avatar's left.
+* Radians everywhere; `hipsOffsetY` is metres.
+*/
+var POSE_KEYS = [
+	"hipsOffsetY",
+	"hipsPitch",
+	"hipsRoll",
+	"hipsYaw",
+	"spinePitch",
+	"spineRoll",
+	"spineYaw",
+	"torsoPitch",
+	"torsoRoll",
+	"torsoYaw",
+	"neckPitch",
+	"neckRoll",
+	"neckYaw",
+	"headPitch",
+	"headRoll",
+	"headYaw",
+	"leftClaviclePitch",
+	"leftClavicleYaw",
+	"rightClaviclePitch",
+	"rightClavicleYaw",
+	"leftArmPitch",
+	"leftArmRoll",
+	"leftArmYaw",
+	"leftForearmPitch",
+	"leftForearmRoll",
+	"leftHandPitch",
+	"leftHandRoll",
+	"rightArmPitch",
+	"rightArmRoll",
+	"rightArmYaw",
+	"rightForearmPitch",
+	"rightForearmRoll",
+	"rightHandPitch",
+	"rightHandRoll",
+	"leftThighPitch",
+	"leftThighRoll",
+	"leftShinPitch",
+	"leftFootPitch",
+	"leftFootYaw",
+	"leftFootRoll",
+	"leftToePitch",
+	"rightThighPitch",
+	"rightThighRoll",
+	"rightShinPitch",
+	"rightFootPitch",
+	"rightFootYaw",
+	"rightFootRoll",
+	"rightToePitch",
+	"hairPitch",
+	"hairYaw",
+	"hemPitch",
+	"hemRoll"
+];
+function createPose$2() {
+	const pose = {};
+	for (const key of POSE_KEYS) pose[key] = 0;
+	return pose;
+}
+var clamp$4 = (value, min, max) => value < min ? min : value > max ? max : value;
+/** Ease-in-out. A crossfade driven through this has zero velocity at both
+*  ends, so nothing pops in or out. */
+function smoothstep$1(t) {
+	const k = clamp$4(t, 0, 1);
+	return k * k * (3 - 2 * k);
+}
+/** Linear per-channel blend. Every channel is a small angle far from +-PI, so
+*  there is no wrap-around to worry about. */
+function blendPose(a, b, t, out) {
+	const k = clamp$4(t, 0, 1);
+	for (const key of POSE_KEYS) out[key] = a[key] + (b[key] - a[key]) * k;
+	return out;
+}
+/**
+* Piecewise-linear lookup over a rising table of breakpoints. Used for every
+* gait parameter, so each one is authored as "what it is at walk / jog / run /
+* sprint" rather than as a formula nobody can read.
+*
+* `xs` must be sorted ascending. Outside the table the end value is held.
+*/
+function sampleCurve(xs, ys, x) {
+	const n = xs.length;
+	if (n === 0) return 0;
+	if (x <= xs[0]) return ys[0];
+	const last = n - 1;
+	if (x >= xs[last]) return ys[last];
+	let i = 1;
+	while (i < last && xs[i] < x) i++;
+	const x0 = xs[i - 1];
+	const x1 = xs[i];
+	const y0 = ys[i - 1];
+	const y1 = ys[i];
+	const span = x1 - x0;
+	if (span <= 0) return y1;
+	return y0 + (y1 - y0) * (x - x0) / span;
 }
 // src/world/avatar/body/gait.ts
 /**
@@ -1652,338 +1653,6 @@ function gaitPose(rig, breath, out) {
 	out.hemRoll = .05 * sway;
 	return out;
 }
-// src/world/avatar/body/stance.ts
-/**
-* Standing and the emotes.
-*
-* Every pose in here puts its feet down through `solveFeet`, the same solver
-* the gait uses, against the same pinned contact state. That is deliberate: a
-* pose cannot move a foot even if it wanted to, so the crossfade from a stride
-* into a stand — or into a dance, mid-stride — can never drag one. The poses
-* only get to choose the pelvis, how low the hips sit, and everything above
-* the waist.
-*
-* Nothing here is random and nothing reads a clock of its own: `time` comes in
-* as a parameter so the same (state, time) always gives the same pose.
-*/
-var TAU$3 = Math.PI * 2;
-/**
-* Cheap band-limited noise from three incommensurate sines. Enough for idle
-* head turns and weight shifts, and it never visibly repeats.
-*/
-function wave$1(t, seed) {
-	return Math.sin(t * .73 + seed * 12.9) * .5 + Math.sin(t * 1.31 + seed * 31.7) * .3 + Math.sin(t * 2.17 + seed * 7.3) * .2;
-}
-/** Relaxed arms, so every pose that does not care about the arms still has
-*  plausible ones. */
-function relaxArms(out, bend, abduct) {
-	out.leftArmPitch = -.02;
-	out.leftArmRoll = abduct;
-	out.leftArmYaw = .02;
-	out.leftForearmPitch = bend;
-	out.leftForearmRoll = .06;
-	out.leftHandPitch = .1;
-	out.leftHandRoll = .1;
-	out.leftClaviclePitch = 0;
-	out.leftClavicleYaw = 0;
-	out.rightArmPitch = -.02;
-	out.rightArmRoll = abduct;
-	out.rightArmYaw = -.02;
-	out.rightForearmPitch = bend;
-	out.rightForearmRoll = .06;
-	out.rightHandPitch = .1;
-	out.rightHandRoll = .1;
-	out.rightClaviclePitch = 0;
-	out.rightClavicleYaw = 0;
-}
-/**
-* Standing about: breathing, a slow weight shift from one hip to the other, and
-* the head drifting around the view. The feet are wherever the gait parked
-* them, flat on the ground.
-*/
-function standPose(rig, time, out) {
-	const breathe = Math.sin(time * 1.45);
-	const sway = Math.sin(time * .62);
-	const drift = wave$1(time * .5, 3.1);
-	out.hipsPitch = .01;
-	out.hipsRoll = .04 * sway;
-	out.hipsYaw = .03 * drift;
-	solveFeet(rig, -.012 - .01 * Math.abs(sway) + .006 * breathe, out);
-	out.spinePitch = .012 + .008 * breathe;
-	out.spineRoll = -.025 * sway;
-	out.spineYaw = -.02 * drift;
-	out.torsoPitch = .02 + .014 * breathe;
-	out.torsoRoll = -.02 * sway;
-	out.torsoYaw = .035 * drift;
-	out.neckPitch = -.02 - .01 * breathe;
-	out.neckRoll = .012 * sway;
-	out.neckYaw = .04 * wave$1(time * .33, 7.7);
-	out.headPitch = -.015 - .008 * breathe;
-	out.headRoll = .015 * sway;
-	out.headYaw = .09 * wave$1(time * .31, 1.4) - .02 * drift;
-	relaxArms(out, .22 + .03 * breathe, .1 + .012 * breathe);
-	out.leftArmPitch = -.02 + .03 * sway;
-	out.rightArmPitch = -.02 - .03 * sway;
-	out.leftClaviclePitch = .01 * breathe;
-	out.rightClaviclePitch = .01 * breathe;
-	out.hairPitch = .06 + .02 * breathe;
-	out.hairYaw = .05 * drift;
-	out.hemPitch = -.02;
-	out.hemRoll = .02 * sway;
-	return out;
-}
-/** A big, unmistakable wave with the right arm. The rest of the body keeps
-*  standing, with a shoulder turned toward whoever is being waved at. */
-function wavePose(rig, time, out) {
-	standPose(rig, time, out);
-	const w = Math.sin(time * 7.2);
-	out.rightClaviclePitch = .12;
-	out.rightClavicleYaw = .08;
-	out.rightArmPitch = .1;
-	out.rightArmRoll = 1.98 + .07 * w;
-	out.rightArmYaw = .14;
-	out.rightForearmPitch = .28;
-	out.rightForearmRoll = .42 + .55 * w;
-	out.rightHandPitch = .05;
-	out.rightHandRoll = .2 * w;
-	out.torsoYaw += .09;
-	out.torsoRoll += .04;
-	out.headYaw = .12;
-	out.headPitch = -.05;
-	return out;
-}
-/**
-* 120 bpm bounce — the New Year party tempo. The knees compress twice a beat,
-* which the leg solver turns into a dip because the feet cannot move.
-*/
-function dancePose(rig, time, out) {
-	const beat = time * TAU$3 * 2;
-	const s = Math.sin(beat);
-	const c = Math.cos(beat);
-	const dip = .5 - .5 * Math.cos(beat * 2);
-	out.hipsPitch = .04 * c;
-	out.hipsRoll = .14 * s;
-	out.hipsYaw = .14 * c;
-	solveFeet(rig, -.06 - .12 * dip, out);
-	out.spinePitch = .03 - .03 * c;
-	out.spineRoll = -.06 * s;
-	out.spineYaw = .1 * Math.sin(beat * .5);
-	out.torsoPitch = .05 - .05 * c;
-	out.torsoRoll = -.09 * s;
-	out.torsoYaw = .14 * Math.sin(beat * .5);
-	out.neckPitch = -.04 + .04 * c;
-	out.neckRoll = .04 * s;
-	out.neckYaw = .08 * s;
-	out.headPitch = -.05 + .05 * c;
-	out.headRoll = .05 * s;
-	out.headYaw = .12 * s;
-	out.leftClaviclePitch = .12 + .06 * c;
-	out.leftClavicleYaw = .05 * c;
-	out.leftArmPitch = -.2 + .25 * c;
-	out.leftArmRoll = 1.32 + .4 * s;
-	out.leftArmYaw = .12;
-	out.leftForearmPitch = .95;
-	out.leftForearmRoll = .3 * s;
-	out.leftHandPitch = .1 + .2 * s;
-	out.leftHandRoll = .15;
-	out.rightClaviclePitch = .12 - .06 * c;
-	out.rightClavicleYaw = -.05 * c;
-	out.rightArmPitch = -.2 - .25 * c;
-	out.rightArmRoll = 1.32 - .4 * s;
-	out.rightArmYaw = -.12;
-	out.rightForearmPitch = .95;
-	out.rightForearmRoll = -.3 * s;
-	out.rightHandPitch = .1 - .2 * s;
-	out.rightHandRoll = .15;
-	out.hairPitch = .1 + .3 * dip;
-	out.hairYaw = .22 * s;
-	out.hemPitch = -.05 - .14 * dip;
-	out.hemRoll = .12 * s;
-	return out;
-}
-/** Both arms up, bouncing on the spot, head tipped back at the fireworks. */
-function cheerPose(rig, time, out) {
-	const hop = time * TAU$3 * 1.6;
-	const s = Math.sin(hop);
-	const shake = Math.sin(time * 9.5);
-	const crouch = .5 - .5 * Math.cos(hop);
-	out.hipsPitch = -.02;
-	out.hipsRoll = .03 * s;
-	out.hipsYaw = .02 * s;
-	solveFeet(rig, -.03 - .16 * crouch, out);
-	out.spinePitch = -.05 - .02 * crouch;
-	out.spineRoll = .015 * s;
-	out.spineYaw = .03 * s;
-	out.torsoPitch = -.1 - .04 * crouch;
-	out.torsoRoll = .02 * s;
-	out.torsoYaw = .04 * s;
-	out.neckPitch = -.16;
-	out.neckRoll = .02 * s;
-	out.neckYaw = .04 * s;
-	out.headPitch = -.2;
-	out.headRoll = .02 * s;
-	out.headYaw = .06 * s;
-	const lift = 2.58 + .1 * shake;
-	out.leftClaviclePitch = .22;
-	out.leftClavicleYaw = .04;
-	out.leftArmPitch = -.1;
-	out.leftArmRoll = lift;
-	out.leftArmYaw = .14;
-	out.leftForearmPitch = .14;
-	out.leftForearmRoll = .1 * shake;
-	out.leftHandPitch = -.15;
-	out.leftHandRoll = .1;
-	out.rightClaviclePitch = .22;
-	out.rightClavicleYaw = -.04;
-	out.rightArmPitch = -.1;
-	out.rightArmRoll = lift;
-	out.rightArmYaw = -.14;
-	out.rightForearmPitch = .14;
-	out.rightForearmRoll = -.1 * shake;
-	out.rightHandPitch = -.15;
-	out.rightHandRoll = .1;
-	out.hairPitch = .05 + .35 * crouch;
-	out.hairYaw = .1 * s;
-	out.hemPitch = -.03 - .1 * crouch;
-	out.hemRoll = .04 * s;
-	return out;
-}
-/**
-* Turning lean, applied ON TOP of a finished pose.
-*
-* Banking into a corner is upper body only: the pelvis is left alone because
-* the legs were already solved against it, and re-solving them would mean the
-* planted foot had to move. Chest, neck, head and the outside arm carry it,
-* which is where you feel it on a real body anyway.
-*
-* `turnRate` is radians per second, positive turning to the avatar's left.
-*/
-function applyTurnLean(out, turnRate, speed) {
-	const bank = clamp$4(turnRate, -2.5, 2.5) * clamp$4(speed / 4, .06, 1) * .3;
-	if (bank === 0) return;
-	out.torsoRoll += bank;
-	out.spineRoll += bank * .5;
-	out.neckRoll -= bank * .35;
-	out.headRoll -= bank * .3;
-	out.torsoYaw -= bank * .4;
-	out.headYaw += bank * .8;
-	out.leftArmRoll += bank * .5;
-	out.rightArmRoll -= bank * .5;
-}
-// src/world/avatar/animations.ts
-/** Crossfade length between animation states. */
-var BLEND_TIME = .25;
-/**
-* Standing about, for callers that only have a clock.
-*
-* The real stand needs the gait state, because that is what knows where the
-* feet were parked. This shim stands on a rig that has never taken a step, so
-* its feet are under the body — right for a preview or a mannequin, and not
-* what the player uses.
-*/
-var restRig = createGaitRig(0);
-function idlePose(time, out) {
-	return standPose(restRig, time, out);
-}
-/** Evaluate one state into `out`. */
-function evaluatePose(state, rig, time, out) {
-	switch (state) {
-		case "walk":
-		case "jog": return gaitPose(rig, time, out);
-		case "wave": return wavePose(rig, time, out);
-		case "dance": return dancePose(rig, time, out);
-		case "cheer": return cheerPose(rig, time, out);
-		case "idle": return standPose(rig, time, out);
-	}
-}
-var isGait = (state) => state === "walk" || state === "jog";
-/**
-* How long a particular transition should take. Settling out of a stride has to
-* carry the trailing foot up level with the other one, so it gets a little
-* longer — at 0.25 s that read as a snap rather than as a last step.
-*/
-function blendTimeFor(from, to) {
-	if (isGait(from) && isGait(to)) return 0;
-	if (isGait(from) && !isGait(to)) return .34;
-	return BLEND_TIME;
-}
-function createAnimator(initial = "idle") {
-	return {
-		state: initial,
-		previous: initial,
-		blend: 1,
-		blendDuration: BLEND_TIME,
-		gait: createGaitRig(0),
-		pose: createPose$2(),
-		bodyYaw: NaN,
-		turnRate: 0,
-		scratch: [createPose$2(), createPose$2()]
-	};
-}
-/** Signed shortest way round from `from` to `to`. */
-function shortestAngle$1(from, to) {
-	const tau = Math.PI * 2;
-	let delta = (to - from) % tau;
-	if (delta > Math.PI) delta -= tau;
-	if (delta < -Math.PI) delta += tau;
-	return delta;
-}
-/**
-* Step the animator one frame and return its pose.
-*
-* Both the outgoing and the incoming state are evaluated LIVE every frame
-* rather than fading from a frozen snapshot: a snapshot would freeze the legs
-* mid-stride for the length of the fade, which is exactly the skating this is
-* all trying to avoid.
-*
-* `bodyYaw` is optional and everything works without it. Pass the avatar's
-* facing and two things improve: a planted foot stays put in the WORLD while
-* the body turns over it (instead of only in the body's own frame), and the
-* body leans into corners. Measured, that is 0.37 m/s of foot slide during a
-* hard turn without it and 0.05 m/s with it.
-*/
-function updateAnimator(animator, state, speed, dt, time, blendTime, bodyYaw) {
-	if (state !== animator.state) {
-		const steppingOff = isGait(state) && !isGait(animator.state);
-		animator.previous = animator.state;
-		animator.state = state;
-		animator.blend = 0;
-		animator.blendDuration = blendTime ?? blendTimeFor(animator.previous, state);
-		if (steppingOff) resetGaitRig(animator.gait, speed);
-	}
-	let turnRate = 0;
-	if (bodyYaw !== void 0 && Number.isFinite(bodyYaw)) {
-		if (Number.isFinite(animator.bodyYaw) && dt > 0) turnRate = shortestAngle$1(animator.bodyYaw, bodyYaw) / dt;
-		animator.bodyYaw = bodyYaw;
-	}
-	animator.turnRate += (turnRate - animator.turnRate) * (1 - Math.exp(-6 * dt));
-	updateGaitRig(animator.gait, speed, dt, bodyYaw);
-	if (animator.blend < 1 && animator.blendDuration > 0) animator.blend = Math.min(1, animator.blend + dt / animator.blendDuration);
-	else animator.blend = 1;
-	let pose;
-	if (animator.blend >= 1 || animator.previous === animator.state) {
-		animator.previous = animator.state;
-		pose = evaluatePose(animator.state, animator.gait, time, animator.pose);
-	} else {
-		const [from, to] = animator.scratch;
-		evaluatePose(animator.previous, animator.gait, time, from);
-		evaluatePose(animator.state, animator.gait, time, to);
-		pose = blendPose(from, to, smoothstep$1(animator.blend), animator.pose);
-		solveFeet(animator.gait, pose.hipsOffsetY, pose);
-	}
-	if (animator.turnRate !== 0) applyTurnLean(pose, animator.turnRate, speed);
-	return pose;
-}
-/**
-* Pick the movement state for a ground speed. Kept so the controller, the
-* network protocol and any remote rig classify speeds identically — the body
-* itself does not care, because walk and jog are the same pose.
-*/
-function movementStateFor(speed, running) {
-	if (speed < .12) return "idle";
-	if (running || speed > 2.3) return "jog";
-	return "walk";
-}
 // src/world/avatar/body/wardrobe.ts
 /** Width multipliers per build. */
 var BUILD_WIDTH = {
@@ -2376,7 +2045,7 @@ function PlayerBody({ outfit, castShadow = true, children, ref }) {
 	const scale = bodyScaleFor(look.height);
 	const kit = (0, import_react.useMemo)(() => buildBody(look), [look]);
 	(0, import_react.useEffect)(() => () => disposeBody(kit), [kit]);
-	const joints = (0, import_react.useMemo)(createJointMap, []);
+	const joints = (0, import_react.useMemo)(() => createJointMap(), []);
 	const root = (0, import_react.useRef)(null);
 	const content = (0, import_react.useMemo)(() => {
 		const byJoint = {};
@@ -2397,11 +2066,13 @@ function PlayerBody({ outfit, castShadow = true, children, ref }) {
 		applyPose,
 		scale,
 		meshCount: kit.meshCount,
-		triangleCount: kit.triangleCount
+		triangleCount: kit.triangleCount,
+		joints
 	}), [
 		applyPose,
 		scale,
-		kit
+		kit,
+		joints
 	]);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("group", {
 		ref: root,
@@ -2467,6 +2138,338 @@ function outfitFromAppearance(appearance) {
 		glasses: wearing("partyGlasses")
 	};
 }
+// src/world/avatar/body/stance.ts
+/**
+* Standing and the emotes.
+*
+* Every pose in here puts its feet down through `solveFeet`, the same solver
+* the gait uses, against the same pinned contact state. That is deliberate: a
+* pose cannot move a foot even if it wanted to, so the crossfade from a stride
+* into a stand — or into a dance, mid-stride — can never drag one. The poses
+* only get to choose the pelvis, how low the hips sit, and everything above
+* the waist.
+*
+* Nothing here is random and nothing reads a clock of its own: `time` comes in
+* as a parameter so the same (state, time) always gives the same pose.
+*/
+var TAU$3 = Math.PI * 2;
+/**
+* Cheap band-limited noise from three incommensurate sines. Enough for idle
+* head turns and weight shifts, and it never visibly repeats.
+*/
+function wave$1(t, seed) {
+	return Math.sin(t * .73 + seed * 12.9) * .5 + Math.sin(t * 1.31 + seed * 31.7) * .3 + Math.sin(t * 2.17 + seed * 7.3) * .2;
+}
+/** Relaxed arms, so every pose that does not care about the arms still has
+*  plausible ones. */
+function relaxArms(out, bend, abduct) {
+	out.leftArmPitch = -.02;
+	out.leftArmRoll = abduct;
+	out.leftArmYaw = .02;
+	out.leftForearmPitch = bend;
+	out.leftForearmRoll = .06;
+	out.leftHandPitch = .1;
+	out.leftHandRoll = .1;
+	out.leftClaviclePitch = 0;
+	out.leftClavicleYaw = 0;
+	out.rightArmPitch = -.02;
+	out.rightArmRoll = abduct;
+	out.rightArmYaw = -.02;
+	out.rightForearmPitch = bend;
+	out.rightForearmRoll = .06;
+	out.rightHandPitch = .1;
+	out.rightHandRoll = .1;
+	out.rightClaviclePitch = 0;
+	out.rightClavicleYaw = 0;
+}
+/**
+* Standing about: breathing, a slow weight shift from one hip to the other, and
+* the head drifting around the view. The feet are wherever the gait parked
+* them, flat on the ground.
+*/
+function standPose(rig, time, out) {
+	const breathe = Math.sin(time * 1.45);
+	const sway = Math.sin(time * .62);
+	const drift = wave$1(time * .5, 3.1);
+	out.hipsPitch = .01;
+	out.hipsRoll = .04 * sway;
+	out.hipsYaw = .03 * drift;
+	solveFeet(rig, -.012 - .01 * Math.abs(sway) + .006 * breathe, out);
+	out.spinePitch = .012 + .008 * breathe;
+	out.spineRoll = -.025 * sway;
+	out.spineYaw = -.02 * drift;
+	out.torsoPitch = .02 + .014 * breathe;
+	out.torsoRoll = -.02 * sway;
+	out.torsoYaw = .035 * drift;
+	out.neckPitch = -.02 - .01 * breathe;
+	out.neckRoll = .012 * sway;
+	out.neckYaw = .04 * wave$1(time * .33, 7.7);
+	out.headPitch = -.015 - .008 * breathe;
+	out.headRoll = .015 * sway;
+	out.headYaw = .09 * wave$1(time * .31, 1.4) - .02 * drift;
+	relaxArms(out, .22 + .03 * breathe, .1 + .012 * breathe);
+	out.leftArmPitch = -.02 + .03 * sway;
+	out.rightArmPitch = -.02 - .03 * sway;
+	out.leftClaviclePitch = .01 * breathe;
+	out.rightClaviclePitch = .01 * breathe;
+	out.hairPitch = .06 + .02 * breathe;
+	out.hairYaw = .05 * drift;
+	out.hemPitch = -.02;
+	out.hemRoll = .02 * sway;
+	return out;
+}
+/** A big, unmistakable wave with the right arm. The rest of the body keeps
+*  standing, with a shoulder turned toward whoever is being waved at. */
+function wavePose(rig, time, out) {
+	standPose(rig, time, out);
+	const w = Math.sin(time * 7.2);
+	out.rightClaviclePitch = .12;
+	out.rightClavicleYaw = .08;
+	out.rightArmPitch = .1;
+	out.rightArmRoll = 1.98 + .07 * w;
+	out.rightArmYaw = .14;
+	out.rightForearmPitch = .28;
+	out.rightForearmRoll = .42 + .55 * w;
+	out.rightHandPitch = .05;
+	out.rightHandRoll = .2 * w;
+	out.torsoYaw += .09;
+	out.torsoRoll += .04;
+	out.headYaw = .12;
+	out.headPitch = -.05;
+	return out;
+}
+/**
+* 120 bpm bounce — the New Year party tempo. The knees compress twice a beat,
+* which the leg solver turns into a dip because the feet cannot move.
+*/
+function dancePose(rig, time, out) {
+	const beat = time * TAU$3 * 2;
+	const s = Math.sin(beat);
+	const c = Math.cos(beat);
+	const dip = .5 - .5 * Math.cos(beat * 2);
+	out.hipsPitch = .04 * c;
+	out.hipsRoll = .14 * s;
+	out.hipsYaw = .14 * c;
+	solveFeet(rig, -.06 - .12 * dip, out);
+	out.spinePitch = .03 - .03 * c;
+	out.spineRoll = -.06 * s;
+	out.spineYaw = .1 * Math.sin(beat * .5);
+	out.torsoPitch = .05 - .05 * c;
+	out.torsoRoll = -.09 * s;
+	out.torsoYaw = .14 * Math.sin(beat * .5);
+	out.neckPitch = -.04 + .04 * c;
+	out.neckRoll = .04 * s;
+	out.neckYaw = .08 * s;
+	out.headPitch = -.05 + .05 * c;
+	out.headRoll = .05 * s;
+	out.headYaw = .12 * s;
+	out.leftClaviclePitch = .12 + .06 * c;
+	out.leftClavicleYaw = .05 * c;
+	out.leftArmPitch = -.2 + .25 * c;
+	out.leftArmRoll = 1.32 + .4 * s;
+	out.leftArmYaw = .12;
+	out.leftForearmPitch = .95;
+	out.leftForearmRoll = .3 * s;
+	out.leftHandPitch = .1 + .2 * s;
+	out.leftHandRoll = .15;
+	out.rightClaviclePitch = .12 - .06 * c;
+	out.rightClavicleYaw = -.05 * c;
+	out.rightArmPitch = -.2 - .25 * c;
+	out.rightArmRoll = 1.32 - .4 * s;
+	out.rightArmYaw = -.12;
+	out.rightForearmPitch = .95;
+	out.rightForearmRoll = -.3 * s;
+	out.rightHandPitch = .1 - .2 * s;
+	out.rightHandRoll = .15;
+	out.hairPitch = .1 + .3 * dip;
+	out.hairYaw = .22 * s;
+	out.hemPitch = -.05 - .14 * dip;
+	out.hemRoll = .12 * s;
+	return out;
+}
+/** Both arms up, bouncing on the spot, head tipped back at the fireworks. */
+function cheerPose(rig, time, out) {
+	const hop = time * TAU$3 * 1.6;
+	const s = Math.sin(hop);
+	const shake = Math.sin(time * 9.5);
+	const crouch = .5 - .5 * Math.cos(hop);
+	out.hipsPitch = -.02;
+	out.hipsRoll = .03 * s;
+	out.hipsYaw = .02 * s;
+	solveFeet(rig, -.03 - .16 * crouch, out);
+	out.spinePitch = -.05 - .02 * crouch;
+	out.spineRoll = .015 * s;
+	out.spineYaw = .03 * s;
+	out.torsoPitch = -.1 - .04 * crouch;
+	out.torsoRoll = .02 * s;
+	out.torsoYaw = .04 * s;
+	out.neckPitch = -.16;
+	out.neckRoll = .02 * s;
+	out.neckYaw = .04 * s;
+	out.headPitch = -.2;
+	out.headRoll = .02 * s;
+	out.headYaw = .06 * s;
+	const lift = 2.58 + .1 * shake;
+	out.leftClaviclePitch = .22;
+	out.leftClavicleYaw = .04;
+	out.leftArmPitch = -.1;
+	out.leftArmRoll = lift;
+	out.leftArmYaw = .14;
+	out.leftForearmPitch = .14;
+	out.leftForearmRoll = .1 * shake;
+	out.leftHandPitch = -.15;
+	out.leftHandRoll = .1;
+	out.rightClaviclePitch = .22;
+	out.rightClavicleYaw = -.04;
+	out.rightArmPitch = -.1;
+	out.rightArmRoll = lift;
+	out.rightArmYaw = -.14;
+	out.rightForearmPitch = .14;
+	out.rightForearmRoll = -.1 * shake;
+	out.rightHandPitch = -.15;
+	out.rightHandRoll = .1;
+	out.hairPitch = .05 + .35 * crouch;
+	out.hairYaw = .1 * s;
+	out.hemPitch = -.03 - .1 * crouch;
+	out.hemRoll = .04 * s;
+	return out;
+}
+/**
+* Turning lean, applied ON TOP of a finished pose.
+*
+* Banking into a corner is upper body only: the pelvis is left alone because
+* the legs were already solved against it, and re-solving them would mean the
+* planted foot had to move. Chest, neck, head and the outside arm carry it,
+* which is where you feel it on a real body anyway.
+*
+* `turnRate` is radians per second, positive turning to the avatar's left.
+*/
+function applyTurnLean(out, turnRate, speed) {
+	const bank = clamp$4(turnRate, -2.5, 2.5) * clamp$4(speed / 4, .06, 1) * .3;
+	if (bank === 0) return;
+	out.torsoRoll += bank;
+	out.spineRoll += bank * .5;
+	out.neckRoll -= bank * .35;
+	out.headRoll -= bank * .3;
+	out.torsoYaw -= bank * .4;
+	out.headYaw += bank * .8;
+	out.leftArmRoll += bank * .5;
+	out.rightArmRoll -= bank * .5;
+}
+// src/world/avatar/animations.ts
+/** Crossfade length between animation states. */
+var BLEND_TIME = .25;
+/**
+* Standing about, for callers that only have a clock.
+*
+* The real stand needs the gait state, because that is what knows where the
+* feet were parked. This shim stands on a rig that has never taken a step, so
+* its feet are under the body — right for a preview or a mannequin, and not
+* what the player uses.
+*/
+var restRig = createGaitRig(0);
+function idlePose(time, out) {
+	return standPose(restRig, time, out);
+}
+/** Evaluate one state into `out`. */
+function evaluatePose(state, rig, time, out) {
+	switch (state) {
+		case "walk":
+		case "jog": return gaitPose(rig, time, out);
+		case "wave": return wavePose(rig, time, out);
+		case "dance": return dancePose(rig, time, out);
+		case "cheer": return cheerPose(rig, time, out);
+		case "idle": return standPose(rig, time, out);
+	}
+}
+var isGait = (state) => state === "walk" || state === "jog";
+/**
+* How long a particular transition should take. Settling out of a stride has to
+* carry the trailing foot up level with the other one, so it gets a little
+* longer — at 0.25 s that read as a snap rather than as a last step.
+*/
+function blendTimeFor(from, to) {
+	if (isGait(from) && isGait(to)) return 0;
+	if (isGait(from) && !isGait(to)) return .34;
+	return BLEND_TIME;
+}
+function createAnimator(initial = "idle") {
+	return {
+		state: initial,
+		previous: initial,
+		blend: 1,
+		blendDuration: BLEND_TIME,
+		gait: createGaitRig(0),
+		pose: createPose$2(),
+		bodyYaw: NaN,
+		turnRate: 0,
+		scratch: [createPose$2(), createPose$2()]
+	};
+}
+/** Signed shortest way round from `from` to `to`. */
+function shortestAngle$1(from, to) {
+	const tau = Math.PI * 2;
+	let delta = (to - from) % tau;
+	if (delta > Math.PI) delta -= tau;
+	if (delta < -Math.PI) delta += tau;
+	return delta;
+}
+/**
+* Step the animator one frame and return its pose.
+*
+* Both the outgoing and the incoming state are evaluated LIVE every frame
+* rather than fading from a frozen snapshot: a snapshot would freeze the legs
+* mid-stride for the length of the fade, which is exactly the skating this is
+* all trying to avoid.
+*
+* `bodyYaw` is optional and everything works without it. Pass the avatar's
+* facing and two things improve: a planted foot stays put in the WORLD while
+* the body turns over it (instead of only in the body's own frame), and the
+* body leans into corners. Measured, that is 0.37 m/s of foot slide during a
+* hard turn without it and 0.05 m/s with it.
+*/
+function updateAnimator(animator, state, speed, dt, time, blendTime, bodyYaw) {
+	if (state !== animator.state) {
+		const steppingOff = isGait(state) && !isGait(animator.state);
+		animator.previous = animator.state;
+		animator.state = state;
+		animator.blend = 0;
+		animator.blendDuration = blendTime ?? blendTimeFor(animator.previous, state);
+		if (steppingOff) resetGaitRig(animator.gait, speed);
+	}
+	let turnRate = 0;
+	if (bodyYaw !== void 0 && Number.isFinite(bodyYaw)) {
+		if (Number.isFinite(animator.bodyYaw) && dt > 0) turnRate = shortestAngle$1(animator.bodyYaw, bodyYaw) / dt;
+		animator.bodyYaw = bodyYaw;
+	}
+	animator.turnRate += (turnRate - animator.turnRate) * (1 - Math.exp(-6 * dt));
+	updateGaitRig(animator.gait, speed, dt, bodyYaw);
+	if (animator.blend < 1 && animator.blendDuration > 0) animator.blend = Math.min(1, animator.blend + dt / animator.blendDuration);
+	else animator.blend = 1;
+	let pose;
+	if (animator.blend >= 1 || animator.previous === animator.state) {
+		animator.previous = animator.state;
+		pose = evaluatePose(animator.state, animator.gait, time, animator.pose);
+	} else {
+		const [from, to] = animator.scratch;
+		evaluatePose(animator.previous, animator.gait, time, from);
+		evaluatePose(animator.state, animator.gait, time, to);
+		pose = blendPose(from, to, smoothstep$1(animator.blend), animator.pose);
+		solveFeet(animator.gait, pose.hipsOffsetY, pose);
+	}
+	if (animator.turnRate !== 0) applyTurnLean(pose, animator.turnRate, speed);
+	return pose;
+}
+/**
+* Pick the movement state for a ground speed. Kept so the controller, the
+* network protocol and any remote rig classify speeds identically — the body
+* itself does not care, because walk and jog are the same pose.
+*/
+function movementStateFor(speed, running) {
+	if (speed < .12) return "idle";
+	if (running || speed > 2.3) return "jog";
+	return "walk";
+}
 // src/world/avatar/AvatarRig.tsx
 /** Uniform scale the body is drawn at. The controller needs this too: stride
 *  lengths are in rig-local metres, so world speed must be divided by it. */
@@ -2486,7 +2489,8 @@ function AvatarRig({ appearance, animation, phaseOffset = 0, castShadow = true, 
 		applyPose: (pose) => body.current?.applyPose(pose),
 		scale,
 		meshCount: body.current?.meshCount ?? 0,
-		triangleCount: body.current?.triangleCount ?? 0
+		triangleCount: body.current?.triangleCount ?? 0,
+		joints: body.current?.joints ?? null
 	}), [scale]);
 	const animator = (0, import_react.useMemo)(() => createAnimator(animation?.state ?? "idle"), []);
 	const selfPose = (0, import_react.useMemo)(() => createPose$2(), []);
@@ -14955,6 +14959,10 @@ var PLAYER_FLOW_CLEAR = .95;
 var PLAYER_FLOW_GAP = 1.05;
 /** How fast a group's lateral offset chases its sidestep, per second. */
 var SIDESTEP_TRACK = 1.4;
+/** Extra clearance past which people stop easing off and just walk by. */
+var PLAYER_EASE_BAND = .8;
+/** How near they have to be to bother easing off at all. */
+var PLAYER_EASE_RANGE = 4;
 /**
 * Seconds a group will wait behind a player who is standing in its lane before
 * it starts edging past.
@@ -15879,6 +15887,7 @@ function createCrowd(options) {
 	allocatePromenade(build, Math.round(options.count * (options.promenadeShare ?? .3)));
 	allocateRailing(build, Math.round(options.count * (options.railingShare ?? .068)));
 	let laneCursor = Math.floor(rng() * LANES.length);
+	let lawnFamilies = 0;
 	const promenadeProbe = createPromenadeProjection();
 	while (build.agents.length < options.count) {
 		const size = rollGroupSize(rng, options.count - build.agents.length);
@@ -15920,7 +15929,9 @@ function createCrowd(options) {
 			});
 			continue;
 		}
-		const dashers = zone === "lawn" && size >= 3 && rng() < .42 ? 1 : 0;
+		const eligible = zone === "lawn" && size >= 3;
+		if (eligible) lawnFamilies++;
+		const dashers = eligible && lawnFamilies % 5 < 2 ? 1 : 0;
 		const margin = dashers > 0 ? 4.2 : 1;
 		const radius = groupRadius(size, dashers > 0 ? 3.2 : 0);
 		let x = 0;
@@ -16540,10 +16551,18 @@ function stepCrowd(world, dt) {
 						group.flowU += (target - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK);
 					}
 					const patience = clamp$2(1 - group.flowBlock / PLAYER_SQUEEZE, 0, 1);
-					if (Math.abs(group.flowU * group.laneDir - playerU) < PLAYER_FLOW_CLEAR * patience) {
-						blockedNow = true;
+					const clear = Math.abs(group.flowU * group.laneDir - playerU);
+					const want = PLAYER_FLOW_CLEAR * patience;
+					if (clear < want) {
 						const allowed = (toPlayer - PLAYER_FLOW_GAP) * 1.1;
-						if (allowed < speed) speed = allowed > 0 ? allowed : 0;
+						if (allowed < speed) {
+							speed = allowed > 0 ? allowed : 0;
+							blockedNow = true;
+						}
+					} else if (clear < want + PLAYER_EASE_BAND && toPlayer < PLAYER_EASE_RANGE) {
+						const ease = .45 + .55 * ((clear - want) / PLAYER_EASE_BAND);
+						const capped = group.speed * ease;
+						if (capped < speed) speed = capped;
 					}
 				}
 			}
@@ -16715,6 +16734,9 @@ function stepCrowd(world, dt) {
 				agent.displaced = PLAYER_RECOVER_TIME;
 				repairAfterShove(world, agent, group);
 			}
+		} else if (!player.active && agent.notice > 0) {
+			agent.notice -= dt * NOTICE_TRACK;
+			if (agent.notice < 0) agent.notice = 0;
 		}
 		const tx = agent.x - treeX;
 		const tz = agent.z - treeZ;
@@ -17355,8 +17377,18 @@ function CrowdInstances({ world, night, density, phase, beat, placement = simula
 				band = b;
 				break;
 			}
-			if (agent.tier === "cheap" && band < CHEAP_TIER_BAND) band = CHEAP_TIER_BAND;
-			else if (!agent.dancer && band < CHEAP_TIER_BAND) {
+			if (agent.tier === "cheap" && band < CHEAP_TIER_BAND) {
+				let promoted = false;
+				if (playerActive && reserveUsed < world.articulatedReserve) {
+					const fx = agent.x - focusX;
+					const fz = agent.z - focusZ;
+					if (fx * fx + fz * fz < 49) {
+						reserveUsed++;
+						promoted = true;
+					}
+				}
+				if (!promoted) band = CHEAP_TIER_BAND;
+			} else if (!agent.dancer && band < CHEAP_TIER_BAND) {
 				let focusSq = distSq;
 				if (playerActive) {
 					const fx = agent.x - focusX;
@@ -19684,13 +19716,68 @@ function circuitLength(lane, laneHalfWidth = 5) {
 * semicircle. `out` is left holding the point AND the direction of travel
 * there, which is what the boat steers towards.
 */
+/** Scratch for the corner rounding below; module-level so nothing allocates. */
+var smoothBack = {
+	x: 0,
+	z: 0,
+	tx: 0,
+	tz: 0
+};
+var smoothFore = {
+	x: 0,
+	z: 0,
+	tx: 0,
+	tz: 0
+};
+/**
+* Samples the lane at `q` and offsets the point `side * radius` to the left of
+* travel, WITH THE CORNER ROUNDED.
+*
+* The offset used to be taken from the raw tangent at the sampled point, and a
+* polyline's tangent changes discontinuously at a vertex, so the offset point
+* jumped sideways by 2 * radius * sin(turn / 2) the instant the sample crossed
+* one. On the composed channel lane that is a 20-degree bend at 9 m of offset:
+* the carrot TELEPORTED 3.1 m across the water. A boat chasing it swung 67
+* degrees off, which cost it its throttle, which cost it its steerage, and it
+* stopped there for the rest of the run with its whole lane queued behind it.
+* Three separate "traffic" symptoms, one geometric cause.
+*
+* Averaging the tangent over a window of arc length either side turns that
+* corner into a fillet of roughly the offset's own radius, which is the line a
+* boat would take through it anyway. The sampled POSITION is left alone, so
+* along-track progress stays honest; only the lateral placement is smoothed.
+* The direction of travel is the smoothed tangent too, so the heading the boat
+* steers to sweeps round the corner instead of snapping.
+*/
+function offsetSample(lane, q, radius, side, out) {
+	sampleLane(lane, q, out);
+	const window = Math.min(Math.max(radius, .5), lane.length * .25);
+	const back = lane.closed ? q - window : Math.max(q - window, 0);
+	const fore = lane.closed ? q + window : Math.min(q + window, lane.length);
+	sampleLane(lane, lane.closed ? wrapLength(back, lane.length) : back, smoothBack);
+	sampleLane(lane, lane.closed ? wrapLength(fore, lane.length) : fore, smoothFore);
+	let tx = out.tx * 2 + smoothBack.tx + smoothFore.tx;
+	let tz = out.tz * 2 + smoothBack.tz + smoothFore.tz;
+	const length = Math.hypot(tx, tz);
+	if (length > 1e-6) {
+		tx /= length;
+		tz /= length;
+		out.tx = tx;
+		out.tz = tz;
+	}
+	out.x += out.tz * radius * side;
+	out.z += -out.tx * radius * side;
+}
+/** Wraps an arc-length position into [0, length). */
+function wrapLength(q, length) {
+	const w = q % length;
+	return w < 0 ? w + length : w;
+}
 function carrotAt(lane, p, offset, out) {
 	if (lane.closed) {
 		let q = p % lane.length;
 		if (q < 0) q += lane.length;
-		sampleLane(lane, q, out);
-		out.x += out.tz * offset;
-		out.z += -out.tx * offset;
+		offsetSample(lane, q, offset, 1, out);
 		return;
 	}
 	const radius = Math.max(offset, .01);
@@ -19699,9 +19786,7 @@ function carrotAt(lane, p, offset, out) {
 	let q = p % loop;
 	if (q < 0) q += loop;
 	if (q < lane.length) {
-		sampleLane(lane, q, out);
-		out.x += out.tz * radius;
-		out.z += -out.tx * radius;
+		offsetSample(lane, q, radius, 1, out);
 		return;
 	}
 	if (q < lane.length + arc) {
@@ -19711,9 +19796,7 @@ function carrotAt(lane, p, offset, out) {
 		return;
 	}
 	if (q < lane.length * 2 + arc) {
-		sampleLane(lane, lane.length * 2 + arc - q, out);
-		out.x -= out.tz * radius;
-		out.z -= -out.tx * radius;
+		offsetSample(lane, lane.length * 2 + arc - q, radius, -1, out);
 		out.tx = -out.tx;
 		out.tz = -out.tz;
 		return;
@@ -19974,6 +20057,7 @@ function stepFleet(fleet, dt, waterHeightAt = defaultWaterHeight) {
 		const laneHalf = fleet.laneHalfWidth[boat.lane] ?? 5;
 		const loop = circuitLength(lane, laneHalf);
 		let wanted = boat.cruise;
+		let blocked = false;
 		let gap = 1e400;
 		for (const other of boats) {
 			if (other === boat || other.lane !== boat.lane) continue;
@@ -19993,11 +20077,11 @@ function stepFleet(fleet, dt, waterHeightAt = defaultWaterHeight) {
 			const dz = other.z - boat.z;
 			const range = Math.hypot(dx, dz);
 			if (range > BOAT.giveWay) continue;
-			const sameLane = other.lane === boat.lane;
-			if (sameLane) {
+			let astern = false;
+			if (other.lane === boat.lane) {
 				let ahead = (other.progress - boat.progress) % loop;
 				if (ahead < 0) ahead += loop;
-				if (ahead > loop * .5) continue;
+				astern = ahead > loop * .5;
 			}
 			const rvx = Math.sin(other.heading) * other.speed - Math.sin(boat.heading) * boat.speed;
 			const rvz = Math.cos(other.heading) * other.speed - Math.cos(boat.heading) * boat.speed;
@@ -20006,15 +20090,18 @@ function stepFleet(fleet, dt, waterHeightAt = defaultWaterHeight) {
 			const closingSpeed = -approach / Math.max(range, .001);
 			const tcpa = rv2 > 1e-9 ? -approach / rv2 : 0;
 			const cpa = tcpa > 0 ? Math.hypot(dx + rvx * tcpa, dz + rvz * tcpa) : range;
-			if (tcpa > 0 && tcpa <= CPA_HORIZON && cpa < SAFE_PASS) {
+			if (!astern && tcpa > 0 && tcpa <= CPA_HORIZON && cpa < SAFE_PASS) {
 				const floor = BOAT.length * 2;
 				const slack = (range - floor) / Math.max(BOAT.giveWay - floor, 1);
 				const give = boat.index > other.index ? 0 : .45;
 				wanted = Math.min(wanted, boat.cruise * (give + (1 - give) * Math.min(Math.max(slack, 0), 1)));
 			}
-			if (sameLane || closingSpeed > 0) {
+			if (closingSpeed > .05) {
 				const room = boat.index > other.index ? closingSpeed * closingSpeed / (2 * BOAT.brake) : 0;
-				if (range < BOAT.length * 1.05 + room) wanted = 0;
+				if (range < BOAT.length * 1.05 + room) {
+					wanted = 0;
+					blocked = true;
+				}
 			}
 		}
 		const lookahead = Math.min(Math.max(boat.speed * LOOKAHEAD_TIME, LOOKAHEAD_MIN), LOOKAHEAD_MAX);
@@ -20024,6 +20111,7 @@ function stepFleet(fleet, dt, waterHeightAt = defaultWaterHeight) {
 		const curvature = Math.abs(wrapAngle(Math.atan2(probe.tx, probe.tz) - Math.atan2(carrot.tx, carrot.tz))) / CURVE_PROBE;
 		if (curvature > 1e-4) wanted = Math.min(wanted, Math.max(BOAT.maxYawRate * .6 / curvature, TURN_CREEP));
 		wanted *= 1 - Math.min(Math.abs(error) / (Math.PI * .5), 1) * .82;
+		if (!blocked && Math.abs(error) > .35) wanted = Math.max(wanted, TURN_CREEP);
 		const excursion = Math.abs(boat.crossTrack) - laneHalf;
 		if (excursion > 0) wanted = Math.min(wanted, boat.cruise * Math.max(.25, 1 - excursion / laneHalf));
 		wanted = Math.min(Math.max(wanted, 0), boat.cruise);
@@ -24837,6 +24925,14 @@ function assemble(placements, bulbs) {
 	for (let c = 0; c < count; c++) {
 		const p = placements[c];
 		projected += p.halfA * p.halfB * 4;
+		let distant = 0;
+		for (let f = 0; f < far.length; f += 3) {
+			const dx = far[f] - p.centre.x;
+			const dy = far[f + 1] - p.centre.y;
+			const dz = far[f + 2] - p.centre.z;
+			distant += 1 / (1 + (dx * dx + dy * dy + dz * dz) / farScale2);
+		}
+		const farTerm = farWeight * distant;
 		const base = v;
 		for (let quad = 0; quad < 2; quad++) {
 			const axisX = p.axisX;
@@ -24884,14 +24980,7 @@ function assemble(placements, bulbs) {
 						sum += falloff * falloff * facing;
 					}
 				}
-				let distant = 0;
-				for (let f = 0; f < far.length; f += 3) {
-					const dx = far[f] - vertex.x;
-					const dy = far[f + 1] - vertex.y;
-					const dz = far[f + 2] - vertex.z;
-					distant += 1 / (1 + (dx * dx + dy * dy + dz * dz) / farScale2);
-				}
-				const value = 1 - Math.exp(-(GLOW_GAIN * sum + farWeight * distant));
+				const value = 1 - Math.exp(-(GLOW_GAIN * sum + farTerm));
 				glow[v] = value;
 				glowSum += value;
 				if (value > glowMax) glowMax = value;
@@ -25491,8 +25580,8 @@ function buildStarGeometry(outer, inner, depth) {
 * it is byte-for-byte identical in Node and in the browser.
 */
 function buildDappleTexture() {
-	const size = 256;
-	const data = new Uint8Array(size * size * 4);
+	const size = 128;
+	const data = /* @__PURE__ */ new Uint8Array(65536);
 	const octaves = [
 		[
 			2,
@@ -25539,7 +25628,7 @@ function buildDappleTexture() {
 	];
 	let lo = 1e400;
 	let hi = -1e400;
-	const field = new Float32Array(size * size);
+	const field = /* @__PURE__ */ new Float32Array(16384);
 	for (let y = 0; y < size; y++) {
 		const v = y / size * Math.PI * 2;
 		for (let x = 0; x < size; x++) {
@@ -27563,7 +27652,7 @@ function ThirdPersonController({ appearance, spawn = [
 		}
 		position.y = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1];
 		const nextState = speed.current > AVATAR_MOTION.movingThreshold || !emote ? movementStateFor(speed.current, input.running) : emote;
-		const pose = updateAnimator(animator, nextState, speed.current / rigScale, dt, time);
+		const pose = updateAnimator(animator, nextState, speed.current / rigScale, dt, time, void 0, heading.current);
 		const rigHandle = rig.current;
 		if (rigHandle) {
 			rigHandle.applyPose(pose);
@@ -30549,6 +30638,133 @@ function createSignMesh(atlas, boards) {
 		}
 	};
 }
+// src/world/shops/stallShaders.ts
+/**
+* The two shaders the market needs, kept in a file of their own for ONE reason:
+* GLSL cannot be compiled in Node, so the only way to know a shader is sound is
+* to hand it to a real WebGL context. Exporting the sources lets `shopcheck.html`
+* compile EXACTLY what ships rather than a copy that can drift.
+*
+* Two shader bugs have already cost this project dearly, and both are guarded
+* against here:
+*
+*   - A duplicate `#include <tonemapping_pars_fragment>` made the water render
+*     as nothing while typecheck and build stayed green. three.js injects that
+*     chunk itself. NEITHER SHADER BELOW INCLUDES IT, and neither should.
+*   - A backtick inside a GLSL template literal silently ended the literal and
+*     broke the whole page. There is no backtick in either source below; the
+*     check asserts that too.
+*/
+var lightVertexShader = `
+  uniform float uTime;
+  uniform float uNight;
+  uniform float uPixelScale;
+
+  attribute float aSeed;
+  attribute float aSize;
+  attribute vec3 aTint;
+  attribute float aKind;
+
+  varying vec3 vColor;
+  varying float vSoft;
+
+  void main() {
+    vec3 displaced = position;
+    float brightness = 1.0;
+    float size = aSize;
+    float soft = 0.0;
+
+    if (aKind < 0.5) {
+      // Mains bulb: the festoon sways, the supply hums, some bulbs are dead.
+      displaced.y += sin(uTime * 1.3 + aSeed * 23.0) * 0.02;
+      displaced.x += cos(uTime * 0.9 + aSeed * 31.0) * 0.015;
+      float mains = 0.86 + 0.14 * sin(uTime * 2.1 + aSeed * 17.0);
+      float dud = step(0.02, fract(aSeed * 97.0));
+      brightness = mains * dud * uNight;
+      size *= 1.0 + 0.16 * mains;
+    } else if (aKind < 1.5) {
+      // A gas ring: fast, irregular, and lit whatever the hour is.
+      float lick = 0.62 + 0.38 * sin(uTime * 17.0 + aSeed * 53.0)
+                 + 0.18 * sin(uTime * 29.0 + aSeed * 11.0);
+      displaced.y += max(lick, 0.0) * 0.035;
+      brightness = clamp(lick, 0.25, 1.4);
+      size *= 0.8 + 0.5 * clamp(lick, 0.0, 1.0);
+    } else if (aKind < 2.5) {
+      // Charcoal: a slow breath as the air moves across it.
+      float breath = 0.55 + 0.45 * sin(uTime * 1.7 + aSeed * 41.0);
+      brightness = breath;
+      size *= 0.85 + 0.3 * breath;
+    } else {
+      // Steam and smoke: rises, swells, fades. Lit by the stall, not emissive,
+      // so it keeps a floor by day as well as at night.
+      float rise = fract(uTime * 0.26 + aSeed);
+      displaced.y += rise * 0.95;
+      displaced.x += sin(uTime * 0.7 + aSeed * 19.0) * rise * 0.18;
+      size *= 0.45 + rise * 2.2;
+      brightness = (1.0 - rise) * (1.0 - rise) * (0.30 + 0.45 * uNight);
+      soft = 1.0;
+    }
+
+    vColor = aTint * brightness;
+    vSoft = soft;
+
+    vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+
+    // SIZE IN METRES, not in arbitrary pixels. uPixelScale is the drawing
+    // buffer height over tan(half the vertical field), fed from the live
+    // camera, so aSize is a real sprite radius: a 85 mm bulb is 85 mm at 2 m
+    // and at 40 m, instead of the half-metre blob the old formula drew at
+    // walking distance.
+    gl_PointSize = clamp(size * uPixelScale / max(-mvPosition.z, 0.05), 1.0, 170.0);
+  }
+`;
+var lightFragmentShader = `
+  varying vec3 vColor;
+  varying float vSoft;
+
+  void main() {
+    vec2 offset = gl_PointCoord - vec2(0.5);
+    float dist = length(offset);
+    if (dist > 0.5) discard;
+    float falloff = smoothstep(0.5, 0.0, dist);
+    // A bulb is a hot filament inside a halo. Steam has no core at all.
+    float core = pow(falloff, 4.0) * (1.0 - vSoft);
+    float body = mix(falloff + core * 2.2, falloff * falloff * 0.9, vSoft);
+    gl_FragColor = vec4(vColor * body, falloff);
+  }
+`;
+var glowVertexShader = `
+  attribute vec3 aTint;
+  attribute float aStrength;
+
+  varying vec2 vUv;
+  varying vec3 vTint;
+  varying float vStrength;
+
+  void main() {
+    vUv = uv;
+    vTint = aTint;
+    vStrength = aStrength;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+var glowFragmentShader = `
+  uniform float uNight;
+
+  varying vec2 vUv;
+  varying vec3 vTint;
+  varying float vStrength;
+
+  void main() {
+    vec2 d = (vUv - 0.5) * 2.0;
+    float r = length(d);
+    if (r > 1.0) discard;
+    float falloff = 1.0 - smoothstep(0.0, 1.0, r);
+    falloff *= falloff;
+    gl_FragColor = vec4(vTint, falloff * vStrength * uNight);
+  }
+`;
 // src/world/shops/meshBake.ts
 /**
 * Bakes boxes and cylinders into ONE vertex-coloured mesh.
@@ -31212,9 +31428,15 @@ var PROP = {
 	* The cash tin, on the vendor's right. Deliberately NOT on the same side as
 	* the urn: both hands have to be able to work at once, one over the counter
 	* for the note and one in the tin, and a tin at +0.52 would be under the urn.
+	*
+	* -0.50 and not -0.55, which is where it was: the vendor's weight shifts from
+	* foot to foot, and at the far end of that shift the shoulder travels to
+	* x = -0.167, which put the tin 0.5669 m away against the rig's 0.5615 m
+	* reach. Five millimetres over is still a hand that does not arrive. Measured,
+	* not estimated -- the pre-clamp reach is instrumented in `VendorFrame`.
 	*/
 	cash: {
-		x: -.55,
+		x: -.5,
 		y: 1.03,
 		z: .26
 	},
@@ -31817,25 +32039,25 @@ function buildTradeKit(site, panel, pole, addLight, at, rng) {
 			], 0, "#8a6a44");
 			break;
 		case "scoop":
-			panel(workAlong - .05, .72, workOut + .04, [
-				1,
+			panel(workAlong + .12, .72, workOut + .04, [
+				.82,
 				.56,
 				.56
 			], 0, "#eceadf");
-			panel(workAlong - .05, 1.01, workOut + .04, [
-				1.02,
+			panel(workAlong + .12, 1.01, workOut + .04, [
+				.84,
 				.04,
 				.58
 			], 0, "#c7cdd2");
-			panel(workAlong - .05, 1.22, workOut - .26, [
-				1,
+			panel(workAlong + .12, 1.22, workOut - .26, [
+				.82,
 				.04,
 				.5
 			], -1.15, "#dfe3e6");
-			for (let t = 0; t < 3; t++) panel(workAlong - .36 + t * .3, 1, workOut + .08, [
-				.24,
+			for (let t = 0; t < 3; t++) panel(workAlong - .12 + t * .24, 1, workOut + .08, [
+				.2,
 				.05,
-				.24
+				.22
 			], 0, GOODS_COLORS.icecream[t % 3]);
 			pole(.78, .96, workOut, .78, 1.26, workOut, .07, "#d8b57a", 8);
 			break;
@@ -32229,7 +32451,7 @@ function poseCraft(pose, craft, time, phase, out) {
 			const fold = time * 1.3 + phase;
 			pose.handLeft.set(.13, 1.08 + Math.sin(fold) * .03, .4 + Math.cos(fold) * .02);
 			pose.handRight.set(-.13, 1.08 + Math.sin(fold + 1.7) * .03, .4);
-			out.prop.set(0, 1.08, .4);
+			out.prop.copy(pose.handLeft).add(pose.handRight).multiplyScalar(.5);
 			out.hand = "both";
 			break;
 		}
@@ -32476,116 +32698,6 @@ var LEAVER_PERIOD = 9.4;
 var LEAVER_CENTRE_OUT = 3.6;
 var LEAVER_RADIUS_ALONG = 2;
 var LEAVER_RADIUS_OUT = 1.3;
-var lightVertexShader = `
-  uniform float uTime;
-  uniform float uNight;
-  uniform float uPixelScale;
-
-  attribute float aSeed;
-  attribute float aSize;
-  attribute vec3 aTint;
-  attribute float aKind;
-
-  varying vec3 vColor;
-  varying float vSoft;
-
-  void main() {
-    vec3 displaced = position;
-    float brightness = 1.0;
-    float size = aSize;
-    float soft = 0.0;
-
-    if (aKind < 0.5) {
-      // Mains bulb: the festoon sways, the supply hums, some bulbs are dead.
-      displaced.y += sin(uTime * 1.3 + aSeed * 23.0) * 0.02;
-      displaced.x += cos(uTime * 0.9 + aSeed * 31.0) * 0.015;
-      float mains = 0.86 + 0.14 * sin(uTime * 2.1 + aSeed * 17.0);
-      float dud = step(0.02, fract(aSeed * 97.0));
-      brightness = mains * dud * uNight;
-      size *= 1.0 + 0.16 * mains;
-    } else if (aKind < 1.5) {
-      // A gas ring: fast, irregular, and lit whatever the hour is.
-      float lick = 0.62 + 0.38 * sin(uTime * 17.0 + aSeed * 53.0)
-                 + 0.18 * sin(uTime * 29.0 + aSeed * 11.0);
-      displaced.y += max(lick, 0.0) * 0.035;
-      brightness = clamp(lick, 0.25, 1.4);
-      size *= 0.8 + 0.5 * clamp(lick, 0.0, 1.0);
-    } else if (aKind < 2.5) {
-      // Charcoal: a slow breath as the air moves across it.
-      float breath = 0.55 + 0.45 * sin(uTime * 1.7 + aSeed * 41.0);
-      brightness = breath;
-      size *= 0.85 + 0.3 * breath;
-    } else {
-      // Steam and smoke: rises, swells, fades. Lit by the stall, not emissive,
-      // so it keeps a floor by day as well as at night.
-      float rise = fract(uTime * 0.26 + aSeed);
-      displaced.y += rise * 0.95;
-      displaced.x += sin(uTime * 0.7 + aSeed * 19.0) * rise * 0.18;
-      size *= 0.45 + rise * 2.2;
-      brightness = (1.0 - rise) * (1.0 - rise) * (0.30 + 0.45 * uNight);
-      soft = 1.0;
-    }
-
-    vColor = aTint * brightness;
-    vSoft = soft;
-
-    vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
-    gl_Position = projectionMatrix * mvPosition;
-
-    // SIZE IN METRES, not in arbitrary pixels. uPixelScale is the drawing
-    // buffer height over tan(half the vertical field), fed from the live
-    // camera, so aSize is a real sprite radius: a 85 mm bulb is 85 mm at 2 m
-    // and at 40 m, instead of the half-metre blob the old formula drew at
-    // walking distance.
-    gl_PointSize = clamp(size * uPixelScale / max(-mvPosition.z, 0.05), 1.0, 170.0);
-  }
-`;
-var lightFragmentShader = `
-  varying vec3 vColor;
-  varying float vSoft;
-
-  void main() {
-    vec2 offset = gl_PointCoord - vec2(0.5);
-    float dist = length(offset);
-    if (dist > 0.5) discard;
-    float falloff = smoothstep(0.5, 0.0, dist);
-    // A bulb is a hot filament inside a halo. Steam has no core at all.
-    float core = pow(falloff, 4.0) * (1.0 - vSoft);
-    float body = mix(falloff + core * 2.2, falloff * falloff * 0.9, vSoft);
-    gl_FragColor = vec4(vColor * body, falloff);
-  }
-`;
-var glowVertexShader = `
-  attribute vec3 aTint;
-  attribute float aStrength;
-
-  varying vec2 vUv;
-  varying vec3 vTint;
-  varying float vStrength;
-
-  void main() {
-    vUv = uv;
-    vTint = aTint;
-    vStrength = aStrength;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-  }
-`;
-var glowFragmentShader = `
-  uniform float uNight;
-
-  varying vec2 vUv;
-  varying vec3 vTint;
-  varying float vStrength;
-
-  void main() {
-    vec2 d = (vUv - 0.5) * 2.0;
-    float r = length(d);
-    if (r > 1.0) discard;
-    float falloff = 1.0 - smoothstep(0.0, 1.0, r);
-    falloff *= falloff;
-    gl_FragColor = vec4(vTint, falloff * vStrength * uNight);
-  }
-`;
 function Stalls({ night, rings = ["veli"], seed = 3112 }) {
 	const build = (0, import_react.useMemo)(() => {
 		const sites = stallSites(rings, seed);
@@ -38803,7 +38915,7 @@ function measurePhase(timer, renderer, frames) {
 			stopBefore();
 			stopAfter();
 			reject(/* @__PURE__ */ new Error(`perf: phase of ${frames} frames did not complete in time`));
-		}, frames * 200 + 2e3);
+		}, frames * 500 + 5e3);
 		const stopAfter = addAfterEffect(() => {
 			timer?.end();
 			const now = performance.now();
@@ -38872,7 +38984,7 @@ function measureCalibration(timer, calibration, frames) {
 		const deadline = window.setTimeout(() => {
 			stop();
 			reject(/* @__PURE__ */ new Error("perf: calibration phase did not complete in time"));
-		}, frames * 200 + 2e3);
+		}, frames * 500 + 5e3);
 	});
 }
 /** Poll until the queue is empty or we give up, so late samples are not lost. */
@@ -39347,4 +39459,4 @@ function lastMeasurement() {
 * source text, which minification destroys.
 */
 window.__perfHarness = perf_exports;
-export { CANOPY_HALF_SPREAD as A, CHANNEL as C, WALKWAY as D, TREE$1 as E, RIG_ORIGIN as F, SPEAKER_STACKS as I, suggestedCrowdCount as L, DANCE_ZONE_POLYGON as M, RAIN_TREE_CENTRE as N, DJ_SEED$1 as O, RIG_FOOTPRINT as P, localPose as R, BRIDGE as S, OPEN_WATER as T, AvatarRig as _, decodeServerMessage as a, WALK_SPEED as b, encodeHello as c, encodeVoice as d, toPlayerState as f, setJoystickAxes as g, releaseJoystick as h, STATE as i, DANCE_ZONE_CENTRE as j, createBeatClock as k, encodeMove as l, computeDaylightForHour as m, PING_INTERVAL_MS as n, dequantPos as o, computeDaylight as p, RESUME_GRACE_MS as r, dequantYaw as s, Scene as t, encodePing as u, GAIT_PARAM_DAMP as v, JETTY as w, strideLengthFor as x, JOG_SPEED as y };
+export { DANCE_ZONE_CENTRE as A, JETTY as C, DJ_SEED$1 as D, WALKWAY as E, SPEAKER_STACKS as F, suggestedCrowdCount as I, localPose as L, RAIN_TREE_CENTRE as M, RIG_FOOTPRINT as N, createBeatClock as O, RIG_ORIGIN as P, CHANNEL as S, TREE$1 as T, AvatarRig as _, decodeServerMessage as a, strideLengthFor as b, encodeHello as c, encodeVoice as d, toPlayerState as f, setJoystickAxes as g, releaseJoystick as h, STATE as i, DANCE_ZONE_POLYGON as j, CANOPY_HALF_SPREAD as k, encodeMove as l, computeDaylightForHour as m, PING_INTERVAL_MS as n, dequantPos as o, computeDaylight as p, RESUME_GRACE_MS as r, dequantYaw as s, Scene as t, encodePing as u, GAIT_PARAM_DAMP as v, OPEN_WATER as w, BRIDGE as x, WALK_SPEED as y };

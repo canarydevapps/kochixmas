@@ -364,10 +364,14 @@ function measurePhase(
 
     /*
      * A watchdog, because a phase that never finishes is the worst outcome
-     * here: its global effects stay registered and poison every later run. A
-     * phase of N frames cannot honestly take more than N frames at 5 fps plus
-     * a second, so past that something has gone wrong and the right answer is
-     * to unhook and say so rather than to wait.
+     * here: its global effects stay registered and poison every later run.
+     *
+     * The allowance is deliberately enormous -- half a second a frame, so two
+     * frames a second. That is not a frame rate anyone would ship, but it is
+     * the frame rate this page actually runs at when several other WebGL
+     * contexts are live on one integrated GPU, and a watchdog that fires on a
+     * merely very slow page destroys the measurement you were trying to take.
+     * It is here to catch a loop that has STOPPED, not one that is struggling.
      */
     const deadline = window.setTimeout(
       () => {
@@ -375,7 +379,7 @@ function measurePhase(
         stopAfter()
         reject(new Error(`perf: phase of ${frames} frames did not complete in time`))
       },
-      frames * 200 + 2000,
+      frames * 500 + 5000,
     )
 
     const stopAfter = addAfterEffect(() => {
@@ -461,7 +465,7 @@ function measureCalibration(
         stop()
         reject(new Error('perf: calibration phase did not complete in time'))
       },
-      frames * 200 + 2000,
+      frames * 500 + 5000,
     )
   })
 }

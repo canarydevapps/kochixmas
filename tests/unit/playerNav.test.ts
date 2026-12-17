@@ -201,6 +201,8 @@ describe('collision response', () => {
       ['channel shore', BRIDGE[0] - 30, -173],
       ['promenade sea rail', 52, -60],
     ]
+    let penetrations = 0
+    let nonFinite = 0
     for (const [, tx, tz] of targets) {
       for (let dir = 0; dir < 16; dir += 1) {
         const angle = (dir / 16) * Math.PI * 2
@@ -213,11 +215,16 @@ describe('collision response', () => {
           nav.move(x, z, vx, vz, R, out)
           x = out.x
           z = out.z
-          expect(Number.isFinite(x) && Number.isFinite(z) && Number.isFinite(out.y)).toBe(true)
-          expect(nav.solidsNear(x, z, R - 1e-4)).toHaveLength(0)
+          // Counted, not asserted, inside the loop: an `expect` per frame is
+          // slower than the solver it is measuring and turns this into a
+          // two-minute test. One assertion at the end says the same thing.
+          if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(out.y)) nonFinite += 1
+          if (nav.solidsNear(x, z, R - 1e-4).length > 0) penetrations += 1
         }
       }
     }
+    expect(nonFinite).toBe(0)
+    expect(penetrations).toBe(0)
   })
 })
 
@@ -232,6 +239,9 @@ describe('the fuzz', () => {
     }
     const bounds = nav.bounds
     let resolved = 0
+    let penetrations = 0
+    let nonFinite = 0
+    let offGround = 0
     for (let i = 0; i < 20000; i += 1) {
       let x = bounds.minX + rnd() * (bounds.maxX - bounds.minX)
       let z = bounds.minZ + rnd() * (bounds.maxZ - bounds.minZ)
@@ -246,16 +256,19 @@ describe('the fuzz', () => {
       const dt = rnd() < 0.05 ? 0.25 : 1 / 60
       for (let frame = 0; frame < 10; frame += 1) {
         nav.move(x, z, Math.cos(angle) * speed * dt, Math.sin(angle) * speed * dt, R, out)
-        expect(Number.isFinite(out.x + out.y + out.z + out.nx + out.nz)).toBe(true)
+        if (!Number.isFinite(out.x + out.y + out.z + out.nx + out.nz)) nonFinite += 1
         x = out.x
         z = out.z
         resolved += 1
         if (out.recovered) continue
-        expect(nav.solidsNear(x, z, R - 1e-4)).toHaveLength(0)
-        expect(nav.groundAt(x, z, ground).standable).toBe(true)
+        if (nav.solidsNear(x, z, R - 1e-4).length > 0) penetrations += 1
+        if (!nav.groundAt(x, z, ground).standable) offGround += 1
       }
     }
     expect(resolved).toBeGreaterThan(100_000)
+    expect(nonFinite).toBe(0)
+    expect(penetrations).toBe(0)
+    expect(offGround).toBe(0)
   })
 })
 

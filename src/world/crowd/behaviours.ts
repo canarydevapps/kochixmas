@@ -30,11 +30,22 @@
  * the walkway module itself publishes — see ./promenade.ts, which also explains
  * why the promenade is the one thing here that does NOT move with `center`.
  *
+ * THE PLAYER IS NOW IN HERE WITH THEM. Until this version the crowd was
+ * something you flew over; it is now something you walk into, and a stream of
+ * people that marches through your chest reads as a video playing on the ground
+ * however good the bodies are. So people notice the player, give way to them,
+ * turn their heads, break off a conversation, and — on the promenade — slow
+ * down and edge round somebody standing in their lane. See `yieldToPlayer` and
+ * the player block inside the promenade stream. All of it is gated on
+ * `world.player.active`, which is false until somebody passes the `player` prop,
+ * so a world nobody has walked into runs the code it ran before.
+ *
  * Everything in this file moves scalars: the whole crowd steps every frame in a
- * measured 1.15 ms at 880 people, while the expensive matrix work is
- * rate-limited by distance in `CrowdInstances`. The one import that reaches
- * three.js is ./promenade.ts, and it reaches it once, at build time, for the
- * published corridor — nothing in the step loop touches it.
+ * measured 0.83 ms at 880 people with nobody in the world and 0.94 ms with the
+ * player standing in the middle of the dance floor, while the expensive matrix
+ * work is rate-limited by distance in `CrowdInstances`. The one import that
+ * reaches three.js is ./promenade.ts, and it reaches it once, at build time,
+ * for the published corridor — nothing in the step loop touches it.
  */
 
 import { createRng } from '../layout'
@@ -2671,12 +2682,17 @@ function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
  * per person, and it runs at full rate regardless of what the renderer's LOD
  * skips, because it is the cheapest part of the frame.
  *
- * MEASURED, not estimated: 1.15 ms per frame for 880 agents in 182 groups with
- * everybody visible, which is 1.3 microseconds a person. The earlier note here
- * claimed "well under 0.2 ms" for 500 people; that was never measured and it
- * was wrong by about six times, so it is replaced with a measurement. The cost
- * is dominated by the per-agent steering block below — trigonometry per visible
- * person — which is why dancers and hidden agents skip it entirely.
+ * MEASURED, not estimated. In node, 880 agents in 212 groups with 780 visible:
+ * 0.83 ms a frame with no player in the world, 0.91 ms with one walking the
+ * promenade and 0.94 ms with one standing in the dance crush — so the player
+ * costs about 13% on top, worst case, and the crowd-wide cost of them being
+ * there at all is one squared distance and a compare per agent. (The 1.15 ms
+ * this note used to quote was measured in the browser on the same crowd before
+ * the player existed; the same ratio puts the browser's worst case near
+ * 1.3 ms.) The cost is dominated by the per-agent steering block below —
+ * trigonometry per visible person — which is why dancers and hidden agents skip
+ * it entirely, and why the dance floor only pays for the player when
+ * `floorNear` says they are standing on it.
  */
 export function stepCrowd(world: CrowdWorld, dt: number): void {
   world.time += dt
@@ -2773,10 +2789,12 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       // of it, because the person is not travelling in its lane. So it tries
       // the sidestep first and only brakes on the clearance it actually got.
       let blockedNow = false
+      let reacting = false
       if (playerS >= 0) {
         let toPlayer = (playerS - group.laneT) * group.laneDir
         if (toPlayer < 0) toPlayer += window.span
         if (toPlayer < PLAYER_FLOW_LOOKAHEAD) {
+          reacting = true
           const side = group.flowU * group.laneDir - playerU
           if (Math.abs(side) < PLAYER_FLOW_LANE) {
             // Towards whichever side of the player this group already is, and
@@ -2821,12 +2839,15 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
         }
       }
       if (blockedNow) group.flowBlock += dt
-      else {
-        if (group.flowBlock > 0) group.flowBlock = Math.max(0, group.flowBlock - dt * 0.5)
-        // Back into lane once the way is clear.
-        if (group.flowU !== group.flowHome) {
-          group.flowU += (group.flowHome - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK)
-        }
+      else if (group.flowBlock > 0) {
+        group.flowBlock = Math.max(0, group.flowBlock - dt * 0.5)
+      }
+      // Back into lane once the player is behind them. Gated on `reacting` and
+      // not on `blockedNow`: run in the same frame as the sidestep, the two
+      // pull in opposite directions and the group settles half way, which cost
+      // it half the clearance it was trying to make.
+      if (!reacting && group.flowU !== group.flowHome) {
+        group.flowU += (group.flowHome - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK)
       }
 
       group.laneT += speed * group.laneDir * dt
