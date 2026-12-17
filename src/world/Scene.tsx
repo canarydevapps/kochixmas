@@ -5,8 +5,7 @@ import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { setLocalPose } from '../player/localPose'
 import RemotePlayers from './RemotePlayers'
-import type { SourceId } from '../audio/sources'
-import type { MoverSpec, SpatialAudioApi } from '../audio/useSpatialAudio'
+import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
 import { Backwaters } from './marine/water'
@@ -25,8 +24,6 @@ import FortKochiCity from './city'
 import Pappanji from './pappanji'
 import Stalls from './shops/Stalls'
 import { Stage, ledMessageAt, programmeAt } from './stage'
-import Traffic from './traffic'
-import type { VehicleKindId, VehicleState } from './traffic'
 import { VeliDj, useDjBeatClock } from './veli/dj'
 import VeliPark from './veli/park'
 import type { AvatarAnimState } from './avatar/animations'
@@ -79,8 +76,8 @@ const CITY_RADIUS = 230
  * to the apex, so any camera above the apex flattens it into a disc and throws
  * away the mushroom silhouette that makes the tree recognisable.
  */
-const ORBIT_POSITION: [number, number, number] = [-84, 112, 158]
-const ORBIT_TARGET: [number, number, number] = [-150, 14, -44]
+const ORBIT_POSITION: [number, number, number] = [46, 118, 104]
+const ORBIT_TARGET: [number, number, number] = [-28, 14, -96]
 
 /*
  * Vehicle audio. The traffic renderer reuses its state array and the objects
@@ -92,44 +89,14 @@ const ORBIT_TARGET: [number, number, number] = [-150, 14, -44]
  * this moves nothing you can hear. It is wired because the alternative is
  * discovering the seam on the night.
  */
-const movers: MoverSpec[] = []
-
-function feedVehicleAudio(
-  states: readonly VehicleState[],
-  audio: SpatialAudioApi,
-): void {
-  movers.length = 0
-  for (const v of states) {
-    // Heading is a yaw where forward is (sin, cos), so velocity falls straight
-    // out of it. Doppler needs the vector, not just the speed.
-    movers.push({
-      key: String(v.id),
-      sourceId: SOURCE_FOR_VEHICLE[v.kind],
-      x: v.x,
-      z: v.z,
-      vx: Math.sin(v.heading) * v.speed,
-      vz: Math.cos(v.heading) * v.speed,
-    })
-  }
-  audio.setMovers(movers)
-}
-
-/**
- * Exhaustive by type, not by string matching: adding a vehicle kind should fail
- * the build here rather than silently fall through to a car engine.
+/*
+ * Vehicle audio is parked, not deleted. The traffic simulation and its
+ * left-hand lane model are still in src/world/traffic and still correct;
+ * this scene simply does not mount them, because the streets are off. If
+ * traffic comes back, this is the Doppler feed it needs -- see git history
+ * for feedVehicleAudio, which turned VehicleState into MoverSpec.
  */
-const SOURCE_FOR_VEHICLE: Record<VehicleKindId, SourceId> = {
-  auto: 'vehicle_auto',
-  cartIce: 'vehicle_scooter',
-  cartSnack: 'vehicle_scooter',
-  cartTea: 'vehicle_scooter',
-  scooter: 'vehicle_scooter',
-  motorbike: 'vehicle_scooter',
-  hatchback: 'vehicle_car',
-  sedan: 'vehicle_car',
-  bus: 'vehicle_car',
-  icecreamVan: 'vehicle_car',
-}
+
 
 /**
  * The animator has six states; the wire has four. Mapping is explicit and
@@ -297,8 +264,19 @@ export default function Scene({
         <Stars radius={320} depth={90} count={4000} factor={5} fade speed={0.4} />
       )}
 
-      {/* Real Fort Kochi: surveyed terrain, streets and building footprints. */}
-      <FortKochiCity night={night} radius={CITY_RADIUS} center={WORLD_CENTER} />
+      {/*
+        Surveyed terrain only. The streets and the background blocks are off:
+        the grounds are closed to traffic on the night anyway, and at this
+        framing the city was reading as clutter around the festival rather
+        than as a place. Flip `roads`/`buildings` back on to get them back.
+      */}
+      <FortKochiCity
+        night={night}
+        radius={CITY_RADIUS}
+        center={WORLD_CENTER}
+        roads={false}
+        buildings={false}
+      />
 
       {/* The hero landmark, on its real spot at the centre of Veli Ground. */}
       <group position={[TREE[0], 0, TREE[1]]}>
@@ -377,17 +355,10 @@ export default function Scene({
       </group>
 
       {/*
-        Traffic on the real street network, in proper left-hand lanes derived
-        from the surveyed centrelines. Police close the grounds themselves on
-        the night, so the simulation barricades Veli and Parade and keeps the
-        perimeter roads drivable - which is what actually happens.
+        No traffic. With the street network off there is nothing for vehicles
+        to drive on, and the police close these grounds on the night anyway,
+        so nothing was ever driving near the festival.
       */}
-      <Traffic
-        night={night}
-        phase={phase}
-        center={WORLD_CENTER}
-        onVehicleStates={(states) => feedVehicleAudio(states, audio)}
-      />
 
       {/* Everyone else in the room. Nothing renders when there is no server. */}
 

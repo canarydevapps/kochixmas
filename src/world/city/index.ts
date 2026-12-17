@@ -30,20 +30,29 @@ export type FortKochiCityProps = {
   radius?: number
   /** Survey coordinates [x east, z south] of the view centre. */
   center?: Center
+  /**
+   * Draw the surveyed street network. Off for the festival view, where the
+   * grounds are closed to traffic anyway and roads only add clutter.
+   */
+  roads?: boolean
+  /** Draw the surveyed building footprints. Off for the festival view. */
+  buildings?: boolean
 }
 
 export default function FortKochiCity({
   night,
   radius = DEFAULT_CITY_RADIUS,
   center = DEFAULT_CITY_CENTER,
+  roads = true,
+  buildings = true,
 }: FortKochiCityProps) {
   // createElement rather than JSX: the brief puts the composer in an .ts file.
   return createElement(
     Fragment,
     null,
     createElement(Terrain, { night, radius, center }),
-    createElement(Roads, { night, radius, center }),
-    createElement(Buildings, { night, radius, center }),
+    roads ? createElement(Roads, { night, radius, center }) : null,
+    buildings ? createElement(Buildings, { night, radius, center }) : null,
   )
 }
 

@@ -22,7 +22,16 @@
  */
 
 /** The rain tree, and with it the whole Veli cluster. Left of frame. */
-export const TREE: readonly [number, number] = [-170, -30]
+/**
+ * The rain tree, and with it the whole Veli cluster -- park, DJ rig, stalls --
+ * since they are all carried by one offset from this point.
+ *
+ * Seated so the festival TOUCHES the water's edge rather than sitting in a
+ * field away from it. In the Veli frame the park reaches 62.1 m east of the
+ * tree and 76.8 m south of it, so this puts its east fence just clear of the
+ * walkway ribbon and its south fence just clear of the channel.
+ */
+export const TREE: readonly [number, number] = [-22, -91]
 
 /**
  * The promenade: a gentle S running up the middle of the frame, bottom to
