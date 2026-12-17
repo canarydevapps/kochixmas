@@ -33,15 +33,23 @@ export type CrowdProps = {
   density?: number
   /**
    * 0..1 through the evening. This is what fills the dance floor (38 people at
-   * 0, hundreds by 1, from the DJ module's own `suggestedCrowdCount`) and what
-   * empties the children's park. Pass the scene's `phase`; the default below is
-   * only a sensible still.
+   * 0, hundreds by 1, from the DJ module's own `suggestedCrowdCount`), what
+   * fills the promenade (104 people at 0, 324 at 1, spread evenly over its
+   * whole length at every value in between) and what empties the children's
+   * park. Pass the scene's `phase`; the default below is only a sensible still.
    */
   phase?: number
   /**
    * The landmark the crowd is arranged around: [x, z] in survey metres.
    * Defaults to the rain tree's surveyed trunk; anything else translates the
-   * whole arrangement rigidly.
+   * dance floor, the canopy ring, the lawn, the park's play zones and the
+   * park's paths rigidly, together.
+   *
+   * It does NOT move the Marine Drive promenade. The promenade is not part of
+   * the Veli cluster `center` carries: it is published in absolute world metres
+   * by `marine/composition` and walked on the corridor `marine/walkway`
+   * publishes, and it has to stay on the pavement the walkway actually renders.
+   * See ./promenade.ts.
    */
   center?: [number, number]
   /** People simulated. How many are visible is a function of density and phase. */
@@ -57,17 +65,29 @@ export type CrowdProps = {
 }
 
 /**
- * Chosen so the dance floor's 57% share lands on ARTICULATED_BUDGET (320) — the
- * most dancers the DJ module's own contract says can be animated properly —
- * leaving ~100 for the play park and ~140 for the tree and the open ground.
+ * How many people are simulated, which is NOT how many are drawn.
  *
- * At ~945 triangles a person that is ~530k triangles in one opaque pass, which
- * is the binding constraint on a mid-range Android; the CPU side is already
- * capped by MAX_POSE_UPDATES. This is the knob to turn if a device struggles,
- * and the one to raise on a desktop — the floor goes on filling past 320, with
- * everyone past that point dropping to the cheap tier from the BACK.
+ * The split at this count, as built: 322 on the dance floor, 264 walking the
+ * Marine Drive promenade, 77 spread over the play park's 47 zones, 60 at the
+ * promenade railing, 57 under the tree's canopy, 76 on the open lawn and 24 on
+ * the park's own paths.
+ *
+ * It went up from 560 because the reference image has people EVERYWHERE and our
+ * render had them only round the tree and the decks. BE HONEST ABOUT WHAT THAT
+ * COSTS: measured from the framing camera, 858 of the 873 visible agents are
+ * drawn at phase 1, which is ~811k triangles in one opaque pass against the
+ * ~530k this module used to claim as its ceiling. The 619 m promenade does not
+ * pay for itself through the 320 m cull the way you would hope, because the
+ * scene's fog starts at 320 m too and the whole composed frame sits inside it.
+ * From the ground it is cheaper — 745 drawn at the tree, 710 at the bridge.
+ *
+ * So this is the knob, in both directions. `count={580}` puts the triangle load
+ * back on the old ~530k at the price of a thinner promenade and a thinner lawn;
+ * a desktop will take 1400 without noticing. The CPU side is capped separately
+ * by MAX_POSE_UPDATES and the articulated figures by ARTICULATED_BUDGET, so
+ * raising it buys bodies rather than animation.
  */
-const DEFAULT_COUNT = 560
+const DEFAULT_COUNT = 880
 
 /**
  * Mid-to-late evening: the floor in front of the decks is busy and the park is
@@ -122,5 +142,12 @@ export {
   type Zone,
 } from './behaviours'
 export { LOD_CULL } from './CrowdInstances'
+export {
+  promenadeBands,
+  promenadeFlowWindow,
+  promenadePath,
+  type PromenadePath,
+  type PromenadeWindow,
+} from './promenade'
 export type { Behaviour, Pose } from './gait'
 export type { Archetype, Garment, Person, PersonAppearance, PersonBody } from './person'

@@ -8,6 +8,7 @@ import RemotePlayers from './RemotePlayers'
 import type { SourceId } from '../audio/sources'
 import type { MoverSpec, SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
+import NightGrade from './grade'
 import { Backwaters } from './marine/water'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
@@ -396,6 +397,15 @@ export default function Scene({
         bridge deck meets the walkway at [71.27, 226.28] because that is one
         shared OpenStreetMap node, not because anything was nudged.
       */}
+      {/*
+        The night grade and bloom. A full-screen pass has to live inside the
+        Canvas, so only this file can mount it. It claims the render loop at
+        useFrame priority 1 -- nothing else in the app may do that, and future
+        post-processing belongs inside its chain rather than in a second pass.
+        Below nightFactor 0.04 it short-circuits and daylight costs nothing.
+      */}
+      <NightGrade night={night} />
+
       <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={0.06} reflectorCapacity={24} />
       <Walkway night={night} path={WALKWAY} waterSide="right" />
 
@@ -414,9 +424,15 @@ export default function Scene({
         waterHeightAt={waterHeightAt}
       />
       <Jetty night={night} line={JETTY_LINE} width={6} moored={2} />
-      {/* Deck runs north-south along the walkway, so yaw is 0: the arch stands
-          across the channel exactly as the reference shows it, unrotated. */}
-      <group position={[BRIDGE[0], 0, BRIDGE[1]]}>
+      {/*
+        The bridge module builds its deck along LOCAL +x. Our walkway runs
+        north-south and the channel runs east-west, so the deck has to be
+        turned a quarter turn to carry the path ACROSS the water. Mounted at
+        yaw 0 it ran along the channel instead of over it -- the arch spanned
+        nothing, and the comment here used to claim the opposite.
+        Rotating +x by PI/2 about Y gives -z, which is the walkway's axis.
+      */}
+      <group position={[BRIDGE[0], 0, BRIDGE[1]]} rotation={[0, Math.PI / 2, 0]}>
         <RainbowBridge night={night} />
       </group>
 

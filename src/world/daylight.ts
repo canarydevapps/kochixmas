@@ -46,21 +46,49 @@ type Keyframe = {
 }
 
 const NIGHT: Omit<Keyframe, 'hour'> = {
-  sky: '#0b1a35',
+  // The one cold thing in the frame, and deliberately so: every warm highlight
+  // below is read against it. Deepened and saturated a shade from #0b1a35 so
+  // the gold ground has something to be gold *against*.
+  sky: '#091733',
   // Lifted well above the sky. Measured through the real tone-mapping chain,
   // the old #13243f resolved to 6% luminance -- darker than every surface in
   // the city, so everything past the mid-distance faded into a black band no
   // matter how bright the ground was. Distance should read as haze, not void.
-  fog: '#2c4466',
-  sun: '#b9cdf2',
-  hemiSky: '#6a8cbd',
-  hemiGround: '#7a6646',
-  water: '#17334f',
+  //
+  // Now warm-leaning as well as bright: the haze over a lit festival is lamp
+  // light scattered off dust, which is amber, not the blue of the upper sky.
+  fog: '#3d4460',
+  // Moonlight, and the only cool light source. Kept cool ON PURPOSE -- with a
+  // gold ambient below, this is what separates a lit surface from a moonlit
+  // one, and it is most of the blue/gold split the reference image reads as.
+  sun: '#aec6f0',
+  // THE warm key of the whole night. Scene feeds this to BOTH the ambient
+  // light and the hemisphere's sky colour, so it is roughly four fifths of
+  // what lands on an upward-facing surface -- which is why warming it, rather
+  // than repainting ten modules' albedos, is what turns the ground gold.
+  //
+  // Chosen for LUMINANCE, not just hue: 0.295 relative luminance against the
+  // old #6a8cbd's 0.255. Going warm costs the blue channel dearly (0.509 ->
+  // 0.087 linear), so a warm colour picked by eye would have quietly dimmed
+  // every surface the city tuned against. This one lifts them slightly instead,
+  // which is the whole reason the intensities below could stay untouched.
+  hemiSky: '#bd8a53',
+  // Lamp light bouncing back off the ground, so warmer and deeper again.
+  hemiGround: '#8a6a42',
+  // Stays blue, and stays below the land. The reflection streaks that carry
+  // the water are drawn by marine/water from the lamps themselves; this is
+  // only the trough they sit in, and a warm trough would swallow them.
+  water: '#143253',
   // Night levels are deliberately generous. The city's surfaces are genuinely
   // dark pigments after dark (#2e2b27 ground, #1d1f25 tar), and light multiplies
   // colour -- so at intensity 1.0 a dark material stays essentially black and
   // the world reads as empty. These numbers lift those surfaces into visible
   // range. This is a lit festival at night, not a dark one.
+  //
+  // These three are UNCHANGED, and deliberately: city/Terrain.tsx says in so
+  // many words that its night albedos were tuned against 2.4 / 2.1 / 1.7 and
+  // need re-tuning if they drop. Warming the night is done entirely in the
+  // colours above, at constant level, so nothing downstream has to move.
   sunIntensity: 1.7,
   ambient: 2.4,
   hemi: 2.1,
@@ -83,8 +111,12 @@ const KEYFRAMES: Keyframe[] = [
     hemiGround: '#6b5940',
     water: '#2b4a6b',
     sunIntensity: 1.5,
-    ambient: 1.05,
-    hemi: 1.0,
+    // Dawn has the same hole dusk does, from the same cause: the lamps are only
+    // just over half on while ambient has already fallen to its daily minimum.
+    // Measured, the old 1.05 put bark at 1.9% and tar at 4.0% luminance in
+    // shadow -- below the 4% the foliage work established as "reads as black".
+    ambient: 1.9,
+    hemi: 1.6,
     night: 0.55,
   },
   {
@@ -135,21 +167,46 @@ const KEYFRAMES: Keyframe[] = [
     hemiGround: '#7a5a38',
     water: '#8a5a46',
     sunIntensity: 2.0,
-    ambient: 1.1,
-    hemi: 1.0,
+    /*
+     * THE DUSK HOLE, half of it.
+     *
+     * Ambient used to bottom out across 18:12-19:12 at 1.0-1.1 -- its lowest
+     * of the whole twenty-four hours -- at exactly the hours when the festival
+     * lighting that is meant to replace the sun is only a fifth to a third on
+     * (nightFactor 0.18 here, 0.72 at 19:12; every lamp, bulb and string in
+     * the world is scaled by it). Sunlight had gone and lamplight had not
+     * arrived, so the world passed through a trough darker than midnight:
+     * measured in shadow through the ACES chain, city ground fell to 6.7% and
+     * tar to 2.9% at 19:12, against 17.2% and 11.7% at full night.
+     *
+     * Lifting these two keyframes is the fix. 1.75/1.45 here keeps the sunset
+     * reading as a sunset -- the key light is still 2.0 and the sky is still
+     * orange -- while putting the floor back above the point where a dark
+     * pigment turns black.
+     */
+    ambient: 1.75,
+    hemi: 1.45,
     night: 0.18,
   },
   {
     hour: 19.2,
     sky: '#33406b',
-    fog: '#4a5680',
+    fog: '#4e5272',
     sun: '#9f8fd0',
-    hemiSky: '#6b7aa8',
-    hemiGround: '#5b4c33',
-    water: '#2a3e5c',
+    // By 19:12 the lamps, not the sky, are what lights the ground: warm, as
+    // the night keyframe is, so there is no colour step across 19:12-20:12.
+    hemiSky: '#b08a60',
+    hemiGround: '#7d6342',
+    water: '#23374f',
     sunIntensity: 1.3,
-    ambient: 1.0,
-    hemi: 1.0,
+    /*
+     * The deepest point of the dusk hole -- 2.9% tar, 1.2% bark before this.
+     * At 19:12 Kochi is dark and the whole festival rig is lit, so there is no
+     * reason for ambient to sit at its daily minimum here; 2.25/1.95 brings it
+     * within a short step of the night levels it is about to reach at 20:12.
+     */
+    ambient: 2.25,
+    hemi: 1.95,
     night: 0.72,
   },
   { hour: 20.2, ...NIGHT },

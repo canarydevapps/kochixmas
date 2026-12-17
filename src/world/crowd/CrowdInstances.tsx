@@ -16,8 +16,15 @@
  *   prop, spark) and 1 contact-shadow disc.
  *
  * Triangles: ~945 per person — about 200 for the torso group, 180 for the
- *   head and hair, and roughly 60-70 for each of the eight limb segments. At
- *   the default crowd of 200 that is ~190k triangles in a single opaque pass.
+ *   head and hair, and roughly 60-70 for each of the eight limb segments. The
+ *   figure that matters is not the crowd size but how many are DRAWN: everyone
+ *   past LOD_CULL is parked at zero scale and costs no fill at all. MEASURED,
+ *   at the default 880-strong crowd: from the framing camera 763 of 774 visible
+ *   at phase 0.55 (~721k triangles) and 858 of 873 at phase 1 (~811k), in a
+ *   single opaque pass. From the ground at the tree it is 745 drawn and at the
+ *   bridge end 710, because the far half of the promenade is past the cull.
+ *   That is ~1.6x what this crowd drew before the promenade was filled, and
+ *   `count` is the knob: 580 puts it back on the old ~530k.
  *   Real shadow casting is deliberately off: the scene's shadow map covers
  *   260 m at 2048 px, so a 1.7 m person would get about eight pixels of
  *   mush, and the extra 14 passes cost far more than a cheap dark disc under
@@ -454,6 +461,22 @@ const MAX_POSE_UPDATES = 170
  */
 const CHEAP_TIER_BAND = 2
 
+/**
+ * Past this there is nothing left to cheapen: an agent beyond the second LOD
+ * band is already on the cheap stride, so the reserve controller's radius never
+ * needs to grow further than this.
+ */
+const RESERVE_RADIUS_MAX: number = LOD_BANDS[CHEAP_TIER_BAND - 1]
+/**
+ * The reserve radius never shrinks below this. Whoever is within ten metres of
+ * the camera is articulated whatever the budget says — they are the people
+ * filling a quarter of the screen, and cheapening them to save a figure three
+ * hundred metres away would be exactly backwards.
+ */
+const RESERVE_RADIUS_MIN = 10
+/** How fast the reserve radius chases its target. One frame's correction. */
+const RESERVE_TRACK = 0.08
+
 const ZERO = new Matrix4().makeScale(0, 0, 0)
 
 type PartKey =
@@ -595,6 +618,23 @@ export default function CrowdInstances({
       colorVersion: new Uint16Array(layout.n),
       cursor: 0,
       diagnosed: false,
+      /**
+       * How far from the camera a non-dancer may be and still be articulated.
+       *
+       * This is the whole of the "cheapen the back, never the front" rule for
+       * everybody who is not on the dance floor. The floor can rank its people
+       * by depth from the barricade once, at build time, because dancers never
+       * move; a crowd strung along 600 m of promenade cannot, because which of
+       * them is "at the front" changes every time the camera does.
+       *
+       * So instead of a ranking we keep a radius and correct it by one frame's
+       * worth each frame: too many articulated and it shrinks, too few and it
+       * grows. It converges in a handful of frames, costs one comparison per
+       * agent, and is exactly right while the camera moves — which a ranking
+       * recomputed per frame would also be, at the price of sorting a thousand
+       * agents sixty times a second.
+       */
+      reserveRadius: RESERVE_RADIUS_MAX,
     }
   }, [layout])
 
@@ -712,6 +752,10 @@ export default function CrowdInstances({
     let budget = MAX_POSE_UPDATES
     let stopped = -1
     let colorsDirty = false
+    // Articulated slots handed out to non-dancers this frame, against the
+    // reserve `applyVisibility` left after the dance floor took its share.
+    let reserveUsed = 0
+    const reserveRadiusSq = scratch.reserveRadius * scratch.reserveRadius
 
     for (let k = 0; k < n; k++) {
       const i = (scratch.cursor + k) % n
@@ -776,6 +820,13 @@ export default function CrowdInstances({
       // less often. Thinning it instead would strip the floor from the back and
       // then, inevitably, from the front.
       if (agent.tier === 'cheap' && band < CHEAP_TIER_BAND) band = CHEAP_TIER_BAND
+      else if (!agent.dancer && band < CHEAP_TIER_BAND) {
+        // Everyone else competes for the reserve by distance to the camera. The
+        // nearest keep their every-frame pose; the rest drop to the cheap
+        // stride. Same rule as the floor, different definition of "the back".
+        if (distSq > reserveRadiusSq) band = CHEAP_TIER_BAND
+        else reserveUsed++
+      }
       if (needsPose[i] === 0 && (frame + i) % LOD_STRIDE[band] !== 0) continue
 
       /* ---- pose -------------------------------------------------------- */
@@ -905,6 +956,24 @@ export default function CrowdInstances({
     }
 
     scratch.cursor = stopped >= 0 ? (stopped + 1) % n : 0
+
+    // Correct the reserve radius, but only on a frame that visited everybody:
+    // when the pose budget runs out the loop breaks early and `reserveUsed` is
+    // a count of part of the crowd, which would send the radius wandering.
+    if (stopped < 0) {
+      const target = world.articulatedReserve
+      if (reserveUsed > target) {
+        scratch.reserveRadius = Math.max(
+          RESERVE_RADIUS_MIN,
+          scratch.reserveRadius * (1 - RESERVE_TRACK),
+        )
+      } else if (reserveUsed < target * 0.85) {
+        scratch.reserveRadius = Math.min(
+          RESERVE_RADIUS_MAX,
+          scratch.reserveRadius * (1 + RESERVE_TRACK),
+        )
+      }
+    }
 
     for (const mesh of Object.values(m)) {
       if (!mesh) continue
