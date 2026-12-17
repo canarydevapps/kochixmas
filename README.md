@@ -59,6 +59,17 @@ players appear, voice stays dormant, and the single-player world is unaffected.
 
 `?hour=` is the fastest way to check dusk, full night or midday without waiting.
 
+On the room server (port 8787 by default):
+
+| URL | What it does |
+|---|---|
+| `/healthz` | `{ok, protocol, rooms, players, uptime}` |
+| `/metrics` | CPU, memory, bandwidth, session counts, and **tick lateness** — watch that one on the night; it is what breaks first under load |
+| `/time?c=<ms>` | Clock sync without a socket. Echoes `c`, adds the server's clock as `n` |
+
+Run `cd server && npm test` for the protocol, clock, reconnection and interpolation
+suites, and `npm run test:load -- 100 20` to put 100 real clients through it.
+
 ---
 
 ## 2. The screens, one by one
@@ -274,11 +285,105 @@ compiles, runs, throws no error and simply renders nothing, 1.6 km from the came
 sparse world on New Year's Eve is the failure case. Share `room.inviteUrl` as the
 friend link.
 
-The wire is JSON with single-character keys. Positions travel as decimetres, yaw as
-whole degrees; **a movement frame is 43 bytes**. Movement goes out at 10 Hz and is
-interest-filtered to 80 m, while identity is room-wide so name tags and counts stay
-correct. Remote players are rendered **100 ms in the past using local receive
-timestamps**, which removes clock synchronisation from the problem entirely.
+### 7.1 The wire format
+
+**This was documented from memory once and the memory was wrong**, which cost somebody
+a smoke test that reported four failures that were all the test's own fault. The
+format below is asserted against a real socket by `server/test/protocol-contract.mjs`,
+whose header carries the same table. **If you are about to guess at this, run that test
+instead** — `cd server && node test/protocol-contract.mjs`.
+
+Three things catch everyone:
+
+- Positions are **decimetres** (0.1 m) as integers, in *every* message, both
+  directions. `1500` on the wire is 150 metres. Yaw is **whole degrees**, not radians.
+- A player's name is **`n` on the record** — `m.p.n` on a join, `m.p[i].n` in a welcome
+  roster.
+- The client's decoded union is discriminated on **`kind`**, not `type` and not
+  `payload.type`. `decodeServerMessage()` also converts units, so above the wire
+  everything is metres and radians.
+
+| Direction | Tag | Frame |
+|---|---|---|
+| → | `h` | `{t:'h', n:name, a:[cloth,skin,heightCm], v:2, x:dm, z:dm, k?:resumeKey}` |
+| → | `m` | `{t:'m', x:dm, z:dm, y:deg, s:state}` |
+| → | `p` | `{t:'p', c:clientTimeMs}` — clock probe |
+| ← | `w` | `{t:'w', i:yourId, r:roomId, c:capacity, p:[record,…], k:resumeKey, d:0\|1}` |
+| ← | `q` | `{t:'q', c:echoedClientTime, n:serverTimeMs}` |
+| ← | `j` | `{t:'j', p:record}` |
+| ← | `l` | `{t:'l', i:id}` |
+| ← | `s` | `{t:'s', n:serverTimeMs, p:[[id, xDm, zDm, yawDeg, state], …]}` |
+| ← | `k` | `{t:'k', n:serverTimeMs, c:livePlayerCount}` |
+| ← | `e` | `{t:'e', c:code, m:text}` |
+| ↔ | `v` | `{t:'v', p:signal}` — opaque voice signalling |
+
+`record` = `{i:id, n:name, a:[cloth,skin,heightCm], x:dm, z:dm, y:deg, s:state}`.
+Snapshot rows are **arrays, in that fixed order**, never objects. A snapshot never
+contains the receiver's own row. HTTP: `/healthz`, `/metrics`, and `/time?c=` for
+clock sync without a socket.
+
+### 7.2 Server time — why midnight is one moment
+
+Pappanji used to burn on **each visitor's device clock**, so everyone saw the one
+moment this whole thing exists for at a different second, and a phone with a wrong
+clock saw it alone and at the wrong time.
+
+`serverNow()` (`src/net/serverClock.ts`) replaces `Date.now()` everywhere the world has
+to agree: `useCountdown` reads it, and the midnight sequence inherits it through
+`secondsToMidnight`. It is a miniature NTP — probe, echo, halve the round trip, keep a
+window of samples and trust the **least-delayed** one, then slew.
+
+- **Measured accuracy: 0.25–0.5 ms on a LAN, under 5 ms over a simulated 120 ms mobile
+  link with 40 ms of jitter.** A phone 37 minutes out ends up within 0.5 ms.
+- **Before the first sync it returns `Date.now()`.** That window is closed by an HTTP
+  probe (`/time`) fired from `useCountdown` on mount, so the clock is right before the
+  first digit is drawn rather than only once somebody enters the world. It also means
+  the clock still syncs where a proxy blocks WebSocket upgrades entirely.
+
+### 7.3 Bandwidth, and the distance tiers
+
+A single 80 m interest radius does almost nothing here, because everybody comes to
+stand in front of the same stage. Measured with 50 clients packed into one
+neighbourhood: **9.6 KB/s down per client, 33 MB an hour, each**, on festival mobile
+data.
+
+So movement is relayed at a rate that falls with distance — every tick within 18 m,
+every third within 45 m, every eighth to 80 m — and **unchanged rows are not resent at
+all** (safe only because the transport is TCP). Identity stays room-wide, so counts and
+name tags are unaffected.
+
+**Measured result: 3.7 KB/s per client with the whole crowd walking, 1.1 KB/s with it
+standing still** — and standing still is what everyone does at midnight. A motionless
+player is still refreshed every 1.2 s so they cannot be pruned as stale.
+
+### 7.4 Reconnection
+
+Every welcome hands out a single-use **resume key**, which the client replays on
+reconnect to get the *same* player record back — id, name, avatar, position, and its
+room slot, held for 45 s.
+
+The case that matters is a phone whose radio dies **silently**: no FIN, no RST, so the
+server still believes the socket is live and will for up to two heartbeats. Reconnect in
+that window and the record simply **changes hands** — the old socket is hung up on and
+nobody else sees anything at all, no leave, no join, no second body. Tested by putting a
+TCP proxy in the middle and having it stop forwarding
+(`server/test/reconnect.mjs`).
+
+### 7.5 Interpolation
+
+Remote players arrive at 1.25–10 Hz and are drawn at frame rate, so they are rendered
+**in the past, between two positions they really occupied** — never extrapolated, because
+a crowd changes direction constantly and every guess overshoots and rubber-bands.
+
+The buffer is **per track**, sized to that track's own worst recent gap, so a player on
+the 1.25 Hz tier gets a second of buffer while the person beside you gets 140 ms. Packet
+spacing is de-jittered using the **differences** between the server's tick stamps (never
+their absolute value, so no clock agreement is needed), and the buffer length itself is
+**slewed** rather than snapped — changing it moves `renderTime`, which lands as a frame
+of sprinting if you do it all at once.
+
+Measured on a link with 80 ms of jitter: single-frame motion within 3.5 cm of the true
+2.33 cm, and **at most one hitch as a track appears, against eight before this work**.
 
 **Voice is proximity-based and peer-to-peer** — a WebRTC mesh, not an SFU, because you
 only ever connect to people within 10 m and play at most 8 at once. Peer count is

@@ -212,12 +212,36 @@ export function hideSubtree<T>(object: Object3D, body: () => T): T {
  * same programs, as the frame around it.
  */
 export function hideDrawables<T>(object: Object3D, body: () => T): T {
-  const hidden: Object3D[] = []
-  collectDrawables(object, hidden)
-  for (const node of hidden) node.visible = false
+  const restore = hideDrawablesNow(object)
   try {
     return body()
   } finally {
+    restore()
+  }
+}
+
+/**
+ * Hide the drawables below `object` and return the function that puts them
+ * back. The explicit form, for an ASYNCHRONOUS measurement.
+ *
+ * `hideDrawables(object, body)` is a trap when `body` is async: it is a
+ * synchronous `try/finally`, so it restores visibility the instant `body`
+ * returns its promise -- which is before a single frame of the measurement has
+ * run. That bug produced a full attribution table of plausible-looking
+ * milliseconds in which nothing had actually been hidden; the giveaway was
+ * draw-call deltas of -1 and -5, which is to say noise, where the census said
+ * the subtree was worth sixty-one draws.
+ *
+ * So: for `await`, use this and call the returned function in a `finally`.
+ */
+export function hideDrawablesNow(object: Object3D): () => void {
+  const hidden: Object3D[] = []
+  collectDrawables(object, hidden)
+  for (const node of hidden) node.visible = false
+  let restored = false
+  return () => {
+    if (restored) return
+    restored = true
     for (const node of hidden) node.visible = true
   }
 }

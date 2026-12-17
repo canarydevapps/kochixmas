@@ -86,7 +86,14 @@ function Rig() {
 function App() {
   const [d] = useState(() => computeDaylightForHour(hour))
   return (
-    <Canvas shadows dpr={[1, 2]} camera={{ fov: 50, near: 0.1, far: 700 }}>
+    <Canvas
+      shadows
+      dpr={[1, 2]}
+      camera={{ fov: 50, near: 0.1, far: 700 }}
+      // Only so the frame can be read back out of the canvas from the console;
+      // never do this in the app.
+      gl={{ preserveDrawingBuffer: true }}
+    >
       <color attach="background" args={[d.skyColor]} />
       <ambientLight intensity={d.ambientIntensity} color={d.hemiSkyColor} />
       <hemisphereLight

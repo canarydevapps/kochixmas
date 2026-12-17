@@ -50,8 +50,17 @@ export type DeviceClass = {
   fragmentsPerSecond: number
   /** Triangles per second through the vertex stage and the binner. */
   trianglesPerSecond: number
-  /** Logical pixels the display actually has. */
-  screenPixels: number
+  /**
+   * Pixels in the DRAWING BUFFER this app gets on the device -- not the
+   * panel's pixel count, which is the number people quote and the wrong one.
+   *
+   * A 1080x2400 handset reports roughly 360x800 CSS pixels at a device pixel
+   * ratio near 3. `App.tsx` clamps `dpr` to `[1, 2]`, so the buffer is about
+   * 720x1600 and the app never renders the panel's full 2.59 Mpx. Using the
+   * panel figure would overstate every fill and bandwidth line by 2.25x and
+   * send someone cutting resolution that was never being rendered.
+   */
+  drawingBufferPixels: number
 }
 
 /**
@@ -70,9 +79,8 @@ export const MIDRANGE_ANDROID: DeviceClass = {
   // 4x that, so budget 500 Mpx/s of real shading.
   fragmentsPerSecond: 5e8,
   trianglesPerSecond: 2.5e8,
-  // 1080 x 2400 panel. Browsers on these phones usually report dpr 2.75-3 and
-  // this app clamps to 2, so the drawing buffer is close to the panel.
-  screenPixels: 1080 * 2400,
+  // 1080x2400 panel -> ~360x800 CSS px -> 720x1600 at this app's dpr clamp of 2.
+  drawingBufferPixels: 720 * 1600,
 }
 
 /** A current flagship, for contrast. Same caveats. */
@@ -81,7 +89,8 @@ export const FLAGSHIP_ANDROID: DeviceClass = {
   bandwidthBytesPerSecond: 4.0e10,
   fragmentsPerSecond: 4e9,
   trianglesPerSecond: 2e9,
-  screenPixels: 1440 * 3200,
+  // 1440x3200 panel -> ~480x1067 CSS px -> 960x2134 at a dpr clamp of 2.
+  drawingBufferPixels: 960 * 2134,
 }
 
 /** What the scene asks of a device, per frame. */
@@ -251,13 +260,7 @@ export function demandFor(
   device: DeviceClass,
   postBytesPerPixel: number,
 ): FrameDemand {
-  /*
-   * `dpr` is clamped to 2 in `App.tsx`, and a phone's CSS viewport is small, so
-   * the buffer is the panel's pixels capped at twice the CSS size. Taking the
-   * panel figure directly is close enough and errs high, which is the direction
-   * a budget should err.
-   */
-  const pixels = device.screenPixels
+  const pixels = device.drawingBufferPixels
   return {
     pixels,
     triangles: measured.triangles,

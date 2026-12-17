@@ -32,7 +32,13 @@
 
 export { GpuTimer, gpuTimingAvailable, type GpuSample } from './gpuTimer.ts'
 export { Calibration, CALIBRATION_FRAGMENTS, CALIBRATION_SIZE } from './calibration.ts'
-export { censusOf, hideSubtree, hideDrawables, type CensusNode } from './sceneCensus.ts'
+export {
+  censusOf,
+  hideSubtree,
+  hideDrawables,
+  hideDrawablesNow,
+  type CensusNode,
+} from './sceneCensus.ts'
 export { SystemTimers, type SystemTiming } from './systemTimers.ts'
 export { summarise, round, type Summary } from './stats.ts'
 export { findRootStore, allRootStores, waitForRoot, rendererName } from './attach.ts'

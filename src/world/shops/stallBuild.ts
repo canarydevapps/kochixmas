@@ -469,18 +469,28 @@ export function buildStalls(sites: readonly StallSite[], seed = 3112): StallBuil
     buildFestoon(at, pole, addLight, rng)
 
     /* ---- the hand-lettered board ---------------------------------------- */
+    /*
+     * The board hangs from the head rail just INSIDE the front poles, at
+     * out = 0.76, and the festoon is strung OUTSIDE them at out = 0.94.
+     *
+     * It was the other way round, and the probe render showed what that costs:
+     * a 2.3 x 0.46 m board at out = 0.93 stands in front of bulbs at out = 0.87
+     * and hides most of the string. On a real pitch the lights are on the
+     * outside edge of the frame and the board is behind them, which is also the
+     * only arrangement where the bulbs light the board.
+     */
     boards.push({
       sign: site.runIndex === site.runLength - 1 ? NEW_YEAR_BOARD : boardFor(site.kind, index),
-      position: at(0, 2.1, hd + 0.03),
+      position: at(0, 2.1, hd - 0.14),
       yaw: site.yaw,
       // Boards are tube-lit at night; the end ones carry the festive text and
       // are deliberately the brightest thing on the frontage.
       width: 2.3,
       glow: site.runIndex === site.runLength - 1 ? 1 : 0.68 + rng() * 0.22,
     })
-    // Two bulbs washing the board, which is what actually lights it.
-    addLight(...at(-0.8, 2.36, hd + 0.08), SIZE.bulb, WARM_BULB, LIGHT.bulb)
-    addLight(...at(0.8, 2.36, hd + 0.08), SIZE.bulb, WARM_BULB, LIGHT.bulb)
+    // Two bulbs washing the board, hung off the rail in front of it.
+    addLight(...at(-0.8, 2.4, hd + 0.1), SIZE.bulb, WARM_BULB, LIGHT.bulb)
+    addLight(...at(0.8, 2.4, hd + 0.1), SIZE.bulb, WARM_BULB, LIGHT.bulb)
 
     /* ---- the pools of light --------------------------------------------- */
     pushGlow(glows, site, at)
@@ -813,10 +823,10 @@ function buildFestoon(
     pole(
       (t0 - 0.5) * STALL_WIDTH,
       STALL_HEIGHT - 0.06 - Math.sin(t0 * Math.PI) * 0.18,
-      hd - 0.03,
+      hd + 0.04,
       (t1 - 0.5) * STALL_WIDTH,
       STALL_HEIGHT - 0.06 - Math.sin(t1 * Math.PI) * 0.18,
-      hd - 0.03,
+      hd + 0.04,
       0.006,
       DARK_WIRE,
       4,
@@ -827,7 +837,7 @@ function buildFestoon(
     const along = (t - 0.5) * STALL_WIDTH
     const sag = Math.sin(t * Math.PI) * 0.18
     addLight(
-      ...at(along, STALL_HEIGHT - 0.14 - sag, hd - 0.03),
+      ...at(along, STALL_HEIGHT - 0.14 - sag, hd + 0.04),
       n % 2 === 0 ? SIZE.bulbBig : SIZE.bulb,
       rng() > 0.84 ? COLOUR_BULBS[n % COLOUR_BULBS.length] : WARM_BULB,
       LIGHT.bulb,
@@ -860,10 +870,10 @@ function buildRunStrings(sites: readonly StallSite[], addLight: LightFn): void {
     if (next.runId !== a.runId || next.runIndex !== a.runIndex + 1) continue
     const ba = stallBasis(a.yaw)
     const bb = stallBasis(next.yaw)
-    const ax = a.position.x + ba.rightX * (STALL_WIDTH / 2) + ba.forwardX * (hd - 0.03)
-    const az = a.position.z + ba.rightZ * (STALL_WIDTH / 2) + ba.forwardZ * (hd - 0.03)
-    const bx = next.position.x - bb.rightX * (STALL_WIDTH / 2) + bb.forwardX * (hd - 0.03)
-    const bz = next.position.z - bb.rightZ * (STALL_WIDTH / 2) + bb.forwardZ * (hd - 0.03)
+    const ax = a.position.x + ba.rightX * (STALL_WIDTH / 2) + ba.forwardX * (hd + 0.04)
+    const az = a.position.z + ba.rightZ * (STALL_WIDTH / 2) + ba.forwardZ * (hd + 0.04)
+    const bx = next.position.x - bb.rightX * (STALL_WIDTH / 2) + bb.forwardX * (hd + 0.04)
+    const bz = next.position.z - bb.rightZ * (STALL_WIDTH / 2) + bb.forwardZ * (hd + 0.04)
     for (let n = 1; n < 3; n++) {
       const t = n / 3
       addLight(

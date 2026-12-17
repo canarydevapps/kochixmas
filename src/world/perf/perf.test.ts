@@ -36,7 +36,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Object3D } from 'three'
 import { quantile, summarise, round } from './stats.ts'
-import { censusOf, hideSubtree } from './sceneCensus.ts'
+import { censusOf, hideSubtree, hideDrawables, hideDrawablesNow } from './sceneCensus.ts'
 import { postTrafficBytes, project, MIDRANGE_ANDROID, type FrameDemand } from './budget.ts'
 
 test('quantile interpolates and does not fall off the ends', () => {
@@ -289,3 +289,67 @@ function instancedMesh(
 function census(root: FakeObject) {
   return censusOf(root as unknown as Object3D)
 }
+
+test('hideDrawables hides meshes and leaves lights alone', () => {
+  /*
+   * The regression this pins. Hiding a group that contains a light changes the
+   * scene's light count, and three keys its program cache on that -- so every
+   * material in the scene gets recompiled, twice (once hiding, once restoring).
+   * On this project that is seventy-odd compiles and tens of seconds, and the
+   * attribution phase it was inside timed out every time. The fix is to hide
+   * the DRAWABLES and leave the lights lit, which also makes the difference a
+   * cleaner measurement: same lights, same programs, less geometry.
+   */
+  const light = { ...base(), isLight: true }
+  const box = mesh(300)
+  const alreadyHidden = mesh(300)
+  alreadyHidden.visible = false
+  const node = group('lit', [light, box, alreadyHidden])
+
+  hideDrawables(node as unknown as Object3D, () => {
+    assert.equal(box.visible, false, 'the mesh should be hidden')
+    assert.equal(light.visible, true, 'the light must stay visible')
+    assert.equal(node.visible, true, 'the group itself must stay visible')
+  })
+
+  assert.equal(box.visible, true, 'the mesh should be restored')
+  assert.equal(light.visible, true)
+  assert.equal(
+    alreadyHidden.visible,
+    false,
+    'a mesh that was already hidden must stay hidden, not be switched on',
+  )
+})
+
+test('hideDrawables restores visibility when the body throws', () => {
+  const box = mesh(300)
+  const node = group('x', [box])
+  assert.throws(() => {
+    hideDrawables(node as unknown as Object3D, () => {
+      assert.equal(box.visible, false)
+      throw new Error('boom')
+    })
+  }, /boom/)
+  assert.equal(box.visible, true)
+})
+
+test('hideDrawablesNow hands back a restore that is safe to call twice', () => {
+  /*
+   * The async footgun this exists to avoid: `hideDrawables(object, body)` is a
+   * synchronous try/finally, so an async `body` has its visibility restored the
+   * moment it returns its promise -- before any frame of the measurement runs.
+   * The attribution table that produced looked entirely plausible and measured
+   * nothing at all.
+   */
+  const box = mesh(300)
+  const node = group('x', [box])
+  const restore = hideDrawablesNow(node as unknown as Object3D)
+  assert.equal(box.visible, false)
+  restore()
+  assert.equal(box.visible, true)
+  // Idempotent: a `finally` that runs after an explicit restore must not
+  // un-hide something a later caller has deliberately hidden.
+  box.visible = false
+  restore()
+  assert.equal(box.visible, false)
+})

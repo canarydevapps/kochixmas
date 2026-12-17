@@ -57,6 +57,8 @@
  *   GET /metrics  -> counters; see server/index.mjs
  */
 
+import { createJiti } from 'jiti'
+
 import {
   check,
   equal,
@@ -67,6 +69,12 @@ import {
   sleep,
   startServer,
 } from './harness.mjs'
+
+// The REAL client codec, the one the browser ships. Everything above asserts
+// what the server puts on the wire; this asserts that the client agrees about
+// it, which is the half that was actually got wrong last time.
+const jiti = createJiti(import.meta.url)
+const clientProtocol = await jiti.import('../../src/net/protocol.ts')
 
 const server = await startServer()
 
@@ -326,6 +334,90 @@ try {
   )
   near.close()
   far.close()
+
+  // -------------------------------------------------------------------------
+  section('the real client codec, against the real server')
+  // -------------------------------------------------------------------------
+  // src/net/protocol.ts and server/protocol.mjs are deliberate duplicates (the
+  // server has no build step). Duplicates drift. This is the test that catches
+  // it: the client's own encoder talks to the server, and the client's own
+  // decoder reads what comes back.
+  const codecClient = await openClient(server.url, { room: 'codec', label: 'codec' })
+  // 212.7 m east, 455.3 m north — deliberately not round, so a factor-of-ten
+  // unit error cannot pass by luck.
+  codecClient.send(
+    JSON.parse(clientProtocol.encodeHello('Meera', [2, 3, 168], 212.7, 455.3, null)),
+  )
+  const rawWelcome = await codecClient.waitFor('w')
+  check('the client encoder produces a hello the server accepts', rawWelcome !== null)
+
+  const decodedWelcome = clientProtocol.decodeServerMessage(JSON.stringify(rawWelcome))
+  check('the client decoder reads the welcome', decodedWelcome !== null)
+  equal('THE DISCRIMINATOR IS `kind`', decodedWelcome.kind, 'welcome')
+  check('...and there is no `type` field pretending to be it', !('type' in decodedWelcome))
+  equal('the name survives the round trip', decodedWelcome.players[0].name, 'Meera')
+  equal('the avatar survives the round trip', decodedWelcome.players[0].appearance[2], 168)
+  // The client sends metres, the wire carries decimetres, the client reads
+  // metres back. A factor of ten anywhere in that chain shows up here.
+  check(
+    'UNITS: metres in, metres out, decimetres only on the wire',
+    Math.abs(decodedWelcome.players[0].x - 212.7) < 0.05 &&
+      Math.abs(decodedWelcome.players[0].z - 455.3) < 0.05,
+    `got x=${decodedWelcome.players[0].x}, z=${decodedWelcome.players[0].z}`,
+  )
+  equal('the wire really did carry decimetres', rawWelcome.p[0].x, 2127)
+  check('the client reads the resume key', typeof decodedWelcome.resumeKey === 'string')
+  equal('...and knows this was not a resume', decodedWelcome.resumed, false)
+
+  // Movement: the client's own encoder, and radians <-> degrees.
+  codecClient.clearFrames()
+  const witness = await openClient(server.url, { room: 'codec', label: 'witness' })
+  witness.hello({ name: 'Witness', x: 2130, z: 4555 })
+  await witness.waitFor('w')
+  witness.clearFrames()
+  codecClient.send(
+    JSON.parse(clientProtocol.encodeMove(213.4, 456.1, Math.PI / 2, clientProtocol.STATE.RUN)),
+  )
+  await sleep(300)
+  const rawSnap = witness.of('s').pop()
+  check('the client encoder produces a move the server relays', rawSnap !== undefined)
+  equal('yaw went out as whole degrees', rawSnap.p[0][3], 90)
+  const decodedSnap = clientProtocol.decodeServerMessage(JSON.stringify(rawSnap))
+  equal("snapshot decodes to kind 'snapshot'", decodedSnap.kind, 'snapshot')
+  equal('row 0 is the id', decodedSnap.rows[0][0], codecClient.selfId)
+  // Rows stay quantised in the decoded union — useRoom dequantises per row in
+  // the hot path, so this is the one place units are still decimetres above the
+  // socket, and it is worth pinning down.
+  equal('decoded rows are still decimetres', decodedSnap.rows[0][1], 2134)
+  equal('decoded rows carry the state code', decodedSnap.rows[0][4], clientProtocol.STATE.RUN)
+  check(
+    'dequantPos turns a row back into metres',
+    Math.abs(clientProtocol.dequantPos(decodedSnap.rows[0][1]) - 213.4) < 0.05,
+  )
+  check(
+    'dequantYaw turns a row back into radians',
+    Math.abs(clientProtocol.dequantYaw(decodedSnap.rows[0][3]) - Math.PI / 2) < 0.01,
+  )
+
+  // Ping/pong through the client's own encoder.
+  codecClient.clearFrames()
+  const pingAt = Date.now()
+  codecClient.send(JSON.parse(clientProtocol.encodePing(pingAt)))
+  const rawPong = await codecClient.waitFor('q')
+  const decodedPong = clientProtocol.decodeServerMessage(JSON.stringify(rawPong))
+  equal("pong decodes to kind 'pong'", decodedPong.kind, 'pong')
+  equal('...echoing our own stamp', decodedPong.clientTime, pingAt)
+  check('...and carrying the server clock', decodedPong.serverTime > 0)
+
+  equal(
+    'both halves agree on the protocol version',
+    clientProtocol.PROTOCOL_VERSION,
+    (await server.health()).protocol,
+  )
+  equal('both halves agree on room capacity', clientProtocol.ROOM_CAPACITY, rawWelcome.c)
+  codecClient.close()
+  witness.close()
+  await sleep(200)
 
   a.close()
   await sleep(250)

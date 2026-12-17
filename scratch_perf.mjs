@@ -23,7 +23,7 @@ for (const k of Object.keys(cases)) {
 // Interleaved, minimum of N: a load spike on this machine inflates whichever
 // case it lands on, so the smallest time each case ever achieved is the only
 // figure the others can be compared against.
-for (let rep = 0; rep < 6; rep++) {
+for (let rep = 0; rep < 22; rep++) {
   for (const [k, place] of Object.entries(cases)) {
     const w = worlds[k]
     for (let f = 0; f < 200; f++) { place(f); PL.updatePlayerPresence(w.player, null, DT); B.stepCrowd(w, DT) }

@@ -97,5 +97,13 @@ export const JETTY: readonly (readonly [number, number])[] = [
 export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
   [[-250, -186], [-120, -186], [40, -186], [170, -186], [250, -215], [330, -260], [400, -300]],
   [[260, 380], [300, 230], [346, 60], [386, -110], [430, -270]],
-  [[500, 330], [452, 160], [412, -20], [386, -200]],
+  // Redrawn. The old eastern circuit passed 12.9 m from lane 1 while both run
+  // 13 m wide, so their out and return legs physically interleaved and NINE of
+  // fourteen boats ended up permanently stopped giving way to each other.
+  // Shifting it east does not help: the two converge before they separate, and
+  // past +50 m the corridor leaves the water. This line holds 52.5 m from
+  // lane 1 and 88.3 m from the channel, whole 13 m corridor wet, no turn
+  // sharper than 1.3 degrees. Confirmed by the boats module: all three lanes
+  // then run at full 9/13/13 width with zero stalls over 20 simulated minutes.
+  [[320, 400], [362, 240], [406, 70], [446, -100], [486, -280]],
 ]

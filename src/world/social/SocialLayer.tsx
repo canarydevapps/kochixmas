@@ -124,10 +124,24 @@ export type SocialLayerProps = {
   blockedIds?: ReadonlySet<string>
   /** Who is currently talking. Their tags are prioritised and accented. */
   speakingIds?: ReadonlySet<string>
-  /** Seconds until midnight by the SERVER clock; negative afterwards. */
-  secondsToMidnight: number
+  /**
+   * Seconds until midnight by the SERVER clock; negative afterwards.
+   *
+   * A prop only changes when the parent re-renders, which for `useCountdown` is
+   * once a second. That is right for the integer being DRAWN and wrong for the
+   * strike, which has to land on a frame: a once-a-second prop can fire the
+   * lantern release up to a second late, and late is the one thing a shared
+   * moment cannot be. Pass `getSecondsToMidnight` as well (or instead) and the
+   * render loop reads the clock itself, every frame.
+   */
+  secondsToMidnight?: number
+  /** Per-frame reader for the above. `() => (EVENT.target - serverNow()) / 1000`.
+   *  Preferred; the prop is the fallback for a caller that has no getter. */
+  getSecondsToMidnight?: () => number
   /** Supplied by the midnight agent. Absent, the default phases are derived. */
   timeline?: MidnightTimeline
+  /** Per-frame reader for the above, for the same reason as the clock getter. */
+  getTimeline?: () => MidnightTimeline
   /** App's 0..1 evening fill, for the ambient crowd's share of the roar. */
   phase?: number
   /** Scene objects to raycast for name-tag occlusion. Undefined or empty means
@@ -162,8 +176,10 @@ export default function SocialLayer({
   groundHeight,
   blockedIds,
   speakingIds,
-  secondsToMidnight,
+  secondsToMidnight = Number.POSITIVE_INFINITY,
+  getSecondsToMidnight,
   timeline,
+  getTimeline,
   phase = 1,
   occluders,
   onUnison,
@@ -344,7 +360,13 @@ export default function SocialLayer({
     // half its entries immediately.
     const now = Date.now()
 
-    const phases = timeline ?? midnightPhaseAt(secondsToMidnight)
+    // Resolved fresh every frame, preferring whichever source is live. The
+    // midnight agent's timeline wins when present; otherwise the phases are
+    // derived here from the clock, so the module works before that lands.
+    const phases =
+      getTimeline?.() ??
+      timeline ??
+      midnightPhaseAt(getSecondsToMidnight?.() ?? secondsToMidnight)
 
     if (!active) {
       plumes.commit(0)

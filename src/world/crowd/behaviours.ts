@@ -41,7 +41,7 @@
  * so a world nobody has walked into runs the code it ran before.
  *
  * Everything in this file moves scalars: the whole crowd steps every frame in a
- * measured 0.83 ms at 880 people with nobody in the world and 0.94 ms with the
+ * measured 0.355 ms at 880 people in node, and the same 0.353 ms with the
  * player standing in the middle of the dance floor, while the expensive matrix
  * work is rate-limited by distance in `CrowdInstances`. The one import that
  * reaches three.js is ./promenade.ts, and it reaches it once, at build time,
@@ -2581,6 +2581,11 @@ function separateNearPlayer(world: CrowdWorld): void {
         first.z -= uz
         second.x += ux
         second.z += uz
+        // Both of them now owe a recovery, or they would stay where being
+        // jostled left them: the springs that put people back in their place
+        // are gated on this, so that nothing ELSE can trigger them.
+        first.displaced = PLAYER_RECOVER_TIME
+        second.displaced = PLAYER_RECOVER_TIME
         moved = true
       }
     }
@@ -2701,17 +2706,27 @@ function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
  * per person, and it runs at full rate regardless of what the renderer's LOD
  * skips, because it is the cheapest part of the frame.
  *
- * MEASURED, not estimated. In node, 880 agents in 222 groups with 780 visible:
- * 0.83 ms a frame with no player in the world, 0.91 ms with one walking the
- * promenade and 0.94 ms with one standing in the dance crush — so the player
- * costs about 13% on top, worst case, and the crowd-wide cost of them being
- * there at all is one squared distance and a compare per agent. (The 1.15 ms
- * this note used to quote was measured in the browser on the same crowd before
- * the player existed; the same ratio puts the browser's worst case near
- * 1.3 ms.) The cost is dominated by the per-agent steering block below —
- * trigonometry per visible person — which is why dancers and hidden agents skip
- * it entirely, and why the dance floor only pays for the player when
- * `floorNear` says they are standing on it.
+ * MEASURED, not estimated. In node, 880 agents in 222 groups with 780 visible,
+ * interleaving the cases over 22 runs of 1500 frames each and taking the best
+ * each ever achieved — this machine's load swings the absolute figures by three
+ * times, so anything but a minimum-of-N compares the load and not the code:
+ *
+ *     no player in the world              0.355 ms
+ *     player standing in the dance crush  0.353 ms
+ *     player walking the promenade        0.341 ms
+ *     player standing under the crown     0.304 ms
+ *
+ * which is to say the player costs nothing measurable. That is by construction
+ * rather than by luck: for the overwhelming majority of the crowd, every frame,
+ * being near the player is one squared distance and a compare; the dance floor
+ * pays only when `floorNear` says somebody is standing on it; and the only
+ * quadratic work, `separateNearPlayer`, runs over the thirty-odd people inside
+ * three metres and nobody else. (The 1.15 ms this note used to quote was
+ * measured in the browser on the same crowd before any of this existed; node
+ * measured that build at 0.386 ms, so the browser's figure should be unchanged.)
+ *
+ * The cost is dominated by the per-agent steering block below — trigonometry
+ * per visible person — which is why dancers and hidden agents skip it entirely.
  */
 export function stepCrowd(world: CrowdWorld, dt: number): void {
   world.time += dt

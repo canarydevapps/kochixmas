@@ -34,7 +34,7 @@ import { Vector2 } from 'three'
 import type { Scene, WebGLRenderer } from 'three'
 import { Calibration, CALIBRATION_FRAGMENTS } from './calibration.ts'
 import { GpuTimer, type GpuSample } from './gpuTimer.ts'
-import { censusOf, hideDrawables, type CensusNode } from './sceneCensus.ts'
+import { censusOf, hideDrawablesNow, type CensusNode } from './sceneCensus.ts'
 import { SystemTimers, type SystemTiming } from './systemTimers.ts'
 import { round, summarise, type Summary } from './stats.ts'
 import { rendererName } from './attach.ts'
@@ -206,29 +206,41 @@ export async function runPerfProbe(
     const census = censusOf(scene)
     const attribution: Attribution[] = []
     if (attribute && timer?.available) {
-      const baselineGpu = summarise(framed.gpu).median
-      const baselineCalls = framed.draws.calls
-      const baselineTriangles = framed.draws.triangles
       for (const node of census) {
         if (node.triangles < minTriangles && node.drawables === 0) continue
         /*
-         * `hideDrawables`, not `visible = false` on the group: a group that
-         * contains a light must keep its light, or three recompiles every
-         * program in the scene and the phase times out. See sceneCensus.ts.
+         * A FRESH with-and-without PAIR for every subtree, measured back to
+         * back, rather than one baseline taken at the start of the run.
+         *
+         * The first version used the single baseline, and on a machine shared
+         * with nine other agents it produced a table in which every subtree
+         * cost about 21 ms -- the whole table was the machine's load drifting
+         * between the baseline and the measurement, and none of it was the
+         * scene. Two phases per subtree costs twice the time and is the only
+         * version of this that means anything.
          */
-        const without = await hideDrawables(node.object, () =>
-          measurePhase(timer, renderer, attributionFrames, systems),
-        )
+        const present = await measurePhase(timer, renderer, attributionFrames, systems)
+        /*
+         * `hideDrawablesNow`, not `visible = false` on the group: a group that
+         * contains a light must keep its light, or three recompiles every
+         * program in the scene and the phase times out. And the explicit
+         * restore, not the `hideDrawables(object, body)` form, because the
+         * body here is async -- see sceneCensus.ts.
+         */
+        const restore = hideDrawablesNow(node.object)
+        let absent: PhaseResult
+        try {
+          absent = await measurePhase(timer, renderer, attributionFrames, systems)
+        } finally {
+          restore()
+        }
         attribution.push({
           label: node.label,
-          gpuMs: round(baselineGpu - summarise(without.gpu).median, 3),
+          gpuMs: round(summarise(present.gpu).median - summarise(absent.gpu).median, 3),
           gpuBaselines: 0, // filled in below, once the baseline ms is known
-          calls: baselineCalls - without.draws.calls,
-          triangles: baselineTriangles - without.draws.triangles,
+          calls: present.draws.calls - absent.draws.calls,
+          triangles: present.draws.triangles - absent.draws.triangles,
         })
-        // Give the scene a couple of frames to settle before the next one, so
-        // the restored subtree's first draw is not inside the next sample.
-        await measurePhase(timer, renderer, 4, systems)
       }
     } else if (attribute) {
       warnings.push('Attribution skipped: it needs GPU timing to mean anything.')

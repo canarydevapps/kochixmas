@@ -18,6 +18,13 @@ import {
 import { STAGE_SITE, STAGE_SITE_YAW } from './site'
 import { advanceBeatClock } from './beatClock'
 import { createLedWall } from './ledWall'
+import {
+  GREETING_ENGLISH,
+  GREETING_MALAYALAM,
+  IDLE_T,
+  liveSequenceSeconds,
+  midnightStateAt,
+} from '../pappanji/midnightSequence'
 import { mergePanels, mergeStruts, trussStruts, type Panel, type Strut } from './meshKit'
 import Performers from './Performers'
 import { createStageLightRig } from './stageLights'
@@ -337,6 +344,39 @@ export default function Stage({
     const beat = advanceBeatClock(state.clock.elapsedTime, bpm, energy)
     const lights = lightRig.update({ beat, night, preset })
     ledWall.update({ beat, night, preset, strobe: lights.strobe })
+
+    /*
+     * The wall carries the count.
+     *
+     * The midnight sequence turns the whole crowd to face the stage at T-60,
+     * and for that to mean anything there has to be something on the stage to
+     * face. `countdownSeconds` exists for exactly this -- it is the figure the
+     * sequence describes as getting rendered twelve metres tall -- but nothing
+     * was rendering it, so the crowd was turning to look at a band's programme
+     * slide. The wall shows the bare numeral, which `drawMessage` fits to the
+     * panel width: as the count drops from two digits to one the glyph roughly
+     * doubles in height on its own, so the last ten seconds escalate without
+     * any special case. Then it holds the bilingual greeting while the sky is
+     * going up, and falls back to the programme message after that.
+     *
+     * Read from the sequence rather than from a prop because the programme
+     * message arrives on an hour-based clock from Scene, which knows nothing
+     * about a rehearsal; this reads the same `liveSequenceSeconds()` the rest
+     * of the moment runs on, so `?seq=` rehearses the wall too. `setMessage`
+     * early-returns on an unchanged string, so this costs a canvas redraw once
+     * a second during the count and nothing at all the rest of the evening.
+     */
+    const t = liveSequenceSeconds()
+    if (t > IDLE_T / 2) {
+      const moment = midnightStateAt(t)
+      if (moment.countdownActive) {
+        ledWall.setMessage(String(moment.countdownSeconds))
+      } else if (moment.greetingVisible) {
+        ledWall.setMessage(`${GREETING_MALAYALAM}\n${GREETING_ENGLISH}`)
+      } else {
+        ledWall.setMessage(message)
+      }
+    }
 
     // The LED strip along the deck edge is the cheapest way to tie the
     // structure into the music: it is one emissive quad reading the same beat.

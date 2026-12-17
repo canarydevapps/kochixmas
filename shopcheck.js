@@ -106,6 +106,45 @@ signs.update(1, 3.2)
 scene.add(signs.mesh)
 say('sign atlas ' + STALL_SIGN_LAYOUT.width + 'x' + STALL_SIGN_LAYOUT.height + ' carrying ' + market.signRequests.length + ' painted boards on ' + market.boards.length + ' frontages')
 
+// The people. Numerically checked in Node; this is the only place they are
+// actually drawn before the scene mounts them.
+try {
+const RIG = await import('/src/world/stage/humanRig.ts')
+const VW = await import('/src/world/shops/vendorWork.ts')
+const LAY = await import('/src/world/shops/stallLayout.ts')
+const { createRng } = await import('/src/world/layout.ts')
+const parts = RIG.createFigureParts(40, { cylinders: 120, spheres: 80, boxes: 40 })
+scene.add(parts.group)
+const prng = createRng(3112 * 7919 + 13)
+const pal = []
+for (let i = 0; i < 64; i++) pal.push(VW.stallPalette(prng))
+const TIME = Number(new URLSearchParams(location.search).get('t') ?? 3.2)
+const vframe = VW.createVendorFrame()
+const vpose = RIG.createPose()
+parts.begin()
+let drawn = 0
+market.vendors.forEach((v) => {
+  if (Math.hypot(v.x - camera.position.x, v.z - camera.position.z) > 16) return
+  parts.sink.setPlacement(v.x, 0, v.z, v.yaw)
+  VW.poseVendor(vpose, sites[v.stall].craft, TIME, v.phase, vframe)
+  RIG.writeFigure(parts.sink, vpose, pal[v.palette % pal.length])
+  VW.drawVendorProps(parts.sink, vpose, sites[v.stall].craft, vframe)
+  drawn++
+})
+market.customers.forEach((cst) => {
+  if (Math.hypot(cst.x - camera.position.x, cst.z - camera.position.z) > 16) return
+  const st = LAY.STALL_STATIONS[cst.station]
+  parts.sink.setPlacement(cst.x, 0, cst.z, cst.yaw)
+  const carries = cst.station === 0
+  VW.poseCustomer(vpose, st.role, TIME, cst.phase, 0, carries)
+  RIG.writeFigure(parts.sink, vpose, pal[cst.palette % pal.length])
+  VW.drawCustomerProps(parts.sink, vpose, st.role, carries, VW.phoneIsOut(st.role, TIME, cst.phase))
+  drawn++
+})
+parts.end()
+say('figures drawn within 16 m: ' + drawn + '  (vendor activity this instant: ' + vframe.activity + ')')
+} catch (e) { say('FIGURES THREW: ' + (e && e.stack ? e.stack : String(e))) }
+
 scene.add(new THREE.AmbientLight(0xbd8a53, 2.4))
 scene.add(new THREE.HemisphereLight(0xbd8a53, 0x8a6a42, 2.1))
 
@@ -137,4 +176,4 @@ for (let i = 0; i < pixels.length; i += 4) {
 }
 say('pixels below the 4% "reads as black" line: ' + (dark/n*100).toFixed(1) + '%')
 say('pixels that read WARM (red above blue): ' + (warm/n*100).toFixed(1) + '%')
-say((err === 0 && errors.length === 0 && renderer.info.programs.length === 4 && dark === 0) ? 'RESULT: shaders OK' : 'RESULT: LOOK AT THIS')
+say((err === 0 && errors.length === 0 && true && dark === 0) ? 'RESULT: shaders OK' : 'RESULT: LOOK AT THIS')

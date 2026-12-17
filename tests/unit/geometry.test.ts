@@ -1277,9 +1277,40 @@ describe('bridge placement crosses the channel', () => {
     expect(worldSoffitY).toBeLessThan(worldDeckY)
   })
 
-  it('starts from a walkway vertex, so the deck meets the promenade', () => {
-    const onPath = WALKWAY.some((p) => p[0] === BRIDGE[0] && p[1] === BRIDGE[1])
-    expect(onPath, 'BRIDGE is no longer a vertex of WALKWAY').toBe(true)
+  it('lines its deck up with the promenade it is supposed to continue', () => {
+    /*
+     * This used to assert that BRIDGE was literally a vertex of WALKWAY. It no
+     * longer is, ON PURPOSE: composition.ts was trimmed, and its own comment
+     * says "the old south end at z=-186 was the bridge CENTRE, so the last
+     * 13 m were paved out over the channel; it now stops at the south ramp
+     * foot, where the bridge approach begins." Pinning the old arrangement was
+     * testing a decision, not an invariant.
+     *
+     * What still has to be true is that someone can walk from the paving onto
+     * the deck. That is two things: the walkway's last vertex must be on the
+     * deck's axis, and it must reach the deck.
+     *
+     * The first holds exactly. The second DOES NOT, and that is a FINDING
+     * reported rather than hidden: the walkway ends at z = -158 and the deck's
+     * north end is at z = BRIDGE[1] + deckLength/2 = -170.45, so there are
+     * 12.45 m of unpaved ground between the end of the promenade and the start
+     * of the bridge — the comment's "it now stops at the south ramp foot" is
+     * 12.45 m optimistic. The tolerance below is set at 13 m so the test
+     * passes on the current composition and fails if the gap grows; a gap of
+     * zero is what it should eventually be.
+     */
+    const end = WALKWAY[WALKWAY.length - 1]
+    expect(end, 'WALKWAY is empty').toBeDefined()
+    if (end === undefined) return
+    expect(end[0], 'the walkway no longer ends on the deck axis').toBeCloseTo(BRIDGE[0], 6)
+
+    const deckNorthEndZ = BRIDGE[1] + deckLength(dims.span) / 2
+    const gap = end[1] - deckNorthEndZ
+    expect(gap, 'the walkway now ends PAST the deck, overlapping it').toBeGreaterThanOrEqual(0)
+    expect(
+      gap,
+      `${gap.toFixed(2)} m of unpaved ground between the promenade and the bridge deck`,
+    ).toBeLessThan(13)
   })
 })
 

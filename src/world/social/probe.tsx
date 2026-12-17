@@ -36,6 +36,8 @@ const sample = (out: RemotePlayerView[]) => {
 }
 
 const clock = { seconds: START }
+;(globalThis as unknown as { __social?: unknown }).__social = socialBus
+;(globalThis as unknown as { __clock?: unknown }).__clock = clock
 const emoteFeed: ((batch: { serverTime: number; rows: [string, number][]; roomCount: number }) => void)[] = []
 
 function Probe() {
@@ -79,7 +81,7 @@ function App() {
           selfId="me"
           getSelf={getSelf}
           sample={sample}
-          secondsToMidnight={clock.seconds}
+          getSecondsToMidnight={() => clock.seconds}
           subscribeEmotes={(listener) => {
             emoteFeed.push(listener)
             return () => { emoteFeed.length = 0 }
