@@ -6,9 +6,9 @@ import {
   createRng,
 } from './layout'
 
-const LAMP_SPACING = 18
-/** Only a few lamps cast real light — the rest are emissive only, for frame rate. */
-const LIT_LAMP_STRIDE = 3
+const LAMP_SPACING = 11
+/** Every other lamp casts real light — the rest are emissive only, for frame rate. */
+const LIT_LAMP_STRIDE = 2
 
 export default function Promenade() {
   const lamps = useMemo(() => {
@@ -35,7 +35,7 @@ export default function Promenade() {
       {/* Walkway slab */}
       <mesh position={[0, PROMENADE_HEIGHT / 2, PROMENADE_DEPTH / 2]} receiveShadow castShadow>
         <boxGeometry args={[PROMENADE_LENGTH, PROMENADE_HEIGHT, PROMENADE_DEPTH]} />
-        <meshStandardMaterial color="#2b2f38" roughness={0.95} />
+        <meshStandardMaterial color="#6b6f78" roughness={0.9} />
       </mesh>
 
       {/* Land behind the walkway */}
@@ -44,13 +44,13 @@ export default function Promenade() {
         receiveShadow
       >
         <boxGeometry args={[PROMENADE_LENGTH + 180, PROMENADE_HEIGHT, 120]} />
-        <meshStandardMaterial color="#1d2420" roughness={1} />
+        <meshStandardMaterial color="#3a4a38" roughness={1} />
       </mesh>
 
       {/* Sea wall facing the water */}
       <mesh position={[0, PROMENADE_HEIGHT / 2, 0.2]} receiveShadow castShadow>
         <boxGeometry args={[PROMENADE_LENGTH, PROMENADE_HEIGHT + 0.6, 0.8]} />
-        <meshStandardMaterial color="#3a3f49" roughness={0.9} />
+        <meshStandardMaterial color="#7a8089" roughness={0.85} />
       </mesh>
 
       {/* Railing */}
@@ -73,20 +73,16 @@ export default function Promenade() {
             <meshStandardMaterial color="#343941" roughness={0.8} />
           </mesh>
           <mesh position-y={5.3}>
-            <sphereGeometry args={[0.42, 14, 12]} />
-            <meshStandardMaterial
-              color="#fff0c4"
-              emissive="#ffc072"
-              emissiveIntensity={2.4}
-            />
+            <sphereGeometry args={[0.46, 14, 12]} />
+            <meshBasicMaterial color="#fff4d6" toneMapped={false} />
           </mesh>
           {lamp.lit && (
             <pointLight
-              position={[0, 5.3, 0]}
-              intensity={28}
-              distance={34}
-              decay={2}
-              color="#ffcf8f"
+              position={[0, 5.1, 0]}
+              intensity={70}
+              distance={40}
+              decay={1.7}
+              color="#ffd9a4"
             />
           )}
         </group>

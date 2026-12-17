@@ -1,11 +1,14 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import Boats from './Boats'
+import Crowd from './Crowd'
+import FestiveTrees from './FestiveTrees'
 import Fireworks from './Fireworks'
 import FishingNets from './FishingNets'
 import Palms from './Palms'
 import Promenade from './Promenade'
 import SkyLanterns from './SkyLanterns'
 import Skyline from './Skyline'
+import StringLights from './StringLights'
 import Water from './Water'
 
 type SceneProps = {
@@ -16,16 +19,18 @@ type SceneProps = {
 export default function Scene({ intensity }: SceneProps) {
   return (
     <>
-      <color attach="background" args={['#050912']} />
-      <fog attach="fog" args={['#070d18', 60, 420]} />
+      {/* Festive evening blue rather than black — the world has to be readable. */}
+      <color attach="background" args={['#0d1e3d']} />
+      <fog attach="fog" args={['#16294a', 110, 520]} />
 
-      {/* Night ambience: cool moonlight, warm bounce from the shore lamps. */}
-      <hemisphereLight intensity={0.22} color="#2a3f6b" groundColor="#14100c" />
+      {/* Bright enough to read every object, with warm bounce from the shore lamps. */}
+      <ambientLight intensity={1.15} color="#9db6e8" />
+      <hemisphereLight intensity={1.1} color="#6f8fd0" groundColor="#6b5a3e" />
       <directionalLight
         castShadow
         position={[-70, 60, 40]}
-        intensity={0.5}
-        color="#8fa6d8"
+        intensity={1.5}
+        color="#cfdcff"
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={1}
         shadow-camera-far={300}
@@ -42,11 +47,14 @@ export default function Scene({ intensity }: SceneProps) {
         <meshBasicMaterial color="#e8eeff" />
       </mesh>
 
-      <Stars radius={320} depth={90} count={5200} factor={6} fade speed={0.4} />
+      <Stars radius={320} depth={90} count={4000} factor={5} fade speed={0.4} />
 
       <Water />
       <Skyline />
       <Promenade />
+      <StringLights />
+      <FestiveTrees />
+      <Crowd />
       <FishingNets />
       <Palms />
       <Boats />
@@ -57,10 +65,10 @@ export default function Scene({ intensity }: SceneProps) {
         makeDefault
         enableDamping
         dampingFactor={0.06}
-        minDistance={18}
+        minDistance={12}
         maxDistance={220}
         maxPolarAngle={Math.PI / 2 - 0.04}
-        target={[0, 14, -25]}
+        target={[0, 8, -14]}
       />
     </>
   )

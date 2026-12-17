@@ -1,4 +1,4 @@
-import { useFrame } from '@react-three/fiber'
+﻿import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import type { Group } from 'three'
 import { createRng } from './layout'
@@ -42,36 +42,36 @@ function FishingNet({ elevation, lantern, phase }: NetProps) {
       ].map(([x, z]) => (
         <mesh key={`${x}:${z}`} position={[x, 1.6, z]} castShadow>
           <cylinderGeometry args={[0.16, 0.2, 7.2, 6]} />
-          <meshStandardMaterial color="#3f3326" roughness={1} />
+          <meshStandardMaterial color="#6e5a42" roughness={1} />
         </mesh>
       ))}
 
       {/* Deck */}
       <mesh position={[0, 4.9, DECK_Z]} castShadow receiveShadow>
         <boxGeometry args={[6, 0.3, 6]} />
-        <meshStandardMaterial color="#4a3b2a" roughness={1} />
+        <meshStandardMaterial color="#7d6549" roughness={1} />
       </mesh>
 
       {/* Fulcrum A-frame */}
       <mesh position={[-1.5, 7, DECK_Z + 1.4]} rotation-z={0.22} castShadow>
         <cylinderGeometry args={[0.13, 0.15, 4.6, 6]} />
-        <meshStandardMaterial color="#473a2b" roughness={1} />
+        <meshStandardMaterial color="#715c43" roughness={1} />
       </mesh>
       <mesh position={[1.5, 7, DECK_Z + 1.4]} rotation-z={-0.22} castShadow>
         <cylinderGeometry args={[0.13, 0.15, 4.6, 6]} />
-        <meshStandardMaterial color="#473a2b" roughness={1} />
+        <meshStandardMaterial color="#715c43" roughness={1} />
       </mesh>
 
       {/* Cantilever arm, pivoting at the fulcrum */}
       <group ref={armRef} position={[0, 5, DECK_Z]}>
         <mesh position={[0, ARM_LENGTH / 2, 0]} castShadow>
           <cylinderGeometry args={[0.16, 0.26, ARM_LENGTH, 7]} />
-          <meshStandardMaterial color="#5a4731" roughness={1} />
+          <meshStandardMaterial color="#8a6e4e" roughness={1} />
         </mesh>
         {/* Short tail behind the pivot, where the ropes are tied */}
         <mesh position={[0, -3, 0]} castShadow>
           <cylinderGeometry args={[0.22, 0.24, 6, 7]} />
-          <meshStandardMaterial color="#5a4731" roughness={1} />
+          <meshStandardMaterial color="#8a6e4e" roughness={1} />
         </mesh>
       </group>
 
@@ -106,19 +106,19 @@ function FishingNet({ elevation, lantern, phase }: NetProps) {
         {/* Frame poles */}
         <mesh position={[0, 0, -4.5]}>
           <boxGeometry args={[9, 0.1, 0.1]} />
-          <meshStandardMaterial color="#6b5a40" roughness={1} />
+          <meshStandardMaterial color="#8a7557" roughness={1} />
         </mesh>
         <mesh position={[0, 0, 4.5]}>
           <boxGeometry args={[9, 0.1, 0.1]} />
-          <meshStandardMaterial color="#6b5a40" roughness={1} />
+          <meshStandardMaterial color="#8a7557" roughness={1} />
         </mesh>
         <mesh position={[-4.5, 0, 0]}>
           <boxGeometry args={[0.1, 0.1, 9]} />
-          <meshStandardMaterial color="#6b5a40" roughness={1} />
+          <meshStandardMaterial color="#8a7557" roughness={1} />
         </mesh>
         <mesh position={[4.5, 0, 0]}>
           <boxGeometry args={[0.1, 0.1, 9]} />
-          <meshStandardMaterial color="#6b5a40" roughness={1} />
+          <meshStandardMaterial color="#8a7557" roughness={1} />
         </mesh>
       </group>
 

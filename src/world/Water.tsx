@@ -11,16 +11,16 @@ export default function Water() {
       <planeGeometry args={[WATER_EXTENT, WATER_EXTENT]} />
       <MeshReflectorMaterial
         resolution={512}
-        mirror={0.72}
-        mixBlur={7}
-        mixStrength={2.4}
+        mirror={0.65}
+        mixBlur={6}
+        mixStrength={2.2}
         blur={[320, 80]}
         depthScale={1.1}
         minDepthThreshold={0.4}
         maxDepthThreshold={1.3}
-        color="#08121d"
-        metalness={0.72}
-        roughness={0.85}
+        color="#1b3a5e"
+        metalness={0.6}
+        roughness={0.8}
       />
     </mesh>
   )

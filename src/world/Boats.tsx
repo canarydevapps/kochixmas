@@ -1,4 +1,4 @@
-import { useFrame } from '@react-three/fiber'
+﻿import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import type { Group } from 'three'
 import { createRng } from './layout'
@@ -25,12 +25,12 @@ function Boat({ phase, lanternColor }: BoatProps) {
       {/* Hull */}
       <mesh position-y={0.35} scale={[1, 0.55, 3.4]} castShadow>
         <sphereGeometry args={[1.5, 14, 10]} />
-        <meshStandardMaterial color="#3b3228" roughness={0.95} />
+        <meshStandardMaterial color="#6a5743" roughness={0.95} />
       </mesh>
       {/* Gunwale */}
       <mesh position-y={0.85} scale={[1, 0.12, 3.3]}>
         <sphereGeometry args={[1.45, 14, 8]} />
-        <meshStandardMaterial color="#5a4a35" roughness={0.9} />
+        <meshStandardMaterial color="#8a7355" roughness={0.9} />
       </mesh>
       {/* Lantern pole */}
       <mesh position={[0, 1.6, -1.2]}>

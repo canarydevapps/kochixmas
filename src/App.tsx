@@ -31,7 +31,7 @@ export default function App() {
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [12, 26, 78], fov: 55, near: 0.1, far: 900 }}
+          camera={{ position: [10, 15, 52], fov: 55, near: 0.1, far: 900 }}
         >
           <Scene intensity={fireworkIntensity(countdown)} />
         </Canvas>

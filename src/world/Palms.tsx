@@ -1,4 +1,4 @@
-import { useFrame } from '@react-three/fiber'
+﻿import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import type { Group } from 'three'
 import { PROMENADE_DEPTH, PROMENADE_HEIGHT, PROMENADE_LENGTH, createRng } from './layout'
@@ -42,7 +42,7 @@ function Palm({ lean, phase }: PalmProps) {
       {segments.map((seg) => (
         <mesh key={seg.key} position={[seg.x, seg.y, 0]} rotation-z={seg.tilt} castShadow>
           <cylinderGeometry args={[seg.radius * 0.9, seg.radius, 1.6, 7]} />
-          <meshStandardMaterial color="#4b3d2c" roughness={1} />
+          <meshStandardMaterial color="#735c42" roughness={1} />
         </mesh>
       ))}
 
@@ -55,7 +55,7 @@ function Palm({ lean, phase }: PalmProps) {
               <mesh position={[0, -0.6, 2.6]} rotation-x={droop} castShadow>
                 <coneGeometry args={[0.55, 5.6, 4, 1, true]} />
                 <meshStandardMaterial
-                  color="#2f5a35"
+                  color="#3f7f48"
                   roughness={0.9}
                   flatShading
                   side={2}

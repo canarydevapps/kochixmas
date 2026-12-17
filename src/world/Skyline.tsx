@@ -39,9 +39,9 @@ export default function Skyline() {
         <mesh key={tower.key} position={tower.position}>
           <boxGeometry args={tower.size} />
           <meshStandardMaterial
-            color="#0d1420"
-            emissive={tower.lit ? '#2a3f63' : '#0a0f18'}
-            emissiveIntensity={tower.lit ? 0.9 : 0.2}
+            color="#243a5c"
+            emissive={tower.lit ? '#6f8fd0' : '#1b2a44'}
+            emissiveIntensity={tower.lit ? 1.1 : 0.3}
             roughness={1}
           />
         </mesh>
