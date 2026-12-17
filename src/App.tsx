@@ -1,6 +1,7 @@
 import { Canvas } from '@react-three/fiber'
 import { useState } from 'react'
 import Countdown from './components/Countdown'
+import EnterPanel from './components/EnterPanel'
 import StaticBackdrop from './components/StaticBackdrop'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
@@ -26,6 +27,10 @@ export default function App() {
   const daylight = useDaylight()
   // Checked once on mount; a device does not grow a GPU mid-session.
   const [canRender3D] = useState(supportsWebGL)
+  const [visitor, setVisitor] = useState<string | null>(null)
+  const [walking, setWalking] = useState(false)
+
+  const firstPerson = visitor !== null && canRender3D
 
   return (
     <div className="relative h-full w-full bg-[#050912]">
@@ -35,13 +40,52 @@ export default function App() {
           dpr={[1, 2]}
           camera={{ position: [16, 24, 62], fov: 55, near: 0.1, far: 900 }}
         >
-          <Scene daylight={daylight} intensity={fireworkIntensity(countdown)} />
+          <Scene
+            daylight={daylight}
+            intensity={fireworkIntensity(countdown)}
+            firstPerson={firstPerson}
+            walking={walking}
+          />
         </Canvas>
       ) : (
         <StaticBackdrop />
       )}
 
-      <Countdown value={countdown} showControlsHint={canRender3D} />
+      <Countdown
+        value={countdown}
+        showControlsHint={canRender3D}
+        firstPerson={firstPerson}
+      />
+
+      {/* Overlay chrome sits above the countdown layer. */}
+      <div className="pointer-events-none absolute inset-0 p-5 sm:p-8">
+        <div className="flex justify-end">
+          <EnterPanel
+            visitor={visitor}
+            onEnter={setVisitor}
+            onLeave={() => {
+              setVisitor(null)
+              setWalking(false)
+            }}
+          />
+        </div>
+
+        {firstPerson && (
+          <div className="absolute right-5 bottom-5 sm:right-8 sm:bottom-8">
+            <button
+              type="button"
+              aria-label="Hold to walk forward"
+              onPointerDown={() => setWalking(true)}
+              onPointerUp={() => setWalking(false)}
+              onPointerLeave={() => setWalking(false)}
+              onPointerCancel={() => setWalking(false)}
+              className="pointer-events-auto rounded-full border border-white/20 bg-slate-950/60 px-5 py-3 text-xs font-medium text-white/85 shadow-lg backdrop-blur-md transition select-none active:bg-white/20"
+            >
+              Hold to walk
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

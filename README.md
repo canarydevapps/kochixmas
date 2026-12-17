@@ -3,10 +3,14 @@
 A 3D Kochi waterfront that counts down to the New Year, built with **React 19 +
 Vite + TypeScript + Tailwind CSS v4 + Three.js** (`@react-three/fiber`, `drei`).
 
-Marine Drive at the water's edge: cantilevered Chinese fishing nets, a lamp-lit
+Fort Kochi at the water's edge: cantilevered Chinese fishing nets, a lamp-lit
 promenade with festoon lights, decorated trees, a crowd at the railing, palms,
-lantern-lit boats and the Ernakulam skyline across the backwater — with
-fireworks over the water and a live countdown to midnight.
+lantern-lit boats and the Ernakulam skyline across the harbour — with fireworks
+over the water and a live countdown to midnight.
+
+Type a name into the panel at top right and press **Enter** to drop into the
+world at eye level: drag to look, `W A S D` (or the on-screen button) to walk
+the promenade. **Leave** returns to the orbiting overview.
 
 ## The world follows the real clock
 

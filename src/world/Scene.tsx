@@ -1,5 +1,8 @@
 import { OrbitControls, Stars } from '@react-three/drei'
+import { useThree } from '@react-three/fiber'
+import { useEffect } from 'react'
 import Boats from './Boats'
+import FirstPerson from './FirstPerson'
 import Crowd from './Crowd'
 import FestiveTrees from './FestiveTrees'
 import Fireworks from './Fireworks'
@@ -12,13 +15,38 @@ import StringLights from './StringLights'
 import Water from './Water'
 import type { Daylight } from './daylight'
 
+const ORBIT_POSITION: [number, number, number] = [16, 24, 62]
+const ORBIT_TARGET: [number, number, number] = [0, 8, -14]
+
+/** Puts the camera back where the orbit view expects it after a walkabout. */
+function OrbitCamera() {
+  const camera = useThree((state) => state.camera)
+
+  useEffect(() => {
+    camera.position.set(...ORBIT_POSITION)
+    camera.rotation.set(0, 0, 0)
+    camera.lookAt(...ORBIT_TARGET)
+  }, [camera])
+
+  return null
+}
+
 type SceneProps = {
   daylight: Daylight
   /** Fireworks density — rises as midnight approaches, peaks at the finale. */
   intensity: number
+  /** Eye-level walkabout instead of the orbiting overview. */
+  firstPerson: boolean
+  /** On-screen walk button held down (touch devices). */
+  walking: boolean
 }
 
-export default function Scene({ daylight, intensity }: SceneProps) {
+export default function Scene({
+  daylight,
+  intensity,
+  firstPerson,
+  walking,
+}: SceneProps) {
   const night = daylight.nightFactor
 
   return (
@@ -78,15 +106,22 @@ export default function Scene({ daylight, intensity }: SceneProps) {
       {night > 0.35 && <SkyLanterns />}
       {night > 0.3 && <Fireworks intensity={intensity} />}
 
-      <OrbitControls
-        makeDefault
-        enableDamping
-        dampingFactor={0.06}
-        minDistance={12}
-        maxDistance={220}
-        maxPolarAngle={Math.PI / 2 - 0.04}
-        target={[0, 8, -14]}
-      />
+      {firstPerson ? (
+        <FirstPerson walking={walking} />
+      ) : (
+        <>
+          <OrbitCamera />
+          <OrbitControls
+            makeDefault
+            enableDamping
+            dampingFactor={0.06}
+            minDistance={12}
+            maxDistance={220}
+            maxPolarAngle={Math.PI / 2 - 0.04}
+            target={ORBIT_TARGET}
+          />
+        </>
+      )}
     </>
   )
 }

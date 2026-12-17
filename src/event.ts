@@ -4,7 +4,7 @@
  */
 export const EVENT = {
   city: 'Kochi',
-  venue: 'Marine Drive',
+  venue: 'Fort Kochi',
   year: 2027,
   /** Midnight IST on 1 Jan 2027. IST is UTC+5:30, so that is 18:30 UTC on 31 Dec. */
   target: new Date('2026-12-31T18:30:00Z'),
