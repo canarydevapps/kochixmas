@@ -399,6 +399,10 @@ export function displayName(raw: string): string {
     .replace(/[\u0000-\u001f\u007f<>]/g, '')
     // Combining marks (Zalgo), zero-width, bidi overrides, and the invisible
     // formatting block. None of these belong in a name over someone's head.
+    // oxlint-disable-next-line no-misleading-character-class -- the combining
+    // marks are the TARGET of this strip, not an accident of one; normalising
+    // to NFC would compose them onto the base letter instead of removing them,
+    // which is the opposite of what a Zalgo guard needs to do.
     .replace(/[\u0300-\u036f\u0483-\u0489\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20f0\ufe00-\ufe0f\ufe20-\ufe2f]/g, '')
     .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
     // Lone surrogate halves. A name can arrive truncated mid-emoji — any byte

@@ -117,7 +117,13 @@ export const VELI_TREE_CENTRE: Vec2 = { x: 294.9, z: 1576.8 }
  * nearest stall on this ring is now 9.3 m clear of the floor rather than 7.9.
  * It also puts the stalls deeper under the crown, where the warm light is.
  */
-const VELI_RING_RADIUS = 17.5
+/**
+ * Radius of the packed stall ring around the trunk. EXPORTED because the audio
+ * knots and the ground's trodden band both have to sit on it -- they each held
+ * their own copy of the old 19 m value and went on muttering and wearing grass
+ * 1.5-2 m off the pitches after the market moved.
+ */
+export const VELI_RING_RADIUS = 17.5
 
 /** The arc the ring does NOT cover: +-38 degrees about due east, the park gate. */
 const VELI_ARC_START = (38 * Math.PI) / 180

@@ -23,18 +23,25 @@
  *    and derives the frustum AFTER, so the matrices are refreshed here by hand.
  *
  * 2. READING THE FRAME. The canvas is not created with `preserveDrawingBuffer`,
- *    so its colour buffer is only valid inside the same task as the draw. The
- *    shutter therefore runs at `useFrame` priority 2 — after the night grade's
- *    priority-1 composite — and reads the canvas there. That subscription only
- *    EXISTS while photo mode is open, so it costs nothing and risks nothing the
- *    rest of the evening.
+ *    so its colour buffer is only valid inside the same task as the draw — a
+ *    capture from a click handler, a promise or an effect returns a blank
+ *    image, every time, on every browser.
+ *
+ *    The shutter therefore uses r3f's `addAfterEffect`, which runs after the
+ *    ENTIRE frame loop inside the same animation frame. The obvious
+ *    alternative, `useFrame` with a priority above the night grade's, was
+ *    wrong for a subtle reason: ANY positive priority tells r3f to stop
+ *    rendering by itself, so on a mount where the night grade is absent the
+ *    shutter's own subscription would blank the canvas it was trying to
+ *    photograph. `addAfterEffect` is not a frame subscriber at all, so it
+ *    cannot change who renders — it just gets the last word.
  *
  * The camera itself is an ORBIT around your own avatar, not a free fly. A fly
  * camera in a multiplayer world is a tool for looking at people who did not
  * agree to be looked at; an orbit tethered to your own body is a tripod.
  */
 
-import { useFrame, useThree } from '@react-three/fiber'
+import { addAfterEffect, useThree } from '@react-three/fiber'
 import { useEffect, useRef, useState } from 'react'
 import type { Camera, PerspectiveCamera, Scene, WebGLRenderer } from 'three'
 
@@ -232,35 +239,37 @@ export default function PhotoModeRig({
 }
 
 /**
- * The shutter. Mounted only while photo mode is open.
+ * The shutter. Registered only while photo mode is open, so it costs nothing
+ * the rest of the evening.
  *
- * Priority 2: after the night grade's priority-1 composite, so the canvas holds
- * the finished frame — and in the same task as the draw, which is the only time
- * a canvas without `preserveDrawingBuffer` can be read at all. A capture
- * attempted from a click handler, a promise or an effect returns a blank image,
- * every time, on every browser.
+ * `addAfterEffect` runs after every frame subscriber AND after r3f's own
+ * render, still inside that animation frame — which is the only moment a canvas
+ * without `preserveDrawingBuffer` holds readable pixels. See the note at the
+ * top of this file for why this is not a `useFrame` with a high priority.
  */
 function Shutter({ brand, venue }: { brand: string; venue: string }) {
   const gl = useThree((graph) => graph.gl)
 
-  useFrame(() => {
-    const controls = socialBus.photo
-    if (!controls.captureRequested) return
-    controls.captureRequested = false
+  useEffect(() => {
+    return addAfterEffect(() => {
+      const controls = socialBus.photo
+      if (!controls.captureRequested) return
+      controls.captureRequested = false
 
-    const now = new Date()
-    const picture = captureCanvas(gl.domElement, {
-      ratio: aspectRatioFor(controls.aspect),
-      caption: photoCaption(now, venue),
-      brand,
+      const now = new Date()
+      const picture = captureCanvas(gl.domElement, {
+        ratio: aspectRatioFor(controls.aspect),
+        caption: photoCaption(now, venue),
+        brand,
+      })
+      if (picture === null) {
+        socialBus.emit({ kind: 'photo-captured', ok: false })
+        return
+      }
+      downloadCanvas(picture, photoFilename(now, brand))
+      socialBus.emit({ kind: 'photo-captured', ok: true })
     })
-    if (picture === null) {
-      socialBus.emit({ kind: 'photo-captured', ok: false })
-      return
-    }
-    downloadCanvas(picture, photoFilename(now, brand))
-    socialBus.emit({ kind: 'photo-captured', ok: true })
-  }, 2)
+  }, [gl, brand, venue])
 
   return null
 }

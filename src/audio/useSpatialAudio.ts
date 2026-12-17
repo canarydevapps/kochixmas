@@ -6,7 +6,8 @@ import { getAudioEngine, type AudioEngine, type EmitterSpec, type EngineStats, t
 import { createDjMusic, type MusicStats } from './djMusic'
 import { createFireworkAudio, type Burst } from './fireworkDelay'
 import { createFootsteps, type FootstepStats } from './footsteps'
-import { DANCE_FLOOR, PLACES, occlusionBetween, surfaceAt as siteSurfaceAt, waterPoints } from './site'
+import { stallSites } from '../world/shops/stallLayout'
+import { DANCE_FLOOR, PLACES, fromVeli, occlusionBetween, surfaceAt as siteSurfaceAt, waterPoints } from './site'
 import { FOOTSTEP_BY_SURFACE, SOURCES, type SourceId, type Surface } from './sources'
 import { clamp, smoothstep, type ListenerPose } from './spatial'
 import { bedLevelAt, dominantZone, isOnDanceFloor, type ZoneId } from './zones'
@@ -199,19 +200,32 @@ function danceFloorKnots(): Point[] {
 }
 
 /**
- * The stall ring: eleven stalls at 19 m around the trunk, arc-limited to miss
- * the park wall to the east and the dance floor to the west (see
- * world/shops/Stalls). Three knots along it is enough — they are a background
- * mutter, not a crowd.
+ * Where the market mutters from. Taken from the stall layout itself rather
+ * than from a copy of its geometry: this used to hardcode "eleven stalls at
+ * 19 m" and went on muttering from a ring the market had already left -- it is
+ * 25 pitches at 17.5 m now, plus a lane running out to 36 m that the old
+ * circle could not have represented at all.
+ *
+ * Five knots, spread evenly through the pitch list so the lane gets its share,
+ * because they are a background mutter and not a crowd.
  */
 function stallKnots(): Point[] {
+  const sites = stallSites(['veli'])
+  if (sites.length === 0) return []
+  const wanted = Math.min(5, sites.length)
   const out: Point[] = []
-  for (let i = 0; i < 3; i++) {
-    const angle = Math.PI * (0.35 + (i / 2) * 1.3)
-    out.push({
-      x: PLACES.tree.x + Math.cos(angle) * 19,
-      z: PLACES.tree.z + Math.sin(angle) * 19,
-    })
+  for (let i = 0; i < wanted; i++) {
+    /*
+     * Stall positions are SURVEY metres in the old Veli frame -- they are
+     * absolute, built off VELI_TREE_CENTRE (294.9, 1576.8), not offsets from
+     * the trunk. They have to go through `fromVeli`, exactly as the rig and
+     * the park do. Adding them to PLACES.tree would put the market 1.6 km
+     * north of the world, which is the same mistake that once left the stage
+     * and the effigy past the fog plane.
+     */
+    const site = sites[Math.floor((i * sites.length) / wanted)]
+    const [x, z] = fromVeli([site.position.x, site.position.z])
+    out.push({ x, z })
   }
   return out
 }

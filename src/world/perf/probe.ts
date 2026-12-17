@@ -219,7 +219,7 @@ export async function runPerfProbe(
         )
         attribution.push({
           label: node.label,
-          gpuMs: round(paired.gpuMs, 3),
+          gpuMs: Number.isNaN(paired.gpuMs) ? Number.NaN : round(paired.gpuMs, 3),
           gpuBaselines: 0, // filled in below, once the baseline ms is known
           calls: paired.calls,
           triangles: paired.triangles,
@@ -477,7 +477,9 @@ function measureAlternating(
       resolve({ gpuMs: 0, calls: 0, triangles: 0 })
       return
     }
-    const states: boolean[] = []
+    // Keyed by the timer's ABSOLUTE frame index, not a phase-local counter --
+    // `GpuTimer.frameIndex` explains why.
+    const states = new Map<number, boolean>()
     const shownGpu: number[] = []
     const hiddenGpu: number[] = []
     const scratch: GpuSample[] = []
@@ -504,7 +506,7 @@ function measureAlternating(
       restore = null
       hiddenThisFrame = counted % 2 === 1
       if (hiddenThisFrame) restore = hideDrawablesNow(subtree)
-      states[counted] = hiddenThisFrame
+      states.set(timer.frameIndex, hiddenThisFrame)
       renderer.info.reset()
       timer.begin()
       return true
@@ -524,7 +526,9 @@ function measureAlternating(
       }
       timer.poll(scratch)
       for (const sample of scratch) {
-        ;(states[sample.frame] === true ? hiddenGpu : shownGpu).push(sample.ms)
+        const wasHidden = states.get(sample.frame)
+        if (wasHidden === undefined) continue // not one of ours
+        ;(wasHidden ? hiddenGpu : shownGpu).push(sample.ms)
       }
       counted++
       if (counted >= frames) {
@@ -533,8 +537,19 @@ function measureAlternating(
         stopAfter()
         finish()
         void drainInto(timer, states, shownGpu, hiddenGpu).then(() => {
+          /*
+           * Both buckets must have samples or the difference is not a
+           * difference. An empty bucket summarises to a median of zero, which
+           * looks exactly like "this subtree costs the whole frame" and is the
+           * shape of the bug that keying samples by the wrong frame index
+           * produced. NaN here so it prints as `n/a` and raises a warning,
+           * rather than as a number someone might believe.
+           */
+          const usable = shownGpu.length >= 3 && hiddenGpu.length >= 3
           resolve({
-            gpuMs: summarise(shownGpu).median - summarise(hiddenGpu).median,
+            gpuMs: usable
+              ? summarise(shownGpu).median - summarise(hiddenGpu).median
+              : Number.NaN,
             calls: Math.round(
               shownCalls / Math.max(shownFrames, 1) - hiddenCalls / Math.max(hiddenFrames, 1),
             ),
@@ -563,7 +578,7 @@ function measureAlternating(
 /** Poll out the late samples and file each one under the state it measured. */
 async function drainInto(
   timer: GpuTimer,
-  states: readonly boolean[],
+  states: ReadonlyMap<number, boolean>,
   shown: number[],
   hidden: number[],
 ): Promise<void> {
@@ -572,7 +587,9 @@ async function drainInto(
     await new Promise((resolve) => requestAnimationFrame(resolve))
     timer.poll(scratch)
     for (const sample of scratch) {
-      ;(states[sample.frame] === true ? hidden : shown).push(sample.ms)
+      const wasHidden = states.get(sample.frame)
+      if (wasHidden === undefined) continue
+      ;(wasHidden ? hidden : shown).push(sample.ms)
     }
     if (scratch.length === 0 && i > 3) return
   }

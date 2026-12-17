@@ -42,6 +42,7 @@ import {
   UnsignedByteType,
 } from 'three'
 import { CHANNEL, OPEN_WATER, TREE, WALKWAY } from '../marine/composition'
+import { VELI_RING_RADIUS } from '../shops/stallLayout'
 import { DANCE_ZONE_POLYGON } from '../veli/dj/danceZone'
 import { EQUIPMENT, PARK, PATHS, TREE as PARK_TREE } from '../veli/park/site'
 
@@ -245,7 +246,9 @@ const WALK_HALF = 6.9
 /** The trodden strip beside the stone reaches this far out. */
 const WALK_VERGE = 11.6
 /** Stalls ring the tree at this radius; the queue wears a band around it. */
-const STALL_RING = 19.5
+// Imported, not copied. This was 19.5 against a market that now sits at 17.5,
+// so the trodden band was worn 2 m outside the stalls people actually queue at.
+const STALL_RING = VELI_RING_RADIUS
 
 type Ring = {
   /** Flat x, z pairs. */

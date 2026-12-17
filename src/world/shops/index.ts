@@ -52,6 +52,7 @@ export {
   VENDOR_STAND_OUT,
   stallBasis,
   stallKeepOut,
+  VELI_RING_RADIUS,
   stallSites,
   stallToWorld,
   type StallKind,

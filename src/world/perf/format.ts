@@ -85,12 +85,17 @@ export function formatReport(report: PerfReport): string {
   }
 
   out.push('--- scene census (triangles include instancing) ---')
+  out.push(
+    '  `#n` is the index among the scene\'s direct children, i.e. mount order in\n' +
+      '  Scene.tsx, which is how an anonymous Group is identified.',
+  )
   for (const node of report.census) {
     if (node.drawables === 0 && node.lights === 0) continue
     out.push(
-      `  ${pad(node.triangles, 9)} tris  ${pad(node.drawables, 4)} draw  ` +
-        `${pad(node.instances, 6)} inst  ${pad(node.shadowCasters, 4)} shad  ` +
-        `${pad(node.lights, 3)} light  ${pad(node.materials, 3)} mat  ${node.label}`,
+      `  #${String(node.index).padStart(2)}  ${pad(node.triangles, 9)} tris  ` +
+        `${pad(node.drawables, 4)} draw  ${pad(node.instances, 6)} inst  ` +
+        `${pad(node.shadowCasters, 4)} shad  ${pad(node.lights, 3)} light  ` +
+        `${pad(node.materials, 3)} mat  ${node.label}`,
     )
   }
 

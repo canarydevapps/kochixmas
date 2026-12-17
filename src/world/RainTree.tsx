@@ -774,11 +774,30 @@ export default function RainTree({ night }: RainTreeProps) {
         />
       </mesh>
 
-      {/* The tree throws real light on the crowd underneath */}
+      {/*
+        The tree throws real light on the crowd underneath.
+
+        A single point source inside a tree will always blow out whatever limb
+        happens to be nearest it, and moving it only moves the hot spot — at
+        y = 12 it clipped the fork, at y = 15 it clipped the limb nearest the
+        crown's centre, both to a flat 248/255 that read as pale plastic pipe
+        from underneath. Measured: the bark's brightest albedo is 0.103 in
+        linear light, so it starts to clip once the irradiance on it passes
+        about 37, and the nearest limb sits roughly four metres from any
+        placement inside the crown. 300 at a 1.7 decay puts 28 on that limb —
+        bright, as the centre of this tree really is in the photographs, but
+        still wood.
+
+        CROSS-MODULE NOTE: this costs the warm pool on the ground directly
+        under the tree about a third of its level (7.9 -> 4.9 units of
+        irradiance at head height). The new dappled disc below puts some of
+        that back as colour rather than as level. If the crowd or the ground
+        was tuned against the old number, this is the line to look at.
+      */}
       {night > 0.05 && (
         <pointLight
-          position={[0, 12, 0]}
-          intensity={520 * night}
+          position={[0, 13, 0]}
+          intensity={300 * night}
           distance={120}
           decay={1.7}
           color="#ffb978"

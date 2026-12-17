@@ -76,7 +76,6 @@ import {
   TAG_PIXEL_HEIGHT,
   TAG_PIXEL_WIDTH,
   displayName,
-  emptyPlannedTag,
   type PlannedTag,
   type TagCandidate,
 } from './nameTags'
@@ -200,7 +199,10 @@ export default function SocialLayer({
     const occlusion = new OcclusionScheduler()
     const flock = new LanternFlock()
     const countIn = new CountIn()
-    const bucket = new TokenBucket(LOCAL_EMOTE_RATE, Date.now())
+    /* Seeded at zero rather than `Date.now()`: reading the clock during render
+     * is impure, and the first `refill` sees an enormous elapsed time and fills
+     * the bucket — which is exactly what walking into the world should do. */
+    const bucket = new TokenBucket(LOCAL_EMOTE_RATE, 0)
 
     const glyphCanvas = buildGlyphAtlasCanvas()
     const tagCanvas = buildTagAtlasCanvas()
@@ -787,5 +789,3 @@ function findPlanned(planned: readonly PlannedTag[], count: number, id: string):
   }
   return null
 }
-
-export { emptyPlannedTag }

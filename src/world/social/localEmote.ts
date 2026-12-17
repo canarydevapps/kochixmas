@@ -100,8 +100,10 @@ export function clearLocalEmote(): void {
 export function useLocalEmote(): AvatarEmotePose | null {
   const [pose, setPose] = useState<AvatarEmotePose | null>(localEmote.pose)
   useEffect(() => {
-    // Catch an emote that started between render and effect.
-    setPose(localEmote.pose)
+    // Catch an emote that started between render and effect — but only when it
+    // actually differs, so the common case does not start a second render pass
+    // on every mount.
+    setPose((current) => (current === localEmote.pose ? current : localEmote.pose))
     const listener: Listener = (next) => setPose(next)
     listeners.add(listener)
     return () => {

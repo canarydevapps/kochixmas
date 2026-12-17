@@ -69,6 +69,22 @@ export class GpuTimer {
   private active: WebGLQuery | null = null
   private frame = 0
 
+  /**
+   * The index `begin()` will stamp on the next span.
+   *
+   * Public because it is the ONLY way to match a sample to the state of the
+   * scene when it was taken. `GpuSample.frame` counts from this timer's
+   * construction and never resets, so a caller that wants to label frames --
+   * "this one had the crowd hidden" -- has to key its own records by the same
+   * absolute number. A caller that keys them by a phase-local counter instead
+   * silently files every sample under the wrong label; that bug produced an
+   * attribution table in which every subtree appeared to cost the entire
+   * frame, because one of the two buckets was empty and its median was zero.
+   */
+  get frameIndex(): number {
+    return this.frame
+  }
+
   /** Samples thrown away because the GPU clock was disjointed. */
   disjointCount = 0
   /** Spans never opened because a query was already in flight. */

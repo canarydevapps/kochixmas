@@ -243,13 +243,21 @@ async function main(): Promise<void> {
            attribute: ${attributionFrames > 0},
          })
          window.__report = report
+         /*
+          * String.fromCharCode(10), not a backslash-n escape. This whole block
+          * is a template literal in a TypeScript file that is then evaluated as
+          * JavaScript in the page, so an escape here is consumed by the OUTER
+          * string and the page receives a real newline inside a string literal,
+          * which is a syntax error. Two levels of quoting, one of them
+          * invisible.
+          */
          return [
            perf.formatReport(report),
            '',
            perf.formatProjection(report, perf.MIDRANGE_ANDROID),
            '',
            perf.formatProjection(report, perf.FLAGSHIP_ANDROID),
-         ].join('\n')
+         ].join(String.fromCharCode(10))
        })()`,
       300_000,
     )
