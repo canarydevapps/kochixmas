@@ -1,13 +1,17 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect } from 'react'
-import type { SpatialAudioApi } from '../audio/useSpatialAudio'
+import type { SourceId } from '../audio/sources'
+import type { MoverSpec, SpatialAudioApi } from '../audio/useSpatialAudio'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
 import Pappanji from './pappanji'
+import Traffic from './traffic'
+import type { VehicleKindId, VehicleState } from './traffic'
+import { VeliDj } from './veli/dj'
 import VeliPark from './veli/park'
 import type { AvatarAppearance } from './avatar/AvatarRig'
 import type { Daylight } from './daylight'
@@ -45,6 +49,55 @@ const ORBIT_TARGET: [number, number, number] = [
   15,
   WORLD_CENTER[1],
 ]
+
+/*
+ * Vehicle audio. The traffic renderer reuses its state array and the objects
+ * inside it between frames, so this has to read them inside the callback and
+ * never hold on to them. The target array is reused too, for the same reason:
+ * this runs every frame and must not allocate.
+ *
+ * All three vehicle sounds are silent until real recordings exist, so right now
+ * this moves nothing you can hear. It is wired because the alternative is
+ * discovering the seam on the night.
+ */
+const movers: MoverSpec[] = []
+
+function feedVehicleAudio(
+  states: readonly VehicleState[],
+  audio: SpatialAudioApi,
+): void {
+  movers.length = 0
+  for (const v of states) {
+    // Heading is a yaw where forward is (sin, cos), so velocity falls straight
+    // out of it. Doppler needs the vector, not just the speed.
+    movers.push({
+      key: String(v.id),
+      sourceId: SOURCE_FOR_VEHICLE[v.kind],
+      x: v.x,
+      z: v.z,
+      vx: Math.sin(v.heading) * v.speed,
+      vz: Math.cos(v.heading) * v.speed,
+    })
+  }
+  audio.setMovers(movers)
+}
+
+/**
+ * Exhaustive by type, not by string matching: adding a vehicle kind should fail
+ * the build here rather than silently fall through to a car engine.
+ */
+const SOURCE_FOR_VEHICLE: Record<VehicleKindId, SourceId> = {
+  auto: 'vehicle_auto',
+  cartIce: 'vehicle_scooter',
+  cartSnack: 'vehicle_scooter',
+  cartTea: 'vehicle_scooter',
+  scooter: 'vehicle_scooter',
+  motorbike: 'vehicle_scooter',
+  hatchback: 'vehicle_car',
+  sedan: 'vehicle_car',
+  bus: 'vehicle_car',
+  icecreamVan: 'vehicle_car',
+}
 
 /** You arrive just outside the canopy, facing the lit crown. */
 const SPAWN: [number, number, number] = [
@@ -214,6 +267,25 @@ export default function Scene({
         travel to watch it. That journey is the next thing to build.
       */}
       <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
+
+      {/*
+        Traffic on the real street network, in proper left-hand lanes derived
+        from the surveyed centrelines. Police close the grounds themselves on
+        the night, so the simulation barricades Veli and Parade and keeps the
+        perimeter roads drivable - which is what actually happens.
+      */}
+      <Traffic
+        night={night}
+        phase={phase}
+        center={VELI_GROUND}
+        onVehicleStates={(states) => feedVehicleAudio(states, audio)}
+      />
+
+      {/*
+        The DJ rig, west of the tree. Like the park, it is already in surveyed
+        metres and placed relative to the trunk, so it mounts with no transform.
+      */}
+      <VeliDj night={night} phase={phase} />
 
       {/*
         The play park, east of the tree. Mounted with NO transform on purpose:

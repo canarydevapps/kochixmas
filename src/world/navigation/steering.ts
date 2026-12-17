@@ -425,7 +425,7 @@ export function stepAgent(
   let nx = px + vx * dt
   let nz = pz + vz * dt
 
-  if (!field.canStand(nx, nz)) {
+  if (!field.isWalkable(nx, nz)) {
     // Slide along the obstacle: drop the component heading into it.
     field.clearanceGradient(px, pz, gradient)
     const intoWall = vx * -gradient.x + vz * -gradient.z
@@ -435,14 +435,14 @@ export function stepAgent(
     }
     nx = px + vx * dt
     nz = pz + vz * dt
-    if (!field.canStand(nx, nz)) {
+    if (!field.isWalkable(nx, nz)) {
       // Give up on moving this step rather than clip through anything.
       nx = px
       nz = pz
       vx *= 0.3
       vz *= 0.3
       speed = Math.hypot(vx, vz)
-      if (!field.canStand(px, pz) && field.snap(px, pz, probe, 12)) {
+      if (!field.isWalkable(px, pz) && field.snap(px, pz, probe, 12)) {
         nx = probe.x
         nz = probe.z
       }

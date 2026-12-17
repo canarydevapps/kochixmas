@@ -136,15 +136,14 @@ export interface WalkableField {
   readonly height: number
   readonly stats: WalkableStats
 
-  /** True when a person may have their feet here. One array read. */
-  isWalkable(x: number, z: number): boolean
   /**
-   * `isWalkable`, plus an exact footprint test when close to a wall.
-   * The raster decides a cell by its centre, so someone standing 0.4 m off a
-   * cell centre can clip the corner of a building. Integration uses this; the
-   * cheap `isWalkable` is for line-of-sight sampling, where that cannot matter.
+   * True when a person may have their feet here — one array read.
+   *
+   * Obstacles are grown by half a metre when the field is built, so this
+   * already means "a body fits", not merely "the cell centre is clear". That
+   * is why the integration loop needs nothing more expensive than this.
    */
-  canStand(x: number, z: number): boolean
+  isWalkable(x: number, z: number): boolean
   /** True for building footprints and open water. */
   isBlocked(x: number, z: number): boolean
   /** Ground material, for footstep audio and walking speed. */
@@ -375,14 +374,6 @@ class RasterField implements WalkableField {
   isWalkable(x: number, z: number): boolean {
     const i = this.index(x, z)
     return i >= 0 && (this.grid[i] & BIT_WALK) !== 0
-  }
-
-  canStand(x: number, z: number): boolean {
-    const i = this.index(x, z)
-    if (i < 0 || (this.grid[i] & BIT_WALK) === 0) return false
-    // Only the minority of people hugging a wall pay for the polygon test.
-    if (this.clearance[i] > 2 * CLEARANCE_QUANT) return true
-    return this.buildings.at(x, z) === null
   }
 
   isBlocked(x: number, z: number): boolean {
@@ -683,10 +674,55 @@ export function buildWalkableField(
     }
   }
 
-  // 3. Buildings always win — an accurate footprint beats a fattened centreline.
+  /**
+   * Stroke a ring's outline with a capsule, so every cell whose centre is
+   * within `halfWidth` of a wall is blocked too.
+   *
+   * WHY: the raster decides a cell by its centre, so a cell can be "walkable"
+   * while half of it is inside a building. A person standing 0.4 m off the
+   * centre then has a shoulder in the masonry. Growing obstacles by half a
+   * metre makes `isWalkable` mean "a body fits here", which lets the whole
+   * simulation use one cheap array read and never need an exact polygon test
+   * in the integration loop.
+   */
+  const strokeRing = (points: readonly Vec2[], halfWidth: number, respectRoads: boolean) => {
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const a = points[j]
+      const b = points[i]
+      const gx0 = Math.max(0, toGx(Math.min(a[0], b[0]) - halfWidth))
+      const gx1 = Math.min(width - 1, toGx(Math.max(a[0], b[0]) + halfWidth) + 1)
+      const gz0 = Math.max(0, toGz(Math.min(a[1], b[1]) - halfWidth))
+      const gz1 = Math.min(height - 1, toGz(Math.max(a[1], b[1]) + halfWidth) + 1)
+      if (gx1 < gx0 || gz1 < gz0) continue
+      const dx = b[0] - a[0]
+      const dz = b[1] - a[1]
+      const len2 = dx * dx + dz * dz
+      const r2 = halfWidth * halfWidth
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const zc = czOf(gz)
+        const row = gz * width
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const xc = cxOf(gx)
+          let t = len2 > 0 ? ((xc - a[0]) * dx + (zc - a[1]) * dz) / len2 : 0
+          t = t < 0 ? 0 : t > 1 ? 1 : t
+          const qx = a[0] + t * dx - xc
+          const qz = a[1] + t * dz - zc
+          if (qx * qx + qz * qz > r2) continue
+          const index = row + gx
+          if (respectRoads && (grid[index] & BIT_WALK) !== 0) continue
+          grid[index] = (grid[index] & ~BIT_WALK) | BIT_BLOCKED
+        }
+      }
+    }
+  }
+
+  // 3. Buildings always win — an accurate footprint beats a fattened
+  //    centreline — and they are grown by half a metre so a body fits.
+  const bodyMargin = Math.max(0.5, cell * 0.55)
   for (const building of layout.buildings) {
     if (building.points.length < 4) continue
     fillPolygon(building.points, BIT_WALK | BIT_BLOCKED, BIT_BLOCKED)
+    strokeRing(building.points, bodyMargin, false)
   }
 
   // 4. Open water, but only where no road crosses it: those are bridges.
@@ -725,6 +761,9 @@ export function buildWalkableField(
   for (const ring of layout.water) {
     if (ring.points.length < 4) continue
     fillWater(ring.points)
+    // Keep half a metre back from the water's edge as well — except on a road,
+    // which is a bridge or a jetty.
+    strokeRing(ring.points, bodyMargin, true)
   }
 
   // 5. Connectivity. OSM rarely maps the scuffed path from the road onto the

@@ -187,7 +187,11 @@ function paradeGroundSites(rng: () => number): StallSite[] {
       }
       if (!isOnParadeGround(position) || isBlocked(position)) continue
       sites.push({
-        kind: ALL_KINDS[Math.floor(rng() * ALL_KINDS.length)],
+        // Cycled rather than sampled. A random pick off eight kinds clumps
+        // badly over a ring this short — three tea stalls in a row and no ice
+        // cream at all — and a real ring is deliberately mixed. Stride 3 is
+        // coprime with 8, so the cycle visits every trade.
+        kind: ALL_KINDS[(i * 3 + index) % ALL_KINDS.length],
         position,
         // Counter faces inward, off-square by a few degrees as real stalls are.
         yaw: Math.atan2(edge.inward.x, edge.inward.z) + (rng() - 0.5) * 0.18,
@@ -200,22 +204,42 @@ function paradeGroundSites(rng: () => number): StallSite[] {
 
 /** The rain tree at Veli Ground, on the surveyed coordinates. */
 export const VELI_TREE_CENTRE: Vec2 = { x: 294.9, z: 1576.8 }
+
 /**
- * 24 m from the trunk: inside the 34.6 m canopy half-spread so the stalls sit
- * in the warm light under the crown, and clear of the branch spread near the
- * trunk. This is the lit stall band the reference photographs show.
+ * 19 m from the trunk. Well inside the 34.6 m canopy half-spread, so the
+ * stalls sit in the warm light under the crown — which is what the reference
+ * photographs of the tree show — and the 3.1 m tarpaulin ridge has nearly 4 m
+ * of headroom under the 6.97 m rim. It is also clear of the branch spread,
+ * which only reaches about 9 m out from the trunk.
  */
-const VELI_RING_RADIUS = 24
+const VELI_RING_RADIUS = 19
+
+/**
+ * The arc the band does NOT cover, measured from due east round to the south.
+ * Two neighbours own ground inside the crown and this ring must not crowd
+ * either of them:
+ *
+ *  - east: the play park's compound wall stands at x = 318, 23.1 m from the
+ *    trunk, with its entrance walk inside the crown. Skipping ±38° keeps every
+ *    stall at least 7 m west of that fence.
+ *  - west: the Veli DJ rig's dance floor reaches back to x = 268. The nearest
+ *    stall on this ring sits at x = 275.9, so the floor keeps its full depth.
+ */
+const VELI_ARC_START = (38 * Math.PI) / 180
+const VELI_ARC_SWEEP = ((360 - 76) * Math.PI) / 180
 
 function veliTreeSites(rng: () => number): StallSite[] {
   const sites: StallSite[] = []
   const kinds: readonly StallKind[] = ['tea', 'snacks', 'icecream', 'balloons', 'toys', 'corn']
-  const stalls = 14
+  const stalls = 11
   for (let i = 0; i < stalls; i++) {
-    const angle = (i / stalls) * Math.PI * 2 + rng() * 0.1
-    const radius = VELI_RING_RADIUS + (rng() - 0.5) * 2.4
+    // Angle 0 is due east; the band runs round the south, west and north.
+    const angle = VELI_ARC_START + ((i + 0.5) / stalls) * VELI_ARC_SWEEP + rng() * 0.06
+    const radius = VELI_RING_RADIUS + (rng() - 0.5) * 1.6
     sites.push({
-      kind: kinds[Math.floor(rng() * kinds.length)],
+      // Cycled, not sampled — see the note in `paradeGroundSites`. Stride 5 is
+      // coprime with the six trades here.
+      kind: kinds[(i * 5) % kinds.length],
       position: {
         x: VELI_TREE_CENTRE.x + Math.cos(angle) * radius,
         z: VELI_TREE_CENTRE.z + Math.sin(angle) * radius,
