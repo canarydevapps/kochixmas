@@ -41,6 +41,7 @@ import { createRng } from '../layout'
 import {
   ARTICULATED_BUDGET,
   DANCE_ZONE_CENTRE,
+  DANCE_ZONE_POLYGON,
   crowdTierSplit,
   danceIntensityAt,
   isOnDanceFloor,
@@ -49,6 +50,7 @@ import {
   yawTowardsRig,
 } from '../veli/dj/danceZone'
 import {
+  CANOPIES,
   PARK_WALKWAYS,
   PLAY_ZONES,
   TREE,
@@ -61,15 +63,20 @@ import {
 } from '../veli/park'
 import { strideFrequency, type Behaviour } from './gait'
 import { createPerson, pickArchetype, type Archetype, type Person, type Rng } from './person'
+import { createPlayerPresence, type PlayerPresence } from './player'
 import {
+  createPromenadeProjection,
   createPromenadeSample,
+  projectOntoPromenade,
   promenadeBands,
   promenadeFlowWindow,
   promenadePath,
   promenadeSpotIsClear,
   samplePromenade,
+  type PromenadeProjection,
   type PromenadeSample,
 } from './promenade'
+import { relaxSpacing } from './spacing'
 
 type Vec2 = readonly [number, number]
 
@@ -120,6 +127,190 @@ const GROUND_SEAT = 0.2
  * is satisfied either way: keep the density, cheapen the BACK.
  */
 const FLOOR_ARTICULATED_CAP = 200
+
+/* -------------------------------------------------------------------------- */
+/* The dance floor's own geometry                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The floor's trapezoid, read back off the published polygon rather than
+ * re-declared.
+ *
+ * `danceZone` keeps FRONT_X, BACK_X, the axis and the two half widths private
+ * and exports the wound polygon. Deriving them back from it is four lines and
+ * it CANNOT drift: move the barricade and this moves with it, whereas a second
+ * copy of `const FRONT_X = 246` would be wrong the first time anyone touched
+ * the rig. The winding is front-left, back-left, back-right, front-right.
+ */
+const FLOOR = {
+  frontX: DANCE_ZONE_POLYGON[0][0],
+  backX: DANCE_ZONE_POLYGON[1][0],
+  axisZ: (DANCE_ZONE_POLYGON[0][1] + DANCE_ZONE_POLYGON[3][1]) / 2,
+  frontHalf: Math.abs(DANCE_ZONE_POLYGON[3][1] - DANCE_ZONE_POLYGON[0][1]) / 2,
+  backHalf: Math.abs(DANCE_ZONE_POLYGON[2][1] - DANCE_ZONE_POLYGON[1][1]) / 2,
+} as const
+
+/**
+ * Closest two dancers' centres may stand, in metres.
+ *
+ * Shoulders are 0.42 m across, so 0.52 m is a crush you can still breathe in:
+ * a tenth of a metre of air between two people standing square on, less when
+ * they turn, which is exactly how a packed floor looks. The sampler on its own
+ * produced a closest pair of 23.5 mm and 117 pairs inside 0.40 m — invisible
+ * from the air, two people in one body from the ground.
+ *
+ * WHY 0.52 AND NOT MORE. Because it was measured, and the floor's front rows
+ * are genuinely close to their jamming density: at 322 dancers the barricade
+ * end runs at about 2.1 people per square metre, against a jamming limit of
+ * roughly 0.70/sep² = 2.6/m² at this separation. Asking for 0.55 does not get
+ * 0.55; it gets a JAM — the relaxation deadlocks at 0.43 and no number of
+ * passes moves it, because a local method cannot find the global rearrangement
+ * that would fit. 0.52 converges to 0.5197 m in 400 passes and 0.53 reaches
+ * only 0.5293 m in three times the work. The result is not monotone in the
+ * target, which is the signature of jamming and the reason this paragraph
+ * quotes figures instead of reasoning.
+ *
+ * Turn the dance share up and this holds up to about 1000 on this floor; past
+ * that the relaxation does as well as geometry allows and the numeric check
+ * reports what it achieved rather than what was asked for.
+ */
+const DANCER_MIN_SEP = 0.52
+
+/**
+ * Relaxation passes. Converges in about 400 on the floor as built, at a
+ * measured 32 ms of start-up — the same order as the promenade corridor this
+ * module already builds twice. The cap is what stops a silly dance share
+ * turning into a silly start-up.
+ */
+const DANCER_RELAX_PASSES = 500
+
+/** Half a shoulder inside the painted edge of the floor. */
+const FLOOR_EDGE_MARGIN = 0.26
+
+/** Keeps a relaxed dancer inside the trapezoid. See `relaxSpacing`. */
+function clampToDanceFloor(
+  _index: number,
+  x: number,
+  z: number,
+  out: [number, number],
+): void {
+  const lo = FLOOR.frontX + FLOOR_EDGE_MARGIN
+  const hi = FLOOR.backX - FLOOR_EDGE_MARGIN
+  const cx = x < lo ? lo : x > hi ? hi : x
+  const depth = (cx - FLOOR.frontX) / (FLOOR.backX - FLOOR.frontX)
+  const half =
+    FLOOR.frontHalf + (FLOOR.backHalf - FLOOR.frontHalf) * depth - FLOOR_EDGE_MARGIN
+  const dz = z - FLOOR.axisZ
+  out[0] = cx
+  out[1] = FLOOR.axisZ + (dz > half ? half : dz < -half ? -half : dz)
+}
+
+/* -------------------------------------------------------------------------- */
+/* The player's personal space                                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Nobody's centre ever comes closer to the player's than this.
+ *
+ * The avatar is about 0.34 m across the shoulders and a crowd person 0.42 m, so
+ * 0.62 m is two people standing close enough to brush sleeves and no closer. It
+ * is a HARD clamp, applied after everything else has had its say, because the
+ * one thing that destroys the illusion instantly is a stranger's head coming
+ * out of your chest.
+ */
+const PLAYER_KEEP_OUT = 0.62
+
+/**
+ * Inside this, people actively give way — they step aside rather than being
+ * moved aside. This is the difference between walking through a crowd and
+ * bulldozing one, and it is almost all of the feel.
+ */
+const PLAYER_YIELD = 1.75
+
+/** Inside this, heads turn and conversations break off. */
+const PLAYER_NOTICE = 3.4
+
+/** Fastest a yielding person is moved out of the way, m/s. */
+const PLAYER_YIELD_SPEED = 0.95
+
+/** How fast `notice` rises and falls, per second. */
+const NOTICE_TRACK = 3.2
+
+/**
+ * Furthest the head turns to follow the player, radians. `poseBody` adds
+ * `lookYaw` straight onto the head's own yaw with no clamp of its own, so
+ * without this somebody behind you would spin their head right round.
+ */
+const NOTICE_LOOK_LIMIT = 1.15
+
+/** How fast a shoved person walks back to their place, per second. */
+const PLAYER_RECOVER = 1.7
+
+/** How long they keep walking back for after the player has stopped pushing. */
+const PLAYER_RECOVER_TIME = 1.4
+
+/** Same, for a dancer: a crush closes up faster than a lawn does. */
+const DANCER_RECOVER = 2.4
+
+/** How far ahead along the stream a promenade group looks for the player. */
+const PLAYER_FLOW_LOOKAHEAD = 9
+
+/** Lateral distance within which a stream group reacts to the player at all. */
+const PLAYER_FLOW_LANE = 1.5
+
+/** How far sideways a group tries to shift to get round the player. */
+const PLAYER_SIDESTEP = 1.1
+
+/** Lateral clearance a group wants before it will walk past the player. */
+const PLAYER_FLOW_CLEAR = 0.95
+
+/** Closest a braking group's anchor comes to the player, along the path. */
+const PLAYER_FLOW_GAP = 1.05
+
+/** How fast a group's lateral offset chases its sidestep, per second. */
+const SIDESTEP_TRACK = 1.4
+
+/** Extra clearance past which people stop easing off and just walk by. */
+const PLAYER_EASE_BAND = 0.8
+
+/** How near they have to be to bother easing off at all. */
+const PLAYER_EASE_RANGE = 4
+
+/**
+ * Seconds a group will wait behind a player who is standing in its lane before
+ * it starts edging past.
+ *
+ * Without it, a player who walks into a stream and goes to make a cup of tea
+ * compresses all fifty-eight groups of that stream into the hundred metres
+ * behind them and empties the other five hundred — the exact failure the
+ * one-way stream was built to avoid, reintroduced through the front door. With
+ * it, the pile-up builds over two or three seconds, which is long enough to
+ * read, and then unwinds as people turn sideways and squeeze through. They
+ * still cannot pass through the player: PLAYER_KEEP_OUT is not negotiable.
+ */
+const PLAYER_SQUEEZE = 3.5
+
+/**
+ * Closest two PEOPLE'S centres may come while the player is jostling them.
+ *
+ * Only ever applied to the handful of people inside PLAYER_NOTICE, because the
+ * player is the only thing in this world that can push one person into another:
+ * everywhere else the spacing is a property of how people were placed, and a
+ * crowd-wide separation pass would cost more than the rest of the step put
+ * together to fix a problem that does not exist.
+ *
+ * 0.44 m, which is a shoulder's width and no more — the measured native spacing
+ * of the tightest zone that is not the dance floor is 0.36 m between two people
+ * in one conversation, so anything larger would quietly re-arrange groups the
+ * player merely walked past.
+ */
+const BODY_SEP = 0.44
+
+/** Post ring radius as a fraction of a canopy's eaves radius. See `structures`. */
+const CANOPY_POST_RING = 0.74
+
+/** A canopy post is a 0.095 m pipe; this is its radius plus half a shoulder. */
+const CANOPY_POST_CLEAR = 0.32
 
 /**
  * How full the promenade and the lawn are, 0..1, as a function of `phase`.
@@ -216,6 +407,18 @@ export type Agent = {
   /** Formation offset within the group, in the group's own frame. */
   slotX: number
   slotZ: number
+  /**
+   * The formation slot the group TRAVELS in, kept so it can be got back.
+   *
+   * A chat circle re-seats everybody on a 0.95 m ring and writes over
+   * `slotX`/`slotZ`/`restYaw` to do it. Nothing used to write them back, so a
+   * group that had chatted once walked in a ring from then on — and every time
+   * it stopped or started, four people crossed through each other rearranging
+   * themselves between two formations whose member order did not match.
+   */
+  baseSlotX: number
+  baseSlotZ: number
+  baseRestYaw: number
   /** Which way this person faces when standing still, relative to the group. */
   restYaw: number
   /** Comfortable walking speed for this person, m/s. */
@@ -226,6 +429,29 @@ export type Agent = {
    */
   rank: number
   visible: boolean
+  /**
+   * 0..1 — how much of this person's attention the player has.
+   *
+   * Rises as the player comes inside PLAYER_NOTICE and falls again when they
+   * leave, so it is a smoothed presence rather than a flag: at 0.3 a head is
+   * half turned, at 1 somebody has stopped talking to look at you. Read by
+   * `effectiveBehaviour`, which is why it lives on the agent rather than being
+   * recomputed in the renderer — the renderer does not know where the player is
+   * and should not have to.
+   */
+  notice: number
+  /**
+   * Seconds of recovery still owed after the player pushed this person out of
+   * the way.
+   *
+   * It exists so that the recovery CANNOT fire for any other reason. A standing
+   * person has never moved towards their formation slot — that is what standing
+   * means — and a group that re-rolls into a chat circle simply re-poses where
+   * everybody already is. Spring them towards the new slot instead and four
+   * people walk through each other every time the circle re-forms, which was
+   * measured at 4 mm the first time this was tried without the timer.
+   */
+  displaced: number
   /** True while the person is parked as zero-scale instances. */
   parked: boolean
   /**
@@ -334,9 +560,20 @@ type Group = {
   laneT: number
   laneDir: number
   /**
-   * Promenade only: this group's lateral offset from the centreline, as a
-   * MAGNITUDE. The side it lands on is `flowU * laneDir`, so keep-left comes
-   * out right in both directions and stays right if a group ever turns round.
+   * Lateral offset from the centre of whatever path this group walks.
+   *
+   * ON THE PROMENADE it is a MAGNITUDE: the side it lands on is
+   * `flowU * laneDir`, so keep-left comes out right in both directions and
+   * stays right if a group ever turns round. It is also allowed to move — see
+   * `flowHome` — so a group can step round the player.
+   *
+   * ON A PARK LANE it is SIGNED and fixed. The park's lanes are 20-50 m
+   * dead-ends walked by patrols that reflect off each end, so two groups on one
+   * lane meet repeatedly, and tying the side to the direction of travel would
+   * put them both on the same side of it every time they happened to be walking
+   * the same way. Measured before this existed: two groups started 0.9 m apart
+   * on the north-south spine and walked through each other for five minutes,
+   * closest approach 10 mm. A fixed side cannot do that.
    */
   flowU: number
   /**
@@ -348,6 +585,24 @@ type Group = {
   flowAhead: number
   /** Promenade only: closest the anchors of this group and its leader may get. */
   flowGap: number
+  /**
+   * Promenade only: the lateral offset this group was planned on, and the band
+   * it may move within.
+   *
+   * `flowU` is now allowed to move — a group steps sideways to get round the
+   * player — so the plan has to be kept somewhere, or the group would never
+   * find its way back to the lane it belongs in. `flowLo`/`flowHi` are the band
+   * limits for THIS group's widest rank, so a family of four abreast cannot
+   * sidestep its outermost member off the paving.
+   */
+  flowHome: number
+  flowLo: number
+  flowHi: number
+  /**
+   * Promenade only: seconds the player has been blocking this group's lane.
+   * Past PLAYER_SQUEEZE the group gives up waiting and edges past.
+   */
+  flowBlock: number
 }
 
 export type CrowdWorld = {
@@ -396,8 +651,33 @@ export type CrowdWorld = {
    * has to keep moving, or it blocks everybody behind it.
    */
   promenadeGroups: number[]
+  /**
+   * Patrols on the park's own paved lanes. Held as a list so they can give way
+   * to each other where two paths cross — the one place in the park where two
+   * moving groups meet head on.
+   */
+  walkwayGroups: number[]
   /** Scratch for the promenade sampler. Reused, so the step loop allocates nothing. */
   sample: PromenadeSample
+  /**
+   * Where the player is, if there is one. Resolved once a frame by
+   * `updatePlayerPresence` BEFORE the placement steps, so every consumer —
+   * this module's avoidance, the renderer's articulation reserve, and any
+   * navigation-backed placement that replaces it — reads the same answer.
+   *
+   * `active` is false by default: a world nobody has walked into behaves
+   * exactly as it did before any of this existed.
+   */
+  player: PlayerPresence
+  /** Scratch for projecting the player onto the promenade. Allocates nothing. */
+  projection: PromenadeProjection
+  /** How many people are giving way to the player right now. Diagnostics. */
+  playerYielding: number
+  /**
+   * Everybody inside PLAYER_NOTICE this frame. Reused between frames and
+   * truncated rather than reallocated, so the step still allocates nothing.
+   */
+  nearPlayer: number[]
 }
 
 export type CrowdOptions = {
@@ -516,14 +796,65 @@ function pushOutOfFort(x: number, z: number): Vec2 | null {
   return [x + (gx / len) * step, z + (gz / len) * step]
 }
 
+/**
+ * Pushes a point in SURVEYED VELI coordinates off a shade canopy's post, if it
+ * is standing in one.
+ *
+ * The canopies themselves are walk-under and are deliberately NOT kept out of —
+ * see the long note above. Their posts are another matter, and they only became
+ * reachable when the player arrived: nothing steers towards them, so the only
+ * way to be inside one is to have been pushed there, which is precisely what
+ * the player can now do.
+ *
+ * Cheap because of the ring test: a point has to be within a post's radius of
+ * the 0.74 * radius ring before any post arithmetic happens at all, so the
+ * middle of a shelter and the lawn around it both cost one hypot per canopy and
+ * stop there. Only called for somebody the player has actually shoved.
+ *
+ * The post angles are `structures.ts`'s own: i/sides of a turn, offset by half
+ * a step so a post lands on each corner of the hexagon rather than each face.
+ */
+function pushOutOfCanopyPost(x: number, z: number): Vec2 | null {
+  for (const canopy of CANOPIES) {
+    const dx = x - canopy.x
+    const dz = z - canopy.z
+    const ring = canopy.radius * CANOPY_POST_RING
+    const r = Math.hypot(dx, dz)
+    if (r < 1e-6) continue
+    if (Math.abs(r - ring) > CANOPY_POST_CLEAR) continue
+
+    const step = (Math.PI * 2) / canopy.sides
+    const base = step / 2
+    const nearest = Math.round((Math.atan2(dz, dx) - base) / step)
+    const angle = base + nearest * step
+    const px = canopy.x + Math.cos(angle) * ring
+    const pz = canopy.z + Math.sin(angle) * ring
+    const ox = x - px
+    const oz = z - pz
+    const d = Math.hypot(ox, oz)
+    if (d >= CANOPY_POST_CLEAR) continue
+    if (d < 1e-4) {
+      // Dead on the post: out along the ring's own radius, which is away from
+      // the shelter's middle and therefore never into another post.
+      return [px + Math.cos(angle) * CANOPY_POST_CLEAR, pz + Math.sin(angle) * CANOPY_POST_CLEAR]
+    }
+    const scale = CANOPY_POST_CLEAR / d
+    return [px + ox * scale, pz + oz * scale]
+  }
+  return null
+}
+
 function isOpenGround(x: number, z: number, margin = 1): boolean {
   if (z < GROUND.north + margin || z > GROUND.south - margin) return false
   if (x < GROUND.west + margin || x > groundEastEdgeAt(z) - GROUND.eastInset - margin) return false
   if (Math.hypot(x - TREE.x, z - TREE.z) < TRUNK_CLEAR + margin) return false
   if (isOnDanceFloor(x, z)) return false
-  if (distanceToFort(x, z) < FORT_CLEAR + margin) return false
   // `margin` of clearance, so nobody stands with a shoulder through the fence.
-  return !isInsidePark(x, z, -margin)
+  // Tested BEFORE the fort, which is inside the park and costs ten times as
+  // much to measure against: the placement search runs this tens of thousands
+  // of times and almost every candidate is out of the park already.
+  if (isInsidePark(x, z, -margin)) return false
+  return distanceToFort(x, z) >= FORT_CLEAR + margin
 }
 
 /* -------------------------------------------------------------------------- */
@@ -535,7 +866,43 @@ type Lane = {
   /** Cumulative distance to each point. */
   cum: number[]
   length: number
+  /**
+   * The stretch of this lane a patrol may actually use, as distances along it.
+   *
+   * The park's paths SERVE its play zones, which means they run right up to
+   * them: the north-south spine passes inside four of them and the east-west
+   * path starts inside the main gate's own zone. A patrol walking the whole
+   * lane therefore walks through a queue, measured at 0.02 m between a patrol
+   * and a child waiting for the slide. Found by probing the lane against
+   * `PLAY_ZONES` rather than written down, for the same reason
+   * `promenadeFlowWindow` probes the walkway: move a zone and this moves with
+   * it, instead of silently reinstating the defect.
+   */
+  from: number
+  to: number
 }
+
+/**
+ * Clear air a patrol keeps between its widest rank and a play zone's edge: the
+ * 1.3 m half width of a four-abreast group plus a shoulder.
+ */
+const ZONE_CLEAR = 1.6
+
+/** A lane with less usable stretch than this is not worth patrolling. */
+const MIN_PATROL = 5
+
+/**
+ * How close two patrols get at a junction before one of them waits.
+ *
+ * The park's lanes CROSS — the north-south spine and the east-west path meet at
+ * (322.3, 1577) — and a lateral keep-left offset cannot help two groups meeting
+ * at right angles. Measured without this: 0.14 m between members of two
+ * patrols, in the middle of the junction, every time they happened to arrive
+ * together. Giving way is cheaper than routing: ten patrols is a hundred
+ * squared distances a frame and it reads as somebody stopping to let you past,
+ * which is what the junction wants anyway.
+ */
+const JUNCTION_CLEAR = 3.3
 
 /**
  * The park's real paved routes, measured once. Translation preserves length, so
@@ -549,8 +916,99 @@ const LANES: readonly Lane[] = PARK_WALKWAYS.map((points) => {
     total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
     cum.push(total)
   }
-  return { points, cum, length: total }
+  const lane: Lane = { points, cum, length: total, from: 0, to: total }
+
+  // The longest run of this lane that is clear of every published play zone.
+  let best = { from: 0, to: 0 }
+  let run = -1
+  const step = 0.25
+  for (let t = 0; t <= total + 1e-9; t += step) {
+    const point = sampleLane(lane, Math.min(t, total))
+    let clear = true
+    for (const zone of PLAY_ZONES) {
+      const dx = point.x - zone.center[0]
+      const dz = point.z - zone.center[2]
+      const reach = zone.radius + ZONE_CLEAR
+      if (dx * dx + dz * dz < reach * reach) {
+        clear = false
+        break
+      }
+    }
+    if (clear) {
+      if (run < 0) run = t
+      if (t - run > best.to - best.from) best = { from: run, to: t }
+    } else {
+      run = -1
+    }
+  }
+  // Half a step of probe resolution back off each end of the run.
+  lane.from = Math.min(best.from + step, total)
+  lane.to = Math.max(best.to - step, lane.from)
+  return lane
 })
+
+/** Lanes with enough clear stretch to be worth a patrol. */
+const PATROL_LANES: readonly number[] = LANES.reduce<number[]>((list, lane, index) => {
+  if (lane.to - lane.from >= MIN_PATROL) list.push(index)
+  return list
+}, [])
+
+/**
+ * Clear air a free-roaming group keeps between its own radius and the paving.
+ *
+ * It has to cover what BOTH sides can do after placement, not just where they
+ * start: a lawn group's anchor drifts up to 1.5 m (see `clampNear`) and a
+ * patrol's widest rank reaches 1.3 m off its anchor on top of a 0.54 m lane
+ * offset. Three metres is that sum, and at 0.7 m — the first value tried — a
+ * canopy group and a patrol still closed to 0.03 m.
+ */
+const LANE_CLEAR = 3.0
+
+/**
+ * Is this WORLD point far enough off the Marine Drive walkway for a group that
+ * does not belong on it?
+ *
+ * Veli Ground's east boundary and the walkway corridor TOUCH in this
+ * composition — the ground runs to x 43 in world metres and the walkway's
+ * centreline passes within a few metres of it — so the lawn, whose disc reaches
+ * 136 m from the trunk, genuinely overlaps the promenade. Measured once the
+ * lawn was being pushed east by the other keep-outs: a lawn group 0.04 m from a
+ * walker and a canopy group 0.06 m from another. `promenadeSpotIsClear` does
+ * not catch it, because it tests buildings and water and the pavement is
+ * neither.
+ *
+ * Build time only — it scans all 310 stations.
+ */
+function clearOfPromenade(x: number, z: number, radius: number, out: PromenadeProjection): boolean {
+  const path = promenadePath()
+  const want = path.limit + radius + 0.6
+  // Most of Veli Ground is nowhere near the walkway, and the placement search
+  // asks this tens of thousands of times, so the bounding-box bound is the
+  // answer for almost every call.
+  projectOntoPromenade(path, x, z, out, want)
+  return out.off > want
+}
+
+/** Plan distance from a survey point to the nearest paved park lane. */
+function distanceToLane(x: number, z: number): number {
+  let best = Number.POSITIVE_INFINITY
+  for (const lane of LANES) {
+    const points = lane.points
+    for (let i = 1; i < points.length; i++) {
+      const ax = points[i - 1][0]
+      const az = points[i - 1][1]
+      const ex = points[i][0] - ax
+      const ez = points[i][1] - az
+      const len2 = ex * ex + ez * ez
+      let t = len2 > 1e-12 ? ((x - ax) * ex + (z - az) * ez) / len2 : 0
+      if (t < 0) t = 0
+      else if (t > 1) t = 1
+      const d = Math.hypot(x - (ax + ex * t), z - (az + ez * t))
+      if (d < best) best = d
+    }
+  }
+  return best
+}
 
 /** Point and tangent `t` metres along a lane, in survey coordinates. */
 function sampleLane(lane: Lane, t: number): { x: number; z: number; yaw: number } {
@@ -651,6 +1109,9 @@ type GroupSpec = {
   laneDir?: number
   flowAhead?: number
   flowGap?: number
+  /** Promenade: how far `flowU` may travel when stepping round the player. */
+  flowLo?: number
+  flowHi?: number
   /**
    * How many of this group's children run circuits instead of standing in
    * formation. Lawn and canopy only — nobody lets a child loose in a crush.
@@ -695,10 +1156,24 @@ function addGroup(build: Build, spec: GroupSpec): number {
     flowU: spec.flowU ?? 0,
     flowAhead: spec.flowAhead ?? index,
     flowGap: spec.flowGap ?? 0,
+    flowHome: spec.flowU ?? 0,
+    flowLo: spec.flowLo ?? spec.flowU ?? 0,
+    flowHi: spec.flowHi ?? spec.flowU ?? 0,
+    flowBlock: 0,
   })
 
   const group = groups[index]
   let carrier = -1
+
+  /**
+   * How far apart this group stands, shoulder to shoulder. ONE roll for the
+   * whole group, not one per member: rolled per member, a pair came out at
+   * `(m - 0.5) * p0` and `(m + 0.5) * p1` with independent p, which for the two
+   * members of a couple is a gap of `(p0 + p1) / 2` — measured at 0.31 m, two
+   * people sharing a torso. A group-wide pitch cannot do that, and it is also
+   * what a group actually is: everybody in it keeps the same spacing.
+   */
+  const abreastPitch = 0.66 + rng() * 0.18
 
   for (let m = 0; m < spec.size; m++) {
     const archetype: Archetype =
@@ -715,7 +1190,7 @@ function addGroup(build: Build, spec: GroupSpec): number {
     } else {
       // A shallow arc abreast of the anchor, which is how small groups
       // genuinely walk — not in single file.
-      const across = (m - (spec.size - 1) / 2) * (0.62 + rng() * 0.2)
+      const across = (m - (spec.size - 1) / 2) * abreastPitch
       slot = {
         x: across,
         z: -Math.abs(across) * 0.3 - rng() * 0.35,
@@ -751,10 +1226,15 @@ function addGroup(build: Build, spec: GroupSpec): number {
       carrying: -1,
       slotX: slot.x,
       slotZ: slot.z,
+      baseSlotX: slot.x,
+      baseSlotZ: slot.z,
+      baseRestYaw: slot.rest,
       restYaw: slot.rest,
       walkSpeed: comfortableSpeed(rng, archetype),
       rank: m,
       visible: true,
+      notice: 0,
+      displaced: 0,
       parked: false,
       spawnVersion: 0,
     })
@@ -792,10 +1272,17 @@ function addGroup(build: Build, spec: GroupSpec): number {
       const agent = agents[i]
       if (agent.person.body.archetype !== 'child') continue
       if (agent.rideOf >= 0 || agent.carrying >= 0) continue
-      // 1.8-2.8 m circuits at 0.85-1.15 rad/s: 1.5-3.2 m/s, a child's trot to
-      // a flat-out run. Capped below by the radius so a small circle is slow.
-      agent.dashRadius = 1.8 + rng() * 1.0
-      agent.dashRate = (0.85 + rng() * 0.3) * (rng() < 0.5 ? 1 : -1)
+      // 2.4-3.2 m circuits at 0.6-0.85 rad/s: 1.4-2.7 m/s, a child's trot to a
+      // flat-out run. Capped below by the radius so a small circle is slow.
+      //
+      // The radius starts at 2.4 and not at 1.8 because a family of five is
+      // ~1.7 m across its widest rank, so a 1.8 m circuit ran straight THROUGH
+      // the people it was circling — measured at 0.10 m between a dasher and a
+      // standing parent. The circuit has to clear the formation it belongs to.
+      // `isOpenGround` already gives a dasher group a 4.2 m margin off the
+      // fence, the trunk and the boundary, which 3.2 m of circuit still fits in.
+      agent.dashRadius = 2.4 + rng() * 0.8
+      agent.dashRate = (0.6 + rng() * 0.25) * (rng() < 0.5 ? 1 : -1)
       // The dasher has to be able to keep up with the point it is chasing, or
       // it trails behind the circle instead of running round it.
       agent.walkSpeed = Math.max(agent.walkSpeed, Math.abs(agent.dashRate) * agent.dashRadius + 0.5)
@@ -898,14 +1385,29 @@ function allocateDanceFloor(build: Build, budget: number, world: number[]): void
   if (budget <= 0) return
   const { rng, offsetX, offsetZ } = build
 
-  type Spot = { x: number; z: number; depth: number }
-  const spots: Spot[] = []
+  const xs = new Float64Array(budget)
+  const zs = new Float64Array(budget)
   for (let i = 0; i < budget; i++) {
     const [x, z] = sampleDanceFloorPoint(rng)
-    spots.push({ x, z, depth: x })
+    xs[i] = x
+    zs[i] = z
   }
-  // Front of the floor first. FRONT_X (246) is nearest the decks.
-  spots.sort((a, b) => a.depth - b.depth)
+
+  // THE ONE THING THE SAMPLER CANNOT DO. `sampleDanceFloorPoint` draws
+  // independent points, and independent points clump: measured straight off it,
+  // 117 pairs of dancers stood inside 0.40 m of each other and the closest two
+  // were 23.5 mm apart — two people wearing one body. It never mattered while
+  // the floor was only ever seen from 150 m up. See ./spacing.ts for why this
+  // relaxes the samples rather than rejecting them.
+  relaxSpacing(xs, zs, budget, DANCER_MIN_SEP, DANCER_RELAX_PASSES, clampToDanceFloor)
+
+  type Spot = { x: number; z: number }
+  const spots: Spot[] = []
+  for (let i = 0; i < budget; i++) spots.push({ x: xs[i], z: zs[i] })
+  // Front of the floor first. FRONT_X (246) is nearest the decks. Sorted AFTER
+  // the relaxation, because relaxing a crush against the barricade is exactly
+  // the operation that moves people back a row.
+  spots.sort((a, b) => a.x - b.x)
 
   const centre = DANCE_ZONE_CENTRE
   const group = addGroup(build, {
@@ -1002,6 +1504,9 @@ type FlowGroup = {
   perRow: number
   /** Lateral offset magnitude; the side comes from the stream's direction. */
   flowU: number
+  /** Band limits for this group's widest rank — how far it may step aside. */
+  flowLo: number
+  flowHi: number
 }
 
 /**
@@ -1063,7 +1568,7 @@ function allocatePromenade(build: Build, people: number): void {
       const lo = stream.innerMag + halfRank
       const hi = stream.outerMag - halfRank
       const flowU = hi > lo ? lo + rng() * (hi - lo) : (stream.innerMag + stream.outerMag) / 2
-      plan.push({ s: 0, size, rows, perRow, flowU })
+      plan.push({ s: 0, size, rows, perRow, flowU, flowLo: lo, flowHi: hi })
       placed += size
     }
 
@@ -1106,6 +1611,10 @@ function allocatePromenade(build: Build, people: number): void {
         flowU: g.flowU,
         flowAhead: n === 1 ? first : first + aheadK,
         flowGap: groupDepth(leader.rows) + 0.9,
+        // How far this group may step sideways to get round the player: its own
+        // band, already inset by its widest rank's half width.
+        flowLo: g.flowHi > g.flowLo ? g.flowLo : g.flowU,
+        flowHi: g.flowHi > g.flowLo ? g.flowHi : g.flowU,
         slots: (m, _size, r) => {
           const row = Math.floor(m / g.perRow)
           const inRow = m - row * g.perRow
@@ -1173,6 +1682,10 @@ function allocateRailing(build: Build, people: number): void {
     addGroup(build, {
       zone: 'railing',
       size: g.size,
+      // Recorded so that a watcher the player leans on can be put back on the
+      // paving rather than into the backwaters. Railing groups never walk, so
+      // nothing else reads it.
+      laneT: g.s,
       anchorX: sample.x + sample.nx * centre,
       anchorZ: sample.z + sample.nz * centre,
       // Forward is the water, which is the negative of the landward normal.
@@ -1210,6 +1723,35 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
     Math.round(options.count * (options.danceShare ?? 0.366)),
     danceAgents,
   )
+
+  /**
+   * Where a group has already been put, and how much room it takes.
+   *
+   * THE LAWN AND THE CANOPY RING HAD NO MUTUAL SEPARATION AT ALL. Every group
+   * reject-sampled a spot against the boundary, the trunk, the fence and the
+   * fort — and against nothing else, including the forty groups already
+   * standing there and the forty-seven zones the park publishes. On an open
+   * lawn that is usually fine and occasionally not: measured, two canopy groups
+   * were placed 0.07 m apart, which is two families standing inside one another
+   * for as long as the scene runs. It is the same defect as the dance floor's,
+   * in a place nobody thought to look because the lawn is big.
+   *
+   * The radius is a GROUP's radius, not a person's: a family of five is nearly
+   * three metres across and a group with a child running circuits is as wide as
+   * the circuit.
+   */
+  const placedGroups: { x: number; z: number; r: number }[] = []
+  const groupRadius = (size: number, dash: number): number =>
+    Math.max(0.85 + (size - 1) * 0.45, dash > 0 ? dash + 0.6 : 0)
+  const clearOfPlacedGroups = (x: number, z: number, r: number): boolean => {
+    for (const other of placedGroups) {
+      const dx = x - other.x
+      const dz = z - other.z
+      const reach = r + other.r
+      if (dx * dx + dz * dz < reach * reach) return false
+    }
+    return true
+  }
 
   /* ---- the fenced play park, from its own published contract ------------ */
   // Head-count comes straight from `zonePopulation`, which is the park's
@@ -1251,6 +1793,14 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
       // A queue for the swings is mostly children; a bench is mostly not.
       forceChild: zone.kind === 'queue',
     })
+    // The park's zones are placed groups too. Registering them is what keeps a
+    // family on the lawn from being put down against a queue on the other side
+    // of the fence — measured at 0.32 m before this line existed.
+    placedGroups.push({
+      x: zone.center[0] + offsetX,
+      z: zone.center[2] + offsetZ,
+      r: Math.max(0.85, zone.radius),
+    })
   }
 
   /* ---- the Marine Drive promenade --------------------------------------- */
@@ -1260,6 +1810,11 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
   allocateRailing(build, Math.round(options.count * (options.railingShare ?? 0.068)))
 
   /* ---- everybody else, round the tree and across the ground ------------- */
+  // Hands out the park's paved lanes one at a time rather than at random. See
+  // the note where it is spent.
+  let laneCursor = Math.floor(rng() * LANES.length)
+  let lawnFamilies = 0
+  const promenadeProbe = createPromenadeProjection()
   while (build.agents.length < options.count) {
     const remaining = options.count - build.agents.length
     const size = rollGroupSize(rng, remaining)
@@ -1268,55 +1823,193 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
     // has people spread right across the open ground, and the old 32% of a much
     // smaller remainder put roughly forty of them on 30,000 square metres.
     const zoneRoll = rng()
-    const zone: Zone = zoneRoll < 0.36 ? 'canopy' : zoneRoll < 0.86 ? 'lawn' : 'walkway'
+    // ONE PATROL PER LANE. Two of them on one 2 m path meet head on and have
+    // nowhere to go: measured, a three and a six walking the spine ended up
+    // 1.25 m apart along it with 0.13 m between their nearest members, and no
+    // lateral offset that fits on the paving can separate two formations that
+    // wide. The park publishes nine lanes worth patrolling, so the tenth
+    // would-be patrol joins the lawn instead.
+    const zone: Zone =
+      zoneRoll < 0.36
+        ? 'canopy'
+        : zoneRoll < 0.86 || laneCursor >= PATROL_LANES.length
+          ? 'lawn'
+          : 'walkway'
 
     if (zone === 'walkway') {
-      const lane = Math.floor(rng() * LANES.length) % LANES.length
-      const laneT = rng() * LANES[lane].length
+      // LANES ROUND-ROBIN, NOT AT RANDOM. Ten lanes and ten patrols chosen
+      // independently put five of them on the north-south spine, two of those
+      // 0.9 m apart and walking the same way — which is two groups occupying one
+      // another for as long as the scene runs. A cursor guarantees one patrol
+      // per lane up to the lane count, and past it pairs start half a lane apart
+      // on OPPOSITE sides of the paving, so they pass.
+      const lane = PATROL_LANES[laneCursor % PATROL_LANES.length]
+      const round = Math.floor(laneCursor / PATROL_LANES.length)
+      laneCursor++
+      const usable = LANES[lane].to - LANES[lane].from
+      const laneT =
+        LANES[lane].from + ((round * 0.5 + 0.18 + rng() * 0.14) % 1) * usable
+      // Signed and fixed for the life of the group, and paired with the
+      // direction of travel so that two patrols on one lane start on opposite
+      // sides walking opposite ways — they pass, rather than meeting.
+      const laneDir = round % 2 === 0 ? 1 : -1
+      const flowU = laneDir * (0.42 + rng() * 0.12)
       const at = sampleLane(LANES[lane], laneT)
       addGroup(build, {
         zone,
         size,
-        anchorX: at.x + offsetX,
-        anchorZ: at.z + offsetZ,
-        facing: at.yaw,
+        anchorX: at.x + Math.cos(at.yaw) * flowU + offsetX,
+        anchorZ: at.z - Math.sin(at.yaw) * flowU + offsetZ,
+        // The step derives `facing` from `laneDir`, so the initial placement has
+        // to agree with it. It did not: every southbound patrol was built facing
+        // north, and on the first frame the whole formation mirrored and its
+        // members walked through each other getting to their new slots.
+        facing: laneDir > 0 ? at.yaw : at.yaw + Math.PI,
         lane,
         laneT,
+        laneDir,
+        flowU,
+        // TWO ABREAST AT MOST. The park's paths are 2 m wide; the default
+        // formation puts the whole group shoulder to shoulder, which for a six
+        // is 4.2 m of people on 2 m of paving — most of them walking on the
+        // grass, through whatever is standing on it. Deeper ranks are also
+        // simply what a group does on a footpath.
+        slots: (m, groupSize, r) => {
+          const perRow = 2
+          const row = Math.floor(m / perRow)
+          const inRow = m - row * perRow
+          const rowCount = Math.min(perRow, groupSize - row * perRow)
+          return {
+            x: (inRow - (rowCount - 1) / 2) * 0.68,
+            z: -row * 0.88 - (r() - 0.5) * 0.14,
+            rest: (r() - 0.5) * 0.24,
+          }
+        },
+      })
+      // Registered so the lawn and the canopy ring keep out of a patrol's
+      // starting formation. The patrol then walks away along its lane, which is
+      // paving nobody else is placed on.
+      placedGroups.push({
+        x: at.x + offsetX,
+        z: at.z + offsetZ,
+        r: groupRadius(size, 0),
       })
       continue
     }
 
     // A group with a child running circuits needs room for the circuit, so it
     // is placed with a wider margin off the fence, the trunk and the boundary.
-    const dashers = zone === 'lawn' && size >= 3 && rng() < 0.42 ? 1 : 0
+    //
+    // COUNTED, NOT ROLLED. `rng() < 0.42` is the same thing in expectation and
+    // it is a lottery in practice: on the scene's own default seed it came up
+    // zero for all eleven eligible families, so the one thing the reference
+    // photographs are fullest of — children tearing round their parents — was
+    // missing from the build everybody actually sees. Two families in every
+    // five, in order, cannot do that at any seed.
+    const eligible = zone === 'lawn' && size >= 3
+    if (eligible) lawnFamilies++
+    const dashers = eligible && lawnFamilies % 5 < 2 ? 1 : 0
     const margin = dashers > 0 ? 4.2 : 1
 
-    // Reject-sample a legal spot. Twenty tries is plenty; if the ground is
-    // somehow unusable we fall back to the canopy ring, which always is.
+    // A LEGAL SPOT, in two tiers.
+    //
+    // Tier one is everything the ground itself insists on: inside the boundary,
+    // off the trunk, out of the dance floor, outside the park fence, clear of
+    // the fort, off the park's paving and off the Marine Drive walkway. A group
+    // that breaks any of these is standing somewhere there is no ground, or in
+    // the path of people who walk through that spot all evening.
+    //
+    // Tier two is separation from the groups already placed, which is a
+    // preference and not a law: if the ground runs out, two families standing
+    // close is a far smaller defect than one standing on the walkway. So the
+    // first tier-one spot found is kept as a fallback and tier two is allowed
+    // to go on failing.
+    const radius = groupRadius(size, dashers > 0 ? 3.2 : 0)
     let x = 0
     let z = 0
     let ok = false
-    for (let tries = 0; tries < 20 && !ok; tries++) {
+    let fallbackX = 0
+    let fallbackZ = 0
+    let haveFallback = false
+
+    const legalHere = (): boolean =>
+      // `isOpenGround` works in the surveyed Veli frame; the city's footprints,
+      // the backwaters and the walkway are in the composed world frame, so those
+      // tests have to be made after the offset. Nothing on Veli Ground is built
+      // on today, but "today" is exactly how a crowd ends up standing in a wall
+      // later.
+      // Cheapest first: the lane and the walkway are a handful of segment
+      // projections, while the ground test ends in the fort's distance field.
+      distanceToLane(x, z) > radius + LANE_CLEAR &&
+      clearOfPromenade(x + offsetX, z + offsetZ, radius, promenadeProbe) &&
+      isOpenGround(x, z, margin) &&
+      // OFF THE PAVING. The park's lanes are walked by patrols that pass up and
+      // down them all evening, and a family placed on one is walked through for
+      // as long as the scene runs — measured at 0.03 m between a canopy group
+      // and a patrol. Nothing else keeps them apart, because a patrol's anchor
+      // moves and no placement-time separation can see where it will be. So the
+      // lawn keeps off the path instead.
+      promenadeSpotIsClear(x + offsetX, z + offsetZ)
+
+    const tryHere = (): void => {
+      // Separation first, because it is ninety squared distances against the
+      // several microseconds `legalHere` spends in the fort's distance field and
+      // the backwaters' polygons. Once a fallback has been found, a candidate
+      // that fails separation does not need to be tested for legality at all,
+      // which is what keeps the sweep below affordable.
+      const spaced = clearOfPlacedGroups(x + offsetX, z + offsetZ, radius)
+      if (!spaced && haveFallback) return
+      if (!legalHere()) return
+      if (!haveFallback) {
+        fallbackX = x
+        fallbackZ = z
+        haveFallback = true
+      }
+      if (spaced) ok = true
+    }
+
+    for (let tries = 0; tries < 40 && !ok; tries++) {
       const angle = rng() * Math.PI * 2
-      const radius =
+      const reach =
         zone === 'canopy'
           ? lerp(TRUNK_CLEAR, CANOPY_RING, Math.sqrt(rng()))
           : lerp(CANOPY_RING, CANOPY_RING + 95, Math.sqrt(rng()))
-      x = TREE.x + Math.cos(angle) * radius
-      z = TREE.z + Math.sin(angle) * radius
-      // `isOpenGround` works in the surveyed Veli frame; the city's footprints
-      // and the backwaters are in the composed world frame, so that test has to
-      // be made after the offset. Nothing on Veli Ground is built on today, but
-      // "today" is exactly how a crowd ends up standing in a wall later.
-      ok = isOpenGround(x, z, margin) && promenadeSpotIsClear(x + offsetX, z + offsetZ)
+      x = TREE.x + Math.cos(angle) * reach
+      z = TREE.z + Math.sin(angle) * reach
+      tryHere()
     }
+
     if (!ok) {
-      // East of the trunk is always clear: the dance floor is west and the park
-      // fence does not start until x = 318.
-      const angle = (rng() - 0.5) * 1.6
-      x = TREE.x + Math.cos(angle) * (TRUNK_CLEAR + 4)
-      z = TREE.z + Math.sin(angle) * (TRUNK_CLEAR + 4)
+      // Random darts have run out. Sweep the whole ground on a sunflower
+      // spiral instead — deterministic, so a crowd that fails here is the same
+      // crowd on every reload, and it covers the ground rather than one arc of
+      // it. The earlier version walked due east from the trunk, which on this
+      // composition walks straight onto the Marine Drive pavement.
+      for (let k = 0; k < 240 && !ok; k++) {
+        const reach = TRUNK_CLEAR + 3 + Math.sqrt((k + 0.5) / 240) * 92
+        const angle = k * 2.39996
+        x = TREE.x + Math.cos(angle) * reach
+        z = TREE.z + Math.sin(angle) * reach
+        tryHere()
+      }
     }
+
+    if (!ok) {
+      if (haveFallback) {
+        x = fallbackX
+        z = fallbackZ
+      } else {
+        // Nowhere on 30,000 square metres passed tier one, which means the
+        // ground, the park or the walkway has moved and this module has not
+        // been told. Ten metres east of the trunk is the one spot that is clear
+        // of all three by construction — the floor is west, the fence starts at
+        // x 318 and the walkway is 50 m further east again — so the crowd is
+        // wrong rather than broken, and visibly so.
+        x = TREE.x + 10
+        z = TREE.z
+      }
+    }
+    placedGroups.push({ x: x + offsetX, z: z + offsetZ, r: radius })
 
     // Round the tree everyone turns inwards; on the lawn they face anywhere.
     const facing =
@@ -1359,7 +2052,15 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
       if (group.zone === 'promenade') list.push(index)
       return list
     }, []),
+    walkwayGroups: build.groups.reduce<number[]>((list, group, index) => {
+      if (group.zone === 'walkway') list.push(index)
+      return list
+    }, []),
     sample: createPromenadeSample(),
+    player: createPlayerPresence(),
+    projection: createPromenadeProjection(),
+    playerYielding: 0,
+    nearPlayer: [],
   }
 
   // Start everybody doing something, so the first twenty seconds are not a
@@ -1383,7 +2084,16 @@ function assignWalkBehaviours(agents: Agent[], group: Group): void {
     const agent = agents[i]
     agent.seatHeight = 0
     agent.behaviour = agent.rideOf >= 0 ? 'carried' : agent.carrying >= 0 ? 'shoulderRide' : 'walk'
+    restoreFormation(agent)
   }
+}
+
+/** Puts somebody back in the slot their group walks in. See `baseSlotX`. */
+function restoreFormation(agent: Agent): void {
+  if (agent.dashRadius > 0) return
+  agent.slotX = agent.baseSlotX
+  agent.slotZ = agent.baseSlotZ
+  agent.restYaw = agent.baseRestYaw
 }
 
 /**
@@ -1439,12 +2149,19 @@ function assignHoldBehaviours(world: CrowdWorld, group: Group, roll: number): vo
     if (circle) {
       agent.behaviour = 'chat'
       // Stand on a ring and face the middle of it.
-      const angle = (m / members.length) * Math.PI * 2
+      //
+      // Wound from LEFT through FRONT to RIGHT, which is the order the
+      // travelling formation already stands in across the group's local x. Any
+      // other winding — `m / n` of a turn from the +x axis was the original —
+      // maps the person on the far left of the line to the far right of the
+      // ring, so forming the circle sends everybody across everybody.
+      const angle = Math.PI - (m / members.length) * Math.PI * 2
       agent.slotX = Math.cos(angle) * 0.95
       agent.slotZ = Math.sin(angle) * 0.95
       agent.restYaw = Math.atan2(-agent.slotX, -agent.slotZ)
       continue
     }
+    restoreFormation(agent)
 
     const isChild = agent.person.body.archetype === 'child'
     const mine = (roll * 131 + m * 0.377) % 1
@@ -1615,6 +2332,14 @@ function applyVisibility(world: CrowdWorld): void {
  */
 export function effectiveBehaviour(agent: Agent): Behaviour {
   if (agent.behaviour === 'walk' && agent.speed < 0.08) return 'idle'
+  // Somebody has walked right up to this conversation. People stop talking and
+  // look, and they pick it up again when the stranger moves on — which is what
+  // deriving it here rather than mutating `behaviour` buys: the group's state
+  // machine never learns about the player, so it cannot be put out of step by
+  // one walking past.
+  if (agent.notice > 0.6 && (agent.behaviour === 'chat' || agent.behaviour === 'bargain')) {
+    return 'watch'
+  }
   return agent.behaviour
 }
 
@@ -1626,6 +2351,319 @@ export function effectiveBehaviour(agent: Agent): Behaviour {
 function clampNear(value: number, home: number): number {
   const limit = 1.5
   return clamp(value, home - limit, home + limit)
+}
+
+/* -------------------------------------------------------------------------- */
+/* Giving way                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One person's reaction to the player standing near them.
+ *
+ * Returns true if the player actually moved them, which is the signal the
+ * caller needs: a person who has been displaced has to be re-tested against
+ * every keep-out in the world, and a person who has not is already where the
+ * rest of this module put them and needs nothing.
+ *
+ * THREE BANDS, and the order matters.
+ *
+ *   outside PLAYER_NOTICE   `notice` decays and nothing else happens. This is
+ *                           almost everybody, almost always, and it costs one
+ *                           squared distance and a compare.
+ *   inside PLAYER_NOTICE    `notice` rises, which turns heads and breaks off
+ *                           conversations. No displacement.
+ *   inside PLAYER_YIELD     they give way, SIDEWAYS — see below.
+ *   inside PLAYER_KEEP_OUT  hard clamp. Never negotiable, never smoothed.
+ *
+ * WHY SIDEWAYS. Pushing somebody along the line between you and them is a
+ * bulldozer: walk forwards and they retreat ahead of you in a wedge, like snow
+ * off a plough, and it reads as a physics bug rather than as people. What
+ * people actually do is step to whichever side they are already nearer and let
+ * you through, so the yield direction is blended from the radial escape towards
+ * a step perpendicular to the PLAYER'S heading, weighted by how nearly dead
+ * ahead they are. Dead ahead, it is a pure sidestep; abeam, a pure back-off.
+ *
+ * The clamp is applied after the soft step and against the position the step
+ * produced, so the two never fight: the soft push does the acting and the clamp
+ * only ever catches what is left.
+ */
+function yieldToPlayer(agent: Agent, player: PlayerPresence, dt: number): number {
+  const dx = agent.x - player.x
+  const dz = agent.z - player.z
+  const d2 = dx * dx + dz * dz
+
+  if (d2 > PLAYER_NOTICE * PLAYER_NOTICE) {
+    if (agent.notice > 0) {
+      agent.notice -= dt * NOTICE_TRACK
+      if (agent.notice < 0) agent.notice = 0
+    }
+    return -1
+  }
+
+  const d = Math.sqrt(d2)
+  // Full attention inside the yield radius, tailing off to nothing at the edge
+  // of notice — so a crowd does not all snap round to stare at once.
+  const want =
+    d <= PLAYER_YIELD ? 1 : 1 - (d - PLAYER_YIELD) / (PLAYER_NOTICE - PLAYER_YIELD)
+  agent.notice += (want - agent.notice) * Math.min(1, dt * NOTICE_TRACK)
+
+  if (d >= PLAYER_YIELD) return d
+
+  // Outward unit normal. Exactly coincident — which only a teleport can
+  // produce — steps off the player's left shoulder.
+  let nx: number
+  let nz: number
+  if (d > 1e-4) {
+    nx = dx / d
+    nz = dz / d
+  } else {
+    nx = -player.fz
+    nz = player.fx
+  }
+
+  let mx = nx
+  let mz = nz
+  const ahead = nx * player.fx + nz * player.fz
+  if (ahead > 0) {
+    // Which side of the player's path this person already stands on, so they
+    // step the short way out of it.
+    const side = nx * -player.fz + nz * player.fx >= 0 ? 1 : -1
+    const sx = -player.fz * side
+    const sz = player.fx * side
+    mx = nx * (1 - ahead) + sx * ahead
+    mz = nz * (1 - ahead) + sz * ahead
+    const len = Math.hypot(mx, mz)
+    if (len > 1e-6) {
+      mx /= len
+      mz /= len
+    }
+  }
+
+  // Firmer the closer they are, and a moving player is given more room than a
+  // standing one — you make way for somebody walking at you, not for somebody
+  // who has stopped beside you.
+  const press = clamp((PLAYER_YIELD - d) / (PLAYER_YIELD - PLAYER_KEEP_OUT), 0, 1)
+  const urgency = 0.55 + 0.45 * clamp(player.speed / 1.4, 0, 1)
+  const step = PLAYER_YIELD_SPEED * press * urgency * dt
+  agent.x += mx * step
+  agent.z += mz * step
+
+  // The clamp, against the position the step just produced, so the two never
+  // fight: the soft push does the acting and the clamp catches what is left.
+  enforcePlayerKeepOut(agent, player)
+  return d
+}
+
+/**
+ * The hard floor on personal space. Straight out along the line between them,
+ * which is the only correction that cannot make things worse.
+ */
+function enforcePlayerKeepOut(agent: Agent, player: PlayerPresence): void {
+  const dx = agent.x - player.x
+  const dz = agent.z - player.z
+  const d2 = dx * dx + dz * dz
+  if (d2 >= PLAYER_KEEP_OUT * PLAYER_KEEP_OUT) return
+  const d = Math.sqrt(d2)
+  if (d > 1e-4) {
+    const scale = PLAYER_KEEP_OUT / d
+    agent.x = player.x + dx * scale
+    agent.z = player.z + dz * scale
+  } else {
+    agent.x = player.x - player.fz * PLAYER_KEEP_OUT
+    agent.z = player.z + player.fx * PLAYER_KEEP_OUT
+  }
+}
+
+/**
+ * Gets `agent` clear of the player WITHOUT leaving the line they have just been
+ * clamped onto — `(ax, az)` is a unit direction the caller knows is legal.
+ *
+ * This is the answer to the one case where the two constraints genuinely
+ * conflict: somebody standing on the kerb at the railing, with the player beside
+ * them and less than a body's width of pavement left. Pushing them straight away
+ * from the player puts them in the water; leaving them where they are puts the
+ * player's shoulder through theirs. Sliding ALONG the railing satisfies both, and
+ * it is also what the person would do.
+ */
+function slideClearOfPlayer(
+  agent: Agent,
+  player: PlayerPresence,
+  ax: number,
+  az: number,
+): void {
+  const dx = agent.x - player.x
+  const dz = agent.z - player.z
+  const d2 = dx * dx + dz * dz
+  const limit = PLAYER_KEEP_OUT * PLAYER_KEEP_OUT
+  if (d2 >= limit) return
+  const along = dx * ax + dz * az
+  const across2 = d2 - along * along
+  // Already further than the keep-out ACROSS the line: nothing along it can help
+  // and nothing along it is needed.
+  if (across2 >= limit) return
+  const need = Math.sqrt(limit - across2) + 1e-3
+  const want = along >= 0 ? need : -need
+  agent.x += ax * (want - along)
+  agent.z += az * (want - along)
+}
+
+/**
+ * Separates the people the player is currently jostling from EACH OTHER.
+ *
+ * The player is the only thing in this world that can push one person into
+ * another — everywhere else the spacing is a property of how people were placed
+ * — so this runs over `world.nearPlayer` and nothing else: the handful inside
+ * PLAYER_NOTICE, typically fewer than thirty even in the middle of the dance
+ * floor. A crowd-wide pass would cost more than the whole of the rest of the
+ * step to fix a problem that only exists within three metres of one point.
+ *
+ * Two Gauss-Seidel passes, then every one of them is put back inside whatever
+ * the world allows and outside the player again, in that order — see
+ * `repairAfterShove` for why the world gets the last word.
+ */
+function separateNearPlayer(world: CrowdWorld): void {
+  const list = world.nearPlayer
+  const n = list.length
+  if (n < 2) return
+  const agents = world.agents
+
+  for (let pass = 0; pass < 2; pass++) {
+    let moved = false
+    for (let a = 0; a < n; a++) {
+      const first = agents[list[a]]
+      for (let b = a + 1; b < n; b++) {
+        const second = agents[list[b]]
+        // A carried child IS at its adult's position, by design.
+        if (first.rideOf === list[b] || second.rideOf === list[a]) continue
+        let dx = second.x - first.x
+        let dz = second.z - first.z
+        let d = Math.hypot(dx, dz)
+        if (d >= BODY_SEP) continue
+        if (d < 1e-5) {
+          dx = 1
+          dz = 0
+          d = 1
+        }
+        const push = (BODY_SEP - d) * 0.5
+        const ux = (dx / d) * push
+        const uz = (dz / d) * push
+        first.x -= ux
+        first.z -= uz
+        second.x += ux
+        second.z += uz
+        moved = true
+      }
+    }
+    if (!moved) break
+  }
+
+  for (let a = 0; a < n; a++) {
+    const agent = agents[list[a]]
+    enforcePlayerKeepOut(agent, world.player)
+    repairAfterShove(world, agent, world.groups[agent.group])
+    agent.groundY = groundHeight(agent.x, agent.z)
+  }
+}
+
+/**
+ * Turns a head towards the player, by however much of this person's attention
+ * the player has.
+ *
+ * Called after the zone's own look has been decided, so it blends over it
+ * rather than being overwritten by it — somebody under the tree with their head
+ * tipped back lowers it to look at you and raises it again when you go.
+ */
+function lookAtPlayer(agent: Agent, player: PlayerPresence): void {
+  const bearing = angleDelta(agent.yaw, Math.atan2(player.x - agent.x, player.z - agent.z))
+  const turn = clamp(bearing, -NOTICE_LOOK_LIMIT, NOTICE_LOOK_LIMIT)
+  agent.lookYaw = lerp(agent.lookYaw, turn, agent.notice)
+  // The player's eyes are about 1.6 m up, so anybody standing is looked level
+  // at and anybody sitting looks up.
+  const rise = agent.seatHeight > 0.1 ? 0.22 : 0.02
+  agent.lookPitch = lerp(agent.lookPitch, rise, agent.notice)
+}
+
+/**
+ * Re-applies every world keep-out to somebody the player has just shoved.
+ *
+ * WORLD KEEP-OUTS WIN OVER PERSONAL SPACE, deliberately and in that order. The
+ * alternative — letting the player's 0.62 m win — means a shoulder through the
+ * fort wall or a pair of feet in the backwaters, and a body clipping through
+ * another body for one frame is a far smaller lie than a body standing inside a
+ * building. In the one geometry where both constraints cannot be met at once
+ * (the player standing inside a solid object, which the player's own collision
+ * is there to prevent) the person ends up touching the player rather than
+ * inside the structure.
+ *
+ * Only called for somebody who has actually been displaced, which is a handful
+ * of people in the worst case, so it is allowed to be the most expensive thing
+ * in the step.
+ */
+function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
+  const { offsetX, offsetZ } = world
+  const player = world.player
+
+  if (group.zone === 'promenade' || group.zone === 'railing') {
+    // Back onto the paving. The corridor is the one authority on where the
+    // walkway's clear width is, and clamping the LATERAL offset against it is
+    // what keeps a shoved person out of the backwaters on one side and out of
+    // the apartment block the composed walkway crosses on the other.
+    const path = promenadePath()
+    const sample = world.sample
+    samplePromenade(path, group.laneT, sample)
+    const u = (agent.x - sample.x) * sample.nx + (agent.z - sample.z) * sample.nz
+    const t = (agent.x - sample.x) * sample.tx + (agent.z - sample.z) * sample.tz
+    const limit = path.limit
+    if (u > limit || u < -limit) {
+      const clamped = u > limit ? limit : -limit
+      agent.x = sample.x + sample.tx * t + sample.nx * clamped
+      agent.z = sample.z + sample.tz * t + sample.nz * clamped
+      // Back on the paving, and possibly back inside the player: step up or
+      // down the walkway rather than across it.
+      slideClearOfPlayer(agent, player, sample.tx, sample.tz)
+    }
+    return
+  }
+
+  if (group.zone === 'dance') {
+    // The floor is a convex trapezoid well inside the park and well clear of
+    // the trunk, so its own edge is the only keep-out that can apply.
+    const out: [number, number] = [0, 0]
+    clampToDanceFloor(0, agent.x - offsetX, agent.z - offsetZ, out)
+    if (out[0] + offsetX !== agent.x || out[1] + offsetZ !== agent.z) {
+      agent.x = out[0] + offsetX
+      agent.z = out[1] + offsetZ
+      // The edge they hit is almost always the barricade, so the legal line to
+      // slide along is the barricade itself: +z, across the floor.
+      slideClearOfPlayer(agent, player, 0, 1)
+    }
+    return
+  }
+
+  // Everybody on Veli Ground: the fort, the canopy posts and the boundary. The
+  // trunk is handled for everyone, shoved or not, further down the step.
+  const localX = agent.x - offsetX
+  const localZ = agent.z - offsetZ
+  const fort = pushOutOfFort(localX, localZ)
+  if (fort) {
+    agent.x = fort[0] + offsetX
+    agent.z = fort[1] + offsetZ
+    return
+  }
+  const post = pushOutOfCanopyPost(agent.x - offsetX, agent.z - offsetZ)
+  if (post) {
+    agent.x = post[0] + offsetX
+    agent.z = post[1] + offsetZ
+    return
+  }
+  // The surveyed boundary of the ground, so nobody is shoved into the street.
+  const east = groundEastEdgeAt(localZ) - GROUND.eastInset
+  const cx = clamp(localX, GROUND.west, east)
+  const cz = clamp(localZ, GROUND.north, GROUND.south)
+  if (cx !== localX || cz !== localZ) {
+    agent.x = cx + offsetX
+    agent.z = cz + offsetZ
+  }
 }
 
 /**
@@ -1653,6 +2691,33 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
   const { offsetX, offsetZ } = world
   const treeX = TREE.x + offsetX
   const treeZ = TREE.z + offsetZ
+  const player = world.player
+  world.playerYielding = 0
+  // Truncated, never reallocated: the step allocates nothing.
+  if (world.nearPlayer.length > 0) world.nearPlayer.length = 0
+
+  /* ---- is the player standing on the dance floor? ------------------------ */
+  // The floor is skipped entirely by the steering loop below — dancers hold
+  // their ground and their heading, and that is most of the crowd and most of
+  // the saving. It is also the one place the player will walk INTO, so when
+  // they are near it the floor pays for one squared distance per dancer and
+  // nothing else; when they are not, it pays for this single box test.
+  let floorNear = false
+  let danceCos = 1
+  let danceSin = 0
+  if (player.active && world.danceAgents.length > 0) {
+    const lx = player.x - offsetX
+    const lz = player.z - offsetZ
+    floorNear =
+      lx > FLOOR.frontX - PLAYER_NOTICE &&
+      lx < FLOOR.backX + PLAYER_NOTICE &&
+      Math.abs(lz - FLOOR.axisZ) < FLOOR.backHalf + PLAYER_NOTICE
+    if (floorNear) {
+      const floorGroup = world.groups[agents[world.danceAgents[0]].group]
+      danceCos = Math.cos(floorGroup.facing)
+      danceSin = Math.sin(floorGroup.facing)
+    }
+  }
 
   /* ---- the promenade streams -------------------------------------------- */
   // Stepped BEFORE the visibility gate and regardless of it. A stream is a ring
@@ -1663,6 +2728,27 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
     const path = promenadePath()
     const window = promenadeFlowWindow(path)
     const sample = world.sample
+
+    // Where the player is in the STREAM'S OWN coordinates: arc length along the
+    // walkway and landward offset across it. "Somebody is standing in my lane"
+    // is a statement about s and u, and it cannot be answered in x and z
+    // without asking every group its own opinion of where the kerb is. One
+    // projection a frame for the whole promenade, not one per group.
+    let playerS = -1
+    let playerU = 0
+    if (player.active) {
+      const projection = world.projection
+      projectOntoPromenade(path, player.x, player.z, projection)
+      if (
+        projection.off <= path.limit + PLAYER_YIELD &&
+        projection.s >= window.from &&
+        projection.s <= window.to
+      ) {
+        playerS = projection.s
+        playerU = projection.u
+      }
+    }
+
     for (const gi of world.promenadeGroups) {
       const group = world.groups[gi]
       const leader = world.groups[group.flowAhead]
@@ -1679,6 +2765,61 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
         // it cannot overshoot, because at gap = minimum it gives exactly zero.
         const allowed = (gap - group.flowGap) * 1.1
         if (allowed < speed) speed = allowed > 0 ? allowed : 0
+      }
+
+      /* ---- and the player, who is the one obstacle that moves ---------- */
+      // Exactly the same rule as the group ahead, with one addition: a group
+      // can step round a person where it cannot step round the group in front
+      // of it, because the person is not travelling in its lane. So it tries
+      // the sidestep first and only brakes on the clearance it actually got.
+      let blockedNow = false
+      if (playerS >= 0) {
+        let toPlayer = (playerS - group.laneT) * group.laneDir
+        if (toPlayer < 0) toPlayer += window.span
+        if (toPlayer < PLAYER_FLOW_LOOKAHEAD) {
+          const side = group.flowU * group.laneDir - playerU
+          if (Math.abs(side) < PLAYER_FLOW_LANE) {
+            // Towards whichever side of the player this group already is, and
+            // clamped to its own band so the outermost member of a family of
+            // four abreast stays on the paving.
+            const target = clamp(
+              group.flowHome + (side >= 0 ? PLAYER_SIDESTEP : -PLAYER_SIDESTEP) * group.laneDir,
+              group.flowLo,
+              group.flowHi,
+            )
+            group.flowU += (target - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK)
+          }
+          // Patience runs out: after PLAYER_SQUEEZE seconds of being stood in
+          // front of, people turn sideways and edge past. They still cannot
+          // walk through the player — PLAYER_KEEP_OUT is not negotiable — but
+          // the stream stops being dammed. See the note on PLAYER_SQUEEZE.
+          const patience = clamp(1 - group.flowBlock / PLAYER_SQUEEZE, 0, 1)
+          const clear = Math.abs(group.flowU * group.laneDir - playerU)
+          const want = PLAYER_FLOW_CLEAR * patience
+          if (clear < want) {
+            blockedNow = true
+            const allowed = (toPlayer - PLAYER_FLOW_GAP) * 1.1
+            if (allowed < speed) speed = allowed > 0 ? allowed : 0
+          } else if (clear < want + PLAYER_EASE_BAND && toPlayer < PLAYER_EASE_RANGE) {
+            // Enough pavement to get past, not enough to stride past. Without
+            // this the sidestep is simply too good: a group starts moving over
+            // nine metres out, is fully clear long before the braking rule can
+            // bite, and walks by at full pace as though nobody were there.
+            // Measured on a player planted in the northbound lane: not one of
+            // ninety groups ever dropped below half speed.
+            const ease = 0.45 + 0.55 * ((clear - want) / PLAYER_EASE_BAND)
+            const capped = group.speed * ease
+            if (capped < speed) speed = capped
+          }
+        }
+      }
+      if (blockedNow) group.flowBlock += dt
+      else {
+        if (group.flowBlock > 0) group.flowBlock = Math.max(0, group.flowBlock - dt * 0.5)
+        // Back into lane once the way is clear.
+        if (group.flowU !== group.flowHome) {
+          group.flowU += (group.flowHome - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK)
+        }
       }
 
       group.laneT += speed * group.laneDir * dt
@@ -1724,17 +2865,56 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
     if (group.zone === 'walkway') {
       // Patrol the lane, turning round at each end.
       const lane = LANES[group.lane]
-      group.laneT += group.laneDir * group.speed * dt
-      if (group.laneT <= 0) {
-        group.laneT = 0
+      // Right of way at a crossing goes to the lower seed, so exactly one of
+      // any pair waits and the two can never deadlock each other.
+      let pace = group.speed
+      for (const oi of world.walkwayGroups) {
+        const other = world.groups[oi]
+        if (other === group || other.seed >= group.seed) continue
+        const dx = other.anchorX - group.anchorX
+        const dz = other.anchorZ - group.anchorZ
+        if (dx * dx + dz * dz < JUNCTION_CLEAR * JUNCTION_CLEAR) {
+          pace = 0
+          break
+        }
+      }
+      group.laneT += group.laneDir * pace * dt
+      let reversed = false
+      // Turns round at the ends of the lane's USABLE stretch, not of the lane:
+      // the rest of it runs through the park's own queues. See `Lane.from`.
+      if (group.laneT <= lane.from) {
+        group.laneT = lane.from
+        if (group.laneDir !== 1) reversed = true
         group.laneDir = 1
-      } else if (group.laneT >= lane.length) {
-        group.laneT = lane.length
+      } else if (group.laneT >= lane.to) {
+        group.laneT = lane.to
+        if (group.laneDir !== -1) reversed = true
         group.laneDir = -1
       }
+      if (reversed) {
+        // TURNING ROUND MUST NOT RESHUFFLE THE GROUP. `facing` flips by half a
+        // turn at a lane end, and the slot rotation flips with it, so every
+        // member's target crossed to the opposite side of the path and they all
+        // walked THROUGH each other to get there — measured at 27 mm between two
+        // members of one family, every time a patrol reached an end. Negating
+        // both slot axes cancels the rotation exactly, which leaves everybody
+        // standing where they already are and simply makes whoever was at the
+        // back the one in front. Which is what turning round does.
+        for (const i of group.members) {
+          const member = agents[i]
+          member.slotX = -member.slotX
+          member.slotZ = -member.slotZ
+          member.baseSlotX = -member.baseSlotX
+          member.baseSlotZ = -member.baseSlotZ
+        }
+      }
       const at = sampleLane(lane, group.laneT)
-      group.anchorX = at.x + offsetX
-      group.anchorZ = at.z + offsetZ
+      // Off the centre of the paving, so two patrols pass instead of merging.
+      // yaw = atan2(dx, dz), so the tangent is (sin yaw, cos yaw) and this is
+      // its left-hand normal. The park publishes 0.8 m of clear corridor either
+      // side of the line, which is what bounds `flowU` at build time.
+      group.anchorX = at.x + Math.cos(at.yaw) * group.flowU + offsetX
+      group.anchorZ = at.z - Math.sin(at.yaw) * group.flowU + offsetZ
       group.facing = group.laneDir > 0 ? at.yaw : at.yaw + Math.PI
       group.homeX = group.anchorX
       group.homeZ = group.anchorZ
@@ -1755,8 +2935,41 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
     const group = world.groups[agent.group]
 
     // Dancers hold their ground and their heading. Skipping the whole steering
-    // block for them is most of the floor, so it is most of the saving too.
-    if (group.zone === 'dance') continue
+    // block for them is most of the floor, so it is most of the saving too —
+    // until the player walks onto the floor, which is the one case where the
+    // floor has to move. `floorNear` is a single box test a frame; everything
+    // below it only runs when the player is standing in the crush.
+    if (group.zone === 'dance') {
+      if (floorNear) {
+        // Back to their spot on the floor. A dancer only ever leaves it because
+        // the player pushed them off it, so this is a no-op for everybody the
+        // player is not touching, and it is what closes the gap up again
+        // afterwards — a crush that stayed dented would be worse than one that
+        // never moved.
+        const homeX = group.anchorX + agent.slotX * danceCos + agent.slotZ * danceSin
+        const homeZ = group.anchorZ - agent.slotX * danceSin + agent.slotZ * danceCos
+        const hx = homeX - agent.x
+        const hz = homeZ - agent.z
+        if (hx * hx + hz * hz > 1e-4) {
+          const k = Math.min(1, dt * DANCER_RECOVER)
+          agent.x += hx * k
+          agent.z += hz * k
+        }
+        const near = yieldToPlayer(agent, player, dt)
+        if (near >= 0) {
+          world.nearPlayer.push(i)
+          if (near < PLAYER_YIELD) {
+            world.playerYielding++
+            repairAfterShove(world, agent, group)
+          }
+        }
+        // `poseDance` takes only 30% of lookYaw, which is right: you glance at
+        // whoever is pushing past you, you do not stop dancing.
+        if (agent.notice > 0.01) lookAtPlayer(agent, player)
+        agent.groundY = groundHeight(agent.x, agent.z)
+      }
+      continue
+    }
 
     // Children on shoulders are not independent: they ride wherever the adult
     // goes, with their hips parked just above the adult's shoulder line.
@@ -1821,6 +3034,39 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       // Settle to the group's facing plus this person's own idea of where to
       // stand — people in a group do not all point the same way.
       agent.yaw += angleDelta(agent.yaw, group.facing + agent.restYaw) * Math.min(1, dt * 2.2)
+      // Somebody standing still never moved at all before the player existed,
+      // which also meant that somebody shoved out of the way STAYED shoved. A
+      // person who got out of your way steps back into their place once you
+      // have gone — and ONLY then. See `displaced` on Agent for why the timer
+      // is not an optimisation.
+      if (agent.displaced > 0) {
+        agent.displaced -= dt
+        if (dist > 0.03) {
+          const k = Math.min(1, dt * PLAYER_RECOVER)
+          agent.x += dx * k
+          agent.z += dz * k
+        }
+      }
+    }
+
+    /* ---- the player ------------------------------------------------------ */
+    // Costs one squared distance and a compare for the overwhelming majority of
+    // the crowd, who are nowhere near the player. Run BEFORE the trunk and fort
+    // keep-outs below, so those still get the last word.
+    const near = player.active ? yieldToPlayer(agent, player, dt) : -1
+    if (near >= 0) {
+      world.nearPlayer.push(i)
+      if (near < PLAYER_YIELD) {
+        world.playerYielding++
+        agent.displaced = PLAYER_RECOVER_TIME
+        repairAfterShove(world, agent, group)
+      }
+    } else if (!player.active && agent.notice > 0) {
+      // The player has LEFT the world — switched to the orbit camera, say — so
+      // `yieldToPlayer` is not running to decay this for us. Without it a head
+      // would stay turned towards where somebody used to be standing, forever.
+      agent.notice -= dt * NOTICE_TRACK
+      if (agent.notice < 0) agent.notice = 0
     }
 
     // Nobody stands inside the trunk, whatever the steering wanted: buttress
@@ -1889,7 +3135,15 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       const glance = (time * 0.06 + agent.person.seed) % 1
       if (glance < 0.2) agent.lookPitch += Math.sin((Math.PI * glance) / 0.2) * 0.45
     }
+
+    // LAST, so it overrides the zone's own look and the firework glance in
+    // proportion to how much of this person's attention the player has. A
+    // stranger walking up to you beats a rocket going off behind them.
+    if (agent.notice > 0.01) lookAtPlayer(agent, player)
   }
+
+  /* ---- and nobody the player jostled ends up inside anybody else -------- */
+  if (player.active) separateNearPlayer(world)
 }
 
 /**

@@ -25,6 +25,7 @@ import ClubEffigies from './clubEffigies'
 import Fire from './Fire'
 import Smoke from './Smoke'
 import { IDLE_T, liveSequenceSeconds, useMidnightSequence } from './midnightSequence'
+import { PAPPANJI_SITE, PAPPANJI_SITE_YAW } from '../stage/site'
 
 /**
  * The Pappanji — Fort Kochi's New Year effigy.
@@ -55,20 +56,38 @@ import { IDLE_T, liveSequenceSeconds, useMidnightSequence } from './midnightSequ
 
 /**
  * Parade Ground centre — the area centroid of the real OSM outline in
- * data/fort-kochi-layout.json (way/722602635). About 55 m of clearance to the
- * nearest edge, so the stage another system puts along an edge has room and the
- * crowd can get all the way round. Geometry derived from OpenStreetMap data,
- * © OpenStreetMap contributors (ODbL).
+ * data/fort-kochi-layout.json (way/722602635). Geometry derived from
+ * OpenStreetMap data, © OpenStreetMap contributors (ODbL).
+ *
+ * KEPT AS A FACT, NOT USED AS A POSITION. The world is measured from Marine
+ * Drive Ground now, and a child at this coordinate inside Scene.tsx's Veli
+ * group lands 1.67 km from the festival — past the fog, where the one thing
+ * this entire world exists to burn was rendering every frame with nobody able
+ * to see it. The effigy now stands at `PAPPANJI_SITE`; see stage/site.ts.
  */
-export const PAPPANJI_POSITION: readonly [number, number, number] = [-2.9, 0, -5.8]
+export const PARADE_GROUND_CENTRE: readonly [number, number, number] = [-2.9, 0, -5.8]
 
 /**
- * Which way he faces, in radians about y. The figure is modelled facing -z
- * (north, up the ground towards the beach side, which is where most of the
- * crowd comes from). A few degrees off true north because nobody raises a 16 m
- * effigy on a compass bearing — it goes up whichever way the ropes ran.
+ * Where the effigy actually stands: on the bank of the channel, 65 m north and
+ * 6 m east of the rain tree, with the water and the firework barges behind it
+ * and the stage 68 m away facing it. See stage/site.ts for why, and for the one
+ * line to change if the Scene's mount moves.
  */
-export const PAPPANJI_FACING = 0.21
+export const PAPPANJI_POSITION: readonly [number, number, number] = [
+  PAPPANJI_SITE[0],
+  0,
+  PAPPANJI_SITE[1],
+]
+
+/**
+ * Which way he faces, in radians about y. The figure is modelled facing -z at
+ * yaw 0, and `PAPPANJI_SITE_YAW` turns him to face the stage — which is to say,
+ * to face the crowd standing between the two, with the water and the fireworks
+ * behind him. The extra 0.21 rad is the hand-built tilt that was always here:
+ * nobody raises a 16 m effigy on a compass bearing, it goes up whichever way
+ * the ropes ran.
+ */
+export const PAPPANJI_FACING = PAPPANJI_SITE_YAW + 0.21
 
 /* -------------------------------------------------------------------------- */
 /* Hand-made-ness                                                              */

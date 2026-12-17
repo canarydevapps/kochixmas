@@ -44,12 +44,31 @@ export type SignAtlas = {
   dispose: () => void
 }
 
-const ATLAS_SIZE = 2048
-const COLUMNS = 4
-const ROWS = 24
-const CELL_WIDTH = ATLAS_SIZE / COLUMNS
-const CELL_HEIGHT = ATLAS_SIZE / ROWS
-export const SIGN_CAPACITY = COLUMNS * ROWS
+/**
+ * The shopfront atlas: 96 cells on a 2048 canvas, which is what 63 painted
+ * frontages at their real surveyed positions need.
+ */
+const SHOPFRONT_LAYOUT = { width: 2048, height: 2048, columns: 4, rows: 24 } as const
+export const SIGN_CAPACITY = SHOPFRONT_LAYOUT.columns * SHOPFRONT_LAYOUT.rows
+
+/**
+ * The stall atlas, which is a DIFFERENT shape and a different size on purpose.
+ *
+ * A stall board is a 2.3 m x 0.46 m strip over the counter, so its cells want an
+ * aspect near 5, not the frontage atlas's 6. And the market needs ten boards,
+ * not ninety-six: on the 2048 canvas that was 16 MB of texture memory to paint
+ * ten strips, which a mid-range Android pays for in the worst possible place --
+ * first load, over festival wifi. 1024 x 512 is 2 MB and the boards are still
+ * 512 texels wide, which at 3 m is about one screen pixel per texel.
+ */
+export const STALL_SIGN_LAYOUT = { width: 1024, height: 512, columns: 2, rows: 5 } as const
+
+export type SignLayout = {
+  readonly width: number
+  readonly height: number
+  readonly columns: number
+  readonly rows: number
+}
 
 /**
  * Malayalam first in the stack. Devices that ship the script (every Android
@@ -76,18 +95,23 @@ function fitText(
   return size
 }
 
-export function buildSignAtlas(signs: readonly SignRequest[]): SignAtlas {
+export function buildSignAtlas(
+  signs: readonly SignRequest[],
+  layout: SignLayout = SHOPFRONT_LAYOUT,
+): SignAtlas {
+  const CELL_WIDTH = layout.width / layout.columns
+  const CELL_HEIGHT = layout.height / layout.rows
   const canvas = document.createElement('canvas')
-  canvas.width = ATLAS_SIZE
-  canvas.height = ATLAS_SIZE
+  canvas.width = layout.width
+  canvas.height = layout.height
   const context = canvas.getContext('2d')
   const rects: Vector4[] = []
 
-  const count = Math.min(signs.length, SIGN_CAPACITY)
+  const count = Math.min(signs.length, layout.columns * layout.rows)
   for (let i = 0; i < count; i++) {
     const sign = signs[i]
-    const column = i % COLUMNS
-    const row = Math.floor(i / COLUMNS)
+    const column = i % layout.columns
+    const row = Math.floor(i / layout.columns)
     const x = column * CELL_WIDTH
     const y = row * CELL_HEIGHT
 
@@ -131,11 +155,11 @@ export function buildSignAtlas(signs: readonly SignRequest[]): SignAtlas {
 
     rects.push(
       new Vector4(
-        x / ATLAS_SIZE,
+        x / layout.width,
         // Canvas y is top-down and UV v is bottom-up, so flip the row.
-        1 - (y + CELL_HEIGHT) / ATLAS_SIZE,
-        CELL_WIDTH / ATLAS_SIZE,
-        CELL_HEIGHT / ATLAS_SIZE,
+        1 - (y + CELL_HEIGHT) / layout.height,
+        CELL_WIDTH / layout.width,
+        CELL_HEIGHT / layout.height,
       ),
     )
   }

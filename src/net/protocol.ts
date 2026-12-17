@@ -9,9 +9,11 @@
  * cached client can be spotted rather than silently misbehaving.
  *
  * Message catalogue (full prose lives in server/protocol.mjs):
- *   -> h  hello    {t,n,a,v,x,z}            once, right after the socket opens
+ *   -> h  hello    {t,n,a,v,x,z,k?}         once, right after the socket opens
  *   -> m  move     {t,x,z,y,s}              10 Hz, never per frame
- *   <- w  welcome  {t,i,r,c,p[]}            your id, room id, whole roster
+ *   -> p  ping     {t,c}                    clock probe; see serverClock.ts
+ *   <- w  welcome  {t,i,r,c,p[],k,d}        your id, room id, roster, resume key
+ *   <- q  pong     {t,c,n}                  echo + the server's clock
  *   <- j  join     {t,p}
  *   <- l  leave    {t,i}
  *   <- s  snap     {t,n,p[[id,x,z,y,s]]}    10 Hz, interest-filtered to ~80 m
@@ -27,12 +29,17 @@
  * can change its format without touching this file.
  */
 
-export const PROTOCOL_VERSION = 1
+/** v2 added clock sync ('p'/'q') and the resume key on hello/welcome. Both are
+ *  additive, so the halves cannot disagree destructively — but a mismatch is
+ *  worth spotting, which is what the version is for. */
+export const PROTOCOL_VERSION = 2
 
 export const MSG = {
   HELLO: 'h',
   MOVE: 'm',
+  PING: 'p',
   WELCOME: 'w',
+  PONG: 'q',
   JOIN: 'j',
   LEAVE: 'l',
   SNAPSHOT: 's',
@@ -60,6 +67,17 @@ export const INTEREST_RADIUS = 80
 export const TICK_HZ = 10
 export const MAX_NAME_LENGTH = 16
 
+/** How long the server holds a dropped player's id, name, avatar, position and
+ *  room slot. Mirrored from server/protocol.mjs; the client uses it only to
+ *  decide when a stored resume key is certainly dead and can be forgotten. */
+export const RESUME_GRACE_MS = 45_000
+
+/** Clock-sync cadence. A short burst converges the estimate in under a second,
+ *  then one probe every 15 s tracks crystal drift for about 4 bytes a second. */
+export const PING_BURST_COUNT = 5
+export const PING_BURST_INTERVAL_MS = 220
+export const PING_INTERVAL_MS = 15_000
+
 /** [clothPaletteIndex, skinPaletteIndex, heightCm] */
 export type Appearance = [number, number, number]
 
@@ -85,11 +103,24 @@ export type SnapshotRow = [string, number, number, number, number]
 export type VoiceSignal = Record<string, unknown>
 
 export type ServerMessage =
-  | { kind: 'welcome'; selfId: string; roomId: string; capacity: number; players: PlayerRecord[] }
+  | {
+      kind: 'welcome'
+      selfId: string
+      roomId: string
+      capacity: number
+      players: PlayerRecord[]
+      /** Single-use key that buys this player's identity back after a drop.
+       *  Null from a server too old to issue one. */
+      resumeKey: string | null
+      /** True when this socket took over an existing record rather than
+       *  creating one — i.e. the reconnect kept the player's id. */
+      resumed: boolean
+    }
   | { kind: 'join'; player: PlayerRecord }
   | { kind: 'leave'; id: string }
   | { kind: 'snapshot'; serverTime: number; rows: SnapshotRow[] }
   | { kind: 'keepalive'; serverTime: number; playerCount: number }
+  | { kind: 'pong'; clientTime: number; serverTime: number }
   | { kind: 'error'; code: string; text: string }
   | { kind: 'voice'; signal: VoiceSignal }
 
@@ -141,6 +172,7 @@ export function encodeHello(
   appearance: Appearance,
   x: number,
   z: number,
+  resumeKey: string | null,
 ): string {
   return JSON.stringify({
     t: MSG.HELLO,
@@ -151,7 +183,25 @@ export function encodeHello(
     // the Parade Ground in front of everyone.
     x: quantPos(x),
     z: quantPos(z),
+    // The key from our last welcome, if we have one. With it the server hands
+    // this socket the SAME player record — id, name, avatar, position and room
+    // slot — instead of minting a new one and leaving a second body of us
+    // standing in everyone else's world until the old socket is declared dead.
+    // Omitted entirely rather than sent as null, so a first connection's
+    // handshake stays the smallest frame it can be.
+    ...(resumeKey === null ? {} : { k: resumeKey }),
   })
+}
+
+/**
+ * A clock probe. `c` is our own `Date.now()`; the server echoes it back beside
+ * its own clock and the round trip tells us the offset. See serverClock.ts.
+ *
+ * Deliberately NOT `performance.now()`: the whole point is to correct the wall
+ * clock that the countdown reads, and the two are unrelated time bases.
+ */
+export function encodePing(clientTime: number): string {
+  return JSON.stringify({ t: MSG.PING, c: clientTime })
 }
 
 export function encodeMove(x: number, z: number, yawRadians: number, state: PlayerState): string {
@@ -246,6 +296,8 @@ export function decodeServerMessage(data: string): ServerMessage | null {
         roomId: raw.r,
         capacity: asNumber(raw.c, ROOM_CAPACITY),
         players,
+        resumeKey: typeof raw.k === 'string' && raw.k.length > 0 ? raw.k : null,
+        resumed: raw.d === 1,
       }
     }
     case MSG.JOIN: {
@@ -272,6 +324,14 @@ export function decodeServerMessage(data: string): ServerMessage | null {
     }
     case MSG.KEEPALIVE: {
       return { kind: 'keepalive', serverTime: asNumber(raw.n), playerCount: asNumber(raw.c) }
+    }
+    case MSG.PONG: {
+      // Both numbers are load-bearing for the clock, so a pong missing either
+      // is dropped rather than folded in as a zero — a zero here would poison
+      // the offset and with it the moment Pappanji burns.
+      if (typeof raw.c !== 'number' || typeof raw.n !== 'number') return null
+      if (!Number.isFinite(raw.c) || !Number.isFinite(raw.n)) return null
+      return { kind: 'pong', clientTime: raw.c, serverTime: raw.n }
     }
     case MSG.VOICE: {
       const signal = asRecord(raw.p)

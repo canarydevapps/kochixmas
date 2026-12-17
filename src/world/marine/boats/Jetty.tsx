@@ -45,6 +45,8 @@ import {
   type PointsMaterial,
   type Texture,
 } from 'three'
+import { registerReflectors, releaseReflectors } from '../water/datum'
+import type { Reflector } from '../water/reflections'
 import {
   BULB_OFFSETS,
   PAINT,
@@ -531,7 +533,13 @@ export default function Jetty({
   const built = useMemo(() => {
     const { stations, length } = walkLine(line, 2.2)
     if (stations.length < 2) {
-      return { geometry: null as BufferGeometry | null, positions: null, colors: null, length: 0 }
+      return {
+        geometry: null as BufferGeometry | null,
+        positions: null,
+        colors: null,
+        reflectors: null as Reflector[] | null,
+        length: 0,
+      }
     }
 
     /* --- where the finger berths go, derived from the line's own length --- */
@@ -581,13 +589,41 @@ export default function Jetty({
       tints.push(warm.r, warm.g, warm.b)
     }
 
+    /*
+     * A subsample of the same lamps, offered to the water to reflect.
+     *
+     * Every third one: the water keeps two dozen reflectors in total and shares
+     * them with seventy promenade globes and fourteen boat lanterns, so a pier
+     * that claimed one slot per lamp would crowd out the whole shore. Every
+     * third still reads as a lit pier running out over the water, which is all
+     * its reflection has to say.
+     */
+    const reflectors: Reflector[] = []
+    for (let i = 0; i < positions.length; i += 9) {
+      reflectors.push({
+        x: positions[i],
+        y: positions[i + 1],
+        z: positions[i + 2],
+        color: '#ffdf9f',
+        intensity: 0.85,
+      })
+    }
+
     return {
       geometry,
       positions: new Float32Array(positions),
       colors: new Float32Array(tints),
+      reflectors,
       length,
     }
   }, [line, width, deckHeight, moored])
+
+  useEffect(() => {
+    const reflectors = built.reflectors
+    if (!reflectors || reflectors.length === 0) return
+    registerReflectors('jetty', reflectors)
+    return () => releaseReflectors('jetty')
+  }, [built])
 
   useEffect(() => {
     const geometry = built.geometry

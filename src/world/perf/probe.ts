@@ -1,0 +1,500 @@
+/**
+ * One measurement run: where the frame goes, with a calibration baseline so
+ * the numbers survive being taken on a contended machine.
+ *
+ * THE SHAPE OF A RUN
+ *
+ *   1. settle    -- let programs compile and the shadow map build
+ *   2. baseline  -- a fixed GPU workload, timed (see calibration.ts)
+ *   3. frame     -- the real frame, timed on CPU and GPU, with per-system CPU
+ *   4. attribute -- hide one subsystem at a time, re-time, subtract
+ *   5. baseline  -- the fixed workload AGAIN
+ *
+ * Step 5 is not redundant. Contention drifts: another agent's build starts
+ * halfway through and every number after it is inflated. Two baselines
+ * bracketing the run let you see that happen, and if they disagree badly the
+ * run should be thrown away rather than quoted. `report.calibration.drift`
+ * is that check, and `trustworthy` is the verdict.
+ *
+ * WHAT THE ATTRIBUTION STEP REALLY MEASURES. Setting `visible = false` on a
+ * subtree removes it from the colour pass AND the shadow pass, and it does not
+ * remove the CPU work of the `useFrame` that animates it -- the simulation
+ * still runs, it just writes matrices nobody draws. So the GPU delta is the
+ * subsystem's honest draw cost, and the CPU cost of the same subsystem has to
+ * be read off the per-system table instead. They are two different tables on
+ * purpose.
+ *
+ * WHAT IT CANNOT MEASURE AT ALL. Anything that is not on this machine: a
+ * phone's tiler, its memory bandwidth, its thermal ceiling after ten minutes
+ * in a pocket. `budget.ts` projects to those by arithmetic and says so.
+ */
+
+import { addAfterEffect, addEffect, type RootStore } from '@react-three/fiber'
+import { Vector2 } from 'three'
+import type { Scene, WebGLRenderer } from 'three'
+import { Calibration, CALIBRATION_FRAGMENTS } from './calibration.ts'
+import { GpuTimer, type GpuSample } from './gpuTimer.ts'
+import { censusOf, type CensusNode } from './sceneCensus.ts'
+import { SystemTimers, type SystemTiming } from './systemTimers.ts'
+import { round, summarise, type Summary } from './stats.ts'
+import { rendererName } from './attach.ts'
+
+export type DrawCounts = {
+  /** Draw calls in the frame, colour and shadow passes together. */
+  calls: number
+  triangles: number
+  points: number
+  lines: number
+  /** Compiled programs resident. Each one was a compile stall when it landed. */
+  programs: number
+  geometries: number
+  textures: number
+}
+
+export type Attribution = {
+  label: string
+  /** GPU ms the frame loses when this subtree is hidden. */
+  gpuMs: number
+  /** Same, expressed in calibration baselines -- portable between machines. */
+  gpuBaselines: number
+  /** Draw calls the subtree is responsible for, colour and shadow. */
+  calls: number
+  /** Triangles it puts through the vertex stage. */
+  triangles: number
+}
+
+export type PerfReport = {
+  context: {
+    gpu: string
+    webgl2: boolean
+    gpuTimingAvailable: boolean
+    /** Drawing-buffer size, which is what fill cost is actually paid at. */
+    drawingBuffer: [number, number]
+    cssSize: [number, number]
+    dpr: number
+    megapixels: number
+    shadowMap: { enabled: boolean; type: number }
+    hour: number | null
+  }
+  calibration: {
+    before: Summary
+    after: Summary
+    /** Median of both, ms. The unit everything else is divided by. */
+    ms: number
+    /** How far the two baselines disagree, as a fraction. */
+    drift: number
+    /** Fragments shaded per ms. A raw fill-rate yardstick. */
+    fragmentsPerMs: number
+    /** False when drift says the machine changed under the measurement. */
+    trustworthy: boolean
+  }
+  frame: {
+    /** Wall time between frames. Capped by vsync, so this is NOT headroom. */
+    interval: Summary
+    /** JavaScript time inside the whole r3f loop, ms. */
+    cpu: Summary
+    /** GPU elapsed time for the whole frame, ms. */
+    gpu: Summary
+    /** Frame GPU cost in calibration baselines. */
+    gpuBaselines: number
+  }
+  draws: DrawCounts
+  systems: SystemTiming[]
+  census: CensusNode[]
+  attribution: Attribution[]
+  /** Anything that went wrong but did not stop the run. */
+  warnings: string[]
+}
+
+export type ProbeOptions = {
+  /** Frames per measured phase. 120 is ~2 s at 60 Hz and is usually plenty. */
+  frames?: number
+  /** Frames per hidden-subtree attribution phase. */
+  attributionFrames?: number
+  /** Skip the hide-and-diff step -- it is the slow part. */
+  attribute?: boolean
+  /** Only attribute subtrees with at least this many triangles. */
+  minTrianglesToAttribute?: number
+}
+
+/** Guards against two concurrent runs -- see the note in `runPerfProbe`. */
+let probeRunning = false
+
+type PhaseResult = {
+  gpu: number[]
+  cpu: number[]
+  interval: number[]
+  draws: DrawCounts
+}
+
+/**
+ * Run the probe against a live root. Takes a few seconds and leaves the scene
+ * exactly as it found it.
+ */
+export async function runPerfProbe(
+  store: RootStore,
+  options: ProbeOptions = {},
+): Promise<PerfReport> {
+  /*
+   * ONE RUN AT A TIME, and this is not politeness. `addEffect` is global and a
+   * run that is abandoned -- a console evaluation that timed out, a hot reload
+   * part-way through -- leaves its effects registered. A second run then has
+   * two sets of hooks opening GPU queries on one context, which is illegal,
+   * which means the queries never resolve, which means the page slowly dies.
+   * Refusing is a far better failure than that.
+   */
+  if (probeRunning) {
+    throw new Error(
+      'perf: a measurement is already running. Wait for it, or reload the page ' +
+        'if a previous run was abandoned.',
+    )
+  }
+  probeRunning = true
+  const frames = options.frames ?? 120
+  const attributionFrames = options.attributionFrames ?? 40
+  const attribute = options.attribute ?? true
+  const minTriangles = options.minTrianglesToAttribute ?? 1
+
+  const state = store.getState()
+  const renderer = state.gl as WebGLRenderer
+  const scene = state.scene as Scene
+  const gl = renderer.getContext()
+  const warnings: string[] = []
+
+  const webgl2 =
+    typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext
+  const timer = webgl2 ? new GpuTimer(gl as WebGL2RenderingContext) : null
+  if (!timer?.available) {
+    warnings.push(
+      'EXT_disjoint_timer_query_webgl2 unavailable: GPU milliseconds are absent. ' +
+        'Draw calls, triangles and CPU timings below are still exact.',
+    )
+  }
+
+  /*
+   * three resets `info.render` on every `render()` call, and the bloom chain
+   * calls `render()` five times a frame -- so read naively, `info.render.calls`
+   * reports the last composite draw and nothing else. Taking ownership of the
+   * reset is the only way to get a per-FRAME total.
+   */
+  const previousAutoReset = renderer.info.autoReset
+
+  /*
+   * Everything from here is inside the try: constructing the calibration scene
+   * compiles a shader and can fail on a context that has just been lost, and a
+   * throw outside the try would leave `probeRunning` stuck at true and every
+   * later run refused for the life of the page.
+   */
+  let calibration: Calibration | null = null
+  let systems: SystemTimers | null = null
+
+  try {
+    renderer.info.autoReset = false
+    calibration = new Calibration(renderer)
+    calibration.warm()
+    systems = new SystemTimers(store)
+    systems.install()
+
+    const buffer = renderer.getDrawingBufferSize(new Vector2())
+
+    const baselineBefore = await measureCalibration(timer, calibration, 24)
+    const frame = await measurePhase(timer, renderer, frames)
+    systems.reset()
+    const framed = await measurePhase(timer, renderer, frames)
+    const systemReport = systems.report()
+
+    const census = censusOf(scene)
+    const attribution: Attribution[] = []
+    if (attribute && timer?.available) {
+      const baselineGpu = summarise(framed.gpu).median
+      const baselineCalls = framed.draws.calls
+      const baselineTriangles = framed.draws.triangles
+      for (const node of census) {
+        if (node.triangles < minTriangles && node.drawables === 0) continue
+        const was = node.object.visible
+        node.object.visible = false
+        const without = await measurePhase(timer, renderer, attributionFrames)
+        node.object.visible = was
+        attribution.push({
+          label: node.label,
+          gpuMs: round(baselineGpu - summarise(without.gpu).median, 3),
+          gpuBaselines: 0, // filled in below, once the baseline ms is known
+          calls: baselineCalls - without.draws.calls,
+          triangles: baselineTriangles - without.draws.triangles,
+        })
+        // Give the scene a couple of frames to settle before the next one, so
+        // the restored subtree's first draw is not inside the next sample.
+        await measurePhase(timer, renderer, 4)
+      }
+    } else if (attribute) {
+      warnings.push('Attribution skipped: it needs GPU timing to mean anything.')
+    }
+
+    const baselineAfter = await measureCalibration(timer, calibration, 24)
+
+    const beforeSummary = summarise(baselineBefore)
+    const afterSummary = summarise(baselineAfter)
+    const baselineMs = median2(beforeSummary.median, afterSummary.median)
+    const drift =
+      baselineMs > 0
+        ? Math.abs(beforeSummary.median - afterSummary.median) / baselineMs
+        : 0
+    if (drift > 0.25) {
+      warnings.push(
+        `Calibration drifted ${(drift * 100).toFixed(0)}% between the start and end ` +
+          'of the run: the machine\'s load changed under the measurement. Treat the ' +
+          'absolute milliseconds as indicative only; the ratios are still usable.',
+      )
+    }
+    if (timer && timer.disjointCount > 0) {
+      warnings.push(
+        `${timer.disjointCount} GPU samples discarded as disjoint (driver or power-state ` +
+          'switch mid-query).',
+      )
+    }
+    if (timer && timer.droppedCount > 0) {
+      warnings.push(
+        `${timer.droppedCount} GPU spans refused because the query backlog was full: ` +
+          'results stopped coming back, which usually means a second timer is open on ' +
+          'this context or the context was lost. Reload before trusting this run.',
+      )
+    }
+    if (timer && timer.skippedCount > frames / 4) {
+      warnings.push(
+        `${timer.skippedCount} GPU spans skipped because a query was already open on the ` +
+          'context. Another measurement is probably running in this page.',
+      )
+    }
+
+    for (const entry of attribution) {
+      entry.gpuBaselines = baselineMs > 0 ? round(entry.gpuMs / baselineMs, 3) : 0
+    }
+    attribution.sort((a, b) => b.gpuMs - a.gpuMs)
+
+    const size = state.size
+    const frameGpu = summarise(framed.gpu)
+
+    return {
+      context: {
+        gpu: rendererName(gl),
+        webgl2,
+        gpuTimingAvailable: timer?.available ?? false,
+        drawingBuffer: [buffer.x, buffer.y],
+        cssSize: [size.width, size.height],
+        dpr: state.viewport.dpr,
+        megapixels: round((buffer.x * buffer.y) / 1e6, 3),
+        shadowMap: {
+          enabled: renderer.shadowMap.enabled,
+          type: renderer.shadowMap.type,
+        },
+        hour: readHourParam(),
+      },
+      calibration: {
+        before: roundSummary(beforeSummary),
+        after: roundSummary(afterSummary),
+        ms: round(baselineMs, 3),
+        drift: round(drift, 3),
+        fragmentsPerMs: baselineMs > 0 ? Math.round(CALIBRATION_FRAGMENTS / baselineMs) : 0,
+        trustworthy: drift <= 0.25,
+      },
+      frame: {
+        interval: roundSummary(summarise(framed.interval)),
+        cpu: roundSummary(summarise(framed.cpu)),
+        gpu: roundSummary(frameGpu),
+        gpuBaselines: baselineMs > 0 ? round(frameGpu.median / baselineMs, 3) : 0,
+      },
+      draws: framed.draws,
+      systems: systemReport.map((entry) => ({
+        ...entry,
+        cpu: roundSummary(entry.cpu),
+      })),
+      census,
+      attribution,
+      warnings: warnings.concat(
+        frame.gpu.length === 0 && (timer?.available ?? false)
+          ? ['First phase returned no GPU samples; the extension may be present but inert.']
+          : [],
+      ),
+    }
+  } finally {
+    systems?.uninstall()
+    calibration?.dispose()
+    timer?.dispose()
+    renderer.info.autoReset = previousAutoReset
+    probeRunning = false
+  }
+}
+
+/**
+ * Time `frames` real frames. The GPU span brackets the ENTIRE r3f loop -- every
+ * `useFrame`, the scene render and the bloom chain -- because one
+ * `TIME_ELAPSED_EXT` query may be open at a time and so finer grain is simply
+ * not available. Finer grain comes from differences, not from nesting.
+ */
+function measurePhase(
+  timer: GpuTimer | null,
+  renderer: WebGLRenderer,
+  frames: number,
+): Promise<PhaseResult> {
+  return new Promise((resolve, reject) => {
+    const gpu: number[] = []
+    const cpu: number[] = []
+    const interval: number[] = []
+    const samples: GpuSample[] = []
+    let counted = 0
+    let last = performance.now()
+    let cpuStart = 0
+    const draws: DrawCounts = {
+      calls: 0,
+      triangles: 0,
+      points: 0,
+      lines: 0,
+      programs: 0,
+      geometries: 0,
+      textures: 0,
+    }
+    let drawFrames = 0
+
+    const stopBefore = addEffect(() => {
+      cpuStart = performance.now()
+      renderer.info.reset()
+      timer?.begin()
+      return true
+    })
+
+    /*
+     * A watchdog, because a phase that never finishes is the worst outcome
+     * here: its global effects stay registered and poison every later run. A
+     * phase of N frames cannot honestly take more than N frames at 5 fps plus
+     * a second, so past that something has gone wrong and the right answer is
+     * to unhook and say so rather than to wait.
+     */
+    const deadline = window.setTimeout(
+      () => {
+        stopBefore()
+        stopAfter()
+        reject(new Error(`perf: phase of ${frames} frames did not complete in time`))
+      },
+      frames * 200 + 2000,
+    )
+
+    const stopAfter = addAfterEffect(() => {
+      timer?.end()
+      const now = performance.now()
+      cpu.push(now - cpuStart)
+      interval.push(now - last)
+      last = now
+
+      const render = renderer.info.render
+      draws.calls += render.calls
+      draws.triangles += render.triangles
+      draws.points += render.points
+      draws.lines += render.lines
+      drawFrames++
+
+      if (timer) {
+        timer.poll(samples)
+        for (const sample of samples) gpu.push(sample.ms)
+      }
+
+      counted++
+      if (counted >= frames) {
+        window.clearTimeout(deadline)
+        stopBefore()
+        stopAfter()
+        // Drain whatever queries are still in flight: they are the last few
+        // frames and dropping them biases the sample toward early frames.
+        void drain(timer, gpu).then(() => {
+          draws.calls = Math.round(draws.calls / Math.max(drawFrames, 1))
+          draws.triangles = Math.round(draws.triangles / Math.max(drawFrames, 1))
+          draws.points = Math.round(draws.points / Math.max(drawFrames, 1))
+          draws.lines = Math.round(draws.lines / Math.max(drawFrames, 1))
+          draws.programs = renderer.info.programs?.length ?? 0
+          draws.geometries = renderer.info.memory.geometries
+          draws.textures = renderer.info.memory.textures
+          resolve({ gpu, cpu, interval, draws })
+        })
+      }
+      return true
+    })
+  })
+}
+
+/** Same loop, but the fixed calibration workload is what is inside the span. */
+function measureCalibration(
+  timer: GpuTimer | null,
+  calibration: Calibration,
+  frames: number,
+): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    if (!timer?.available) {
+      resolve([])
+      return
+    }
+    const gpu: number[] = []
+    const samples: GpuSample[] = []
+    let counted = 0
+
+    /*
+     * The calibration runs in `addAfterEffect`, i.e. after the app's own frame
+     * has been submitted, and gets its own query. Putting it in the same span
+     * as the frame would make the two indistinguishable; putting it in a
+     * separate rAF would let the browser schedule it somewhere else entirely.
+     */
+    const stop = addAfterEffect(() => {
+      timer.begin()
+      calibration.issue()
+      timer.end()
+      timer.poll(samples)
+      for (const sample of samples) gpu.push(sample.ms)
+      counted++
+      if (counted >= frames) {
+        window.clearTimeout(deadline)
+        stop()
+        void drain(timer, gpu).then(() => resolve(gpu))
+      }
+      return true
+    })
+
+    const deadline = window.setTimeout(
+      () => {
+        stop()
+        reject(new Error('perf: calibration phase did not complete in time'))
+      },
+      frames * 200 + 2000,
+    )
+  })
+}
+
+/** Poll until the queue is empty or we give up, so late samples are not lost. */
+async function drain(timer: GpuTimer | null, into: number[]): Promise<void> {
+  if (!timer) return
+  const samples: GpuSample[] = []
+  for (let i = 0; i < 20; i++) {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    timer.poll(samples)
+    for (const sample of samples) into.push(sample.ms)
+    if (samples.length === 0 && i > 3) return
+  }
+}
+
+function roundSummary(summary: Summary): Summary {
+  return {
+    n: summary.n,
+    p05: round(summary.p05, 3),
+    median: round(summary.median, 3),
+    p95: round(summary.p95, 3),
+    mean: round(summary.mean, 3),
+  }
+}
+
+function median2(a: number, b: number): number {
+  return (a + b) / 2
+}
+
+function readHourParam(): number | null {
+  const raw = new URLSearchParams(window.location.search).get('hour')
+  if (raw === null) return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+}

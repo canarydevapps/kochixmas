@@ -305,11 +305,19 @@ export function occlusionDb(blocked: number): number {
   return -(6 + 4 * clamp(blocked, 0, 1))
 }
 
-/** Occluded sound is muffled, not just quieter: brick eats treble first. */
+/**
+ * Occluded sound is muffled, not just quieter: brick eats treble first.
+ *
+ * The `min` is not decoration. Blending towards 700 Hz is right for a source
+ * that was open and bright, but a source already darker than that — the PA
+ * from 170 m away, collapsed to its 150 Hz bass-only cutoff — would be pulled
+ * UP by the blend, so putting a tree in front of it made it brighter. A wall
+ * cannot add treble. Occlusion only ever darkens.
+ */
 export function occlusionCutoffHz(blocked: number, openHz: number): number {
   if (blocked <= 0) return openHz
   const muffled = 700
-  return openHz * (1 - blocked) + muffled * blocked
+  return Math.min(openHz, openHz * (1 - blocked) + muffled * blocked)
 }
 
 /**

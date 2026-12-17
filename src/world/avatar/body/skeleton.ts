@@ -51,15 +51,22 @@ export const TOE_PIVOT_UP = 0.014
 export const LUMBAR_RISE = 0.1
 export const CHEST_RISE = 0.17
 export const NECK_RISE = 0.19
-export const HEAD_RISE = 0.085
+export const HEAD_RISE = 0.095
 /** Shoulder height above the sole: HIP_HEIGHT + the three rises above. */
 export const SHOULDER_HEIGHT = HIP_HEIGHT + LUMBAR_RISE + CHEST_RISE + NECK_RISE
-/** Half the biacromial breadth. */
-export const SHOULDER_X = 0.19
-/** Where the clavicle joint sits, inboard of the shoulder. */
+/** Half the distance between the shoulder joints. Bideltoid breadth ends up
+ *  about 0.49 m once the deltoids are on, which is right for 1.70 m. */
+export const SHOULDER_X = 0.18
+/**
+  * Where the clavicle joint sits: inboard of the shoulder, and NECK_RISE above
+  * its parent. The chest joint's own origin is down at the lower thorax, which
+  * is the right place to rotate a torso about and very much the wrong place to
+  * hang an arm from — put the shoulders there and the fingertips come out 19 cm
+  * too high.
+  */
 export const CLAVICLE_X = 0.045
-export const UPPER_ARM = 0.3
-export const FOREARM = 0.25
+export const UPPER_ARM = 0.31
+export const FOREARM = 0.26
 export const HAND_LENGTH = 0.185
 export const HEAD_RADIUS = 0.112
 
@@ -130,12 +137,12 @@ export const JOINT_OFFSET: Readonly<Record<JointName, readonly [number, number, 
   chest: [0, CHEST_RISE, 0],
   neck: [0, NECK_RISE, 0],
   head: [0, HEAD_RISE, 0],
-  hair: [0, 0.085, 0.045],
-  leftClavicle: [-CLAVICLE_X, 0.005, 0],
+  hair: [0, 0.095, 0.048],
+  leftClavicle: [-CLAVICLE_X, NECK_RISE + 0.005, 0],
   leftUpperArm: [-(SHOULDER_X - CLAVICLE_X), -0.005, 0],
   leftForearm: [0, -UPPER_ARM, 0],
   leftHand: [0, -FOREARM, 0],
-  rightClavicle: [CLAVICLE_X, 0.005, 0],
+  rightClavicle: [CLAVICLE_X, NECK_RISE + 0.005, 0],
   rightUpperArm: [SHOULDER_X - CLAVICLE_X, -0.005, 0],
   rightForearm: [0, -UPPER_ARM, 0],
   rightHand: [0, -FOREARM, 0],

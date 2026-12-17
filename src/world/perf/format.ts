@@ -1,0 +1,102 @@
+/**
+ * Turning a `PerfReport` into something a person can read, in a console or in
+ * a commit message.
+ *
+ * Deliberately plain text rather than `console.table`: a table in devtools
+ * cannot be copied into a report, and the whole point of this harness is that
+ * the numbers end up somewhere other than the browser they were taken in.
+ */
+
+import type { PerfReport } from './probe.ts'
+import { round } from './stats.ts'
+
+export function formatReport(report: PerfReport): string {
+  const out: string[] = []
+  const { context, calibration, frame, draws } = report
+
+  out.push('=== canary-world frame measurement ===')
+  out.push(`GPU            ${context.gpu}`)
+  out.push(
+    `Buffer         ${context.drawingBuffer[0]}x${context.drawingBuffer[1]} ` +
+      `(${context.megapixels} Mpx, dpr ${context.dpr}), css ${context.cssSize[0]}x${context.cssSize[1]}`,
+  )
+  out.push(
+    `Shadows        ${context.shadowMap.enabled ? 'on' : 'off'}, hour=${context.hour ?? 'live'}`,
+  )
+  out.push(
+    `GPU timing     ${context.gpuTimingAvailable ? 'EXT_disjoint_timer_query_webgl2' : 'UNAVAILABLE'}`,
+  )
+  out.push('')
+
+  out.push('--- calibration baseline (fixed workload, same seconds) ---')
+  out.push(
+    `  before ${calibration.before.median} ms (n=${calibration.before.n})   ` +
+      `after ${calibration.after.median} ms (n=${calibration.after.n})`,
+  )
+  out.push(
+    `  BASELINE = ${calibration.ms} ms   drift ${(calibration.drift * 100).toFixed(0)}%   ` +
+      `${calibration.trustworthy ? 'stable' : 'UNSTABLE -- machine load changed'}`,
+  )
+  out.push(`  fill yardstick ${calibration.fragmentsPerMs.toLocaleString()} fragments/ms`)
+  out.push('')
+
+  out.push('--- frame ---')
+  out.push(
+    `  GPU     median ${frame.gpu.median} ms   p05 ${frame.gpu.p05}   p95 ${frame.gpu.p95}   ` +
+      `(n=${frame.gpu.n})  = ${frame.gpuBaselines} baselines`,
+  )
+  out.push(
+    `  CPU     median ${frame.cpu.median} ms   p05 ${frame.cpu.p05}   p95 ${frame.cpu.p95}`,
+  )
+  out.push(
+    `  interval median ${frame.interval.median} ms  (vsync-capped: NOT headroom)`,
+  )
+  out.push(
+    `  draws   ${draws.calls} calls, ${draws.triangles.toLocaleString()} triangles, ` +
+      `${draws.programs} programs, ${draws.geometries} geometries, ${draws.textures} textures`,
+  )
+  out.push('')
+
+  out.push('--- CPU per useFrame system (ms, median) ---')
+  for (const system of report.systems) {
+    out.push(
+      `  ${pad(system.cpu.median, 7)}  p95 ${pad(system.cpu.p95, 7)}  ` +
+        `calls ${pad(system.calls, 5)}  ${system.label}`,
+    )
+  }
+  out.push(`  ${pad(round(report.systems.reduce((a, s) => a + s.cpu.median, 0), 3), 7)}  TOTAL`)
+  out.push('')
+
+  if (report.attribution.length > 0) {
+    out.push('--- GPU per subtree (hide-and-diff; colour + shadow pass together) ---')
+    for (const entry of report.attribution) {
+      out.push(
+        `  ${pad(entry.gpuMs, 7)} ms  ${pad(entry.gpuBaselines, 6)} base  ` +
+          `${pad(entry.calls, 4)} calls  ${pad(entry.triangles, 9)} tris  ${entry.label}`,
+      )
+    }
+    out.push('')
+  }
+
+  out.push('--- scene census (triangles include instancing) ---')
+  for (const node of report.census) {
+    if (node.drawables === 0 && node.lights === 0) continue
+    out.push(
+      `  ${pad(node.triangles, 9)} tris  ${pad(node.drawables, 4)} draw  ` +
+        `${pad(node.instances, 6)} inst  ${pad(node.shadowCasters, 4)} shad  ` +
+        `${pad(node.lights, 3)} light  ${pad(node.materials, 3)} mat  ${node.label}`,
+    )
+  }
+
+  if (report.warnings.length > 0) {
+    out.push('')
+    out.push('--- warnings ---')
+    for (const warning of report.warnings) out.push(`  ! ${warning}`)
+  }
+
+  return out.join('\n')
+}
+
+function pad(value: number, width: number): string {
+  return String(value).padStart(width)
+}

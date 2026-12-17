@@ -159,6 +159,21 @@ export type WalkwayCorridor = {
   length: number
 }
 
+/**
+ * One globe, as the water module's `Reflector`. Declared structurally rather
+ * than imported so this module keeps no dependency on the water.
+ *
+ * `y` is WORLD y, not height above the water: the water knows its own level and
+ * subtracts it.
+ */
+export type GlobeReflector = {
+  x: number
+  z: number
+  y: number
+  color: string
+  intensity: number
+}
+
 export type FurnitureBuild = {
   lampPosts: readonly Placement[]
   balusters: readonly Placement[]
@@ -174,6 +189,16 @@ export type FurnitureBuild = {
   poolGeometry: BufferGeometry
   /** Every globe in the walkway, as one Points cloud. */
   bulbGeometry: BufferGeometry
+  /**
+   * The same globes as reflector sources, for the water.
+   *
+   * These are the lights whose columns run down the backwaters at night, and
+   * they are the only warm ones in the scene standing low enough and close
+   * enough to the bank to lay a bright column rather than a wash. The water
+   * module keeps the nearest two dozen of whatever it is offered, so handing it
+   * all of them is correct and costs one array.
+   */
+  globeReflectors: readonly GlobeReflector[]
   /** Instanced part geometries, one draw call each however many there are. */
   lampGeometry: BufferGeometry
   balusterGeometry: BufferGeometry
@@ -480,6 +505,7 @@ function emptyBuild(corridor: WalkwayCorridor): FurnitureBuild {
     plantingGeometry: toGeometry(emptySurface()),
     poolGeometry: toGeometry(emptySurface()),
     bulbGeometry: toGeometry(emptySurface()),
+    globeReflectors: [],
     lampGeometry: buildLampGeometry(),
     balusterGeometry: buildBalusterGeometry(),
     benchGeometry: buildBenchGeometry(),
@@ -527,6 +553,7 @@ export function buildFurniture(
   const pools = emptySurface()
   const bulbPositions: number[] = []
   const bulbColors: number[] = []
+  const globeReflectors: GlobeReflector[] = []
 
   const total = ribbon.length
   const globeTint = hexToRgb(PALETTE.globe)
@@ -563,8 +590,21 @@ export function buildFurniture(
     // Yawed so the crossarm lies across the walkway and the globes straddle it.
     lampPosts.push({ position: [at.x, 0, at.z], yaw: yawFacing(at.tx, at.tz) })
     for (const side of [-1, 1]) {
-      bulbPositions.push(at.x + at.nx * LAMP_ARM * side, GLOBE_Y, at.z + at.nz * LAMP_ARM * side)
+      const gx = at.x + at.nx * LAMP_ARM * side
+      const gz = at.z + at.nz * LAMP_ARM * side
+      bulbPositions.push(gx, GLOBE_Y, gz)
       bulbColors.push(globeTint[0], globeTint[1], globeTint[2])
+      // The water reflects the OUTBOARD globe of each pair at full weight and
+      // the inboard one at a little less: the inboard globe is behind the post
+      // from the water's point of view, and two coincident columns 1.56 m apart
+      // read as one anyway.
+      globeReflectors.push({
+        x: gx,
+        z: gz,
+        y: GLOBE_Y,
+        color: PALETTE.globe,
+        intensity: side === waterSign ? 1 : 0.6,
+      })
     }
     addPool(pools, at.x, at.z, 0.02, LAMP_POOL_RADIUS, 1, poolTint)
   }
@@ -784,6 +824,7 @@ export function buildFurniture(
     plantingGeometry,
     poolGeometry,
     bulbGeometry,
+    globeReflectors,
     lampGeometry,
     balusterGeometry,
     benchGeometry,

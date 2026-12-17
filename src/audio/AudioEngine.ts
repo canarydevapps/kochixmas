@@ -1,4 +1,4 @@
-import { PLACEHOLDER_LOOPS, renderPlaceholder, type PlaceholderId } from './placeholders'
+import { PLACEHOLDER_LOOPS, placeholderVariants, renderPlaceholder, type PlaceholderId } from './placeholders'
 import { SOURCES, type BusId, type SourceId } from './sources'
 import {
   approach,
@@ -68,6 +68,13 @@ export interface OneShotOptions {
   readonly echo?: number
   /** Heard everywhere, no distance attenuation (its gain is given). */
   readonly global?: boolean
+  /**
+   * Override the computed stereo position, -1..1. For sounds that are not
+   * really "over there" at all: your own feet are half a metre apart, which
+   * the distance panner correctly rounds to dead centre, and which is not what
+   * walking sounds like on headphones.
+   */
+  readonly pan?: number
 }
 
 export interface EngineStats {
@@ -78,6 +85,15 @@ export interface EngineStats {
   readonly emitters: number
   readonly loadedBuffers: number
   readonly silentSources: number
+  /**
+   * AudioNodes this engine has created and not yet disconnected. The number
+   * that matters for the "do footsteps leak?" question: it must plateau, not
+   * climb. Sources, filters, gains and panners all count; the four permanent
+   * bus gains, the master and the echo tank do not.
+   */
+  readonly nodesLive: number
+  /** Total ever created, so a leak shows up as live/created not plateauing. */
+  readonly nodesCreated: number
 }
 
 type OcclusionProbe = (ax: number, az: number, bx: number, bz: number) => number
@@ -93,6 +109,8 @@ interface LoopVoice {
   occlusion: number
   level: number
   stopping: boolean
+  /** Guards the node accounting: `disposeVoice` can be reached twice. */
+  disposed: boolean
 }
 
 /** Mobiles get a hard voice cap; the spec's number, and a real GC/CPU limit. */
@@ -108,9 +126,17 @@ export class AudioEngine {
   private buses: Map<BusId, GainNode> = new Map()
   private echoSend: GainNode | null = null
 
-  private readonly buffers = new Map<SourceId, AudioBuffer | null>()
-  private readonly placeholders = new Map<PlaceholderId, AudioBuffer>()
+  /** Keyed `sourceId` or `sourceId#variant` — see `bufferFor`. */
+  private readonly buffers = new Map<string, AudioBuffer | null>()
+  private readonly placeholders = new Map<string, AudioBuffer>()
   private readonly loading = new Set<SourceId>()
+
+  private nodesLive = 0
+  private nodesCreated = 0
+
+  /** Buffers still to be rendered, drained from idle time. See `prewarm`. */
+  private readonly prewarmQueue: { id: SourceId; variant: number }[] = []
+  private prewarmScheduled = false
 
   private readonly voices = new Map<string, LoopVoice>()
   private oneShotCount = 0
@@ -321,12 +347,17 @@ export class AudioEngine {
    * never retried: a 404 for a file we know is not licensed yet must not turn
    * into a request per frame.
    */
-  private bufferFor(id: SourceId): AudioBuffer | null {
-    const cached = this.buffers.get(id)
+  private bufferFor(id: SourceId, variant = 0): AudioBuffer | null {
+    const def = SOURCES[id]
+    // A real recording is one file; variants only exist for synthesis, where
+    // several independent renderings keep a repeated sound (a footstep) from
+    // being heard as a repeat.
+    const v = def.url ? 0 : variant
+    const key = v === 0 ? id : `${id}#${v}`
+    const cached = this.buffers.get(key)
     if (cached !== undefined) return cached
     const ctx = this.ctx
     if (!ctx) return null
-    const def = SOURCES[id]
 
     if (def.url) {
       if (!this.loading.has(id)) {
@@ -337,38 +368,98 @@ export class AudioEngine {
             if (!res.ok) throw new Error(String(res.status))
             const bytes = await res.arrayBuffer()
             const decoded = await ctx.decodeAudioData(bytes)
-            this.buffers.set(id, decoded)
+            this.buffers.set(key, decoded)
           } catch {
             // Missing or broken file: fall back to a placeholder if the
             // manifest offers one, otherwise this source stays silent forever.
-            this.buffers.set(id, def.placeholder ? this.placeholderBuffer(ctx, def.placeholder) : null)
+            this.buffers.set(key, def.placeholder ? this.placeholderBuffer(ctx, def.placeholder, v) : null)
           } finally {
             this.loading.delete(id)
           }
         })()
       }
       // Until it lands, use the placeholder so development is audible. Not
-      // cached under `id`, or the real file would never replace it.
-      return def.placeholder ? this.placeholderBuffer(ctx, def.placeholder) : null
+      // cached under the key, or the real file would never replace it.
+      return def.placeholder ? this.placeholderBuffer(ctx, def.placeholder, v) : null
     }
 
-    const buffer = def.placeholder ? this.placeholderBuffer(ctx, def.placeholder) : null
-    this.buffers.set(id, buffer)
+    const buffer = def.placeholder ? this.placeholderBuffer(ctx, def.placeholder, v) : null
+    this.buffers.set(key, buffer)
     return buffer
   }
 
   /** Placeholders are rendered once and shared by every source that uses them. */
-  private placeholderBuffer(ctx: AudioContext, id: PlaceholderId): AudioBuffer {
-    const cached = this.placeholders.get(id)
+  private placeholderBuffer(ctx: AudioContext, id: PlaceholderId, variant = 0): AudioBuffer {
+    const key = variant === 0 ? id : `${id}#${variant}`
+    const cached = this.placeholders.get(key)
     if (cached) return cached
-    const rendered = renderPlaceholder(ctx, id)
-    this.placeholders.set(id, rendered)
+    const rendered = renderPlaceholder(ctx, id, variant)
+    this.placeholders.set(key, rendered)
     return rendered
   }
 
-  /** Render/fetch ahead of time so the first bell is not late. */
+  /** Which rendering of this source to play next. Uniform over the variants. */
+  private pickVariant(id: SourceId): number {
+    const def = SOURCES[id]
+    if (def.url || !def.placeholder) return 0
+    const count = placeholderVariants(def.placeholder)
+    return count <= 1 ? 0 : Math.floor(Math.random() * count)
+  }
+
+  /**
+   * Render/fetch ahead of time so the first bell is not late. Every variant,
+   * or the fourth footstep of the evening is the one that stutters.
+   *
+   * INCREMENTAL, and measured. Rendering the whole set costs roughly a second
+   * of main-thread work (in Chrome at 48 kHz: breeze ~250 ms, canopy ~190 ms,
+   * sea wash ~165 ms, crowd ~150 ms, all 36 footstep variants ~160 ms), and
+   * doing that inside the "Turn on sound" click handler freezes the page on
+   * the one tap the visitor is watching. So the work is queued and drained
+   * from idle time instead, one buffer per callback, and anything asked for
+   * before its turn still renders lazily on demand. The remaining floor is a
+   * single renderer, which cannot be preempted part way.
+   */
   prewarm(ids: readonly SourceId[]): void {
-    for (const id of ids) this.bufferFor(id)
+    for (const id of ids) {
+      const def = SOURCES[id]
+      const count = def.url || !def.placeholder ? 1 : placeholderVariants(def.placeholder)
+      for (let v = 0; v < count; v++) {
+        const key = v === 0 ? id : `${id}#${v}`
+        if (!this.buffers.has(key)) this.prewarmQueue.push({ id, variant: v })
+      }
+    }
+    this.drainPrewarm()
+  }
+
+  /** Render everything queued, right now. For tests; never call it on a tap. */
+  prewarmNow(ids: readonly SourceId[]): void {
+    for (const id of ids) {
+      const def = SOURCES[id]
+      const count = def.url || !def.placeholder ? 1 : placeholderVariants(def.placeholder)
+      for (let v = 0; v < count; v++) this.bufferFor(id, v)
+    }
+  }
+
+  private drainPrewarm(): void {
+    if (this.prewarmScheduled || this.prewarmQueue.length === 0) return
+    this.prewarmScheduled = true
+    const run = (): void => {
+      this.prewarmScheduled = false
+      if (!this.ctx) {
+        this.prewarmQueue.length = 0
+        return
+      }
+      // One render per callback. A single renderer cannot be preempted part
+      // way, so the budget can only decide whether to start another; the
+      // longest one is the floor on how much a single frame can lose.
+      const job = this.prewarmQueue.shift()
+      if (job) this.bufferFor(job.id, job.variant)
+      this.drainPrewarm()
+    }
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void })
+      .requestIdleCallback
+    if (typeof idle === 'function') idle(run, { timeout: 500 })
+    else setTimeout(run, 0)
   }
 
   // -- per-frame input -----------------------------------------------------
@@ -501,6 +592,15 @@ export class AudioEngine {
     try {
       src.start(0, offset)
     } catch {
+      // Nothing was started, so nothing will ever fire `ended` to clean it up.
+      try {
+        src.disconnect()
+        filter.disconnect()
+        gain.disconnect()
+        pan.disconnect()
+      } catch {
+        /* already torn down */
+      }
       return null
     }
     const voice: LoopVoice = {
@@ -513,7 +613,9 @@ export class AudioEngine {
       occlusion: this.probeOcclusion(spec),
       level: 0,
       stopping: false,
+      disposed: false,
     }
+    this.countNodes(4)
     if (!src.loop) {
       // A one-shot that got pooled as an emitter (a struck bell held in the
       // list): let it clean itself up when it ends.
@@ -592,6 +694,9 @@ export class AudioEngine {
 
   private disposeVoice(voice: LoopVoice): void {
     if (this.voices.get(voice.key) === voice) this.voices.delete(voice.key)
+    if (voice.disposed) return
+    voice.disposed = true
+    this.nodesLive -= 4
     try {
       voice.src.disconnect()
       voice.filter.disconnect()
@@ -617,7 +722,7 @@ export class AudioEngine {
     const bus = this.buses.get(def.bus)
     if (!bus) return false
     if (this.oneShotCount >= Math.max(6, Math.floor(this.maxVoices / 2))) return false
-    const buffer = this.bufferFor(id)
+    const buffer = this.bufferFor(id, this.pickVariant(id))
     if (!buffer) return false
 
     const x = opts.x ?? this.listener.x
@@ -647,7 +752,12 @@ export class AudioEngine {
     const gain = ctx.createGain()
     gain.gain.value = level * dbToGain(occlusionDb(occluded))
     const pan = ctx.createStereoPanner()
-    pan.pan.value = global ? 0 : panFor(this.listener, x, z, def.near)
+    pan.pan.value =
+      opts.pan !== undefined
+        ? clamp(opts.pan, -1, 1)
+        : global
+          ? 0
+          : panFor(this.listener, x, z, def.near)
 
     src.connect(filter)
     filter.connect(gain)
@@ -660,14 +770,20 @@ export class AudioEngine {
         wet.gain.value = clamp(opts.echo, 0, 1)
         pan.connect(wet)
         wet.connect(send)
-        src.addEventListener('ended', () => wet.disconnect())
+        this.countNodes(1)
+        src.addEventListener('ended', () => {
+          this.nodesLive -= 1
+          wet.disconnect()
+        })
       }
     }
 
     const when = ctx.currentTime + Math.max(0, opts.delay ?? 0)
     this.oneShotCount++
+    this.countNodes(4)
     src.onended = () => {
       this.oneShotCount = Math.max(0, this.oneShotCount - 1)
+      this.nodesLive -= 4
       try {
         src.disconnect()
         filter.disconnect()
@@ -681,6 +797,16 @@ export class AudioEngine {
       src.start(when)
     } catch {
       this.oneShotCount = Math.max(0, this.oneShotCount - 1)
+      this.nodesLive -= 4
+      src.onended = null
+      try {
+        src.disconnect()
+        filter.disconnect()
+        gain.disconnect()
+        pan.disconnect()
+      } catch {
+        /* already torn down */
+      }
       return false
     }
     return true
@@ -718,6 +844,18 @@ export class AudioEngine {
 
   // -- diagnostics ---------------------------------------------------------
 
+  /**
+   * Every node this engine makes passes through here, and every node it tears
+   * down subtracts. It exists to make "a footstep per step at a sprint for an
+   * hour" an answerable question rather than a hope: if `nodesLive` plateaus,
+   * nothing is leaking, and if it climbs, something forgot its `onended`.
+   */
+  private countNodes(n: number): void {
+    this.nodesLive += n
+    this.nodesCreated += n
+  }
+
+
   stats(): EngineStats {
     let silent = 0
     for (const [, buffer] of this.buffers) if (buffer === null) silent++
@@ -729,6 +867,8 @@ export class AudioEngine {
       emitters: this.emitters.length,
       loadedBuffers: this.buffers.size - silent,
       silentSources: silent,
+      nodesLive: this.nodesLive,
+      nodesCreated: this.nodesCreated,
     }
   }
 
@@ -736,6 +876,11 @@ export class AudioEngine {
   async dispose(): Promise<void> {
     for (const [, voice] of this.voices) this.disposeVoice(voice)
     this.voices.clear()
+    // Closing the context drops every node with it, including the ones still
+    // inside scheduled one-shots that will now never fire `ended`.
+    this.nodesLive = 0
+    this.oneShotCount = 0
+    this.prewarmQueue.length = 0
     this.detachGesture?.()
     const ctx = this.ctx
     this.ctx = null

@@ -1,5 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { BufferAttribute, BufferGeometry, Color, DoubleSide } from 'three'
+import GroundDetail from '../detail/GroundDetail'
+import { createGroundMaterial } from '../detail/groundShader'
 import {
   clipPolygonToSquare,
   getAreas,
@@ -29,16 +31,38 @@ import type { Center, Ring } from './layoutData'
  */
 
 /**
- * Stacked heights. The gaps are small enough to be invisible and large enough
- * that a 24-bit depth buffer never has to choose.
+ * Every ground fill is at EXACTLY y = 0, and the stack is held apart in the
+ * depth buffer instead, by polygon offset.
+ *
+ * It used to be a physical stack -- ground 0, land uses 0.02, water 0.045,
+ * reclaimed 0.055 -- and from the air that was invisible and fine. At eye
+ * height it was not: the Marine Drive promenade lays its paving at exactly
+ * y = 0, so the grass fill floated two centimetres ABOVE the stone. Measured:
+ * 15 of 88 samples along the promenade's centreline fall inside the surveyed
+ * recreation_ground polygon, so about a sixth of the walkway -- including the
+ * run from z = 40 to z = 118, which is dead centre of the festival view -- was
+ * being drawn as lawn ON TOP of its own paving. The ground fill, dead level
+ * with the paving, won or lost the depth test depending on how the renderer
+ * had sorted the two that frame. The park has the same problem from the other
+ * side: it lays its own lawn at 0.015, under the terrain's 0.02.
+ *
+ * Polygon offset fixes both without moving a vertex, which matters because
+ * every person, stall and speaker stack in this world stands at y = 0: lower
+ * the ground to get out of the paving's way and all of them hover. The order
+ * below is the same order the heights encoded -- larger offset is further from
+ * the eye -- and anything another module draws at y = 0 now beats all of it.
  */
 const SEA_Y = -0.3
 const GROUND_Y = 0
-const AREA_Y = 0.02
-/** Above the land uses: where a beach and the sea overlap, the sea wins. */
-const WATER_Y = 0.045
-/** Above the water: a shore across the channel is land, whatever the sea says. */
-const RECLAIMED_Y = 0.055
+const AREA_Y = 0
+const WATER_Y = 0
+const RECLAIMED_Y = 0
+
+/** Depth-buffer units of push-back. Ground furthest, reclaimed nearest. */
+const OFFSET_GROUND = 6
+const OFFSET_AREA = 4
+const OFFSET_WATER = 2
+const OFFSET_RECLAIMED = 1
 
 /** Sea reaches well past the fog so there is always a horizon. */
 const SEA_SPAN = 8
@@ -191,9 +215,26 @@ export default function Terrain({ night, radius, center }: TerrainProps) {
       // of the resulting pixel: ground 43%, grass 39%, pitch 42%, paving 40%.
       // The earlier physically-plausible values landed at 4-9% and read black.
       // If daylight.ts' night intensities drop, these need re-tuning.
+      //
+      // RE-MEASURED for the ground-detail work, through the same chain plus
+      // the grade in world/grade: grass 38.6%, pitch 41.0%, sand 54.7%, water
+      // 24.1% -- but GROUND measured 24.0% lit and 18.6% in shadow, not 43%.
+      // That number predates the repaint from pale tan to olive and was never
+      // taken again; see the ground line below, which fixes it.
+      // detail/groundShader only ever multiplies these, and with every one of
+      // its darkening terms at its worst at once the darkest land fragment
+      // measures 24.6% lit and 20.7% in shadow.
       // Marine Drive's land is vegetated, not sand: the previous pale tan read as
       // a grey wash across the whole frame once the fog range opened up.
-      ground: new Color('#6e7a56').lerp(new Color('#5c6747'), night),
+      // The night end was '#5c6747'. Re-measured, that was 24.0% against the
+      // grass fill's 38.6% -- and the two fills meet along a surveyed polygon
+      // edge that runs right across the festival, so that 14.6-point step was
+      // a hard line on the ground at eye height. It is an accident of the two
+      // lerps pulling opposite ways: at noon these same two albedos are 58.1%
+      // and 56.6%, a step nobody can see. '#707f56' is 34.3% lit and 27.4% in
+      // shadow, which puts the night step back to 4.3 points. Daylight is
+      // untouched.
+      ground: new Color('#6e7a56').lerp(new Color('#707f56'), night),
       sand: new Color('#dcc9a4').lerp(new Color('#b5a68a'), night),
       grass: new Color('#5f7c48').lerp(new Color('#718c57'), night),
       pitch: new Color('#71954f').lerp(new Color('#739357'), night),
@@ -205,12 +246,63 @@ export default function Terrain({ night, radius, center }: TerrainProps) {
     [night],
   )
 
+  /*
+   * The five fills share ONE compiled program -- same patch, same cache key,
+   * different uniform values -- so this is five materials and one shader.
+   * Built once and never rebuilt: `night` is a uniform write and a colour
+   * write, and rebuilding a material on every tick of the clock would
+   * recompile the program sixty times a second.
+   */
+  const surfaces = useMemo(
+    () => ({
+      ground: createGroundMaterial('ground', new Color('#6e7a56')),
+      sand: createGroundMaterial('sand', new Color('#dcc9a4')),
+      grass: createGroundMaterial('grass', new Color('#5f7c48')),
+      pitch: createGroundMaterial('pitch', new Color('#71954f')),
+      water: createGroundMaterial('water', new Color('#36718c')),
+      reclaimed: createGroundMaterial('ground', new Color('#6e7a56')),
+    }),
+    [],
+  )
+
+  useEffect(() => {
+    surfaces.ground.material.color.copy(colors.ground)
+    surfaces.sand.material.color.copy(colors.sand)
+    surfaces.grass.material.color.copy(colors.grass)
+    surfaces.pitch.material.color.copy(colors.pitch)
+    surfaces.water.material.color.copy(colors.water)
+    surfaces.reclaimed.material.color.copy(colors.ground)
+    for (const surface of Object.values(surfaces)) surface.setNight(night)
+  }, [surfaces, colors, night])
+
+  useEffect(() => {
+    const built = surfaces
+    for (const surface of Object.values(built)) {
+      surface.material.side = DoubleSide
+      surface.material.polygonOffset = true
+      surface.material.polygonOffsetFactor = 1
+    }
+    built.ground.material.polygonOffsetUnits = OFFSET_GROUND
+    built.sand.material.polygonOffsetUnits = OFFSET_AREA
+    built.grass.material.polygonOffsetUnits = OFFSET_AREA
+    built.pitch.material.polygonOffsetUnits = OFFSET_AREA
+    built.water.material.polygonOffsetUnits = OFFSET_WATER
+    built.reclaimed.material.polygonOffsetUnits = OFFSET_RECLAIMED
+    return () => {
+      for (const surface of Object.values(built)) surface.material.dispose()
+    }
+  }, [surfaces])
+
   return (
     <group>
       {/*
         The horizon. Sits a little below the land square and far wider than it,
         so there is still sea out past the edge of what we build. Everything
         inside the square is covered by the ground fill above.
+
+        Left as a plain material on purpose: the detail field is baked over the
+        festival, not over eight kilometres of open sea, so there is nothing
+        here for the ground shader to read.
       */}
       <mesh position={[centerX, SEA_Y, centerZ]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[radius * SEA_SPAN, radius * SEA_SPAN]} />
@@ -223,40 +315,35 @@ export default function Terrain({ night, radius, center }: TerrainProps) {
         straight through the world.
       */}
       {geometries.ground && (
-        <mesh geometry={geometries.ground} receiveShadow>
-          <meshStandardMaterial color={colors.ground} roughness={1} side={DoubleSide} />
-        </mesh>
+        <mesh geometry={geometries.ground} material={surfaces.ground.material} receiveShadow />
       )}
       {geometries.sand && (
-        <mesh geometry={geometries.sand} receiveShadow>
-          <meshStandardMaterial color={colors.sand} roughness={1} side={DoubleSide} />
-        </mesh>
+        <mesh geometry={geometries.sand} material={surfaces.sand.material} receiveShadow />
       )}
       {geometries.grass && (
-        <mesh geometry={geometries.grass} receiveShadow>
-          <meshStandardMaterial color={colors.grass} roughness={1} side={DoubleSide} />
-        </mesh>
+        <mesh geometry={geometries.grass} material={surfaces.grass.material} receiveShadow />
       )}
       {geometries.pitch && (
-        <mesh geometry={geometries.pitch} receiveShadow>
-          <meshStandardMaterial color={colors.pitch} roughness={1} side={DoubleSide} />
-        </mesh>
+        <mesh geometry={geometries.pitch} material={surfaces.pitch.material} receiveShadow />
       )}
       {geometries.water && (
-        <mesh geometry={geometries.water}>
-          <meshStandardMaterial
-            color={colors.water}
-            roughness={0.4}
-            metalness={0.12}
-            side={DoubleSide}
-          />
-        </mesh>
+        <mesh geometry={geometries.water} material={surfaces.water.material} />
       )}
       {geometries.reclaimed && (
-        <mesh geometry={geometries.reclaimed} receiveShadow>
-          <meshStandardMaterial color={colors.ground} roughness={1} side={DoubleSide} />
-        </mesh>
+        <mesh
+          geometry={geometries.reclaimed}
+          material={surfaces.reclaimed.material}
+          receiveShadow
+        />
       )}
+
+      {/*
+        The near field. Hung off the terrain because it IS the terrain's
+        surface -- the grit at the kerb, the wet band at the waterline, the
+        tufts and the litter -- and because that keeps one switch for whether
+        the ground is drawn at all.
+      */}
+      <GroundDetail night={night} grassColor={colors.grass} />
     </group>
   )
 }

@@ -26,7 +26,13 @@ import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import { Color, type Vector3 } from 'three'
 import { BACKWATERS } from '../survey'
-import { pickReflectors, type Reflector } from './reflections'
+import {
+  clearWaterDatum,
+  eachReflector,
+  publishWaterDatum,
+  reflectorCount,
+} from './datum'
+import { MAX_REFLECTORS, selectReflectors, type Reflector } from './reflections'
 import {
   buildWaterGeometry,
   createWaterMaterial,
@@ -46,7 +52,17 @@ export type BackwatersProps = {
    * surveyed waterway, `BACKWATERS`.
    */
   shape?: readonly (readonly Vec2[])[]
-  /** Point lights on the shore to reflect. Safe to move or replace per frame. */
+  /**
+   * Point lights to reflect, in WORLD metres including y. Safe to move or
+   * replace per frame.
+   *
+   * OMITTED, the water reflects everything the other marine modules have
+   * registered with `./datum` -- the walkway's globes, the bridge's arch, the
+   * boats' lanterns. That is the normal case: those modules are mounted as flat
+   * siblings of this one in the scene, so there is no prop path from them to
+   * here, and with no reflectors at all the night water has nothing on it but
+   * its own body colour. Passing this prop overrides the lot.
+   */
   reflectors?: readonly Reflector[]
   /** Only shifts the wave clock, so two water bodies do not pulse in sync. */
   seed?: number
@@ -139,7 +155,11 @@ export default function Backwaters({
   const scale = useMemo(() => {
     const open = built.openness
     return {
-      foam: foamWidth ?? clamp(open * 0.18, 0.3, 2.6),
+      // Capped well below what `openness` alone would give on a 500 m basin.
+      // The shader now spends this on a CREST plus a contact shadow rather than
+      // on a gradient, and a 2.6 m crest reads as a painted stripe from the
+      // bank -- the band a lagoon actually laps over is well under a metre.
+      foam: foamWidth ?? clamp(open * 0.18, 0.3, 1.4),
       shallow: shallowDepth ?? clamp(open * 1.1, 2, 30),
       damp: clamp(open * 0.22, 0.4, 3),
       // Streaks have to die out before they would leave the water, so a column
@@ -148,11 +168,16 @@ export default function Backwaters({
     }
   }, [built.openness, built.area, foamWidth, shallowDepth, maxStreak])
 
-  const live = useMemo(
-    () => pickReflectors(reflectors ?? [], reflectorCapacity),
-    [reflectors, reflectorCapacity],
-  )
-  const capacity = reflectorCapacity ?? reflectorCapacityFor(live.length)
+  /**
+   * Slots the material is compiled for.
+   *
+   * Pinned by the caller normally. Left to us it follows whatever is registered
+   * -- and since that number changes as modules mount, it is rounded up to a
+   * bucket of eight by `reflectorCapacityFor` so the shader is not recompiled
+   * every time one more lamp appears.
+   */
+  const capacity =
+    reflectorCapacity ?? reflectorCapacityFor((reflectors ?? []).length || reflectorCount())
 
   const material = useMemo(
     () =>
@@ -169,11 +194,53 @@ export default function Backwaters({
   useEffect(() => () => material.dispose(), [material])
   useEffect(() => () => built.geometry.dispose(), [built])
 
-  // Scratch colours, so the frame loop allocates nothing.
-  const scratch = useMemo(
-    () => ({ sky: new Color(NIGHT_SKY), day: new Color(DAY_SKY), night: new Color(NIGHT_SKY), tint: new Color() }),
+  /**
+   * The datum, as one object mutated in place every frame.
+   *
+   * Also published from an effect, because the boats check their air draft
+   * against the bridge on MOUNT -- before the first frame callback has run --
+   * and a check made against a level of zero when the water is at -2.4 is not a
+   * check at all.
+   */
+  const datum = useMemo(
+    () => ({
+      level,
+      amplitude: waterAmplitudeFor(clamp(night, 0, 1)) * amplitude,
+      timeOffset: waterTimeOffset(seed),
+      shoreDamp: scale.damp,
+      shape,
+    }),
+    // Built once; every field is refreshed in useFrame below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
+
+  useEffect(() => {
+    datum.level = level
+    datum.shape = shape
+    datum.shoreDamp = scale.damp
+    datum.timeOffset = waterTimeOffset(seed)
+    publishWaterDatum(datum)
+    return () => clearWaterDatum()
+  }, [datum, level, shape, scale.damp, seed])
+
+  // Scratch, so the frame loop allocates nothing. `pool` and `picked` are
+  // reused arrays: `pool` is refilled from the registry every frame and `picked`
+  // holds the winners, so a 150-lamp promenade costs no garbage at all.
+  const scratch = useMemo(() => {
+    const pool: Reflector[] = []
+    return {
+      sky: new Color(NIGHT_SKY),
+      day: new Color(DAY_SKY),
+      night: new Color(NIGHT_SKY),
+      tint: new Color(),
+      pool,
+      picked: Array.from({ length: MAX_REFLECTORS }, () => null as Reflector | null),
+      collect: (reflector: Reflector) => {
+        pool.push(reflector)
+      },
+    }
+  }, [])
 
   useEffect(() => {
     const u = material.uniforms
@@ -191,20 +258,48 @@ export default function Backwaters({
   useFrame((state) => {
     const u = material.uniforms
     const n = clamp(night, 0, 1)
+    const live = waterAmplitudeFor(n) * amplitude
 
     u.uTime.value = state.clock.elapsedTime + waterTimeOffset(seed)
     u.uNight.value = n
-    u.uAmplitude.value = waterAmplitudeFor(n) * amplitude
+    u.uAmplitude.value = live
+    u.uWaterLevel.value = level
+
+    // Everything that floats, moors or passes under the bridge reads this.
+    // One object, mutated: it is written every frame and allocating here would
+    // hand the collector sixty objects a second for nothing.
+    datum.level = level
+    datum.amplitude = live
+    datum.timeOffset = waterTimeOffset(seed)
+    datum.shoreDamp = scale.damp
+    datum.shape = shape
+    publishWaterDatum(datum)
 
     if (skyColor) scratch.sky.set(skyColor)
     else scratch.sky.copy(scratch.day).lerp(scratch.night, n)
     ;(u.uSkyColor.value as Color).copy(scratch.sky)
 
     if (capacity > 0) {
+      // Gather the candidates -- the prop if there is one, otherwise everything
+      // the other marine modules have offered -- then keep the ones that matter
+      // from where the camera is actually standing. Brightness alone is the
+      // wrong rule on a promenade of identical lamps; see `selectReflectors`.
+      scratch.pool.length = 0
+      if (reflectors) for (const reflector of reflectors) scratch.pool.push(reflector)
+      else eachReflector(scratch.collect)
+
+      const chosen = selectReflectors(
+        scratch.pool,
+        state.camera.position.x,
+        state.camera.position.z,
+        capacity,
+        scratch.picked,
+      )
+
       const positions = u.uReflectorPos.value as Vector3[]
       const colors = u.uReflectorColor.value as Vector3[]
       for (let i = 0; i < capacity; i++) {
-        const r = live[i]
+        const r = i < chosen ? scratch.picked[i] : null
         if (r) {
           positions[i].set(r.x, r.y, r.z)
           scratch.tint.set(r.color)

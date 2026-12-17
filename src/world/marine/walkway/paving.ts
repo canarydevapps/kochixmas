@@ -35,7 +35,16 @@
  * below, and the sea wall drops from 0 to SEA_WALL_DROP on the water side.
  */
 
-import { BufferAttribute, BufferGeometry } from 'three'
+import {
+  BufferAttribute,
+  BufferGeometry,
+  DataTexture,
+  LinearMipmapLinearFilter,
+  RGBAFormat,
+  RepeatWrapping,
+  SRGBColorSpace,
+  UnsignedByteType,
+} from 'three'
 
 export type Vec2 = readonly [number, number]
 
@@ -621,9 +630,147 @@ const BORDER_TONE = '#8a7762'
 const KERB_TONE = '#9a9086'
 const SEA_WALL_TONE = '#7f7a72'
 
-/** Transverse cells across the deck. 9 gives a border band, two field bands
- *  and a centre run without the vertex count getting silly. */
-const CROSS_CELLS = 9
+/**
+ * Transverse cells across the deck.
+ *
+ * Was 9, which on a 12 m walkway is a 1.33 m paver -- correct for a promenade
+ * seen from the air and far too big underfoot. 13 brings it to 0.92 m, which is
+ * the slab size the real Marine Drive paving is laid in, and the first thing
+ * that tells a visitor at eye level what scale they are standing at. Still a
+ * border band, two field bands and a centre run.
+ */
+const CROSS_CELLS = 13
+
+/**
+ * Station pitch along the path, metres -- and therefore the LENGTH of a paver.
+ *
+ * Was 2 m, for the same reason the cross count was 9: it reads from above. At
+ * 1.1 m the pavers come out 0.92 x 1.1, near enough square, which is what the
+ * eye expects of slab paving and what makes the joints read as a grid running
+ * away under your feet rather than as long strips.
+ *
+ * It costs triangles -- about 21,000 for the whole 616 m ribbon against 9,000
+ * -- and buys them back by being one draw call either way. Furniture is spaced
+ * by true arc length, not by station index, so nothing moves because of this.
+ */
+export const STATION_STEP = 1.1
+
+/* ------------------------------------------------------- stone grain ----- */
+
+/**
+ * The grain of the stone, as a small tiling texture.
+ *
+ * A flat colour per paver is a flat colour per paver: from 1.7 m you are
+ * looking at a metre of it and there is nothing in it. Real granite has a
+ * speckle at a few millimetres and a mottle at a few centimetres, and that is
+ * the whole difference between "paving" and "a grey polygon". It multiplies the
+ * per-paver vertex tone, so the pattern is grain and the tone is still the
+ * stone -- two independent scales, which is what makes a tiling texture stop
+ * looking like a tiling texture.
+ *
+ * Raw bytes rather than a canvas, so this module still runs and can be measured
+ * outside a browser, like everything else in here.
+ *
+ * NORMALISED to a fixed band rather than written out raw. A multiplied map can
+ * only darken -- 8 bits top out at 1.0 -- so the raw sum of three octaves plus
+ * a quartz fleck either clips at the top (and every bright fleck reads as the
+ * same flat white) or has to be centred so low that the paving goes visibly
+ * grey. Remapping the finished field into [GRAIN_FLOOR, 1] gives a guaranteed
+ * contrast with nothing clipped at either end, and leaves the mean where the
+ * noise actually puts it -- about 0.93, so the stone loses seven percent of its
+ * value to the grain, which is what grain does to stone.
+ */
+export const GRAIN_FLOOR = 0.78
+
+export function buildPavingTexture(size = 128, seed = 7): DataTexture {
+  const data = new Uint8Array(size * size * 4)
+  const field = new Float32Array(size * size)
+
+  // Hashed value noise on a lattice, bilinear between. Wraps on `period` so the
+  // texture tiles without a seam.
+  const hash = (ix: number, iy: number, salt: number, period: number): number => {
+    const x = ((ix % period) + period) % period
+    const y = ((iy % period) + period) % period
+    let h = Math.imul(x * 374761393 + y * 668265263 + salt * 1274126177 + seed, 0x45d9f3b)
+    h = (h ^ (h >>> 15)) >>> 0
+    return h / 4294967296
+  }
+
+  const octave = (u: number, v: number, cells: number, salt: number): number => {
+    const fx = u * cells
+    const fy = v * cells
+    const ix = Math.floor(fx)
+    const iy = Math.floor(fy)
+    const tx = fx - ix
+    const ty = fy - iy
+    // Smoothstep, so the lattice does not show as a diamond grid.
+    const sx = tx * tx * (3 - 2 * tx)
+    const sy = ty * ty * (3 - 2 * ty)
+    const a = hash(ix, iy, salt, cells)
+    const b = hash(ix + 1, iy, salt, cells)
+    const c = hash(ix, iy + 1, salt, cells)
+    const d = hash(ix + 1, iy + 1, salt, cells)
+    return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy
+  }
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size
+      const v = y / size
+      // Mottle at a few centimetres, speckle at a few millimetres, and a
+      // hard-edged fleck for the quartz.
+      const mottle = octave(u, v, 4, 1) - 0.5
+      const speckle = octave(u, v, 16, 2) - 0.5
+      const grit = octave(u, v, 48, 3)
+      const fleck = grit > 0.78 ? (grit - 0.78) * 1.6 : 0
+      field[y * size + x] = mottle * 0.1 + speckle * 0.085 + fleck
+    }
+  }
+
+  // Remap into the band. Measured off the field itself rather than off the
+  // theoretical extremes, which the octaves never actually reach.
+  let lo = Infinity
+  let hi = -Infinity
+  for (const v of field) {
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  const span = hi - lo || 1
+  let sum = 0
+  for (let i = 0; i < field.length; i++) {
+    const value = GRAIN_FLOOR + ((field[i] - lo) / span) * (1 - GRAIN_FLOOR)
+    sum += value
+    const byte = Math.max(0, Math.min(255, Math.round(value * 255)))
+    const index = i * 4
+    data[index] = byte
+    data[index + 1] = byte
+    data[index + 2] = byte
+    data[index + 3] = 255
+  }
+
+  const texture = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType)
+  /**
+   * The mean value of the grain, so the caller can put the level back.
+   *
+   * A band of [0.78, 1] has a mean around 0.82, and left alone that is a 18%
+   * darkening of every paver -- not a look, a mistake, and on this project the
+   * standing complaint is that night goes unreadable. The material multiplies
+   * `map` by `color`, so a `color` of 1 / mean restores the average exactly
+   * while the grain keeps all of its contrast. Carried on the texture rather
+   * than hardcoded, so retuning the noise cannot silently darken the promenade.
+   */
+  texture.userData.grainMean = sum / field.length
+  texture.wrapS = RepeatWrapping
+  texture.wrapT = RepeatWrapping
+  // Mipmapped, because this is tiled across a kilometre and seen at a grazing
+  // angle for most of that: unfiltered it would crawl.
+  texture.generateMipmaps = true
+  texture.minFilter = LinearMipmapLinearFilter
+  texture.colorSpace = SRGBColorSpace
+  texture.anisotropy = 4
+  texture.needsUpdate = true
+  return texture
+}
 
 export function hexToRgb(hex: string): [number, number, number] {
   const value = Number.parseInt(hex.slice(1), 16)

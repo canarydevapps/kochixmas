@@ -103,10 +103,20 @@ export const ABUTMENT_OVERLAP = 2.6
 /**
  * Structural depth of the deck plate. Its TOP is at `deckHeight`.
  *
- * 0.35 matches the walkway slab exactly, so the two soffits line up as well as
- * the two walking surfaces — and on a 25.9 m span that is a realistic depth.
+ * 0.28, and DELIBERATELY thinner than the walkway slab's 0.35, which is the one
+ * place these two modules are allowed to disagree. Every centimetre of this
+ * number comes straight out of boat headroom: the channel offers 2.4 m from the
+ * water to the walking surface and the slab eats into it from the top down.
+ *
+ * It is not a cheat. The walkway slab spans between its own piers; this one is
+ * hung from the arch on hangers at 2.4 m pitch, so it spans 2.4 m and not 25.9,
+ * and 0.28 m is generous for that. The two soffits no longer line up at the
+ * abutment, which costs nothing — the joint is buried in a concrete bank seat.
+ *
+ * At 0.35 the fleet had 2.8 cm of air under the bridge, inside the swell's own
+ * 20.2 cm peak. See `navigationClearance`.
  */
-export const DECK_THICKNESS = 0.35
+export const DECK_THICKNESS = 0.28
 
 /** Handrail top above the walking surface. */
 export const RAILING_HEIGHT = 1.12
@@ -190,13 +200,39 @@ export function deckLength(span: number = DEFAULT_SPAN): number {
 }
 
 /**
+ * Paint, tolerance and the fact that a real soffit is never dead flat. Small,
+ * but it is the last thing between a hull and the concrete, so it is declared
+ * rather than left out.
+ */
+export const SOFFIT_MARGIN = 0.02
+
+/**
  * Headroom for anything passing underneath, metres: water surface to the
  * lowest steel or concrete over the channel centreline. The boats module
  * should size its 4-6 passenger craft against this and not against the deck
  * height, because the slab hangs below the walking surface.
+ *
+ * WHAT CHANGED AND WHY. This used to subtract a further 0.08 m, because the
+ * soffit lighting strip hung below the slab — and the strip was the lowest
+ * thing over the channel. At 2.4 m of deck height that left 1.97 m against a
+ * fleet air draft of 1.942 m: 2.8 cm, which is an eighth of the swell's own
+ * 20.2 cm peak and therefore not a clearance at all. Two things bought it back,
+ * both of them fixes rather than fudges:
+ *
+ *   * the strip moved OUTBOARD of the slab edge (`buildGlowGeometry`), where it
+ *     is flush with the soffit and still visible from the water and from below.
+ *     Nothing now hangs under the deck at all. That is also how these are
+ *     really fitted: a luminaire slung under a 2 m clearance would be the first
+ *     thing a boatman took off.
+ *   * the slab itself went from 0.35 m to 0.28 m, which is what hanging it off
+ *     the arch at 2.4 m pitch actually needs. See DECK_THICKNESS.
+ *
+ * Together: 2.4 - 0.28 - 0.02 = 2.10 m, against 1.917 m of air draft once the
+ * canopy came down 3 cm as well. 18.3 cm, and nine of those remain even if the
+ * bridge is mounted 6 cm off the waterline, which it has been.
  */
 export function navigationClearance(deckHeight: number = DEFAULT_DECK_HEIGHT): number {
-  return deckHeight - DECK_THICKNESS - 0.08
+  return deckHeight - DECK_THICKNESS - SOFFIT_MARGIN
 }
 
 export const DEFAULT_NAVIGATION_CLEARANCE = navigationClearance()
@@ -598,9 +634,12 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
   const railLength = deckLength(dims.span)
   const postStep = 1.5
   const postCount = Math.floor(railLength / postStep)
+  const postX = Array.from(
+    { length: postCount + 1 },
+    (_, i) => -railLength / 2 + 0.2 + (i * (railLength - 0.4)) / postCount,
+  )
   for (const side of [1, -1] as const) {
-    for (let i = 0; i <= postCount; i++) {
-      const x = -railLength / 2 + 0.2 + (i * (railLength - 0.4)) / postCount
+    for (const x of postX) {
       painter.add(
         new BoxGeometry(0.075, RAILING_HEIGHT, 0.075),
         STEEL_WHITE,
@@ -612,6 +651,43 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
         new BoxGeometry(railLength - 0.2, h === RAILING_HEIGHT ? 0.085 : 0.05, 0.11),
         h === RAILING_HEIGHT ? STEEL_WHITE : STEEL_SHADOW,
         [0, deckTop + h, side * railZ],
+      )
+    }
+
+    /*
+     * Vertical infill between the posts.
+     *
+     * Four horizontal rails at 28 cm centres read fine from the air and read as
+     * a gap you could put a leg through from two metres away — which is what a
+     * visitor leaning on this will be. Real footbridge parapets over water are
+     * infilled, both because a child fits between horizontals and because
+     * horizontals are a ladder. Slim bars at 120 mm clear, the standard that
+     * exists for exactly this, which also happens to be what makes the parapet
+     * read as a parapet at arm's length instead of as four lines in space.
+     *
+     * 0.19 m pitch over 31 m is 163 bars a side. They are 18 mm square and go
+     * into the same merged steel, so the whole railing is still part of one
+     * draw call; 3,900 triangles on the structure the player's hand is on is
+     * the cheapest detail in this module.
+     */
+    const INFILL_PITCH = 0.19
+    const infillSpan = railLength - 0.4
+    const infillCount = Math.floor(infillSpan / INFILL_PITCH)
+    for (let i = 0; i <= infillCount; i++) {
+      const x = -infillSpan / 2 + (i * infillSpan) / infillCount
+      // Skip where a post already stands, or the two z-fight.
+      let underPost = false
+      for (const px of postX) {
+        if (Math.abs(x - px) < 0.07) {
+          underPost = true
+          break
+        }
+      }
+      if (underPost) continue
+      painter.add(
+        new BoxGeometry(0.018, RAILING_HEIGHT - 0.3 - 0.0425, 0.018),
+        STEEL_SHADOW,
+        [x, deckTop + (0.3 + RAILING_HEIGHT - 0.0425) / 2, side * railZ],
       )
     }
   }
@@ -635,13 +711,39 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
     deckTop - DECK_THICKNESS / 2,
     0,
   ])
-  // A thin wearing course so the walking surface reads as a different material
-  // from the soffit. Its top is exactly at deckTop; it adds no height.
-  painter.add(
-    new BoxGeometry(length - 0.02, 0.06, dims.deckWidth - 0.02),
-    DECK_WEARING,
-    [0, deckTop - 0.03, 0],
-  )
+  /*
+   * The walking surface, as SLABS WITH JOINTS between them rather than one
+   * continuous plate.
+   *
+   * This is the single biggest thing on the bridge at walking height. A 31 m by
+   * 4.2 m box of flat grey is a floor you can see the whole of at once and read
+   * nothing from: no scale, no direction of travel, no sense of moving over
+   * anything. A real deck is cast or laid in bays with a joint every metre or
+   * so, and those joints running away under your feet are what tell you how
+   * fast you are crossing and how far there is to go.
+   *
+   * Each bay is 2 cm short of its pitch, so the plate below shows through as a
+   * dark line, and each carries its own tone off a cheap integer hash — poured
+   * bays never match, and a deck where they all do looks printed.
+   */
+  const BAY_PITCH = 1.05
+  const BAY_JOINT = 0.02
+  const bays = Math.max(1, Math.round((length - 0.04) / BAY_PITCH))
+  const bayPitch = (length - 0.04) / bays
+  const wearing = new Color(DECK_WEARING)
+  for (let i = 0; i < bays; i++) {
+    const x = -length / 2 + 0.02 + bayPitch * (i + 0.5)
+    // Deterministic, so the pattern does not depend on iteration order.
+    const h = (Math.imul(i + 1, 0x45d9f3b) >>> 18) / 16384
+    const shade = 0.9 + h * 0.2
+    const tone = `#${new Color(wearing.r * shade, wearing.g * shade, wearing.b * shade)
+      .getHexString()}`
+    painter.add(
+      new BoxGeometry(bayPitch - BAY_JOINT, 0.055, dims.deckWidth - 0.04),
+      tone,
+      [x, deckTop - 0.0275, 0],
+    )
+  }
 
   // Kerb upstands, inside the clearance already taken off the walkable width.
   for (const side of [1, -1] as const) {
@@ -699,13 +801,20 @@ export function buildGlowGeometry(dims: BridgeDims): BufferGeometry {
     }
   }
 
-  // The deck is lit from below in the reference: a continuous strip under each
-  // edge beam throwing light down onto the channel.
+  // The deck is lit from below in the reference: a continuous strip along each
+  // edge throwing light down onto the channel.
+  //
+  // OUTBOARD of the slab edge and FLUSH with the soffit, not slung under it.
+  // Slung under, it was the lowest thing over the channel and cost the boats
+  // 8 cm of a 2 m headroom — see `navigationClearance`. Out here it clears the
+  // slab's own footprint, so it still reads from the water and from directly
+  // below, and nothing of this module hangs into the navigation envelope.
+  const stripZ = dims.deckWidth / 2 + 0.09
   for (const side of [1, -1] as const) {
     painter.add(
-      new BoxGeometry(length - 1.4, 0.06, 0.16),
+      new BoxGeometry(length - 1.4, DECK_THICKNESS * 0.5, 0.14),
       LIGHT_COOL,
-      [0, deckTop - DECK_THICKNESS - 0.05, side * (dims.deckWidth / 2 - 0.25)],
+      [0, deckTop - DECK_THICKNESS + DECK_THICKNESS * 0.25, side * stripZ],
     )
   }
 
@@ -788,10 +897,11 @@ export function buildLightPoints(dims: BridgeDims, seed = DEFAULT_SEED): BufferG
   for (const side of [1, -1] as const) {
     for (let i = 0; i <= soffitBulbs; i++) {
       const x = -length / 2 + 0.7 + (i * (length - 1.4)) / soffitBulbs
+      // On the outboard strip, flush with the soffit — see buildGlowGeometry.
       point.set(
         x,
-        dims.deckHeight - DECK_THICKNESS - 0.06,
-        side * (dims.deckWidth / 2 - 0.25),
+        dims.deckHeight - DECK_THICKNESS * 0.75,
+        side * (dims.deckWidth / 2 + 0.09),
       )
       write(point, KIND_SOFFIT, 2.4 + rng() * 0.5, cool, i / soffitBulbs)
     }
@@ -851,4 +961,80 @@ export function bridgeBoundingSphere(dims: BridgeDims): Sphere {
 /** Footprint of the glow the bridge throws on the water, for the pool quad. */
 export function waterPoolSize(dims: BridgeDims): { length: number; width: number } {
   return { length: deckLength(dims.span) + 18, width: archOffsetZ(dims.deckWidth) * 2 + 20 }
+}
+
+// ---------------------------------------------------------------------------
+// What the water should reflect
+// ---------------------------------------------------------------------------
+
+/** One light the water module can reflect. Structurally its `Reflector`. */
+export type BridgeReflector = {
+  x: number
+  z: number
+  y: number
+  color: string
+  intensity: number
+}
+
+/**
+ * A handful of representative lights, in LOCAL bridge coordinates, for the
+ * water to reflect.
+ *
+ * Not one per bulb: there are 350 of them, the water has 24 slots in total, and
+ * a column per bulb would be 350 near-identical columns rather than the two
+ * bright arcs and the line of cool soffit light a photograph of this bridge
+ * actually puts on the channel. So the arch is sampled at six stations a rib
+ * (where the bulbs are densest in screen terms — the haunches and the crown),
+ * the soffit strips contribute three cool sources each, and the crown beacon
+ * one. Fifteen, which leaves the walkway and the boats room in the 24.
+ *
+ * The caller transforms these into world space; nothing here knows where the
+ * bridge is.
+ */
+export function bridgeReflectors(dims: BridgeDims): BridgeReflector[] {
+  const out: BridgeReflector[] = []
+  const point = new Vector3()
+
+  // The lit ribs. Biased towards the haunches, which is where the arch meets
+  // the water in the frame and where its reflection reads.
+  for (const side of [1, -1] as const) {
+    for (const t of [-0.82, -0.42, 0, 0.42, 0.82] as const) {
+      archPoint(dims, t, side, point)
+      out.push({
+        x: point.x,
+        z: point.z,
+        y: point.y,
+        color: LIGHT_WARM,
+        // The crown is 20 m up and throws a long, weak column; the haunches sit
+        // low and throw a short bright one. Weight accordingly.
+        intensity: 0.55 + 0.45 * Math.abs(t),
+      })
+    }
+  }
+
+  // The cool soffit wash, a couple of metres over the water: the blue half of
+  // "gold and blue reflections", and the one source here low enough to lay a
+  // hard bright column rather than a long soft one.
+  const length = deckLength(dims.span)
+  for (const side of [1, -1] as const) {
+    for (const u of [-0.3, 0, 0.3] as const) {
+      out.push({
+        x: u * length,
+        z: side * (dims.deckWidth / 2 + 0.09),
+        y: dims.deckHeight - DECK_THICKNESS * 0.75,
+        color: LIGHT_COOL,
+        intensity: 1.15,
+      })
+    }
+  }
+
+  out.push({
+    x: 0,
+    z: 0,
+    y: dims.deckHeight + dims.archRise + 0.5,
+    color: LIGHT_WARM,
+    intensity: 0.8,
+  })
+
+  return out
 }

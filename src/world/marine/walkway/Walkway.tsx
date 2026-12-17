@@ -1,14 +1,22 @@
 import { Instance, Instances } from '@react-three/drei'
 import { useFrame } from '@react-three/fiber'
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { AdditiveBlending, Color, DoubleSide, type Group } from 'three'
+import { registerReflectors, releaseReflectors } from '../water/datum'
 import {
   buildFurniture,
   buildGlobeSprite,
   walkwayGlow,
   type WalkwayCorridor,
 } from './furniture'
-import { buildPaving, buildRibbon, type Vec2, type WaterSide } from './paving'
+import {
+  STATION_STEP,
+  buildPaving,
+  buildPavingTexture,
+  buildRibbon,
+  type Vec2,
+  type WaterSide,
+} from './paving'
 
 /**
  * The Marine Drive Walkway, Ernakulam -- the broad paved promenade along the
@@ -83,7 +91,7 @@ export default function Walkway({
   seed = 20261231,
 }: WalkwayProps) {
   const build = useMemo(() => {
-    const ribbon = buildRibbon(path, width, 2)
+    const ribbon = buildRibbon(path, width, STATION_STEP)
     const paving = buildPaving(ribbon, width, waterSide, seed)
     const furniture = buildFurniture(ribbon, width, waterSide, seed)
     // A handful of samples down the path, for the LOD distance test: the
@@ -94,13 +102,56 @@ export default function Walkway({
     for (let i = 0; i < ribbon.stations.length; i += probeStep) {
       probes.push([ribbon.stations[i].x, ribbon.stations[i].z])
     }
-    return { ribbon, paving, furniture, probes, sprite: buildGlobeSprite() }
+    return {
+      ribbon,
+      paving,
+      furniture,
+      probes,
+      sprite: buildGlobeSprite(),
+      stone: buildPavingTexture(),
+    }
   }, [path, width, waterSide, seed])
+
+  /*
+   * One texture unit covers 1 / (uvScale * repeat) metres, and the deck's uv is
+   * baked at 0.35 per metre -- so 5.2 puts a tile every 0.55 m, which is just
+   * under a paver. Deliberately NOT a whole number of pavers: the grain and the
+   * tone are meant to be two independent scales, and a tile that lines up with
+   * the joints is a tile you can see.
+   */
+  useEffect(() => {
+    const stone = build.stone
+    stone.repeat.set(5.2, 5.2)
+    stone.needsUpdate = true
+    return () => stone.dispose()
+  }, [build])
+
+  /*
+   * The globes, offered to the water to reflect. These are the lights whose
+   * gold columns run down the backwaters at night; without this the water had
+   * no reflectors at all and the night surface was body colour and nothing else.
+   * They never move, so this is one registration for the life of the build.
+   */
+  useEffect(() => {
+    const globes = build.furniture.globeReflectors
+    if (globes.length === 0) return
+    registerReflectors('walkway', globes)
+    return () => releaseReflectors('walkway')
+  }, [build])
 
   const glow = walkwayGlow(night)
   const clamped = Math.min(1, Math.max(0, night))
   const wash = PAVING_WASH * clamped
   const poolTint = useMemo(() => new Color().setScalar(glow), [glow])
+  /**
+   * Puts back the value the stone grain takes out. See `grainMean`: the map is
+   * a multiplier that can only darken, so the material's own colour carries the
+   * level and the texture carries only the variation.
+   */
+  const stoneTint = useMemo(
+    () => new Color().setScalar(1 / Math.max(build.stone.userData.grainMean ?? 1, 0.05)),
+    [build],
+  )
   const globeTint = useMemo(() => new Color().setScalar(0.35 + 1.5 * glow), [glow])
 
   const detail = useRef<Group>(null)
@@ -126,6 +177,8 @@ export default function Walkway({
       <mesh geometry={build.paving.geometry} receiveShadow>
         <meshStandardMaterial
           vertexColors
+          map={build.stone}
+          color={stoneTint}
           roughness={0.92}
           emissive={LAMP_WASH}
           emissiveIntensity={wash}
@@ -319,11 +372,29 @@ export default function Walkway({
  * a plain function over the same inputs rather than something the component
  * publishes. Same path in, same corridor out.
  */
+const corridorCache = new Map<string, WalkwayCorridor>()
+
 export function walkwayCorridor(
   path: readonly (readonly [number, number])[],
   width = 12,
   waterSide: WaterSide = 'right',
   seed = 20261231,
 ): WalkwayCorridor {
-  return buildFurniture(buildRibbon(path, width, 2), width, waterSide, seed).corridor
+  // Memoised, because the crowd module asked for it in a comment and was right
+  // to: this builds the whole furniture set -- every lamp, baluster, palm and
+  // frond -- to hand back a centreline and a half width, and it is called from
+  // a lazy initialiser that a remount runs again.
+  const key = `${width}|${waterSide}|${seed}|${path.length}|${path[0]?.[0]}|${path[0]?.[1]}|${
+    path[path.length - 1]?.[0]
+  }|${path[path.length - 1]?.[1]}`
+  const hit = corridorCache.get(key)
+  if (hit) return hit
+  const corridor = buildFurniture(
+    buildRibbon(path, width, STATION_STEP),
+    width,
+    waterSide,
+    seed,
+  ).corridor
+  corridorCache.set(key, corridor)
+  return corridor
 }

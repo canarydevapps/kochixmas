@@ -1,3 +1,7 @@
+import { renderBreeze, renderCanopy, renderWaterLap } from './ambienceSynth'
+import { createResonator, createRng, normalise, onePoleCoefficient, sealLoop } from './dsp'
+import { FOOTSTEP_VARIANTS, renderFootstep } from './footstepSynth'
+
 /**
  * PLACEHOLDER SOUNDS — synthesised, not recorded.
  *
@@ -26,81 +30,38 @@
  * "first firework is silent" race), deterministic, and dependency-free.
  */
 
-/** The four stand-ins. Each one is a placeholder awaiting a real recording. */
-export type PlaceholderId = 'sea_wash' | 'crowd_murmur' | 'bell' | 'firework_boom'
-
 /**
- * Deterministic PRNG (mulberry32), mirroring `src/world/layout.ts` so the same
- * trick is used in both halves of the project. Deliberately duplicated rather
- * than imported: the audio engine must be able to boot before the 3D world
- * module graph exists (it is unlocked from a tap on the entry screen).
+ * Everything this engine can make a sound out of without a recording.
+ *
+ * TWO CLASSES OF ENTRY, and the distinction matters when reading the manifest:
+ *
+ *  - PLACEHOLDERS, awaiting a licensed recording: `sea_wash`, `crowd_murmur`,
+ *    `bell`, `firework_boom`. They are honest stand-ins so that the spatial
+ *    engine can be heard and debugged, and every one of them should be
+ *    replaced before launch.
+ *
+ *  - SYNTHESIS, which is the real thing: the six footsteps, the breeze, the
+ *    canopy and the water lap. These are filtered noise with structure, which
+ *    is what those sounds physically are, and a recording would not obviously
+ *    beat them. They are not waiting for anything. See footstepSynth.ts and
+ *    ambienceSynth.ts for why each one is in this class.
  */
-function createRng(seed: number): () => number {
-  let s = seed >>> 0
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0
-    let t = Math.imul(s ^ (s >>> 15), 1 | s)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
-/** One-pole low-pass. `cutoff` in Hz. Cheap, stable, good enough for noise beds. */
-function onePoleCoefficient(cutoffHz: number, sampleRate: number): number {
-  const x = Math.exp((-2 * Math.PI * cutoffHz) / sampleRate)
-  return x
-}
-
-/**
- * Two-pole resonator — the voice-like formants in the crowd bed. Returns a
- * stateful step function so each resonator keeps its own history.
- */
-function createResonator(freqHz: number, q: number, sampleRate: number): (x: number) => number {
-  const w = (2 * Math.PI * freqHz) / sampleRate
-  const r = Math.exp(-w / (2 * q))
-  const a1 = 2 * r * Math.cos(w)
-  const a2 = -(r * r)
-  let y1 = 0
-  let y2 = 0
-  return (x: number) => {
-    const y = x * (1 - r) + a1 * y1 + a2 * y2
-    y2 = y1
-    y1 = y
-    return y
-  }
-}
-
-/**
- * Make a looping buffer seamless by crossfading its tail back over its head.
- * Without this every loop point clicks, and a click every 8 seconds is exactly
- * the kind of artefact that gets blamed on the panner instead of the asset.
- * The buffer gets `fade` seconds shorter.
- */
-function sealLoop(data: Float32Array, fadeSamples: number): Float32Array {
-  const out = new Float32Array(data.length - fadeSamples)
-  out.set(data.subarray(0, out.length))
-  for (let i = 0; i < fadeSamples; i++) {
-    // Equal-power crossfade: constant perceived level across the splice.
-    const t = i / fadeSamples
-    const a = Math.cos(t * Math.PI * 0.5)
-    const b = Math.sin(t * Math.PI * 0.5)
-    out[i] = (out[i] ?? 0) * b + (data[out.length + i] ?? 0) * a
-  }
-  return out
-}
-
-/** Peak-normalise to `peak` so placeholders do not blow the mix apart. */
-function normalise(channels: Float32Array[], peak: number): void {
-  let max = 0
-  for (const ch of channels) {
-    for (let i = 0; i < ch.length; i++) max = Math.max(max, Math.abs(ch[i] ?? 0))
-  }
-  if (max <= 1e-6) return
-  const k = peak / max
-  for (const ch of channels) {
-    for (let i = 0; i < ch.length; i++) ch[i] = (ch[i] ?? 0) * k
-  }
-}
+export type PlaceholderId =
+  // Placeholders — awaiting recordings.
+  | 'sea_wash'
+  | 'crowd_murmur'
+  | 'bell'
+  | 'firework_boom'
+  // Synthesis — the finished article.
+  | 'breeze'
+  | 'canopy'
+  | 'water_lap'
+  | 'step_grass'
+  | 'step_stone'
+  | 'step_sand'
+  | 'step_tar'
+  | 'step_wood'
+  | 'step_bridge'
 
 /**
  * PLACEHOLDER — sea wash. Awaiting a real recording of the surf at Fort Kochi
@@ -262,28 +223,57 @@ function renderFireworkBoom(sampleRate: number): Float32Array[] {
   return out
 }
 
-const RENDERERS: Record<PlaceholderId, (sampleRate: number) => Float32Array[]> = {
+type Renderer = (sampleRate: number, variant: number) => Float32Array[]
+
+const RENDERERS: Record<PlaceholderId, Renderer> = {
   sea_wash: renderSeaWash,
   crowd_murmur: renderCrowdMurmur,
   bell: renderBell,
   firework_boom: renderFireworkBoom,
+  breeze: renderBreeze,
+  canopy: renderCanopy,
+  water_lap: renderWaterLap,
+  step_grass: (sr, v) => renderFootstep(sr, 'grass', v),
+  step_stone: (sr, v) => renderFootstep(sr, 'stone', v),
+  step_sand: (sr, v) => renderFootstep(sr, 'sand', v),
+  step_tar: (sr, v) => renderFootstep(sr, 'tar', v),
+  step_wood: (sr, v) => renderFootstep(sr, 'wood', v),
+  step_bridge: (sr, v) => renderFootstep(sr, 'bridge', v),
 }
 
-/** Which placeholders are safe to loop (the two beds); the hits are one-shots. */
+/** Which placeholders are safe to loop (the beds); the hits are one-shots. */
 export const PLACEHOLDER_LOOPS: Readonly<Record<PlaceholderId, boolean>> = {
   sea_wash: true,
   crowd_murmur: true,
   bell: false,
   firework_boom: false,
+  breeze: true,
+  canopy: true,
+  water_lap: true,
+  step_grass: false,
+  step_stone: false,
+  step_sand: false,
+  step_tar: false,
+  step_wood: false,
+  step_bridge: false,
+}
+
+/**
+ * How many independent renderings each id has. More than one only where the
+ * sound fires repeatedly and fast enough that a single buffer would be heard
+ * as a repeat — i.e. the footsteps. See footstepSynth.ts.
+ */
+export function placeholderVariants(id: PlaceholderId): number {
+  return id.startsWith('step_') ? FOOTSTEP_VARIANTS : 1
 }
 
 /**
  * Render a placeholder into a buffer for `ctx`. Synchronous and pure given the
- * sample rate; the engine caches the result, since rendering nine seconds of
- * noise is a few milliseconds of work we only want to do once.
+ * sample rate and variant; the engine caches the result, since rendering nine
+ * seconds of noise is a few milliseconds of work we only want to do once.
  */
-export function renderPlaceholder(ctx: BaseAudioContext, id: PlaceholderId): AudioBuffer {
-  const channels = RENDERERS[id](ctx.sampleRate)
+export function renderPlaceholder(ctx: BaseAudioContext, id: PlaceholderId, variant = 0): AudioBuffer {
+  const channels = RENDERERS[id](ctx.sampleRate, variant)
   const length = channels[0]?.length ?? 1
   const buffer = ctx.createBuffer(channels.length, length, ctx.sampleRate)
   for (let c = 0; c < channels.length; c++) {

@@ -165,14 +165,20 @@ export const BOAT = {
   /**
    * Underside of the canopy roof above the waterline, metres.
    *
-   * NOT a style choice. The Rainbow Bridge offers 1.97 m of air over the
-   * channel (its lighting strip hangs below the soffit, so the 2.40 m deck
-   * surface is not the lowest thing), and a boat that pitches and rolls on the
-   * swell has to fit under it with the canopy, the roof above it and the worst
-   * of the motion all added up. See AIR_DRAFT in boatModel.ts, which is the
-   * number actually checked against the bridge.
+   * NOT a style choice. The Rainbow Bridge offers 2.10 m of air over the
+   * channel and a boat that pitches and rolls on the swell has to fit under it
+   * with the canopy, the roof above it and the worst of the motion all added
+   * up. See AIR_DRAFT in boatModel.ts, which is the number actually checked
+   * against the bridge.
+   *
+   * 1.47 and not 1.50. Three centimetres is nothing to look at and the whole
+   * margin was 2.8 cm before this: the bridge gave back 13 cm (a thinner hung
+   * slab, and its soffit light moved outboard so nothing dangles into the
+   * channel) and the fleet gives back 3, which is as much as it can without
+   * putting the roof on a seated passenger's head — SEATED_HEAD is 1.353, so
+   * there are 11.7 cm of headroom left and a tall fare already ducks.
    */
-  canopy: 1.5,
+  canopy: 1.47,
   /** Seats, so four to six passengers plus the boatman. */
   seats: 6,
   /** Comfortable cruise band, m/s — roughly 4.3 to 5.8 knots. */
@@ -330,14 +336,68 @@ export function circuitLength(lane: Lane, laneHalfWidth = DEFAULT_LANE_HALF_WIDT
  * semicircle. `out` is left holding the point AND the direction of travel
  * there, which is what the boat steers towards.
  */
+/** Scratch for the corner rounding below; module-level so nothing allocates. */
+const smoothBack: LaneSample = { x: 0, z: 0, tx: 0, tz: 0 }
+const smoothFore: LaneSample = { x: 0, z: 0, tx: 0, tz: 0 }
+
+/**
+ * Samples the lane at `q` and offsets the point `side * radius` to the left of
+ * travel, WITH THE CORNER ROUNDED.
+ *
+ * The offset used to be taken from the raw tangent at the sampled point, and a
+ * polyline's tangent changes discontinuously at a vertex, so the offset point
+ * jumped sideways by 2 * radius * sin(turn / 2) the instant the sample crossed
+ * one. On the composed channel lane that is a 20-degree bend at 9 m of offset:
+ * the carrot TELEPORTED 3.1 m across the water. A boat chasing it swung 67
+ * degrees off, which cost it its throttle, which cost it its steerage, and it
+ * stopped there for the rest of the run with its whole lane queued behind it.
+ * Three separate "traffic" symptoms, one geometric cause.
+ *
+ * Averaging the tangent over a window of arc length either side turns that
+ * corner into a fillet of roughly the offset's own radius, which is the line a
+ * boat would take through it anyway. The sampled POSITION is left alone, so
+ * along-track progress stays honest; only the lateral placement is smoothed.
+ * The direction of travel is the smoothed tangent too, so the heading the boat
+ * steers to sweeps round the corner instead of snapping.
+ */
+function offsetSample(
+  lane: Lane,
+  q: number,
+  radius: number,
+  side: number,
+  out: LaneSample,
+): void {
+  sampleLane(lane, q, out)
+  const window = Math.min(Math.max(radius, 0.5), lane.length * 0.25)
+  const back = lane.closed ? q - window : Math.max(q - window, 0)
+  const fore = lane.closed ? q + window : Math.min(q + window, lane.length)
+  sampleLane(lane, lane.closed ? wrapLength(back, lane.length) : back, smoothBack)
+  sampleLane(lane, lane.closed ? wrapLength(fore, lane.length) : fore, smoothFore)
+  let tx = out.tx * 2 + smoothBack.tx + smoothFore.tx
+  let tz = out.tz * 2 + smoothBack.tz + smoothFore.tz
+  const length = Math.hypot(tx, tz)
+  if (length > 1e-6) {
+    tx /= length
+    tz /= length
+    out.tx = tx
+    out.tz = tz
+  }
+  // Left of travel is the tangent turned +90 degrees about Y: (tz, -tx).
+  out.x += out.tz * radius * side
+  out.z += -out.tx * radius * side
+}
+
+/** Wraps an arc-length position into [0, length). */
+function wrapLength(q: number, length: number): number {
+  const w = q % length
+  return w < 0 ? w + length : w
+}
+
 function carrotAt(lane: Lane, p: number, offset: number, out: LaneSample): void {
   if (lane.closed) {
     let q = p % lane.length
     if (q < 0) q += lane.length
-    sampleLane(lane, q, out)
-    // Left of travel is the tangent turned +90 degrees about Y: (tz, -tx).
-    out.x += out.tz * offset
-    out.z += -out.tx * offset
+    offsetSample(lane, q, offset, 1, out)
     return
   }
 
@@ -349,9 +409,7 @@ function carrotAt(lane: Lane, p: number, offset: number, out: LaneSample): void 
 
   // Leg 1: out along the lane, offset to the left of travel.
   if (q < lane.length) {
-    sampleLane(lane, q, out)
-    out.x += out.tz * radius
-    out.z += -out.tx * radius
+    offsetSample(lane, q, radius, 1, out)
     return
   }
 
@@ -366,10 +424,8 @@ function carrotAt(lane: Lane, p: number, offset: number, out: LaneSample): void 
   // Leg 2: back along the lane, offset to the other side, travelling reversed.
   if (q < lane.length * 2 + arc) {
     const back = lane.length * 2 + arc - q
-    sampleLane(lane, back, out)
     // The far side of the centreline from leg 1, and travelling the other way.
-    out.x -= out.tz * radius
-    out.z -= -out.tx * radius
+    offsetSample(lane, back, radius, -1, out)
     out.tx = -out.tx
     out.tz = -out.tz
     return
@@ -404,6 +460,101 @@ function turnAbout(out: LaneSample, theta: number, radius: number, way: number):
   // d/dtheta of the above, already unit length: the direction of travel.
   out.tx = -lx * sin + tx * cos
   out.tz = -lz * sin + tz * cos
+}
+
+/**
+ * The tightest circuit a boat can actually hold, metres.
+ *
+ * The hairpin at each end of an open lane is an arc of radius `laneHalfWidth`,
+ * and a launch at the slowest speed it will creep round a turn (0.45 m/s) at
+ * its yaw limit (0.28 rad/s) has a 1.6 m turning circle. That is the hard
+ * floor; 4 m is where the boat still holds the arc without swinging wide enough
+ * to leave the lane, and narrower than that the circuit is a shape no boat can
+ * follow rather than a lane.
+ */
+export const MIN_LANE_HALF_WIDTH = 4
+
+export type ResolvedLanes = {
+  lanes: Lane[]
+  laneHalfWidth: number[]
+  /** Indices, in the ORIGINAL list, of lanes that were dropped. */
+  dropped: number[]
+  notes: string[]
+}
+
+/**
+ * Settles a set of lanes into something that can actually be run, rather than
+ * rendering a layout that gridlocks.
+ *
+ * `diagnoseLanes` reports overlapping lanes and that is all it does, which left
+ * the caller's defect on the water: measured on the composed layout, lanes 1
+ * and 2 pass 12.9 m apart while their circuits are 13 m wide, so their out and
+ * return legs interleave — and over twenty simulated minutes NINE of fourteen
+ * boats ended up permanently stopped, giving way to each other in a pile at
+ * the crossing. Half the fleet parked in open water is not a warning-level
+ * problem.
+ *
+ * So two lanes that conflict are first NARROWED, if narrowing can separate
+ * them and still leave a circuit a boat can hold, and otherwise the later one
+ * is DROPPED. A lane that cannot be run safely is not run — the same judgement
+ * `prepareLanes` already makes about a lane that collapses to a point. The
+ * caller is told which, and why, so the fix can go back into the layout where
+ * it belongs.
+ */
+export function resolveLanes(
+  lanes: readonly Lane[],
+  laneHalfWidth: number | readonly number[] = DEFAULT_LANE_HALF_WIDTH,
+): ResolvedLanes {
+  const halves = lanes.map((_, i) => {
+    const value = typeof laneHalfWidth === 'number' ? laneHalfWidth : laneHalfWidth[i]
+    return Number.isFinite(value) && value > 0.05 ? (value as number) : DEFAULT_LANE_HALF_WIDTH
+  })
+  const keep = lanes.map(() => true)
+  const notes: string[] = []
+  const dropped: number[] = []
+
+  for (let i = 0; i < lanes.length; i++) {
+    if (!keep[i]) continue
+    for (let j = i + 1; j < lanes.length; j++) {
+      if (!keep[j]) continue
+      const gap = laneGap(lanes[i], lanes[j])
+      const need = halves[i] + halves[j] + BOAT.length
+      if (gap >= need) continue
+
+      // Can narrowing both of them separate the circuits? Share the available
+      // room evenly, and only if both ends stay above the turning floor.
+      const share = (gap - BOAT.length) / 2
+      if (share >= MIN_LANE_HALF_WIDTH) {
+        const was = `${halves[i].toFixed(1)}/${halves[j].toFixed(1)}`
+        halves[i] = Math.min(halves[i], share)
+        halves[j] = Math.min(halves[j], share)
+        notes.push(
+          `lanes ${i} and ${j} pass ${gap.toFixed(1)} m apart, so their circuits were ` +
+            `narrowed from ${was} m to ${halves[i].toFixed(1)}/${halves[j].toFixed(1)} m ` +
+            `to keep them separate. Widen the gap in the layout to get the width back.`,
+        )
+        continue
+      }
+
+      keep[j] = false
+      dropped.push(j)
+      notes.push(
+        `lane ${j} DROPPED: it passes ${gap.toFixed(1)} m from lane ${i}, which needs ` +
+          `${need.toFixed(1)} m, and narrowing both to the ${MIN_LANE_HALF_WIDTH} m a boat ` +
+          `can turn in would still need ${(MIN_LANE_HALF_WIDTH * 2 + BOAT.length).toFixed(1)} m. ` +
+          `Run them both and the two fleets give way to each other until they stop: measured, ` +
+          `nine of fourteen boats parked. Move the lane apart in the layout, or remove it.`,
+      )
+    }
+  }
+
+  const out: ResolvedLanes = { lanes: [], laneHalfWidth: [], dropped, notes }
+  for (let i = 0; i < lanes.length; i++) {
+    if (!keep[i]) continue
+    out.lanes.push(lanes[i])
+    out.laneHalfWidth.push(halves[i])
+  }
+  return out
 }
 
 /** Shortest distance from a point to a lane's centreline, metres. */
@@ -557,6 +708,25 @@ const CURVE_PROBE = 5
 /** Slowest a boat will creep round a turn rather than stopping dead, m/s. */
 const TURN_CREEP = 0.45
 
+/**
+ * How far ahead a meeting has to be before a boatman does anything about it.
+ *
+ * At cruise a launch takes about five seconds to come off the throttle and
+ * another few to answer the helm, so fourteen seconds is roughly twice the
+ * time it needs — far enough to act on, near enough that it is not reacting to
+ * a boat that will have altered course by then anyway.
+ */
+const CPA_HORIZON = 14
+
+/**
+ * Closest approach that counts as a clean pass, metres between CENTRES.
+ *
+ * 2.6 beams, so two hulls pass with the better part of four metres of water
+ * between their gunwales. Anything wider than this is a pass and needs no
+ * action; anything narrower is a meeting.
+ */
+const SAFE_PASS = BOAT.beam * 2.6
+
 /** Wraps an angle into (-pi, pi]. */
 function wrapAngle(a: number): number {
   let v = (a + Math.PI) % (Math.PI * 2)
@@ -582,8 +752,12 @@ export function stepFleet(
 
   for (const boat of boats) {
     const lane = fleet.lanes[boat.lane]
-    const loop = circuitLength(lane, fleet.laneHalfWidth[boat.lane])
+    const laneHalf = fleet.laneHalfWidth[boat.lane] ?? DEFAULT_LANE_HALF_WIDTH
+    const loop = circuitLength(lane, laneHalf)
     let wanted = boat.cruise
+    // Set when another boat is genuinely in the way, so the manoeuvring floor
+    // further down does not drive this one into it.
+    let blocked = false
 
     /* --- hold station behind whoever is ahead on the same circuit ------ */
     let gap = Infinity
@@ -594,8 +768,24 @@ export function stepFleet(
       if (ahead < gap) gap = ahead
     }
     if (gap < BOAT.followGap * 2.2) {
-      // Linear gap controller: closed right up, stop; a clear gap, full speed.
-      wanted = Math.min(wanted, Math.max(0, (gap - BOAT.followGap) * 0.4))
+      /*
+       * Gap controller. Zero at 60% of the following gap, full cruise at 2.5x
+       * it, linear between.
+       *
+       * It used to be `(gap - followGap) * 0.4`, which commands a DEAD STOP at
+       * exactly the gap it is trying to hold. A proportional controller whose
+       * setpoint is also its zero does not hold station, it queues: measured on
+       * the channel lane, all seven boats ended up in a line 14-15 m apart with
+       * every one of them commanded to a standstill, and the lane became a car
+       * park. Holding a gap means matching speed at that gap, not stopping at
+       * it, so the ramp now starts well inside the target and reaches cruise
+       * well outside it. Equilibrium lands near 2.1x the following gap, which is
+       * what a boatman astern of another actually holds.
+       */
+      const close = BOAT.followGap * 0.6
+      const clear = BOAT.followGap * 2.5
+      const t = (gap - close) / (clear - close)
+      wanted = Math.min(wanted, boat.cruise * Math.min(Math.max(t, 0), 1))
     }
 
     /* --- give way across lanes ----------------------------------------- */
@@ -611,23 +801,72 @@ export function stepFleet(
       const dz = other.z - boat.z
       const range = Math.hypot(dx, dz)
       if (range > BOAT.giveWay) continue
-      const closing =
-        (Math.sin(boat.heading) * boat.speed - Math.sin(other.heading) * other.speed) *
-          dx +
-        (Math.cos(boat.heading) * boat.speed - Math.cos(other.heading) * other.speed) *
-          dz
-      if (closing <= 0) continue
-      // Inside `floor` the give-way boat takes the way OFF ALTOGETHER rather
-      // than creeping. An earlier version throttled to 8% of cruise, which at
-      // 0.2 m/s still carried it into the other boat: the verifier measured a
-      // 0.68 m closest approach. Zero means zero.
-      const floor = BOAT.length * 2
-      const slack = (range - floor) / Math.max(BOAT.giveWay - floor, 1)
-      const give = boat.index > other.index ? 0 : 0.45
-      wanted = Math.min(
-        wanted,
-        boat.cruise * (give + (1 - give) * Math.min(Math.max(slack, 0), 1)),
-      )
+
+      /*
+       * Is this one astern of us on our own circuit?
+       *
+       * The gap controller above owns longitudinal spacing on a lane, and the
+       * It matters because the gap controller above already owns longitudinal
+       * spacing on a lane, and the boat behind is the one that keeps station.
+       * Throttling back for a boat BEHIND you is how a
+       * queue becomes a deadlock, and it did: boats 4 and 5 of the composed
+       * fleet sat 8.4 m apart and stationary for 800 of 1,200 simulated
+       * seconds, with the other five queued behind them, because the boat IN
+       * in front kept easing off for the boat astern of it.
+       *
+       * So the give-way throttle below skips a boat astern. The close-quarters
+       * stop does NOT: see there for why.
+       */
+      let astern = false
+      if (other.lane === boat.lane) {
+        let ahead = (other.progress - boat.progress) % loop
+        if (ahead < 0) ahead += loop
+        astern = ahead > loop * 0.5
+      }
+
+      /*
+       * WHERE THESE TWO WILL ACTUALLY BE, not where they are.
+       *
+       * The test used to be "is the range closing right now", and that is the
+       * wrong question on a one-way circuit. The out and return legs of a lane
+       * run 2 x laneHalfWidth apart, which in this channel is 18 m -- a clean
+       * port-to-port pass with 15 m of water between the hulls -- and the two
+       * boats are closing for every metre of the approach. So every meeting
+       * throttled the give-way boat to a crawl, it fell behind, the boat behind
+       * it caught up, and the whole return leg collapsed into a convoy sitting
+       * at followGap: measured, four of seven boats on the channel lane spent a
+       * quarter to a half of twenty minutes stopped.
+       *
+       * The right question is the closest point of approach. Two boats on
+       * parallel opposite courses have a CPA of 18 m and need do nothing at
+       * all; two on converging courses have a CPA near zero and must act, long
+       * before the range alone looks alarming. This is also what a boatman
+       * reads off the bearing: a constant bearing means a collision, a changing
+       * one means a pass.
+       */
+      const rvx = Math.sin(other.heading) * other.speed - Math.sin(boat.heading) * boat.speed
+      const rvz = Math.cos(other.heading) * other.speed - Math.cos(boat.heading) * boat.speed
+      const rv2 = rvx * rvx + rvz * rvz
+      const approach = dx * rvx + dz * rvz
+      // Positive while the range is shrinking, in metres per second.
+      const closingSpeed = -approach / Math.max(range, 0.001)
+      const tcpa = rv2 > 1e-9 ? -approach / rv2 : 0
+      const cpa =
+        tcpa > 0 ? Math.hypot(dx + rvx * tcpa, dz + rvz * tcpa) : range
+
+      if (!astern && tcpa > 0 && tcpa <= CPA_HORIZON && cpa < SAFE_PASS) {
+        // Inside `floor` the give-way boat takes the way OFF ALTOGETHER rather
+        // than creeping. An earlier version throttled to 8% of cruise, which at
+        // 0.2 m/s still carried it into the other boat: the verifier measured a
+        // 0.68 m closest approach. Zero means zero.
+        const floor = BOAT.length * 2
+        const slack = (range - floor) / Math.max(BOAT.giveWay - floor, 1)
+        const give = boat.index > other.index ? 0 : 0.45
+        wanted = Math.min(
+          wanted,
+          boat.cruise * (give + (1 - give) * Math.min(Math.max(slack, 0), 1)),
+        )
+      }
       // The last word, and it applies to the stand-on boat too. Giving way
       // alone is not enough: the boat that holds its course will otherwise
       // motor straight into the one that stopped for it, which is exactly what
@@ -635,7 +874,49 @@ export function stepFleet(
       // boats this close both stop, which on crossing lanes can leave them in
       // a standoff. That is a caller's bug, reported by `diagnoseLanes`, and a
       // standoff is a great deal better than two hulls in the same place.
-      if (range < BOAT.length * 1.1) wanted = 0
+      //
+      // THE RANGE HAS TO SCALE WITH CLOSING SPEED, AND ONLY FOR THE BOAT THAT
+      // IS GIVING WAY.
+      //
+      // A flat 1.1 hull lengths is the range at which a stop is DECIDED, not
+      // the range in which one can be MADE: two boats closing at 6 m/s cover
+      // those 8.8 m in 1.5 s and full astern at 1.8 m/s^2 needs 3.3 s. So the
+      // give-way boat stops at one hull length plus the room the closing speed
+      // needs, which is the arithmetic a boatman does by eye.
+      //
+      // Applying that to BOTH boats deadlocks them, and not theoretically:
+      // measured over twenty simulated minutes on the composed lanes, a pair
+      // froze nose to nose for 1,197 seconds. Both stop, so neither closes, so
+      // neither has a reason to move, so neither does. The stand-on boat
+      // therefore keeps the original close-quarters rule and nothing more — it
+      // holds its course, crosses, and the give-way boat gets its water back.
+      // That asymmetry is also the actual rule of the road.
+      //
+      // GATED ON ACTUALLY CLOSING, which is what keeps it from latching. Two
+      // boats stopped inside the range are not converging on anything, and a
+      // rule that holds them there forever turns a moment's caution into a
+      // permanent fixture in the middle of the water. The instant either starts
+      // closing again the stop fires again, so the separation is still
+      // guaranteed; what is not guaranteed is a deadlock.
+      // It is owed to EVERY boat, including one astern. Exempting the boat in
+      // front was wrong, and measurably: a boat recovering its line after a
+      // corner swung back across the lane and passed through a stopped boat
+      // 12 m astern of it ON THE CIRCUIT but 2.4 m away in the water. Circuit
+      // distance is not distance.
+      // The threshold is a real closing speed, not any closing speed at all. Two
+      // boats drifting together at 2 mm/s are not closing on each other in any
+      // sense a boatman would recognise, but they satisfied `> 0`, which left
+      // them each holding the other's steerage hostage: a pair sat 6 m apart
+      // creeping at a quarter of a centimetre a second for 800 seconds, neither
+      // able to turn, because each was "closing" on the other.
+      if (closingSpeed > 0.05) {
+        const room =
+          boat.index > other.index ? (closingSpeed * closingSpeed) / (2 * BOAT.brake) : 0
+        if (range < BOAT.length * 1.05 + room) {
+          wanted = 0
+          blocked = true
+        }
+      }
     }
 
     /* --- steer to the carrot ------------------------------------------- */
@@ -674,6 +955,53 @@ export function stepFleet(
     }
     // And still ease off for an error that has opened up anyway.
     wanted *= 1 - Math.min(Math.abs(error) / (Math.PI * 0.5), 1) * 0.82
+
+    /*
+     * A BOAT WITH NO WAY ON CANNOT STEER, so the throttle must not go to zero
+     * while there is still a head to bring round.
+     *
+     * The rudder works on the water flowing past it: yaw authority falls with
+     * speed and at a standstill there is none. Put those two facts together
+     * with the throttle cut above -- which takes 82% of the way off for a
+     * 90-degree error -- and a boat that overshoots a corner has a large error,
+     * therefore no throttle, therefore no steerage, therefore the error never
+     * comes off, therefore no throttle. It is stuck, permanently, and it was:
+     * measured, one boat met the bend at x = 170, swung to a 65-degree error,
+     * and sat dead in the water at that exact spot for the last 800 seconds of
+     * a 1,200-second run with its entire lane queued up behind it. Nine boats
+     * idle in the middle of the festival.
+     *
+     * A boatman in that position does the obvious thing and gives it a burst of
+     * throttle to kick the head round. So does this: while the head is off by
+     * more than about 20 degrees, and nothing is actually in the way, the boat
+     * keeps enough way on to answer the helm. `blocked` is the exception -- a
+     * boat stopping for another boat stops, and gets its steerage back the
+     * moment that boat is clear.
+     */
+    if (!blocked && Math.abs(error) > 0.35) wanted = Math.max(wanted, TURN_CREEP)
+
+    /*
+     * BACK INSIDE YOUR OWN WATER.
+     *
+     * A boat pushed off the line -- by a give-way, by a corner it took too
+     * fast -- was free to carry on at cruise while it came back, and a turning
+     * circle is proportional to speed: 9 m at cruise, 4.5 m at half. So it
+     * swung wider still. Measured on the channel lane, one boat reached 14.3 m
+     * of cross-track on a 9 m half-width, which put it 5 m into the other
+     * carriageway, through a boat that had stopped to let it past, 2.4 m
+     * between their centres. Two 8 m hulls at 2.4 m are not passing, they are
+     * in each other.
+     *
+     * Slowing down is how a boat recovers a line, so the further out it is the
+     * less way it carries, down to a quarter of cruise a full half-width
+     * outside. That is enough to turn inside the excursion instead of around
+     * it.
+     */
+    const excursion = Math.abs(boat.crossTrack) - laneHalf
+    if (excursion > 0) {
+      wanted = Math.min(wanted, boat.cruise * Math.max(0.25, 1 - excursion / laneHalf))
+    }
+
     wanted = Math.min(Math.max(wanted, 0), boat.cruise)
 
     const rate = wanted > boat.speed ? BOAT.accel : BOAT.brake
@@ -693,10 +1021,19 @@ export function stepFleet(
     boat.z += Math.cos(boat.heading) * boat.speed * step
 
     /* --- the carrot ----------------------------------------------------- */
-    // It runs at the boat's own speed, and is reined in when the boat has
-    // fallen behind, so it can never tow a boat off its lane.
+    // It runs at the boat's own speed, and is HELD when the boat has fallen
+    // behind, so it can never tow a boat off its lane -- and, just as
+    // importantly, so `progress` never runs away from the hull.
+    //
+    // The leash used to be 0.25 rather than 0, which let the carrot creep on
+    // while the boat was stuck. `progress` is what the following-gap rule
+    // measures, so a boat whose carrot had crept 13 m ahead of it reported a
+    // comfortable 15 m gap to the boat in front while actually sitting 2.3 m
+    // off its transom. Measured, exactly that. A held carrot keeps the circuit
+    // position and the hull in agreement, which is the whole premise the gap
+    // rule rests on.
     const lag = Math.hypot(carrot.x - boat.x, carrot.z - boat.z)
-    const leash = lag > lookahead * 1.8 ? 0.25 : 1
+    const leash = lag > lookahead * 1.8 ? 0 : 1
     boat.progress = (boat.progress + boat.speed * step * leash) % loop
     if (boat.progress < 0) boat.progress += loop
 

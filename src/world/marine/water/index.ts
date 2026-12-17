@@ -61,6 +61,34 @@ export {
   packReflectors,
   pickReflectors,
   reflectionsGlsl,
+  selectReflectors,
   type PackedReflectors,
   type Reflector,
 } from './reflections'
+
+export { waterDetailGlsl } from './waterSurface'
+
+/**
+ * The live water datum and the reflector pool -- how the marine modules, which
+ * the scene mounts as flat siblings, agree on where the water surface is and
+ * which lights it reflects. Read `datum.ts` before using any of it; a
+ * module-level registry wants its reasons stated, and they are stated there.
+ */
+export {
+  clearWaterDatum,
+  distanceToBank,
+  eachReflector,
+  lowestObstruction,
+  pointOnWater,
+  publishObstruction,
+  publishWaterDatum,
+  reflectorCount,
+  registerReflectors,
+  releaseObstruction,
+  releaseReflectors,
+  surfaceHeightAt,
+  surfaceSlopeAt,
+  waterDatum,
+  type Obstruction,
+  type WaterDatum,
+} from './datum'

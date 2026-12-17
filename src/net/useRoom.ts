@@ -20,6 +20,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { RemoteTracks, type RemotePlayerView } from './interpolation'
 import {
+  PING_BURST_COUNT,
+  PING_BURST_INTERVAL_MS,
+  PING_INTERVAL_MS,
+  RESUME_GRACE_MS,
   ROOM_CAPACITY,
   STATE,
   TICK_HZ,
@@ -31,9 +35,12 @@ import {
   dequantYaw,
   encodeHello,
   encodeMove,
+  encodePing,
   encodeVoice,
   toPlayerState,
 } from './protocol'
+import { resolveServerUrl } from './serverUrl'
+import { serverClock, serverNow } from './serverClock'
 
 export type RoomStatus = 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
@@ -65,6 +72,26 @@ export type RoomApi = {
   error: string | null
   /** Link that puts someone else in this room. Null until connected. */
   inviteUrl: string | null
+  /**
+   * The server's clock, in milliseconds since the epoch.
+   *
+   * Use this — never `Date.now()` — for anything the whole world must agree on:
+   * the countdown, the moment Pappanji burns, the finale. Safe before any sync
+   * and with no server at all, where it falls back to the device clock.
+   *
+   * Identical to the module-level `serverNow()` in serverClock.ts; exposed here
+   * too so a component that already has the room does not need a second import
+   * to ask what time it is.
+   */
+  serverNow: () => number
+  /** Milliseconds added to the device clock to get the server's. Zero until the
+   *  first probe lands. */
+  clockOffsetMs: number
+  /** Bound on the error in `clockOffsetMs` — half the best round trip measured.
+   *  Infinity before the first probe. */
+  clockAccuracyMs: number
+  /** Whether the clock has agreed with the server at least once. */
+  clockSynced: boolean
   /** Safe to call every frame. Throttled to 10 Hz internally. */
   publish: (x: number, z: number, yawRadians: number, state: PlayerState) => void
   /** Fills `out` with interpolated remote players; returns how many are valid.
@@ -97,30 +124,52 @@ const BACKOFF_MAX_MS = 20_000
  *  mobile when the radio changes. Force a reconnect rather than waiting. */
 const SILENCE_TIMEOUT_MS = 10_000
 
-const DEFAULT_URL = 'ws://localhost:8787'
 
 /**
- * Turns whatever is in the env var into a WebSocket URL.
- * Accepts `ws(s)://host`, `http(s)://host` and a bare `host:port`, because
- * whoever sets the variable at deploy time should not have to remember which.
+ * Where the resume key is parked so it survives a page reload.
+ *
+ * sessionStorage, not localStorage: a key is only good for RESUME_GRACE_MS and
+ * belongs to one tab's session. Leaving it in localStorage would mean two tabs
+ * fighting over one identity, and the loser being thrown off the server by the
+ * winner's takeover — repeatedly.
  */
-function resolveServerUrl(explicit: string | undefined): string {
-  // `import.meta.env` is typed loosely by Vite; read it as unknown so no `any`
-  // leaks into the rest of the file.
-  const configured: unknown = import.meta.env.VITE_ROOM_SERVER
-  const raw =
-    explicit !== undefined && explicit.length > 0
-      ? explicit
-      : typeof configured === 'string' && configured.trim().length > 0
-        ? configured.trim()
-        : DEFAULT_URL
+const RESUME_STORAGE_KEY = 'canary.room.resume'
 
-  if (raw.startsWith('ws://') || raw.startsWith('wss://')) return raw
-  if (raw.startsWith('https://')) return `wss://${raw.slice('https://'.length)}`
-  if (raw.startsWith('http://')) return `ws://${raw.slice('http://'.length)}`
-  // Bare host: match the page, because a browser refuses ws:// from https://.
-  const secure = typeof window !== 'undefined' && window.location.protocol === 'https:'
-  return `${secure ? 'wss' : 'ws'}://${raw}`
+type StoredResume = { key: string; roomId: string | null; at: number }
+
+/** Reads the parked key, discarding one that is certainly past its grace
+ *  window. A stale key is not harmful (the server just refuses it) but asking
+ *  costs a round trip in the handshake, which is the one place latency shows. */
+function readStoredResume(): StoredResume | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(RESUME_STORAGE_KEY)
+    if (raw === null) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object') return null
+    const value = parsed as Record<string, unknown>
+    if (typeof value.key !== 'string' || typeof value.at !== 'number') return null
+    if (Date.now() - value.at > RESUME_GRACE_MS) return null
+    return {
+      key: value.key,
+      roomId: typeof value.roomId === 'string' ? value.roomId : null,
+      at: value.at,
+    }
+  } catch {
+    // Private browsing, a disabled store, or something else wrote nonsense
+    // here. Losing the ability to resume is a worse session, not a broken one.
+    return null
+  }
+}
+
+function writeStoredResume(value: StoredResume | null): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (value === null) window.sessionStorage.removeItem(RESUME_STORAGE_KEY)
+    else window.sessionStorage.setItem(RESUME_STORAGE_KEY, JSON.stringify(value))
+  } catch {
+    /* storage unavailable; resume simply will not survive a reload */
+  }
 }
 
 /** `?room=` from the page URL, sanitised to what the server will accept. */
@@ -156,8 +205,26 @@ export function useRoom(options: UseRoomOptions): RoomApi {
   const [playerCount, setPlayerCount] = useState(0)
   const [capacity, setCapacity] = useState(ROOM_CAPACITY)
   const [error, setError] = useState<string | null>(null)
+  /**
+   * Clock readout for the UI. Written at most once per probe, and only when the
+   * numbers actually moved — `serverNow()` reads the estimator directly, so
+   * nothing that needs the time depends on this re-render. It exists for the
+   * status line and for tests, not for the countdown.
+   */
+  const [clock, setClock] = useState(() => serverClock.read())
 
   const tracks = useMemo(() => new RemoteTracks(), [])
+
+  /**
+   * The resume key from our last welcome, and the room it belongs to.
+   *
+   * A ref, because the reconnect loop inside the effect must read the CURRENT
+   * key without the effect re-running (re-running would tear the socket down,
+   * which is the one thing a reconnect must not do). Seeded from sessionStorage
+   * so a page reload — a phone killing a backgrounded tab, someone pulling to
+   * refresh — also comes back as the same player.
+   */
+  const resumeRef = useRef<StoredResume | null>(readStoredResume())
 
   /** Latest local pose. Written by publish() every frame, read by the 10 Hz
    *  timer. A plain mutable object so publish() allocates nothing. */
@@ -199,6 +266,8 @@ export function useRoom(options: UseRoomOptions): RoomApi {
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     let sendTimer: ReturnType<typeof setInterval> | null = null
     let silenceTimer: ReturnType<typeof setInterval> | null = null
+    let pingTimer: ReturnType<typeof setTimeout> | null = null
+    let pingsSent = 0
     let attempt = 0
     let lastMessageAt = Date.now()
     let hasConnectedOnce = false
@@ -211,6 +280,10 @@ export function useRoom(options: UseRoomOptions): RoomApi {
       if (silenceTimer !== null) {
         clearInterval(silenceTimer)
         silenceTimer = null
+      }
+      if (pingTimer !== null) {
+        clearTimeout(pingTimer)
+        pingTimer = null
       }
     }
 
@@ -231,7 +304,17 @@ export function useRoom(options: UseRoomOptions): RoomApi {
       retryTimer = null
       setStatus(hasConnectedOnce ? 'reconnecting' : 'connecting')
 
-      const query = wantedRoom !== null && wantedRoom.length > 0 ? `?room=${wantedRoom}` : ''
+      // Ask for, in order: the room explicitly requested, then the room we were
+      // last in. The second is what puts a reconnecting phone back among the
+      // same people even when its resume key has expired — without it, coming
+      // back after a minute away would drop you into whichever room the server
+      // is currently packing, alone.
+      const preferredRoom =
+        wantedRoom !== null && wantedRoom.length > 0 ? wantedRoom : resumeRef.current?.roomId
+      const query =
+        preferredRoom !== null && preferredRoom !== undefined && preferredRoom.length > 0
+          ? `?room=${preferredRoom}`
+          : ''
 
       try {
         // Can throw synchronously: malformed URL, mixed content, or a page CSP
@@ -258,6 +341,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
               identity.current.appearance,
               local.current.x,
               local.current.z,
+              resumeRef.current?.key ?? null,
             ),
           )
         } catch {
@@ -279,6 +363,37 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             // Closing socket; onclose will handle the reconnect.
           }
         }, SEND_INTERVAL_MS)
+
+        /*
+         * Clock sync. A burst of probes first — five of them 220 ms apart —
+         * because the estimate is only as good as the least-delayed sample it
+         * has seen, and one sample on a mobile link is quite likely to be the
+         * delayed one. After the burst, one probe every 15 s is plenty: a phone
+         * crystal drifts tens of parts per million, which is well under a
+         * millisecond between probes.
+         *
+         * A self-rescheduling timeout rather than two intervals, so the switch
+         * from burst to cruise needs no second timer to tear down.
+         */
+        pingsSent = 0
+        const probe = () => {
+          pingTimer = null
+          const live = socketRef.current
+          if (live === null || live.readyState !== WebSocket.OPEN) return
+          try {
+            // Date.now(), not performance.now(): we are correcting the wall
+            // clock, so the probe has to be stamped in the same time base.
+            live.send(encodePing(Date.now()))
+            pingsSent++
+          } catch {
+            return
+          }
+          pingTimer = setTimeout(
+            probe,
+            pingsSent < PING_BURST_COUNT ? PING_BURST_INTERVAL_MS : PING_INTERVAL_MS,
+          )
+        }
+        probe()
 
         silenceTimer = setInterval(() => {
           if (Date.now() - lastMessageAt < SILENCE_TIMEOUT_MS) return
@@ -306,6 +421,14 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             hasConnectedOnce = true
             setStatus('connected')
             setError(null)
+            // Park the new key immediately. Keys rotate on every welcome, so
+            // the one we just used is already dead and holding it would cost a
+            // wasted round trip on the next reconnect.
+            resumeRef.current =
+              message.resumeKey === null
+                ? null
+                : { key: message.resumeKey, roomId: message.roomId, at: Date.now() }
+            writeStoredResume(resumeRef.current)
             setRoomId(message.roomId)
             setSelfId(message.selfId)
             setCapacity(message.capacity)
@@ -315,9 +438,13 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             for (const player of message.players) {
               if (player.id === message.selfId) continue
               tracks.upsert(player.id, player.name, player.appearance)
+              // 0 for the server stamp: a welcome carries no tick time, and the
+              // interpolator falls back to arrival spacing for the first sample
+              // of a track anyway.
               tracks.push(
                 player.id,
                 lastMessageAt,
+                0,
                 player.x,
                 player.z,
                 player.yaw,
@@ -332,6 +459,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             tracks.push(
               message.player.id,
               lastMessageAt,
+              0,
               message.player.x,
               message.player.z,
               message.player.yaw,
@@ -352,9 +480,13 @@ export function useRoom(options: UseRoomOptions): RoomApi {
               // nameless placeholder is better than a missing avatar, and the
               // join frame fills the name in a moment later.
               if (!tracks.has(id)) tracks.upsert(id, '', [0, 0, 170])
+              // The snapshot's own tick stamp is what lets the interpolator
+              // take the network's jitter back out of the spacing. Only its
+              // DIFFERENCES are used, so no clock agreement is required.
               tracks.push(
                 id,
                 lastMessageAt,
+                message.serverTime,
                 dequantPos(row[1]),
                 dequantPos(row[2]),
                 dequantYaw(row[3]),
@@ -365,6 +497,28 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           }
           case 'keepalive': {
             if (message.playerCount > 0) setPlayerCount(message.playerCount)
+            break
+          }
+          case 'pong': {
+            /*
+             * One completed round trip. `lastMessageAt` was stamped at the top
+             * of this handler, which is the earliest moment the answer could be
+             * observed — reading the clock again here would charge the client's
+             * own JSON parse to the network and bias the offset late.
+             */
+            if (serverClock.addSample(message.clientTime, message.serverTime, lastMessageAt)) {
+              const reading = serverClock.read()
+              // Re-render only when the numbers moved enough to be worth
+              // telling anyone about. The countdown reads the estimator
+              // directly, so this is purely a status readout.
+              setClock((previous) =>
+                previous.synced !== reading.synced ||
+                Math.abs(previous.offsetMs - reading.offsetMs) > 1 ||
+                Math.abs(previous.accuracyMs - reading.accuracyMs) > 1
+                  ? reading
+                  : previous,
+              )
+            }
             break
           }
           case 'error': {
@@ -395,6 +549,11 @@ export function useRoom(options: UseRoomOptions): RoomApi {
         if (disposed) return
         socketRef.current = null
         socket = null
+        // The samples behind the current offset were measured over a path that
+        // has just gone away. Drop them — a route change is exactly the case
+        // where a stale minimum round trip is worse than none — but KEEP the
+        // offset itself, so the countdown stays right while we reconnect.
+        serverClock.invalidate()
         tracks.clear()
         setSelfId(null)
         setPlayerCount(0)
@@ -472,6 +631,10 @@ export function useRoom(options: UseRoomOptions): RoomApi {
     capacity,
     error,
     inviteUrl: roomId === null ? null : inviteUrlFor(roomId),
+    serverNow,
+    clockOffsetMs: clock.offsetMs,
+    clockAccuracyMs: clock.accuracyMs,
+    clockSynced: clock.synced,
     publish,
     sample,
     sendVoice,

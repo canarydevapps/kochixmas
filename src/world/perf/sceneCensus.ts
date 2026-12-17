@@ -1,0 +1,192 @@
+/**
+ * What is actually in the scene, grouped into things you can name.
+ *
+ * `renderer.info` gives exact draw calls and triangles for the whole frame and
+ * nothing at all about where they came from. A census closes that gap without
+ * guessing: walk the graph, total the geometry per subtree, and group the
+ * subtrees under a label.
+ *
+ * LABELLING. react-three-fiber does not name the objects it creates, so a
+ * `<group>` in a component arrives here as an anonymous `Group`. Three things
+ * are used, in order of preference:
+ *
+ *   1. `object.userData.perfTag` -- opt-in, exact. Any module can set it and
+ *      this file will believe it. Preferred, and the thing to ask other
+ *      modules for when attribution matters.
+ *   2. `object.name` -- three's own field, set by some of our modules.
+ *   3. A structural fingerprint: the object's type plus the distinct geometry
+ *      and material types below it, e.g. `Group[InstancedMesh x3 /
+ *      MeshStandardMaterial]`. Not pretty, but it is stable between runs and
+ *      recognisable once you know the scene.
+ *
+ * TRIANGLES. Counted the way the GPU counts them, which is NOT the way the
+ * geometry counts them: an `InstancedMesh` of 880 bodies at 420 triangles is
+ * 369,600 triangles through the vertex stage even though the buffer holds 420.
+ * `count * instanceCount` is therefore the only honest figure, and it is the
+ * one that matters on a phone's vertex throughput.
+ *
+ * WHAT IT CANNOT SEE. Draw calls. A census can say "this subtree holds nine
+ * visible meshes", but whether those become nine draws, or one after three
+ * merges them, or eighteen because two cast shadows, is decided inside
+ * `WebGLRenderer`. For draw calls, hide the subtree and diff `renderer.info` --
+ * `hideSubtree()` below exists for exactly that.
+ */
+
+import type { Object3D } from 'three'
+
+export type CensusNode = {
+  /** Best available label -- see the header. */
+  label: string
+  /** Index among the scene's direct children, so two identical labels differ. */
+  index: number
+  /** Meshes, instanced meshes, points and lines below here that are visible. */
+  drawables: number
+  /** Instances summed over every `InstancedMesh` below here. */
+  instances: number
+  /** Triangles through the vertex stage, instancing accounted for. */
+  triangles: number
+  /** Objects below here that cast a shadow -- each is a second draw. */
+  shadowCasters: number
+  /** Lights below here. Each non-ambient one is a cost in every lit shader. */
+  lights: number
+  /** Distinct materials below here. A proxy for how many programs it needs. */
+  materials: number
+  /** The subtree root, so a caller can hide it and diff. */
+  object: Object3D
+}
+
+type Counters = {
+  drawables: number
+  instances: number
+  triangles: number
+  shadowCasters: number
+  lights: number
+}
+
+/**
+ * Census the scene's direct children, biggest triangle count first.
+ *
+ * `scene` is deliberately typed as `Object3D` and not `Scene`: this is also
+ * useful pointed at one group, and nothing here needs a scene's own fields.
+ */
+export function censusOf(scene: Object3D): CensusNode[] {
+  const nodes: CensusNode[] = []
+  scene.children.forEach((child, index) => {
+    const counters: Counters = {
+      drawables: 0,
+      instances: 0,
+      triangles: 0,
+      shadowCasters: 0,
+      lights: 0,
+    }
+    const materials = new Set<string>()
+    const fingerprint = new Set<string>()
+    accumulate(child, counters, materials, fingerprint)
+    nodes.push({
+      label: labelOf(child, fingerprint),
+      index,
+      drawables: counters.drawables,
+      instances: counters.instances,
+      triangles: counters.triangles,
+      shadowCasters: counters.shadowCasters,
+      lights: counters.lights,
+      materials: materials.size,
+      object: child,
+    })
+  })
+  return nodes.sort((a, b) => b.triangles - a.triangles)
+}
+
+function accumulate(
+  object: Object3D,
+  counters: Counters,
+  materials: Set<string>,
+  fingerprint: Set<string>,
+): void {
+  // An invisible subtree is not drawn at all, so it is not counted. This is
+  // what makes hide-and-diff work: the census agrees with the renderer.
+  if (!object.visible) return
+
+  const candidate = object as Object3D & {
+    isMesh?: boolean
+    isPoints?: boolean
+    isLine?: boolean
+    isLight?: boolean
+    isAmbientLight?: boolean
+    isHemisphereLight?: boolean
+    count?: number
+    geometry?: { index?: { count: number } | null; attributes?: { position?: { count: number } } }
+    material?: { type?: string } | { type?: string }[]
+  }
+
+  if (candidate.isLight === true) {
+    // Ambient and hemisphere lights are a constant in the shader, not a
+    // per-light loop, so they are not what "lights cost" means here.
+    if (candidate.isAmbientLight !== true && candidate.isHemisphereLight !== true) {
+      counters.lights++
+    }
+  }
+
+  const drawable =
+    candidate.isMesh === true || candidate.isPoints === true || candidate.isLine === true
+  if (drawable) {
+    counters.drawables++
+    fingerprint.add(object.type)
+    if (object.castShadow) counters.shadowCasters++
+
+    const instances = typeof candidate.count === 'number' ? candidate.count : 1
+    if (typeof candidate.count === 'number') counters.instances += instances
+
+    const geometry = candidate.geometry
+    if (geometry) {
+      const indexed = geometry.index?.count
+      const vertices = indexed ?? geometry.attributes?.position?.count ?? 0
+      if (candidate.isMesh === true) {
+        counters.triangles += (vertices / 3) * instances
+      }
+    }
+
+    const material = candidate.material
+    if (Array.isArray(material)) {
+      for (const entry of material) if (entry.type) materials.add(entry.type)
+    } else if (material?.type) {
+      materials.add(material.type)
+    }
+  }
+
+  for (const child of object.children) {
+    accumulate(child, counters, materials, fingerprint)
+  }
+}
+
+function labelOf(object: Object3D, fingerprint: Set<string>): string {
+  const tag = object.userData.perfTag
+  if (typeof tag === 'string' && tag.length > 0) return tag
+  if (object.name.length > 0) return object.name
+  const inner = [...fingerprint].sort().join('+')
+  return inner.length > 0 ? `${object.type}[${inner}]` : object.type
+}
+
+/**
+ * Hide a subtree, run `body`, put it back -- even if `body` throws.
+ *
+ * This is how a subsystem's draw calls and GPU milliseconds are attributed:
+ * measure the frame, hide the subtree, measure again, subtract. It only
+ * touches `visible`, so no module's state is disturbed and nothing is
+ * disposed; the subtree is drawing again before the next React render.
+ *
+ * CAVEAT, and it is a real one: hiding a subtree also removes it from the
+ * shadow map, so the difference you measure is the subtree's colour pass AND
+ * its shadow pass together. That is usually what you want to know, but it does
+ * mean the deltas of all subsystems can sum to more than the frame if two of
+ * them were sharing a shadow-map draw.
+ */
+export function hideSubtree<T>(object: Object3D, body: () => T): T {
+  const was = object.visible
+  object.visible = false
+  try {
+    return body()
+  } finally {
+    object.visible = was
+  }
+}

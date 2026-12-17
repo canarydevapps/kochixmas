@@ -180,6 +180,8 @@ const SWING_CLEAR_ANGLE = 0.14
 /** Lift profile exponent. Below 1 the foot snaps up off the toe fast, which is
  *  what keeps the toe from scuffing in the first few per cent of the swing. */
 const LIFT_SKEW = 0.62
+/** Swing fraction over which a late-started arc fades its lift in. */
+const LIFT_FADE_SPAN = 0.3
 
 /* ------------------------------------------------------------------ *
  * Per-foot contact state
@@ -205,6 +207,15 @@ export type FootState = {
   liftOffZ: number
   liftOffY: number
   liftOffAngle: number
+  /**
+   * Swing progress the foot's arc was started from, when that was not 0.
+   *
+   * Only ever non-zero for the foot that is picked up to begin a stride from a
+   * stand: it is already flat on the ground part-way through what the cycle
+   * thinks is a swing, so the lift has to be faded in from there instead of
+   * snapping to whatever the arc says.
+   */
+  liftFadeFrom: number
 
   /* resolved every frame, rig-local metres */
   ankleX: number
@@ -234,6 +245,7 @@ function createFootState(side: 1 | -1): FootState {
     liftOffZ: 0,
     liftOffY: ANKLE_HEIGHT,
     liftOffAngle: 0,
+    liftFadeFrom: 0,
     ankleX: side * STANCE_WIDTH[0],
     ankleY: ANKLE_HEIGHT,
     ankleZ: 0,
@@ -467,7 +479,10 @@ function resolveSwing(foot: FootState, w: number, params: GaitParams): void {
 
   // Skewed arc: up fast off the toe, down gently onto the heel.
   const arc = Math.sin(Math.PI * Math.pow(w, LIFT_SKEW))
-  foot.ankleY = foot.liftOffY + (strikeY - foot.liftOffY) * smoothstep(w) + params.lift * arc
+  const fade =
+    foot.liftFadeFrom > 0 ? smoothstep((w - foot.liftFadeFrom) / LIFT_FADE_SPAN) : 1
+  foot.ankleY =
+    foot.liftOffY + (strikeY - foot.liftOffY) * smoothstep(w) + params.lift * arc * fade
 
   foot.soleAngle = swingSoleAngle(w, foot.liftOffAngle, strike)
   foot.toeAngle = Math.max(0, -foot.soleAngle) * (1 - smoothstep(w / CLEAR_FRACTION))
@@ -500,6 +515,7 @@ function solveFoot(
     foot.liftOffZ = foot.pinZ + (odometer - foot.pinOdometer) + ankleOffsetZ(angle, foot.pinC)
     foot.liftOffY = ankleHeightFor(angle, foot.pinC)
     foot.liftOffAngle = angle
+    foot.liftFadeFrom = 0
     foot.planted = false
   }
 
@@ -525,9 +541,12 @@ export function updateGaitRig(
   bodyYaw?: number,
 ): GaitRig {
   const ground = Math.abs(speed)
-  rig.odometer += ground * dt
   rig.speed += (ground - rig.speed) * (1 - Math.exp(-12 * dt))
 
+  // Turn FIRST, then travel. That is the order the controller works in — it
+  // swings the heading round and then walks along the new one — and getting it
+  // backwards leaves a per-frame commutation error of v * dt * dYaw, which
+  // measured as a steady 0.03 m/s of foot slide through a sustained turn.
   if (bodyYaw !== undefined && Number.isFinite(bodyYaw)) {
     if (Number.isFinite(rig.bodyYaw)) {
       const deltaYaw = shortestAngle(rig.bodyYaw, bodyYaw)
@@ -538,6 +557,8 @@ export function updateGaitRig(
     }
     rig.bodyYaw = bodyYaw
   }
+
+  rig.odometer += ground * dt
 
   const split = Math.abs(rig.left.ankleZ - rig.right.ankleZ)
   const airborne = !(rig.left.planted && rig.right.planted)
@@ -583,14 +604,59 @@ export function updateGaitRig(
   return rig
 }
 
-/** Start a fresh stride from a stand. Nothing is mid-stance at that point, so
- *  there is no contact to protect and we can snap. */
+/**
+ * Step off into a stride.
+ *
+ * Snaps the parameters to the new speed — nothing is mid-swing worth protecting
+ * — but deliberately leaves the PHASE and the PINS exactly where they are. An
+ * earlier version restarted the cycle at the passing position, which looks
+ * tidy on paper and in practice teleports whichever foot was already on the
+ * ground to wherever the new cycle thinks it should be: measured, a quarter of
+ * a metre in one frame, 14.6 m/s of slide, on every stand-to-walk. The feet are
+ * already somewhere; the cycle has to start from there.
+ */
 export function resetGaitRig(rig: GaitRig, speed: number): void {
-  rig.phase = GAIT_START_PHASE
   gaitParamsFor(speed, rig.params)
-  rig.left.planted = false
-  rig.right.planted = false
   rig.settleCredit = SETTLE_BUDGET
+
+  const p = rig.params
+  const geometry = stanceGeometry(p, stanceScratch)
+  const travel = 2 * p.stride * p.duty
+
+  // Take the weight on whichever foot is further forward and swing the other
+  // one, which is what a body does: you push off the back foot.
+  const rightLeads = rig.right.ankleZ <= rig.left.ankleZ
+  const stance = rightLeads ? rig.right : rig.left
+  const swing = rightLeads ? rig.left : rig.right
+
+  // Where in a stride does the weight-bearing foot's CURRENT position put it?
+  // Entering the cycle at that point is what makes the first step short — the
+  // foot has less than a full stance left to run — instead of asking it to stay
+  // down until it is half a metre behind anything the leg can reach.
+  const floor = p.duty > 0.5 ? (p.duty - 0.5) / p.duty + 0.03 : 0.05
+  const roll = clamp((stance.ankleZ + geometry.front) / Math.max(0.05, travel), floor, 0.86)
+  const q = roll * p.duty
+  const phase = rightLeads ? q : q + 0.5
+  rig.phase = phase - Math.floor(phase)
+
+  // Re-pin the stance foot exactly where it stands, so taking the weight on it
+  // does not move it.
+  const angle = stanceSoleAngle(roll, p.strikeAngle, p.toeOffAngle)
+  stance.planted = true
+  stance.rolled = true
+  stance.pinC = -BALL_FORWARD
+  stance.pinOdometer = rig.odometer
+  stance.pinZ = stance.ankleZ - ankleOffsetZ(angle, -BALL_FORWARD)
+  stance.pinTwist = 0
+
+  // Start the other foot's arc from where it is standing, with its lift faded
+  // in rather than snapped on.
+  const swingQ = rightLeads ? q + 0.5 : q
+  swing.planted = false
+  swing.liftOffZ = swing.ankleZ
+  swing.liftOffY = swing.ankleY
+  swing.liftOffAngle = swing.soleAngle
+  swing.liftFadeFrom = clamp((swingQ - p.duty) / Math.max(0.05, 1 - p.duty), 0, 0.9)
 }
 
 /**

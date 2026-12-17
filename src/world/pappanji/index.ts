@@ -58,7 +58,15 @@
  * `GREETING_MALAYALAM` (പുതുവത്സരാശംസകൾ 2027) and `GREETING_ENGLISH`.
  */
 
-export { default, default as Pappanji, PappanjiEffigy, PAPPANJI_POSITION, PAPPANJI_FACING, createCharMaterial } from './Pappanji'
+export {
+  default,
+  default as Pappanji,
+  PappanjiEffigy,
+  PAPPANJI_POSITION,
+  PAPPANJI_FACING,
+  PARADE_GROUND_CENTRE,
+  createCharMaterial,
+} from './Pappanji'
 export type { PappanjiProps, CharUniforms } from './Pappanji'
 
 export { default as Fire } from './Fire'
@@ -79,7 +87,14 @@ export {
 } from './burn'
 export type { BurnPhase, BurnState } from './burn'
 
+export { REHEARSAL, readRehearsal } from './rehearsal'
+export type { RehearsalClock } from './rehearsal'
+
 export {
+  ATTENTION_TIMELINE,
+  EFFIGY_LEAD,
+  SKY_SILENCE,
+  TURN_LEAD,
   midnightBus,
   useMidnightSequence,
   midnightStateAt,
@@ -101,6 +116,7 @@ export {
   SEQUENCE_END,
 } from './midnightSequence'
 export type {
+  Attention,
   MidnightPhase,
   MidnightState,
   MidnightEventMap,

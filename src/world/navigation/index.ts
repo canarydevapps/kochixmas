@@ -15,6 +15,17 @@
  *   veliSite      the second core: the DJ floor and the play park, adapted
  *                 from the contracts those two modules publish
  *   useCrowdSimulation  fixed-timestep tick, LOD banding, the output buffers
+ *
+ * THE PLAYER IS A DIFFERENT PROBLEM and has its own two files. A crowd agent
+ * follows a route planned around the obstacles and never touches one, so a
+ * walkability mask is all it needs. A player pushes against the world at
+ * 5.4 m/s and has to SLIDE along it, which needs normals a mask cannot give,
+ * and has to walk over a bridge deck 2.4 m up, which a 2D mask cannot express.
+ *
+ *   festivalSolids  what is solid, as circles, capsules and oriented boxes,
+ *                   lifted from the contracts the renderers publish
+ *   playerNav       the per-frame solver: substeps, depenetration, sliding,
+ *                   ground height, surface, and recovery from being stuck
  */
 
 export {
@@ -85,6 +96,35 @@ export type {
   PhaseName,
   RouteBudget,
 } from './crowdFlow'
+
+export {
+  BRIDGE_NAV,
+  BRIDGE_RAMP_FEET,
+  LAND_SQUARE,
+  PLAY_BOUNDS,
+  SOLID_TAGS,
+  VELI_TO_WORLD,
+  WATER_RINGS,
+  bridgeHeightAt,
+  buildFestivalSolids,
+  festivalPavedRuns,
+  festivalSandDiscs,
+  inBridgeCorridor,
+  inWater,
+  veliToWorld,
+} from './festivalSolids'
+export type { Solid, SolidTag } from './festivalSolids'
+
+export {
+  PLAYER_RADIUS,
+  buildPlayerNav,
+  createGroundSample,
+  createPlayerMove,
+  getPlayerNav,
+  resetPlayerNav,
+  safeSpawn,
+} from './playerNav'
+export type { GroundSample, PlayerMove, PlayerNav } from './playerNav'
 
 export { createCrowdSimulation, useCrowdSimulation } from './useCrowdSimulation'
 export type {

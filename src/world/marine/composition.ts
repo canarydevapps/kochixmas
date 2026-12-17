@@ -69,9 +69,16 @@ export const CHANNEL: readonly (readonly [number, number])[] = [
  * boat can run from under the bridge straight out into open water.
  */
 export const OPEN_WATER: readonly (readonly [number, number])[] = [
-  [118, -430], [560, -430], [560, 470], [150, 470],
-  [138, 400], [128, 120], [122, -173],
-  [210, -173], [210, -199], [120, -199], [116, -330],
+  // The west edge TRACKS THE WALKWAY, about 2 m off the foot of the sea wall.
+  // It used to run straight down x ~116-150, which left between 39 and 71 m of
+  // dry land between the promenade and the water: the walkway's 2.4 m sea wall
+  // dropped into a field, and a waterfront promenade had no waterfront. These
+  // are the walkway centreline plus its 6 m half-width plus a 2 m berm,
+  // sampled at the path's own breakpoints. The notch at z -173..-199 is the
+  // channel, which CHANNEL draws instead.
+  [56, -430], [560, -430], [560, 470], [104, 470],
+  [101, 400], [81, 250], [66, 120], [54, -173],
+  [210, -173], [210, -199], [54, -199], [54, -330],
 ]
 
 /** The boat jetty, reaching out from the right-hand shore. Bottom-right. */

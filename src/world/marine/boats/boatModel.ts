@@ -619,10 +619,13 @@ export const SEATED_HEAD = SEAT_HEIGHT + 0.953
  * Worst-case height of the highest point of the boat above STILL water, with
  * the swell, the trim it induces and the heel of a hard turn all added at once.
  *
- * This is what has to clear the Rainbow Bridge. The bridge offers 1.97 m over
- * the channel — its lighting strip hangs below the soffit, so the 2.40 m deck
- * surface is NOT the lowest thing — and `Boats` checks this number against the
- * clearance it is given rather than trusting that it still fits.
+ * This is what has to clear the Rainbow Bridge. The bridge offers 2.10 m over
+ * the channel — the 2.40 m deck surface is NOT the lowest thing, the soffit of
+ * the hung slab below it is — and `Boats` checks this number against the
+ * WORLD height of the soffit the bridge publishes, rather than against the
+ * clearance it was authored with. That distinction is the whole point: the
+ * bridge was mounted 6 cm off the waterline and a check against a constant
+ * could not see it.
  *
  * Defaults match the water module's own bounds, `MAX_WAVE_HEIGHT` (0.202 m) and
  * `MAX_WAVE_SLOPE` (0.0602 rad/m). They are passed rather than imported so this

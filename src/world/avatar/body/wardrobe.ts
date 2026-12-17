@@ -22,6 +22,8 @@ export type HemStyle = 'tucked' | 'untucked' | 'kurta'
 export type DrapeStyle = 'none' | 'stole'
 export type WristStyle = 'none' | 'watch' | 'bangles'
 export type Footwear = 'sandals' | 'shoes'
+/** Party hats. Kept because the New Year crowd generator hands them out. */
+export type Headwear = 'none' | 'santaCap'
 
 export type Outfit = {
   skin: string
@@ -42,6 +44,9 @@ export type Outfit = {
   drape: DrapeStyle
   wrist: WristStyle
   footwear: Footwear
+  headwear: Headwear
+  /** Novelty light-up glasses. */
+  glasses: boolean
 }
 
 /** Width multipliers per build. */
@@ -73,6 +78,8 @@ export const DEFAULT_OUTFIT: Outfit = {
   drape: 'none',
   wrist: 'none',
   footwear: 'sandals',
+  headwear: 'none',
+  glasses: false,
 }
 
 /** Same families the crowd draws from, so the player is not a different

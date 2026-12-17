@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { localPose } from '../player/localPose'
+import { suggestedCrowdCount } from '../world/veli/dj/danceZone'
+import type { BeatClock } from '../world/veli/dj/beat'
 import { getAudioEngine, type AudioEngine, type EmitterSpec, type EngineStats, type MixState } from './AudioEngine'
+import { createDjMusic, type MusicStats } from './djMusic'
 import { createFireworkAudio, type Burst } from './fireworkDelay'
+import { createFootsteps, type FootstepStats } from './footsteps'
+import { DANCE_FLOOR, PLACES, occlusionBetween, surfaceAt as siteSurfaceAt, waterPoints } from './site'
 import { FOOTSTEP_BY_SURFACE, SOURCES, type SourceId, type Surface } from './sources'
 import { clamp, smoothstep, type ListenerPose } from './spatial'
-import { ZONES, loadWorldGeometry, zoneWeights, type WorldGeometry } from './zones'
+import { bedLevelAt, dominantZone, isOnDanceFloor, type ZoneId } from './zones'
 
 /**
  * The bridge between the world and the engine.
@@ -13,19 +19,21 @@ import { ZONES, loadWorldGeometry, zoneWeights, type WorldGeometry } from './zon
  * object of setters that the scene calls from inside `useFrame`. The only
  * reactive thing in the audio system is the mix, which is a separate tiny store
  * (see `useAudioMix`) consumed by the sliders alone.
+ *
+ * WHAT THIS DRIVES BY ITSELF, and why. The scene currently tells the audio
+ * three things: where the listener is, what the ground is made of, and to
+ * tick. It does not feed the crowd, the stalls, the fireworks or the beat. So
+ * rather than leave two thirds of the soundscape silent waiting for wiring
+ * this hook derives what it honestly can from geometry that is already a
+ * shared source of truth — the dance floor's own occupancy curve, the surveyed
+ * water edge, the rain tree's position — and exposes a setter for each so the
+ * scene can take over without anything changing shape. The two that cannot be
+ * derived, because they would then disagree with what you can SEE, are the
+ * fireworks (`firework`) and the beat grid (`useBeatClock`). Those stay unfed
+ * until the scene feeds them, and the report says so.
  */
 
-/** Surveyed positions, from data/fort-kochi-layout.json. Metres, origin = Parade Ground. */
-export const PLACES = {
-  parade_ground: { x: 0, z: 0 },
-  veli_ground: { x: 294.9, z: 1576.8 },
-  fort_kochi_beach: { x: -54.5, z: -244.2 },
-  chinese_fishing_nets: { x: 184.8, z: -348.4 },
-  vasco_da_gama_square: { x: 213.8, z: -322.3 },
-  santa_cruz_basilica: { x: 250.1, z: 25 },
-  st_francis_church: { x: 57.9, z: -96.8 },
-  beach_breakwater: { x: -276.9, z: 19.3 },
-} as const
+export { PLACES }
 
 export interface Point {
   readonly x: number
@@ -56,10 +64,22 @@ export interface StallSpec extends Point {
 export interface WorldPhase {
   /** The PA is running. */
   readonly dj: boolean
+  /** 0 early in the evening, 1 when the floor is packed. Fills the crowd. */
+  readonly phase: number
   /** Pappanji is alight — only true after midnight. */
   readonly pappanjiBurning: boolean
   /** Where the effigy stands, if not the Parade Ground. */
   readonly pappanjiAt?: Point
+}
+
+export interface AudioDebug {
+  readonly zone: ZoneId
+  readonly surface: Surface
+  readonly occlusionToPa: number
+  readonly distanceToPa: number
+  readonly footsteps: FootstepStats
+  readonly music: MusicStats
+  readonly engine: EngineStats
 }
 
 export interface SpatialAudioApi {
@@ -71,20 +91,31 @@ export interface SpatialAudioApi {
   readonly setMovers: (movers: readonly MoverSpec[]) => void
   readonly setStalls: (stalls: readonly StallSpec[]) => void
   readonly setPhase: (phase: Partial<WorldPhase>) => void
+  /**
+   * Hand the DJ rig's beat clock to the PA so the kick lands on the light
+   * flash. Call it once from the scene that owns `useDjBeatClock`. Without it
+   * the PA keeps its own grid: right tempo, wrong bar line.
+   */
+  readonly useBeatClock: (clock: BeatClock | null) => void
+  /** Short and tall avatars take shorter and longer strides. Metres. */
+  readonly setAvatarHeight: (metres: number) => void
   /** Ring the rain tree — call when the light theme changes. */
   readonly pulse: (strength?: number) => void
   /** A cheer that starts here and spreads through the crowd. */
   readonly cheer: (x: number, z: number, strength?: number) => void
   /** Midnight. Santa Cruz first, St Francis a beat behind it. */
   readonly churchBells: (strikes?: number) => void
+  /** Fire one footstep by hand. The gait fires its own; this is for emotes. */
   readonly footstep: (surface?: Surface) => void
   /** A shell burst, seen now, heard distance / 343 seconds from now. */
   readonly firework: (burst: Burst) => void
-  /** Ground cover under a point, from the survey data. 'stone' until it loads. */
+  /** Ground cover under a point. */
   readonly surfaceAt: (x: number, z: number) => Surface
-  /** Drive from useFrame. Cheap: the real work self-throttles to ~22 Hz. */
+  /** Drive from useFrame. Cheap: the heavy work self-throttles to ~22 Hz. */
   readonly tick: (nowMs: number) => void
   readonly stats: () => EngineStats
+  /** Everything an overlay would want to show. Allocates; not for every frame. */
+  readonly debug: () => AudioDebug
 }
 
 export interface UseSpatialAudioOptions {
@@ -100,6 +131,10 @@ const CLUSTER_RADIUS = 6
 const CLUSTER_FULL = 8
 /** How fast a cheer travels through a crowd (people reacting, not sound). */
 const CHEER_SPREAD_SPEED = 35
+/** How many water emitters to carry per body. The pool culls below this anyway. */
+const WATER_VOICES = 5
+/** Mean seconds between clay bells while you are standing under the tree. */
+const CHIME_INTERVAL = 2.6
 
 interface CheerWave {
   x: number
@@ -114,12 +149,71 @@ interface WorldState {
   movers: readonly MoverSpec[]
   stalls: readonly StallSpec[]
   phase: WorldPhase
-  geometry: WorldGeometry | null
   cheers: CheerWave[]
   /** Decaying boost on the rain tree bed after a pulse. */
   bellBoost: number
   bellBoostAtMs: number
   lastBuildMs: number
+  lastTickMs: number
+  /** performance.now the avatar was last confirmed to be the listener. */
+  avatarSeenMs: number
+  /** performance.now the controller last published a DIFFERENT pose. */
+  poseMovedMs: number
+  /** Last pose sampled, to notice the controller publishing at all. */
+  lastPose: { x: number; z: number; heading: number; speed: number }
+}
+
+/**
+ * Fallback for `phase` until the scene sets it: the Kochi clock, with the same
+ * 17:00-to-midnight ramp App.tsx uses to fill the world. Mirrored rather than
+ * imported because App owns its own copy and this must not import App.
+ * `?hour=` is honoured so the dev override moves the crowd too.
+ */
+function clockPhase(): number {
+  if (typeof window === 'undefined') return 0.6
+  const raw = new URLSearchParams(window.location.search).get('hour')
+  const override = raw == null ? null : Number(raw)
+  const now = new Date()
+  const hour =
+    override != null && Number.isFinite(override)
+      ? clamp(override, 0, 24)
+      : // IST is UTC+5:30, and the festival's clock is Kochi's.
+        (now.getUTCHours() + 5.5 + now.getUTCMinutes() / 60) % 24
+  if (hour >= 17) return Math.min((hour - 17) / 7, 1)
+  if (hour < 3) return Math.max(1 - hour / 3, 0.2)
+  return 0
+}
+
+/**
+ * Four knots on the dance floor, at the corners of its middle. Fixed points,
+ * not sampled per frame: a crowd that teleports its own centroid every tick
+ * swims, and these are standing where people actually stand — the crush at the
+ * barricade and the looser back corners under the canopy rim.
+ */
+function danceFloorKnots(): Point[] {
+  const c = PLACES.danceFloor
+  return DANCE_FLOOR.map((corner) => ({
+    x: c.x + (corner[0] - c.x) * 0.62,
+    z: c.z + (corner[1] - c.z) * 0.62,
+  }))
+}
+
+/**
+ * The stall ring: eleven stalls at 19 m around the trunk, arc-limited to miss
+ * the park wall to the east and the dance floor to the west (see
+ * world/shops/Stalls). Three knots along it is enough — they are a background
+ * mutter, not a crowd.
+ */
+function stallKnots(): Point[] {
+  const out: Point[] = []
+  for (let i = 0; i < 3; i++) {
+    const angle = Math.PI * (0.35 + (i / 2) * 1.3)
+    out.push({
+      x: PLACES.tree.x + Math.cos(angle) * 19,
+      z: PLACES.tree.z + Math.sin(angle) * 19,
+    })
+  }
+  return out
 }
 
 export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAudioApi {
@@ -131,29 +225,23 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
     crowd: [],
     movers: [],
     stalls: [],
-    phase: { dj: true, pappanjiBurning: false },
-    geometry: null,
+    phase: { dj: true, phase: clockPhase(), pappanjiBurning: false },
     cheers: [],
     bellBoost: 0,
     bellBoostAtMs: 0,
     lastBuildMs: 0,
+    lastTickMs: 0,
+    avatarSeenMs: -1e9,
+    poseMovedMs: -1e9,
+    lastPose: { x: 0, z: 0, heading: 0, speed: 0 },
   })
 
-  // Load the survey geometry once: the shoreline the waves sit on, the building
-  // footprints occlusion is tested against, and the ground-cover lookup. All of
-  // it optional — if the file is not there the world simply has no waves and no
-  // occlusion, and still runs.
+  // Line of sight, from the composed scene's own masses: the rain tree, the
+  // rig and the LED wall. There are no buildings in this scene to index, so
+  // this is a field of soft absorbers rather than a wall test — see site.ts.
   useEffect(() => {
-    let cancelled = false
-    void loadWorldGeometry().then((geometry) => {
-      if (cancelled || !geometry) return
-      state.current.geometry = geometry
-      engine.setOcclusionProbe((ax, az, bx, bz) => geometry.occluders.blocked(ax, az, bx, bz))
-    })
-    return () => {
-      cancelled = true
-      engine.setOcclusionProbe(null)
-    }
+    engine.setOcclusionProbe(occlusionBetween)
+    return () => engine.setOcclusionProbe(null)
   }, [engine])
 
   useEffect(() => {
@@ -194,90 +282,114 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
     // second is exactly the kind of garbage that shows up as jank on a phone.
     const emitters: EmitterSpec[] = []
     const fireworks = createFireworkAudio(engine)
+    const feet = createFootsteps(engine)
+    const music = createDjMusic(engine)
+    const water = waterPoints()
+    const floorKnots = danceFloorKnots()
+    const stallRing = stallKnots()
+    /** Scratch for the water search; never reallocated. */
+    const nearWater: { i: number; d: number }[] = []
+    let chimeDue = CHIME_INTERVAL
+
+    const surfaceAt = (x: number, z: number): Surface => siteSurfaceAt(x, z)
 
     const buildEmitters = (nowMs: number): void => {
       const s = state.current
       const l = s.listener
+      const phase = clamp(s.phase.phase, 0, 1)
       emitters.length = 0
 
-      // 1. Zone beds. zoneWeights always sums to 1, so the bed level is
-      //    constant while its *character* crossfades as you walk.
-      const weights = zoneWeights(l.x, l.z)
-      for (const zone of ZONES) {
-        const w = weights[zone.id]
-        if (w < 0.004) continue
-        emitters.push({ key: `bed:${zone.id}`, sourceId: zone.bed, x: l.x, z: l.z, gain: w, global: true })
-      }
+      // 1. The air. One global bed, trimmed by where you are standing: hushed
+      //    under the canopy, exposed out on the bridge deck. See zones.ts.
+      emitters.push({
+        key: 'bed',
+        sourceId: 'bed_open',
+        x: l.x,
+        z: l.z,
+        gain: bedLevelAt(l.x, l.z),
+        global: true,
+      })
 
-      // 2. Surf, from the real shoreline: the nearest few emitters either side
-      //    of the avatar, so walking along the beach pans the sea correctly.
-      const shore = s.geometry?.shoreline
-      if (shore && shore.length > 0) {
-        const far = SOURCES.sea_waves.far
-        const near: { i: number; d: number }[] = []
-        for (let i = 0; i < shore.length; i++) {
-          const p = shore[i]
-          if (!p) continue
-          const d = Math.hypot(p.x - l.x, p.z - l.z)
-          if (d < far) near.push({ i, d })
-        }
-        near.sort((a, b) => a.d - b.d)
-        for (const n of near.slice(0, 8)) {
-          const p = shore[n.i]
-          if (!p) continue
-          emitters.push({ key: `wave:${n.i}`, sourceId: 'sea_waves', x: p.x, z: p.z })
-        }
-      }
-
-      // 3. The fixed landmarks of the soundscape.
-      if (s.phase.dj) {
-        emitters.push({
-          key: 'dj',
-          sourceId: 'dj_stage',
-          x: PLACES.parade_ground.x,
-          z: PLACES.parade_ground.z,
-        })
-      }
+      // 2. The canopy, at the tree. Positioned, not a bed, so walking round
+      //    the trunk pans 69 m of leaves the way it should.
       const boostAge = (nowMs - s.bellBoostAtMs) / 1000
       const boost = s.bellBoost * Math.exp(-Math.max(boostAge, 0) / 2.5)
       emitters.push({
-        key: 'rain_tree',
+        key: 'canopy',
         sourceId: 'rain_tree_bells',
-        x: PLACES.veli_ground.x,
-        z: PLACES.veli_ground.z,
-        gain: clamp(0.6 + boost, 0, 1.6),
+        x: PLACES.tree.x,
+        z: PLACES.tree.z,
+        gain: clamp(0.75 + boost, 0, 1.6),
       })
-      emitters.push({
-        key: 'nets',
-        sourceId: 'fishing_nets_creak',
-        x: PLACES.chinese_fishing_nets.x,
-        z: PLACES.chinese_fishing_nets.z,
-      })
-      if (s.phase.pappanjiBurning) {
-        const at = s.phase.pappanjiAt ?? PLACES.parade_ground
-        emitters.push({ key: 'pappanji', sourceId: 'pappanji_fire', x: at.x, z: at.z })
-      }
 
-      // 4. Stalls and movers, straight through.
-      for (const stall of s.stalls) {
-        emitters.push({ key: stall.key, sourceId: stall.sourceId, x: stall.x, z: stall.z, gain: stall.gain })
+      // 3. Water, from the composed water edge. The nearest few either side of
+      //    the avatar, so walking the promenade pans the channel correctly and
+      //    walking parallel to it does not fade it out.
+      nearWater.length = 0
+      for (let i = 0; i < water.length; i++) {
+        const p = water[i]
+        if (!p) continue
+        const far = SOURCES[p.kind === 'channel' ? 'water_lap' : 'sea_waves'].far
+        const d = Math.hypot(p.x - l.x, p.z - l.z)
+        if (d < far) nearWater.push({ i, d })
       }
-      for (const m of s.movers) {
+      nearWater.sort((a, b) => a.d - b.d)
+      for (let n = 0; n < Math.min(nearWater.length, WATER_VOICES * 2); n++) {
+        const entry = nearWater[n]
+        if (!entry) continue
+        const p = water[entry.i]
+        if (!p) continue
         emitters.push({
-          key: m.key,
-          sourceId: m.sourceId,
-          x: m.x,
-          z: m.z,
-          vx: m.vx,
-          vz: m.vz,
-          gain: m.gain,
+          key: `water:${entry.i}`,
+          sourceId: p.kind === 'channel' ? 'water_lap' : 'sea_waves',
+          x: p.x,
+          z: p.z,
         })
       }
 
-      // 5. The crowd. NOT one loop: the people within 15 m are clustered into a
-      //    few knots and each knot gets its own emitter at its own centroid, so
-      //    an empty lane is literally silent, a couple of people are a mutter
-      //    off to your left, and the packed ground is a roar from every side.
+      // 4. The crowd. NOT one loop, and not one bed either: knots of people at
+      //    the places there are people, so an empty lane is literally silent,
+      //    the stall ring is a mutter off to one side, and the floor in front
+      //    of the decks is a roar you can walk into.
+      //
+      //    The dance floor's level comes from the SAME occupancy curve the
+      //    renderer fills it with (danceZone.suggestedCount), so the sound and
+      //    the bodies cannot disagree about how busy it is.
+      const dancers = suggestedCrowdCount(phase)
+      // Standing IN it, people are shouting over the PA rather than talking:
+      // a packed floor is the one place in the world where the crowd is louder
+      // close up than its own distance law would make it.
+      const onFloor = isOnDanceFloor(l.x, l.z)
+      const floorGain = clamp(dancers / 260, 0, 1.25) * (onFloor ? 1.45 : 1)
+      for (let i = 0; i < floorKnots.length; i++) {
+        const k = floorKnots[i]
+        if (!k) continue
+        emitters.push({ key: `floor:${i}`, sourceId: 'crowd_murmur', x: k.x, z: k.z, gain: floorGain })
+      }
+      for (let i = 0; i < stallRing.length; i++) {
+        const k = stallRing[i]
+        if (!k) continue
+        emitters.push({
+          key: `stalls:${i}`,
+          sourceId: 'crowd_murmur',
+          x: k.x,
+          z: k.z,
+          gain: 0.25 + 0.4 * phase,
+        })
+      }
+      // The park is a family place: busy early, emptying as the night wears on
+      // and the floor fills. That is the opposite curve to the dance floor, and
+      // it is the clearest "these are different places" cue on the site.
+      emitters.push({
+        key: 'park',
+        sourceId: 'crowd_murmur',
+        x: PLACES.park.x,
+        z: PLACES.park.z,
+        gain: clamp(0.65 - 0.45 * phase, 0, 1),
+      })
+
+      // 5. Live agents, if the scene ever feeds them: real people and NPCs
+      //    near the avatar, clustered into knots at their own centroids.
       const clusters: { x: number; z: number; n: number }[] = []
       for (const agent of s.crowd) {
         const d = Math.hypot(agent.x - l.x, agent.z - l.z)
@@ -298,44 +410,153 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
       for (let i = 0; i < clusters.length; i++) {
         const c = clusters[i]
         if (!c || c.n <= 0) continue
-        const cx = c.x / c.n
-        const cz = c.z / c.n
-        let gain = clamp(c.n / CLUSTER_FULL, 0, 1)
-        // A cheer rolls outward through the crowd at walking-reaction speed.
-        for (const wave of s.cheers) {
-          const age = (nowMs - wave.startedMs) / 1000
-          if (age > 4) continue
-          const front = age * CHEER_SPREAD_SPEED
-          const d = Math.hypot(cx - wave.x, cz - wave.z)
-          const arrived = smoothstep(front + 8, front - 8, d)
-          gain += wave.strength * arrived * Math.exp(-age / 1.6) * 0.9
-        }
-        emitters.push({ key: `crowd:${i}`, sourceId: 'crowd_murmur', x: cx, z: cz, gain: clamp(gain, 0, 1.8) })
+        emitters.push({
+          key: `crowd:${i}`,
+          sourceId: 'crowd_murmur',
+          x: c.x / c.n,
+          z: c.z / c.n,
+          gain: clamp(c.n / CLUSTER_FULL, 0, 1),
+        })
       }
+
+      // 6. A cheer rolls outward through the crowd at reaction speed, lifting
+      //    every knot it reaches.
       if (s.cheers.length > 0) {
+        for (const e of emitters) {
+          if (e.sourceId !== 'crowd_murmur') continue
+          let lift = 0
+          for (const wave of s.cheers) {
+            const age = (nowMs - wave.startedMs) / 1000
+            if (age > 4) continue
+            const front = age * CHEER_SPREAD_SPEED
+            const d = Math.hypot(e.x - wave.x, e.z - wave.z)
+            lift += wave.strength * smoothstep(front + 8, front - 8, d) * Math.exp(-age / 1.6) * 0.9
+          }
+          if (lift > 0) {
+            // EmitterSpec is readonly to its consumers, but this list is ours
+            // and is rebuilt every tick; mutating it beats a second allocation.
+            ;(e as { gain?: number }).gain = clamp((e.gain ?? 1) + lift, 0, 1.8)
+          }
+        }
         s.cheers = s.cheers.filter((w) => (nowMs - w.startedMs) / 1000 < 4)
       }
 
+      // 7. Whatever the scene hands over directly.
+      for (const stall of s.stalls) {
+        emitters.push({ key: stall.key, sourceId: stall.sourceId, x: stall.x, z: stall.z, gain: stall.gain })
+      }
+      for (const m of s.movers) {
+        emitters.push({
+          key: m.key,
+          sourceId: m.sourceId,
+          x: m.x,
+          z: m.z,
+          vx: m.vx,
+          vz: m.vz,
+          gain: m.gain,
+        })
+      }
+      if (s.phase.pappanjiBurning) {
+        const at = s.phase.pappanjiAt ?? PLACES.tree
+        emitters.push({ key: 'pappanji', sourceId: 'pappanji_fire', x: at.x, z: at.z })
+      }
+
+      // The PA is deliberately NOT in this list: it is a live synth graph with
+      // its own spatial chain, not a buffer (djMusic.ts).
       engine.setEmitters(emitters)
     }
 
-    const surfaceAt = (x: number, z: number): Surface => state.current.geometry?.surfaceAt(x, z) ?? 'stone'
+    /** One clay bell, somewhere in the crown. */
+    const chime = (gain: number): void => {
+      const angle = Math.random() * Math.PI * 2
+      const r = 6 + Math.random() * 14
+      engine.playOneShot('rain_tree_chime', {
+        x: PLACES.tree.x + Math.cos(angle) * r,
+        z: PLACES.tree.z + Math.sin(angle) * r,
+        rate: 0.82 + Math.random() * 0.5,
+        gain,
+      })
+    }
 
     return {
       engine,
       unlock: async () => {
         const ok = await engine.unlock()
         if (ok) {
-          // Render the placeholders up front so the first bell or bang is not
-          // late while nine seconds of noise are synthesised.
-          engine.prewarm(['sea_waves', 'crowd_murmur', 'rain_tree_chime', 'firework_crack', 'bed_beach', 'bed_parade'])
+          // Render up front so the first footstep is not the one that stutters
+          // while a quarter-second of noise is synthesised on the audio thread.
+          engine.prewarm([
+            'bed_open',
+            'rain_tree_bells',
+            'water_lap',
+            'sea_waves',
+            'crowd_murmur',
+            'rain_tree_chime',
+            'footstep_grass',
+            'footstep_stone',
+            'footstep_sand',
+            'footstep_wood',
+            'footstep_bridge',
+            'firework_crack',
+          ])
         }
         return ok
       },
 
+      /**
+       * THE LISTENER IS THE AVATAR, never the camera.
+       *
+       * Two callers reach this every frame and they have identical signatures:
+       * the scene's listener rig, with the ORBIT CAMERA's position, and the
+       * third-person controller, with the AVATAR's. The camera sits four
+       * metres behind the shoulder and swings round a standing body, so taking
+       * its word for it would swing the whole mix with the view — which
+       * spatial.ts calls the single most disorienting bug a 3D world can have,
+       * and it is right.
+       *
+       * So while the controller is alive, the engine is given the controller's
+       * published pose (src/player/localPose) whatever either caller passed,
+       * and camera calls are dropped. "Alive" is decided from two signals,
+       * because a standing avatar publishes the same numbers forever and a
+       * moving one publishes at 10 Hz while the camera calls at 60:
+       *
+       *   - the pose CHANGED recently (walking), or
+       *   - the position we were handed is within 10 m of the published pose,
+       *     which in third person the camera always is and in orbit it is not.
+       *
+       * The second test can be fooled if the orbit camera happens to sit on
+       * top of where the avatar was left, and that is harmless by
+       * construction: being fooled means the two listeners are within ten
+       * metres of each other.
+       *
+       * Position AND heading come from the body, not the lens: that is the
+       * contract spatial.ts is built on.
+       */
       setListener: (x, z, yaw, vx = 0, vz = 0) => {
-        state.current.listener = { x, z, yaw, vx, vz }
-        engine.setListener(state.current.listener)
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        const s = state.current
+        const published =
+          localPose.x !== 0 || localPose.z !== 0 || localPose.heading !== 0 || localPose.speed !== 0
+        if (published) {
+          const near = Math.hypot(x - localPose.x, z - localPose.z) <= 10
+          if (near || nowMs - s.poseMovedMs < 1500) s.avatarSeenMs = nowMs
+        }
+
+        if (nowMs - s.avatarSeenMs < 500) {
+          // Doppler needs a velocity and the controller reports a speed, so
+          // derive it from the heading rather than differencing positions,
+          // which at a 10 Hz report rate is mostly noise.
+          s.listener = {
+            x: localPose.x,
+            z: localPose.z,
+            yaw: localPose.heading,
+            vx: -Math.sin(localPose.heading) * localPose.speed,
+            vz: -Math.cos(localPose.heading) * localPose.speed,
+          }
+        } else {
+          s.listener = { x, z, yaw, vx, vz }
+        }
+        engine.setListener(s.listener)
       },
       setCrowd: (agents) => {
         state.current.crowd = agents
@@ -349,22 +570,24 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
       setPhase: (phase) => {
         state.current.phase = { ...state.current.phase, ...phase }
       },
+      useBeatClock: (clock) => music.useClock(clock),
+      setAvatarHeight: (metres) => feet.setAvatarHeight(metres),
 
       pulse: (strength = 1) => {
         // The light theme just changed: the tree answers with a flurry of its
-        // clay bells and its idle bed swells for a few seconds.
+        // clay bells and its canopy swells for a few seconds.
         const s = state.current
         s.bellBoost = clamp(0.35 + 0.45 * strength, 0, 0.9)
         s.bellBoostAtMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
         const count = Math.round(5 + 7 * clamp(strength, 0, 1))
         for (let i = 0; i < count; i++) {
-          // Scattered round the canopy (~20 m across) and through time, or it
-          // sounds like one sampler being triggered, which it is.
+          // Scattered through time as well as through the canopy, or it sounds
+          // like one sampler being triggered, which it is.
           const angle = Math.random() * Math.PI * 2
           const r = 6 + Math.random() * 14
           engine.playOneShot('rain_tree_chime', {
-            x: PLACES.veli_ground.x + Math.cos(angle) * r,
-            z: PLACES.veli_ground.z + Math.sin(angle) * r,
+            x: PLACES.tree.x + Math.cos(angle) * r,
+            z: PLACES.tree.z + Math.sin(angle) * r,
             delay: Math.random() * 1.6,
             rate: 0.82 + Math.random() * 0.5,
             gain: 0.45 + Math.random() * 0.5,
@@ -380,7 +603,9 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         const dz = l.z - z
         const len = Math.hypot(dx, dz) || 1
         // Three fronts: at the source, then stepping towards the listener, so
-        // you hear the cheer coming before it reaches you.
+        // you hear the cheer coming before it reaches you. SILENT until a real
+        // crowd cheer is recorded — the engine returns false and nothing
+        // breaks, and the murmur lift above still happens.
         engine.playOneShot('crowd_cheer', { x, z, gain: strength })
         engine.playOneShot('crowd_cheer', {
           x: x + (dx / len) * 14,
@@ -399,24 +624,18 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
       },
 
       churchBells: (strikes = 12) => {
-        // Both churches, Santa Cruz leading. Strikes are spaced by a timer
-        // rather than scheduled all at once: twelve pre-scheduled bells would
-        // swallow the whole one-shot budget for half a minute, and midnight has
-        // fireworks to pay for too.
+        // Strikes are spaced by a timer rather than scheduled all at once:
+        // twelve pre-scheduled bells would swallow the whole one-shot budget
+        // for half a minute, and midnight has fireworks to pay for too.
         const strike = (i: number) => {
           if (i >= strikes) return
           // The placeholder is a small clay bell; pitching it down is the only
           // way it reads as a church bell at all. PLACEHOLDER BEHAVIOUR —
           // delete the rate once a real basilica recording lands.
+          engine.playOneShot('church_bells', { x: PLACES.tree.x, z: PLACES.tree.z - 300, rate: 0.4, gain: 1 })
           engine.playOneShot('church_bells', {
-            x: PLACES.santa_cruz_basilica.x,
-            z: PLACES.santa_cruz_basilica.z,
-            rate: 0.4,
-            gain: 1,
-          })
-          engine.playOneShot('church_bells', {
-            x: PLACES.st_francis_church.x,
-            z: PLACES.st_francis_church.z,
+            x: PLACES.tree.x + 120,
+            z: PLACES.tree.z - 260,
             rate: 0.46,
             gain: 0.7,
             delay: 0.35,
@@ -432,8 +651,8 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         engine.playOneShot(FOOTSTEP_BY_SURFACE[kind], {
           x: l.x,
           z: l.z,
-          rate: 0.92 + Math.random() * 0.16,
-          gain: 0.8 + Math.random() * 0.3,
+          rate: 0.95 + Math.random() * 0.1,
+          gain: 0.8,
         })
       },
 
@@ -443,16 +662,85 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
 
       tick: (nowMs) => {
         if (!engine.running) return
+        const s = state.current
+        const dt = s.lastTickMs === 0 ? 0 : (nowMs - s.lastTickMs) / 1000
+        s.lastTickMs = nowMs
+
+        // Notice the controller publishing. Any change at all means it is
+        // mounted and driving; see setListener for what that decides.
+        const lp = s.lastPose
+        if (
+          localPose.x !== lp.x ||
+          localPose.z !== lp.z ||
+          localPose.heading !== lp.heading ||
+          localPose.speed !== lp.speed
+        ) {
+          lp.x = localPose.x
+          lp.z = localPose.z
+          lp.heading = localPose.heading
+          lp.speed = localPose.speed
+          s.poseMovedMs = nowMs
+        }
+
+        // The feet run at the FULL frame rate, not the 22 Hz the mix runs at.
+        // A plant has to land within a few milliseconds of where the gait put
+        // it; quantising footsteps to a 45 ms grid is audible as a limp.
+        const inWorld = nowMs - s.avatarSeenMs < 500
+        if (inWorld && dt > 0) {
+          feet.update(dt, localPose, surfaceAt)
+        }
+
+        // A clay bell every few seconds while you are under the tree. In the
+        // canopy loop they would be a metronome; as one-shots from random
+        // points in the crown they are a tree.
+        if (dt > 0) {
+          const toTree = Math.hypot(s.listener.x - PLACES.tree.x, s.listener.z - PLACES.tree.z)
+          const closeness = smoothstep(SOURCES.rain_tree_chime.far, 10, toTree)
+          if (closeness > 0.01) {
+            chimeDue -= dt * closeness
+            if (chimeDue <= 0) {
+              chimeDue = CHIME_INTERVAL * (0.5 + Math.random())
+              chime(0.3 + Math.random() * 0.4)
+            }
+          }
+        }
+
+        // The PA. Its own chain, its own scheduler, and it costs nothing at all
+        // when you are out of its range.
+        if (s.phase.dj) {
+          music.update(
+            nowMs,
+            s.listener,
+            s.phase.phase,
+            occlusionBetween(s.listener.x, s.listener.z, PLACES.pa.x, PLACES.pa.z),
+          )
+        } else {
+          music.stop()
+        }
+
         // Same cadence as the engine's own tick; rebuilding the emitter list 60
         // times a second is pure waste when nothing can move a metre between.
-        if (nowMs - state.current.lastBuildMs >= 45) {
-          state.current.lastBuildMs = nowMs
+        if (nowMs - s.lastBuildMs >= 45) {
+          s.lastBuildMs = nowMs
           buildEmitters(nowMs)
         }
         engine.update(nowMs)
       },
 
       stats: () => engine.stats(),
+
+      debug: () => {
+        const l = state.current.listener
+        return {
+          zone: dominantZone(l.x, l.z),
+          surface: surfaceAt(l.x, l.z),
+          occlusionToPa: occlusionBetween(l.x, l.z, PLACES.pa.x, PLACES.pa.z),
+          distanceToPa: Math.hypot(l.x - PLACES.pa.x, l.z - PLACES.pa.z),
+          footsteps: feet.stats(),
+          music: music.stats(),
+          engine: engine.stats(),
+        }
+      },
     }
   }, [engine, later])
 

@@ -177,17 +177,39 @@ export function waterAmplitudeFor(night: number): number {
 
 const f = (n: number) => n.toFixed(8)
 
+/**
+ * The first swell whose slope is evaluated PER FRAGMENT rather than carried
+ * from the vertices.
+ *
+ * This is the fix for "the water looks like a painted slab when you stand on
+ * the bank". The mesh is graded by distance from a focus point, and at the far
+ * end of a 500 m basin its edges reach 26 m -- but even near the focus they are
+ * 2.2 m, and the scene does not always put the focus where the player is
+ * standing. A 2.2 m triangle cannot carry a 5.1 m wave and a 12 m one cannot
+ * carry a 17.5 m wave: the slope is sampled at the corners, linearly
+ * interpolated, and most of the texture of the surface is simply gone.
+ *
+ * So the three shortest swells (17.5 m, 9.3 m, 5.1 m) are SUBTRACTED from the
+ * varying in the vertex shader and added back exactly in the fragment shader,
+ * where the sampling rate is the screen and not the mesh. The sum is identical;
+ * the shading no longer depends on how finely the water happens to be divided.
+ * Vertex DISPLACEMENT still uses all five, so `waterHeightAt` on the CPU stays
+ * the exact authority for the boats.
+ *
+ * Cost: three cosines a fragment, faded out past 160 m where they would alias
+ * anyway.
+ */
+const DETAIL_FROM = 2
+
 /** The wave model as GLSL: returns vec3(height, dH/dx, dH/dz). */
 export function waterGlsl(): string {
-  const terms = COMPILED.map(
-    (s) => `      {
+  const term = (s: CompiledSwell) => `      {
         float ph = dot(p, vec2(${f(s.dx)}, ${f(s.dz)})) * ${f(s.k)} - ${f(s.w)} * t + ${f(s.phase)};
         h += ${f(s.a)} * sin(ph);
         float c = ${f(s.ak)} * cos(ph);
         sx += c * ${f(s.dx)};
         sz += c * ${f(s.dz)};
-      }`,
-  ).join('\n')
+      }`
 
   return /* glsl */ `
     // GENERATED from SWELLS in waterSurface.ts -- do not hand-edit.
@@ -195,8 +217,35 @@ export function waterGlsl(): string {
       float h = 0.0;
       float sx = 0.0;
       float sz = 0.0;
-${terms}
+${COMPILED.map(term).join('\n')}
       return vec3(h, sx, sz);
+    }
+
+${waterDetailGlsl()}
+  `
+}
+
+/**
+ * The slope of the SHORT swells alone -- see DETAIL_FROM. Subtracted from the
+ * varying in the vertex shader and added back per fragment, so the two halves
+ * sum to `canaryWater`'s own slope by construction. Emitted separately because
+ * the fragment shader wants only this half.
+ */
+export function waterDetailGlsl(): string {
+  const slopeTerm = (s: CompiledSwell) => `      {
+        float ph = dot(p, vec2(${f(s.dx)}, ${f(s.dz)})) * ${f(s.k)} - ${f(s.w)} * t + ${f(s.phase)};
+        float c = ${f(s.ak)} * cos(ph);
+        sx += c * ${f(s.dx)};
+        sz += c * ${f(s.dz)};
+      }`
+
+  return /* glsl */ `
+    // GENERATED from SWELLS in waterSurface.ts -- do not hand-edit.
+    vec2 canaryWaterDetail(vec2 p, float t) {
+      float sx = 0.0;
+      float sz = 0.0;
+${COMPILED.slice(DETAIL_FROM).map(slopeTerm).join('\n')}
+      return vec2(sx, sz);
     }
   `
 }
@@ -910,6 +959,13 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       uStreakLength: { value: 1 },
       uStreakWidth: { value: 1 },
       uStreakMax: { value: 160 },
+      /**
+       * World y of still water -- the same number the mesh is positioned at.
+       * The reflection construction needs heights measured off the WATER, and
+       * at eye level the difference between that and height-above-origin is
+       * most of the number.
+       */
+      uWaterLevel: { value: 0 },
     },
   ])
 
@@ -935,6 +991,8 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       varying vec3 vWorldPos;
       varying vec2 vSlope;
       varying float vShore;
+      /** The live amplitude AFTER shore damping, so the fragment half matches. */
+      varying float vDamp;
 
       #include <fog_pars_vertex>
 
@@ -952,7 +1010,11 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         float amp = uAmplitude * damp;
 
         worldPos.y += wave.x * amp;
-        vSlope = wave.yz * amp;
+        // The short swells are handed to the fragment shader instead, which can
+        // sample them at screen rate rather than at mesh rate. Taking them out
+        // here keeps the total exact -- see DETAIL_FROM in waterSurface.ts.
+        vSlope = (wave.yz - canaryWaterDetail(worldPos.xz, uTime)) * amp;
+        vDamp = amp;
         vWorldPos = worldPos.xyz;
         vShore = aShore;
 
@@ -978,6 +1040,7 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       varying vec3 vWorldPos;
       varying vec2 vSlope;
       varying float vShore;
+      varying float vDamp;
 
       #include <fog_pars_fragment>
       // NOTE: do NOT #include <tonemapping_pars_fragment> here. three.js
@@ -988,30 +1051,48 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       // The <tonemapping_fragment> call site below still works: it is the
       // prefix copy that declares it.
 
+      ${waterDetailGlsl()}
       ${reflectionsGlsl(capacity)}
 
       /**
        * Centimetre-scale ripple, as shading only -- it never moves a vertex, so
        * waterHeightAt on the CPU stays exact for the boats.
        *
-       * The mesh is deliberately coarse far out (17-26 m edges), which cannot
-       * carry the 5 m and 9 m chop in vSlope at all: it aliases away and the
-       * distant water renders as a painted slab. Evaluating a small slope
-       * per-fragment restores the texture at any distance for the price of four
-       * cosines. Implied wave height is about a centimetre -- a capillary
-       * ripple, which has no business in the geometry anyway.
+       * The two coarse terms (5 m and 3.5 m) carry the whole texture of the
+       * daylit surface at any distance. The two fine ones (1.1 m and 0.8 m) are
+       * what a visitor standing on the bank actually sees -- from 1.7 m the
+       * water three metres away is all capillary ripple -- and they are faded
+       * out with 'near' because at fifty metres they are smaller than a pixel
+       * and would only alias into a crawling moire.
        */
-      vec2 canaryMicroSlope(vec2 p, float t) {
-        return vec2(
+      vec2 canaryMicroSlope(vec2 p, float t, float near) {
+        vec2 coarse = vec2(
           0.013 * cos(p.x * 1.21 + p.y * 0.37 + t * 1.9) +
             0.008 * cos(p.y * 1.77 - p.x * 0.52 - t * 1.3),
           0.013 * cos(p.y * 1.09 - p.x * 0.44 - t * 1.6) +
             0.008 * cos(p.x * 1.91 + p.y * 0.61 + t * 2.2)
         );
+        vec2 fine = vec2(
+          0.016 * cos(p.x * 5.6 - p.y * 2.3 + t * 3.1) +
+            0.011 * cos(p.y * 7.9 + p.x * 3.4 - t * 4.2),
+          0.016 * cos(p.y * 5.1 + p.x * 2.7 - t * 2.8) +
+            0.011 * cos(p.x * 8.3 - p.y * 3.1 + t * 3.7)
+        );
+        return coarse + fine * near;
       }
 
       void main() {
-        vec2 slope = vSlope + canaryMicroSlope(vWorldPos.xz, uTime) * uAmplitude;
+        float eyeDist = distance(cameraPosition, vWorldPos);
+        // Close enough that the screen can resolve centimetre ripple.
+        float near = 1.0 - smoothstep(8.0, 55.0, eyeDist);
+        // Close enough that the metre-scale chop is worth evaluating at all.
+        // Past this it is below the sampling rate and reads as noise.
+        float detail = 1.0 - smoothstep(55.0, 170.0, eyeDist);
+
+        vec2 slope =
+          vSlope +
+          canaryWaterDetail(vWorldPos.xz, uTime) * vDamp * detail +
+          canaryMicroSlope(vWorldPos.xz, uTime, near) * uAmplitude;
         vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
@@ -1050,12 +1131,54 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // this the daylit estuary came out brighter than the night one.
         colour += canaryReflections(vWorldPos, slope, cameraPosition, uTime) * uNight;
 
-        // A little foam at the bank, broken up so it does not read as a drawn
-        // outline. No whitecaps anywhere else -- this is a lagoon.
-        float ripple = 0.55 + 0.45 * sin(vWorldPos.x * 1.7 + vWorldPos.z * 1.31 + uTime * 1.1);
-        float edge = 1.0 - smoothstep(0.0, max(uFoamWidth, 0.001), vShore);
-        float foam = edge * edge * ripple;
-        colour = mix(colour, uFoamColor, clamp(foam * 0.5, 0.0, 1.0));
+        /* ---------------------------------------------------------------- *
+         * The bank.
+         *
+         * At 1.7 m this is the whole problem. Two flat colours meeting along a
+         * dead-straight line reads as a cut-out, and no amount of wave detail
+         * out in the basin fixes it -- the eye goes straight to the join. Three
+         * things break it, in order of how much they matter:
+         *
+         *   1. the water DARKENS into the bank. Against a revetment there is
+         *      shadow, less sky to reflect at that angle, and silt in
+         *      suspension; a lagoon is never the same colour at the wall as it
+         *      is thirty metres out.
+         *   2. the foam is a CREST at the top of the run-up, not a gradient
+         *      filling a band. A gradient is exactly what reads as a drawn
+         *      outline, which is what was here before.
+         *   3. the lip ADVANCES AND RETREATS. A still edge is a static edge;
+         *      two slow crossing swells run it up and back along the shore, so
+         *      the line is never straight for two frames together.
+         * ------------------------------------------------------------------ */
+        float band = max(uFoamWidth, 0.001);
+
+        // Where the water has run to, 0.35 to 1.15 of the band, varying along
+        // the shore and in time.
+        float surge =
+          0.5
+          + 0.25 * sin(vWorldPos.x * 0.19 + vWorldPos.z * 0.23 - uTime * 0.52)
+          + 0.25 * sin(vWorldPos.z * 0.41 - vWorldPos.x * 0.31 - uTime * 0.83);
+        float lip = band * (0.35 + 0.80 * surge);
+
+        // 1. Darken into the bank. Squared, so it is a soft gradient out in the
+        // shallows and a real shadow in the angle itself.
+        float contact = 1.0 - smoothstep(0.0, band * 1.6, vShore);
+        colour *= mix(1.0, 0.58, contact * contact);
+
+        // 2 and 3. Lace, not a line: a product of two incommensurate ripples,
+        // so the crest is broken into fingers rather than running on evenly.
+        float lace = max(
+          0.42
+            + 0.58 * sin(vWorldPos.x * 3.7 - vWorldPos.z * 2.9 + uTime * 1.6)
+                   * sin(vWorldPos.z * 4.3 + vWorldPos.x * 2.1 - uTime * 1.1),
+          0.0
+        );
+        float crest = (vShore - lip * 0.45) / (lip * 0.55 + 0.03);
+        float foam = exp(-crest * crest) * lace;
+        // And a thin wash right at the wall, so the crest never looks as though
+        // it is floating offshore with clear water behind it.
+        foam += (1.0 - smoothstep(0.0, lip * 0.5 + 0.05, vShore)) * 0.5 * lace;
+        colour = mix(colour, uFoamColor, clamp(foam * 0.62, 0.0, 1.0));
 
         gl_FragColor = vec4(max(colour, vec3(0.0)), 1.0);
 

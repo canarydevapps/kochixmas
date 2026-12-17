@@ -25,6 +25,7 @@ import { createElement, useMemo, type ReactElement } from 'react'
 import { createBeatClock, type BeatClock } from '../veli/dj/beat'
 import CrowdInstances from './CrowdInstances'
 import { DEFAULT_CENTER, createCrowd, type CrowdPlacement } from './behaviours'
+import type { PlayerPose } from './player'
 
 export type CrowdProps = {
   /** 0 = daylight, 1 = night. Lights phone screens and sparkler tips. */
@@ -62,6 +63,28 @@ export type CrowdProps = {
   beat?: BeatClock
   /** Swap the placement layer. See `CrowdPlacement` in behaviours.ts. */
   placement?: CrowdPlacement
+  /**
+   * Where the player is standing, so the crowd can notice them.
+   *
+   * PASS `localPose` FROM `src/player/localPose` — it is already an object of
+   * this shape, already written every frame by the third-person controller, and
+   * already read on their own schedules by the room socket, proximity voice and
+   * spatial audio:
+   *
+   *     import { localPose } from '../player/localPose'
+   *     <Crowd ... player={localPose} />
+   *
+   * It must be a STABLE MUTABLE OBJECT, not a fresh `{x, z}` per frame: a new
+   * object is a new prop, and a new prop re-renders the entire crowd sixty times
+   * a second for a number nothing displays. World survey metres, the same frame
+   * as `agent.x` and `camera.position`.
+   *
+   * Left out, the crowd behaves exactly as it did before anybody could walk
+   * into it: no avoidance, no head turns, and not one extra arithmetic
+   * operation per agent. `setCrowdPlayer()` is the other way in, for a
+   * controller that would rather push than be read, and for the numeric checks.
+   */
+  player?: PlayerPose | null
 }
 
 /**
@@ -108,6 +131,7 @@ export function Crowd({
   count = DEFAULT_COUNT,
   beat,
   placement,
+  player,
 }: CrowdProps = {}): ReactElement {
   const [centerX, centerZ] = center
 
@@ -125,6 +149,7 @@ export function Crowd({
     phase,
     beat: beat ?? fallbackBeat,
     placement,
+    player,
   })
 }
 
@@ -143,11 +168,18 @@ export {
 } from './behaviours'
 export { LOD_CULL } from './CrowdInstances'
 export {
+  clearCrowdPlayer,
+  setCrowdPlayer,
+  type PlayerPose,
+  type PlayerPresence,
+} from './player'
+export {
   promenadeBands,
   promenadeFlowWindow,
   promenadePath,
   type PromenadePath,
   type PromenadeWindow,
 } from './promenade'
+export { closestPairDistance } from './spacing'
 export type { Behaviour, Pose } from './gait'
 export type { Archetype, Garment, Person, PersonAppearance, PersonBody } from './person'

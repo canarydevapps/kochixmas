@@ -25,17 +25,7 @@
  */
 
 import { Color, Vector3 } from 'three'
-import {
-  BRANCH_BASE_RADIUS,
-  BRANCH_COUNT,
-  BRANCH_LENGTH,
-  BRANCH_TILT,
-  BRANCH_TIP_RADIUS,
-  TRUNK_BASE_RADIUS,
-  TRUNK_HEIGHT,
-  TRUNK_TOP_RADIUS,
-  canopyPoint,
-} from './crown'
+import { LIMBS, TRUNK_HEIGHT, canopyPoint, trunkRadius } from './crown'
 
 /** Kinds, matched in the vertex shader. */
 export const KIND_CANOPY = 0
@@ -92,12 +82,31 @@ const TAIL_FLOOR = 0.45
 export const TAIL_SWAY = 0.26
 
 /**
+ * How far a curtain sags between its pegs, in units of crown scale.
+ *
+ * Real strings are pegged every few metres and hang slack in between; from
+ * under the canopy a strand pulled dead taut over the dome is the giveaway
+ * that these are vertices and not wire. The sag is expressed in scale space
+ * rather than metres on purpose: the bulb-occlusion invariant is a statement
+ * about scale, so a sag bounded in scale is a sag that provably cannot dip a
+ * bulb into the leaves. The base lift is raised by the same amount so the
+ * slackest point still clears 1.004.
+ */
+const CURTAIN_SAG = 0.009
+/** Bulbs between pegs. */
+const CURTAIN_SPAN = 7
+
+/**
  * The trunk and limb wrap: the bright gold knot at the fork and the runs out
  * along the seven limbs. In the photographs this is the brightest thing in the
  * tree after the base motif — light spilling from the centre outward — so it
  * is denser and warmer than the canopy, not the green it used to be.
  */
-export const TRUNK_LIGHTS = 1500
+export const TRUNK_STRINGS = 5
+export const LIMB_STRINGS = 3
+/** Metres between bulbs along a wrap. */
+const TRUNK_BULB_SPACING = 0.34
+const LIMB_BULB_SPACING = 0.55
 /** Bulbs in the knot where every string is gathered at the fork. */
 export const FORK_KNOT = 140
 
@@ -142,6 +151,14 @@ export type LightRig = {
    * would only smear a false glow across the underside.
    */
   canopyBulbs: Float32Array
+  /**
+   * The wire. Pairs of endpoints for a LineSegments pass: consecutive bulbs
+   * down a curtain and down its free-hanging tail are physically on one
+   * string, and at two metres a bulb floating in mid-air with nothing holding
+   * it up is the thing that breaks the illusion first. Drawn with a distance
+   * fade, so this costs the aerial view nothing.
+   */
+  wires: Float32Array
   counts: {
     total: number
     canopy: number
@@ -171,6 +188,12 @@ export function buildLights(rng: () => number): LightRig {
   const sparkles: number[] = []
   const bobs: number[] = []
   const canopyBulbs: number[] = []
+  const wires: number[] = []
+
+  /** Record a length of string between two bulbs. */
+  const link = (a: Vector3, b: Vector3) => {
+    wires.push(a.x, a.y, a.z, b.x, b.y, b.z)
+  }
 
   const counts = { total: 0, canopy: 0, tail: 0, trunk: 0, green: 0, ball: 0 }
   let minY = Infinity
@@ -221,15 +244,22 @@ export function buildLights(rng: () => number): LightRig {
     const tier = Math.min(TAIL_TIERS.length - 1, Math.floor(rng() * TAIL_TIERS.length))
     const uEnd = Math.min(1, TAIL_TIERS[tier] + rng() * 0.025)
     // Sitting just proud of the lit surface keeps the line clear of the leaves.
-    const lift = 1.004 + rng() * 0.02
+    // The sag below only ever subtracts, so the base carries it as headroom.
+    const lift = 1.004 + CURTAIN_SAG + rng() * 0.02
 
     let tail = new Vector3()
+    let previous: Vector3 | null = null
     for (let i = 0; i < CURTAIN_SURFACE_BULBS; i++) {
       const t = i / (CURTAIN_SURFACE_BULBS - 1)
       // t^0.85 puts a few more bulbs out at the rim, where the surface area is.
       const u = uStart + (uEnd - uStart) * Math.pow(t, 0.85)
       const theta = theta0 + drift * (u - uStart)
-      const point = canopyPoint(u, theta, lift, new Vector3())
+      // Slack between pegs: a parabola that is zero at every CURTAIN_SPAN'th
+      // bulb and deepest halfway between, which is a catenary to within a few
+      // millimetres over spans this short.
+      const span = (i % CURTAIN_SPAN) / CURTAIN_SPAN
+      const slack = CURTAIN_SAG * 4 * span * (1 - span)
+      const point = canopyPoint(u, theta, lift - slack, new Vector3())
       // Tiny per-bulb jitter so the lines are strings, not laser beams.
       point.x += (rng() - 0.5) * 0.25
       point.z += (rng() - 0.5) * 0.25
@@ -240,6 +270,8 @@ export function buildLights(rng: () => number): LightRig {
         rng() > 0.93 ? 1 : 0,
         grey(0.85 + rng() * 0.3),
       )
+      if (previous) link(previous, point)
+      previous = point
       if (i === CURTAIN_SURFACE_BULBS - 1) tail = point.clone()
     }
 
@@ -272,6 +304,8 @@ export function buildLights(rng: () => number): LightRig {
           // Swings freely at the bottom, pinned at the top.
           TAIL_SWAY * t * t,
         )
+        if (previous) link(previous, scratch)
+        previous = scratch.clone()
       }
     }
   }
@@ -298,59 +332,81 @@ export function buildLights(rng: () => number): LightRig {
   // the centre the limb runs appear to radiate from.
   for (let i = 0; i < FORK_KNOT; i++) {
     const a = rng() * Math.PI * 2
-    const r = TRUNK_TOP_RADIUS * (0.6 + rng() * 0.9)
-    scratch.set(
-      Math.cos(a) * r,
-      TRUNK_HEIGHT - 1.6 + rng() * 2.4,
-      Math.sin(a) * r,
-    )
+    const h = TRUNK_HEIGHT - 1.6 + rng() * 2.4
+    // On the bark or just outside it — a bulb inside the bole is as invisible
+    // as one inside the canopy, and the bole is no longer a smooth cylinder.
+    const r = trunkRadius(Math.min(TRUNK_HEIGHT, h), a) * (1 + rng() * 0.22) + 0.1
+    scratch.set(Math.cos(a) * r, h, Math.sin(a) * r)
     write(scratch, KIND_TRUNK, 2.1 + rng() * 0.9, rng() > 0.75 ? 1 : 0, grey(1.15 + rng() * 0.3))
   }
 
   // --- Trunk and limbs ------------------------------------------------------
-  // Weighted towards the limbs: seven lit runs leaving the fork is what reads
-  // as a burst radiating outward from the centre of the tree.
-  for (let i = 0; i < TRUNK_LIGHTS; i++) {
-    const tint = grey(0.95 + rng() * 0.3)
-    if (rng() < 0.38) {
-      const h = rng() * TRUNK_HEIGHT
-      const angle = h * 2.4 + rng() * 0.5
-      // The bole tapers 2.5 -> 1.5, so wrap a hand's width outside it.
-      const radius =
-        TRUNK_BASE_RADIUS +
-        0.12 -
-        (h / TRUNK_HEIGHT) * (TRUNK_BASE_RADIUS - TRUNK_TOP_RADIUS)
-      scratch.set(Math.cos(angle) * radius, 0.4 + h, Math.sin(angle) * radius)
-    } else {
-      const branch = Math.floor(rng() * BRANCH_COUNT)
-      const angle = (branch / BRANCH_COUNT) * Math.PI * 2
-      const reach = rng() * BRANCH_LENGTH
-      const spin = rng() * Math.PI * 2
-      // Wrapped around the limb on its own surface, not buried inside the
-      // cylinder — a bulb inside the limb is as invisible as one inside the
-      // canopy. e1/e2 are the two unit normals of the limb axis.
-      const limbRadius =
-        BRANCH_BASE_RADIUS -
-        (reach / BRANCH_LENGTH) * (BRANCH_BASE_RADIUS - BRANCH_TIP_RADIUS)
-      const offset = limbRadius + 0.18
-      const cosA = Math.cos(angle)
-      const sinA = Math.sin(angle)
-      const cosT = Math.cos(BRANCH_TILT)
-      const sinT = Math.sin(BRANCH_TILT)
-      const e1x = -sinA
-      const e1z = cosA
-      const e2x = -cosA * sinT
-      const e2y = cosT
-      const e2z = -sinA * sinT
-      const cs = Math.cos(spin) * offset
-      const sn = Math.sin(spin) * offset
-      scratch.set(
-        cosA * (2 + reach * cosT) + e1x * cs + e2x * sn,
-        TRUNK_HEIGHT - 0.2 + reach * sinT + e2y * sn,
-        sinA * (2 + reach * cosT) + e1z * cs + e2z * sn,
-      )
+  // Real strings, spiralled: TRUNK_STRINGS of them up the bole and
+  // LIMB_STRINGS along every limb, each a continuous run of bulbs with wire
+  // between them. The old version scattered 1,500 bulbs at random over a
+  // straight-line approximation of the limbs, which looks the same at a
+  // hundred metres and like confetti at two.
+  //
+  // Weighted towards the limbs: twenty-one lit runs leaving the fork is what
+  // reads as a burst radiating outward from the centre of the tree.
+  const spiral = new Vector3()
+  const cursor = new Vector3()
+
+  for (let s = 0; s < TRUNK_STRINGS; s++) {
+    const phase = (s / TRUNK_STRINGS) * Math.PI * 2 + rng() * 0.5
+    const steps = Math.round(TRUNK_HEIGHT / TRUNK_BULB_SPACING)
+    let previousBulb: Vector3 | null = null
+    for (let i = 0; i <= steps; i++) {
+      const h = 0.35 + (i / steps) * (TRUNK_HEIGHT - 0.5)
+      const angle = phase + (h / TRUNK_HEIGHT) * Math.PI * 2 * 1.6
+      // On the bark, which now has ridges and buttresses in it, plus a hand's
+      // width of clearance for the clip.
+      const radius = trunkRadius(h, angle) + 0.13
+      spiral.set(Math.cos(angle) * radius, h, Math.sin(angle) * radius)
+      write(spiral, KIND_TRUNK, 1.6 + rng() * 0.7, rng() > 0.88 ? 1 : 0, grey(0.95 + rng() * 0.3))
+      if (previousBulb) link(previousBulb, spiral)
+      previousBulb = spiral.clone()
     }
-    write(scratch, KIND_TRUNK, 1.6 + rng() * 0.7, rng() > 0.88 ? 1 : 0, tint)
+  }
+
+  for (const limb of LIMBS) {
+    const samples = limb.points.length - 1
+    if (samples < 2) continue
+    const steps = Math.max(3, Math.round(limb.length / LIMB_BULB_SPACING))
+    const turns = limb.length / 2.6
+    for (let s = 0; s < LIMB_STRINGS; s++) {
+      const phase = (s / LIMB_STRINGS) * Math.PI * 2 + rng() * 0.6
+      let previousBulb: Vector3 | null = null
+      for (let i = 0; i <= steps; i++) {
+        const f = i / steps
+        const at = f * samples
+        const i0 = Math.min(samples, Math.floor(at))
+        const i1 = Math.min(samples, i0 + 1)
+        const frac = at - i0
+        cursor.lerpVectors(limb.points[i0], limb.points[i1], frac)
+        const radius =
+          limb.radii[i0] + (limb.radii[i1] - limb.radii[i0]) * frac + 0.16
+        const angle = phase + f * turns * Math.PI * 2
+        const n1 = limb.n1[Math.min(limb.n1.length - 1, i0)]
+        const n2 = limb.n2[Math.min(limb.n2.length - 1, i0)]
+        const ca = Math.cos(angle) * radius
+        const sa = Math.sin(angle) * radius
+        spiral.set(
+          cursor.x + n1.x * ca + n2.x * sa,
+          cursor.y + n1.y * ca + n2.y * sa,
+          cursor.z + n1.z * ca + n2.z * sa,
+        )
+        write(
+          spiral,
+          KIND_TRUNK,
+          1.6 + rng() * 0.7,
+          rng() > 0.88 ? 1 : 0,
+          grey(0.95 + rng() * 0.3),
+        )
+        if (previousBulb) link(previousBulb, spiral)
+        previousBulb = spiral.clone()
+      }
+    }
   }
 
   // --- The green tree-of-lights frame at the base ---------------------------
@@ -469,6 +525,7 @@ export function buildLights(rng: () => number): LightRig {
     sparkles: Float32Array.from(sparkles),
     bobs: Float32Array.from(bobs),
     canopyBulbs: Float32Array.from(canopyBulbs),
+    wires: Float32Array.from(wires),
     counts,
     minY,
   }

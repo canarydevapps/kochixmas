@@ -20,18 +20,26 @@
  * MESSAGE TYPES
  * ---------------------------------------------------------------------------
  * Client -> server
- *   h  hello  {t:'h', n:name, a:[cloth, skin, heightCm], v:protocolVersion}
+ *   h  hello  {t:'h', n:name, a:[cloth, skin, heightCm], v:protocolVersion,
+ *              x:dm, z:dm, k:resumeKey?}
  *             First message after the socket opens. Until it arrives the
- *             connection holds no player record.
+ *             connection holds no player record. `k` is the resume key handed
+ *             out by the previous welcome; see RESUME below.
  *   m  move   {t:'m', x:dm, z:dm, y:deg, s:stateCode}
  *             Sent on a 10 Hz timer (never per frame), even when standing
  *             still — a steady beat is what lets the server drop zombies and
  *             what lets the client interpolate without a clock sync.
+ *   p  ping   {t:'p', c:clientTimeMs}
+ *             Clock sync probe. Answered immediately with 'q'; see TIME below.
+ *             Accepted before hello, so the clock is already good by the time
+ *             the player enters the world.
  *
  * Server -> client
- *   w  welcome {t:'w', i:yourId, r:roomId, c:capacity, p:[record, ...]}
+ *   w  welcome {t:'w', i:yourId, r:roomId, c:capacity, p:[record, ...],
+ *               k:resumeKey, d:resumedFlag}
  *             Everyone already in the room, including those far away: identity
  *             is room-wide, only *movement* is interest-filtered.
+ *   q  pong    {t:'q', c:echoedClientTimeMs, n:serverTimeMs}
  *   j  join    {t:'j', p:record}
  *   l  leave   {t:'l', i:id}
  *   s  snap    {t:'s', n:serverTimeMs, p:[[id, x, z, y, s], ...]}
@@ -60,15 +68,61 @@
  *                            they were reported.
  *
  * record = {i:id, n:name, a:[cloth, skin, heightCm], x:dm, z:dm, y:deg, s:state}
+ *
+ * ---------------------------------------------------------------------------
+ * TIME (why 'p'/'q' exist)
+ * ---------------------------------------------------------------------------
+ * Pappanji burns at midnight. If each phone decides when midnight is from its
+ * own `Date.now()`, everyone sees the one moment this whole thing exists for at
+ * a different second, and a phone with a wrong clock sees it at the wrong time
+ * entirely. So the client runs a miniature NTP against this server: send 'p'
+ * stamped with its own clock, get 'q' back carrying both the echo and the
+ * server's clock, and from the round trip compute
+ *     offset = serverTime - (sendTime + receiveTime) / 2
+ * The client keeps a window of samples, trusts the one with the LOWEST round
+ * trip (least queueing, so least asymmetry) and slews gently towards it. The
+ * error is bounded by half the best round trip.
+ *
+ * The echo in `c` is deliberate: it means the server holds no per-socket sync
+ * state at all, and a client that has three probes in flight can still tell
+ * which answer belongs to which.
+ *
+ * ---------------------------------------------------------------------------
+ * RESUME (why hello carries 'k')
+ * ---------------------------------------------------------------------------
+ * Phones sleep, wifi hands over, tabs get backgrounded. A plain reconnect would
+ * mint a NEW player id, so for as long as the server took to notice the old
+ * socket had died (up to two heartbeats) the room would hold two bodies for one
+ * person, and the player would lose their identity to the voice layer and to
+ * anyone who had blocked or muted them.
+ *
+ * Every welcome therefore hands out a fresh single-use resume key. A client
+ * that reconnects replays it in `k` and the server rebinds the SAME player
+ * record to the new socket:
+ *   - old socket still open (the common mobile case — the server has no idea
+ *     the radio changed): the old socket is closed and the record changes
+ *     hands. Nobody else sees anything at all: no leave, no join, no flicker.
+ *   - old socket already closed: the record is held, flagged offline and
+ *     excluded from snapshots for RESUME_GRACE_MS, and its room slot is held
+ *     with it, so a packed room cannot lock a player out while their phone
+ *     wakes up. Resuming inside the window restores name, avatar, position and
+ *     id; after it the key is gone and they come back as someone new.
+ * Keys rotate on every welcome, so a captured key is useless once used.
  */
 
-/** Bumped whenever the shape of a message changes incompatibly. */
-export const PROTOCOL_VERSION = 1
+/** Bumped whenever the shape of a message changes incompatibly.
+ *  v2 added 'p'/'q' clock sync and the resume key on hello/welcome. Both are
+ *  additive — a v1 client talking to a v2 server simply never syncs its clock
+ *  and never resumes — but the bump is what makes a stale cached client
+ *  identifiable in a log instead of merely odd. */
+export const PROTOCOL_VERSION = 2
 
 export const MSG = {
   HELLO: 'h',
   MOVE: 'm',
+  PING: 'p',
   WELCOME: 'w',
+  PONG: 'q',
   JOIN: 'j',
   LEAVE: 'l',
   SNAPSHOT: 's',
@@ -126,10 +180,91 @@ export const MAX_HEIGHT_CM = 200
 /** Rooms stay social rather than sparse: fill one before opening the next. */
 export const ROOM_CAPACITY = 50
 
-/** Metres. Movement outside this radius is not relayed — a packed room would
- *  otherwise push 50x50 position updates per tick to phones that cannot see
- *  any of it anyway. */
+/**
+ * How long a disconnected player's record — id, name, avatar, position AND its
+ * room slot — is held for them to come back to.
+ *
+ * Tuned against what actually drops a phone: a wifi/5G handover recovers in a
+ * second or two, a backgrounded tab in however long it takes the player to
+ * swipe back, a locked screen in as long as they like. 45 s covers every case
+ * but the last one, and the last one is where the cost flips: a held slot in a
+ * room of 50 is a slot a present player cannot have. Past the window the key
+ * dies and they rejoin as someone new — into the same room if it still has
+ * space, because the client replays the room id in `?room=`.
+ *
+ * Overridable by env ONLY so the reconnection suite can test expiry without
+ * waiting three quarters of a minute per case. Leave it alone in production.
+ */
+export const RESUME_GRACE_MS = Number(process.env.RESUME_GRACE_MS ?? 45_000)
+
+/** Clock-sync cadence, client side. A burst on connect converges in under a
+ *  second; after that one probe every 15 s is enough to track crystal drift
+ *  (a bad phone crystal is ~50 ppm, i.e. under a millisecond per probe) and
+ *  costs ~4 bytes/s. */
+export const PING_BURST_COUNT = 5
+export const PING_BURST_INTERVAL_MS = 220
+export const PING_INTERVAL_MS = 15_000
+
+/** Metres. Movement outside this radius is not relayed at all. */
 export const INTEREST_RADIUS = 80
+
+/**
+ * DISTANCE TIERS, and why they exist.
+ *
+ * A single interest radius is nearly useless at this event. Everyone comes to
+ * stand in front of the stage, so in a packed room every player is inside
+ * everyone else's 80 m and each snapshot carries all fifty rows. Measured, at
+ * 10 Hz, that is 9.6 KB/s DOWN PER CLIENT — about 33 MB an hour, on festival
+ * mobile data, per person. That is not a bandwidth budget, it is a phone bill.
+ *
+ * But a player 60 m away walking at 1.4 m/s moves fourteen centimetres between
+ * ticks, and at that distance they are a few pixels tall. Nobody can see the
+ * difference between ten updates a second and one. So movement is relayed at a
+ * rate that falls with distance:
+ *
+ *   <= NEAR_RADIUS   every tick        10 Hz   the people you are talking to
+ *   <= MID_RADIUS    every 3rd tick   3.3 Hz   the crowd around you
+ *   <= INTEREST      every 8th tick  1.25 Hz   the far side of the ground
+ *
+ * For a crowd packed into a 60 m circle this cuts rows per snapshot by roughly
+ * three quarters. Identity (join/leave) is untouched and still room-wide, so
+ * counts and name tags stay exactly right.
+ *
+ * The client's interpolator adapts its buffer PER TRACK to the rate it actually
+ * observes, which is what keeps a 1.25 Hz player moving smoothly rather than
+ * hopping once a second. The two halves have to change together.
+ */
+export const NEAR_RADIUS = 18
+export const MID_RADIUS = 45
+export const MID_DIVISOR = 3
+export const FAR_DIVISOR = 8
+
+/**
+ * UNCHANGED ROWS ARE NOT RESENT, and this is how often that is overridden.
+ *
+ * The tiers above cut a packed room from 9.6 to 3.7 KB/s per client. What they
+ * cannot help with is the moment the whole thing is for: at midnight everybody
+ * STOPS, turns to the effigy and looks up. A crowd standing still was still
+ * costing a full snapshot ten times a second describing fifty people who had
+ * not moved a decimetre.
+ *
+ * So each player carries a version that only advances when their QUANTISED row
+ * actually changes, and each receiver remembers the version it last had for
+ * everyone it can see. Identical rows are simply not sent.
+ *
+ * This is only safe because the transport is a WebSocket, i.e. TCP: delivery is
+ * reliable and ordered, so "I did not send it" and "you already have it" are
+ * the same statement. Over anything lossy this would be a desync waiting to
+ * happen.
+ *
+ * The version is also advanced on a timer, at least this often, for two
+ * reasons: a client prunes any track it has not heard about for 3 seconds and
+ * would make a motionless player vanish, and a row arriving now and then is
+ * what lets a client tell "standing still" from "gone". Advancing the version
+ * rather than tracking send times separately means ONE number per pair instead
+ * of two, which is what keeps this affordable at fifty by fifty.
+ */
+export const FORCED_REFRESH_MS = 1200
 
 /** Server broadcast rate and the client's send rate, in Hz. */
 export const TICK_HZ = 10
@@ -195,6 +330,20 @@ export function sanitizeAppearance(value) {
   ]
 }
 
+/**
+ * A resume key is a bearer token for a player identity, so it is only ever
+ * accepted in the exact shape this server issues (a v4 UUID from
+ * crypto.randomUUID). Anything else is not "a key we do not know", it is a
+ * client trying its luck, and it is rejected before it reaches the lookup.
+ */
+export function sanitizeResumeKey(value) {
+  if (typeof value !== 'string') return null
+  if (value.length !== 36) return null
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+    ? value
+    : null
+}
+
 /** Room ids end up in a shareable link, so keep them to safe URL characters. */
 export function sanitizeRoomId(value) {
   if (typeof value !== 'string') return null
@@ -236,8 +385,29 @@ export function playerRecord(player) {
   }
 }
 
-export function encodeWelcome(selfId, roomId, records) {
-  return encode({ t: MSG.WELCOME, i: selfId, r: roomId, c: ROOM_CAPACITY, p: records })
+export function encodeWelcome(selfId, roomId, records, resumeKey, resumed) {
+  return encode({
+    t: MSG.WELCOME,
+    i: selfId,
+    r: roomId,
+    c: ROOM_CAPACITY,
+    p: records,
+    k: resumeKey,
+    // 1 when this socket took over an existing player record rather than
+    // creating one. The client uses it only for logging and for tests; nothing
+    // about rendering depends on it, because a welcome always re-seeds the
+    // whole roster either way.
+    d: resumed ? 1 : 0,
+  })
+}
+
+/**
+ * Answers a clock probe. `clientTime` is echoed back untouched — it is the
+ * client's own stamp and the server neither trusts nor interprets it, which is
+ * what keeps sync stateless here.
+ */
+export function encodePong(clientTime, serverTimeMs) {
+  return encode({ t: MSG.PONG, c: clientTime, n: serverTimeMs })
 }
 
 export function encodeJoin(record) {

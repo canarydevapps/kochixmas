@@ -4,13 +4,29 @@ import type { PlaceholderId } from './placeholders'
  * THE SOUND MANIFEST — the single table that says what the world can be heard
  * to do, how far each thing carries, and which bus it lands on.
  *
- * Every `url` is `null` today. We have no licensed recordings yet and will not
- * ship unlicensed ones, so the engine is built to treat a missing file as a
- * normal, silent, error-free state. When a recording is cleared, drop the file
- * into `public/audio/` and fill in its url here — nothing else changes.
+ * Three states, and the notes below say which each entry is in:
+ *
+ *   SYNTHESISED   finished: footsteps, breeze, canopy, water. These are
+ *                 filtered noise with structure, which is what those sounds
+ *                 physically are. Nothing is waiting on them.
+ *   PLACEHOLDER   audible, but a stand-in: the crowd, the bells, the firework
+ *                 reports, the backwater wash. Replace before launch.
+ *   SILENT        `url: null` and `placeholder: null`. No recording, and
+ *                 nothing synthesis can honestly fake — a chenda, a vendor's
+ *                 call, a scooter. These make NO SOUND AT ALL, on purpose: a
+ *                 bad fake would hide the fact that the recording is missing.
+ *
+ * Every `url` is still `null`. We have no licensed recordings and will not
+ * ship unlicensed ones, so the engine treats a missing file as a normal,
+ * silent, error-free state. When a recording clears, drop it into
+ * `public/audio/` and fill in its url — nothing else changes.
  *
  * Distances are metres and match the world scale exactly (1 unit = 1 m).
- * `near` = full volume at or inside this radius. `far` = silent at or beyond it.
+ * `near` = full volume at or inside this radius. `far` = silent at or beyond.
+ * They are tuned for the COMPOSED site, which is about 300 m across: the tree,
+ * the dance floor, the park, the promenade, the bridge and the water. An
+ * earlier revision carried Fort Kochi's distances, where the stage was 1.6 km
+ * from the tree, and everything was correspondingly too far away to hear.
  */
 
 /**
@@ -22,14 +38,12 @@ import type { PlaceholderId } from './placeholders'
 export type BusId = 'music' | 'ambience' | 'voice' | 'sfx'
 
 export type SourceId =
-  // Zone beds — no position, crossfaded by where the avatar is standing.
-  | 'bed_veli'
-  | 'bed_streets'
-  | 'bed_parade'
-  | 'bed_beach'
+  // The one position-less bed: the air of the place.
+  | 'bed_open'
   // Positioned sources.
   | 'dj_stage'
   | 'sea_waves'
+  | 'water_lap'
   | 'rain_tree_bells'
   | 'rain_tree_chime'
   | 'chenda_drums'
@@ -50,24 +64,33 @@ export type SourceId =
   | 'footstep_sand'
   | 'footstep_grass'
   | 'footstep_stone'
+  | 'footstep_wood'
+  | 'footstep_bridge'
   | 'firework_crack'
   | 'firework_boom'
 
-/** Surfaces the ground can be made of, for footsteps. */
-export type Surface = 'tar' | 'sand' | 'grass' | 'stone'
+/**
+ * Surfaces the ground can be made of, for footsteps. `wood` is the jetty's
+ * planks and `bridge` the arch bridge's hollow deck — both of which are over
+ * water and sound nothing like the paving either side of them, which is the
+ * whole reason they are their own surfaces.
+ */
+export type Surface = 'tar' | 'sand' | 'grass' | 'stone' | 'wood' | 'bridge'
 
 export const FOOTSTEP_BY_SURFACE: Readonly<Record<Surface, SourceId>> = {
   tar: 'footstep_tar',
   sand: 'footstep_sand',
   grass: 'footstep_grass',
   stone: 'footstep_stone',
+  wood: 'footstep_wood',
+  bridge: 'footstep_bridge',
 }
 
 export interface SourceDef {
   readonly id: SourceId
   /** `null` until a licensed recording exists. A null url is never an error. */
   readonly url: string | null
-  /** Synthesised stand-in used while `url` is null or the file fails to load. */
+  /** Synthesis or stand-in used while `url` is null or the file fails to load. */
   readonly placeholder: PlaceholderId | null
   /** Full volume at or inside this radius, in metres. */
   readonly near: number
@@ -97,112 +120,88 @@ export interface SourceDef {
 }
 
 /**
- * The table. Order is the spec's order so the two can be diffed by eye.
+ * The table.
  *
- * TODO(audio): every `url: null` below is awaiting a licensed recording.
+ * TODO(audio): every `url: null` below is awaiting a licensed recording. The
+ * ones marked SYNTHESISED are the exception — they are finished.
  */
 export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
-  // ---- Zone beds -----------------------------------------------------------
-  bed_veli: {
-    id: 'bed_veli',
+  // ---- The bed ------------------------------------------------------------
+  bed_open: {
+    id: 'bed_open',
     url: null,
-    placeholder: null,
+    placeholder: 'breeze',
     near: 0,
     far: 0,
     loop: true,
     bus: 'ambience',
-    gain: 0.5,
+    gain: 0.34,
     global: true,
-    note: 'Veli Ground bed: families, children, clay bells in the tree. AWAITING RECORDING.',
-  },
-  bed_streets: {
-    id: 'bed_streets',
-    url: null,
-    placeholder: null,
-    near: 0,
-    far: 0,
-    loop: true,
-    bus: 'ambience',
-    gain: 0.4,
-    global: true,
-    note: 'Connecting streets bed: footfall, shop chatter, distant scooters. AWAITING RECORDING.',
-  },
-  bed_parade: {
-    id: 'bed_parade',
-    url: null,
-    // Stands in with the crowd murmur so the Parade Ground is audibly "the
-    // crowded one" during development. PLACEHOLDER.
-    placeholder: 'crowd_murmur',
-    near: 0,
-    far: 0,
-    loop: true,
-    bus: 'ambience',
-    gain: 0.45,
-    global: true,
-    note: 'Parade Ground bed: crowd and the music spill. PLACEHOLDER (crowd_murmur) — awaiting recording.',
-  },
-  bed_beach: {
-    id: 'bed_beach',
-    url: null,
-    // PLACEHOLDER: synthesised surf so the beach reads as the beach today.
-    placeholder: 'sea_wash',
-    near: 0,
-    far: 0,
-    loop: true,
-    bus: 'ambience',
-    gain: 0.4,
-    global: true,
-    note: 'Beach bed: waves and wind off the harbour mouth. PLACEHOLDER (sea_wash) — awaiting recording.',
+    note: 'SYNTHESISED. The air of the place, under everything. Its level is trimmed by zone (see zones.ts): quiet under the canopy where the leaves take over, up on the bridge where you are out over open water.',
   },
 
   // ---- Positioned sources --------------------------------------------------
   dj_stage: {
     id: 'dj_stage',
     url: null,
+    // Not a buffer at all: the PA is a live synth graph on the DJ's beat clock.
+    // See djMusic.ts for why this one source is synthesised rather than silent.
     placeholder: null,
-    near: 30,
-    far: 250,
+    near: 18,
+    far: 260,
     loop: true,
     bus: 'music',
-    gain: 0.9,
-    // Spec: beyond 100 m only the bass remains.
-    bassOnlyBeyond: 100,
-    bassHz: 180,
-    note: 'Main stage PA at the Parade Ground. AWAITING A LICENSED MUSIC BED (this one needs a sync licence, not just a field recording).',
+    gain: 0.95,
+    // The site is ~300 m across: past 45 m you are across the ground from the
+    // rig and the kick is most of what is left, which is the real behaviour.
+    bassOnlyBeyond: 45,
+    bassHz: 150,
+    note: 'SYNTHESISED (djMusic.ts), standing in for a licensed music bed — this one needs a sync licence, not a field recording. The near/far/bass numbers here are read by djMusic, so retuning the PA happens in this row.',
   },
   sea_waves: {
     id: 'sea_waves',
     url: null,
-    placeholder: 'sea_wash', // PLACEHOLDER
-    near: 15,
-    far: 120,
+    placeholder: 'sea_wash',
+    near: 12,
+    far: 110,
     loop: true,
     bus: 'ambience',
-    gain: 0.75,
-    note: 'Surf. Emitted every 20 m along the real shoreline from the survey data, never as one point source. PLACEHOLDER (sea_wash).',
+    gain: 0.55,
+    note: 'PLACEHOLDER (sea_wash). The open backwater, which has fetch enough to wash rather than lap. Emitted every 18 m along the real water edge, never as one point source.',
+  },
+  water_lap: {
+    id: 'water_lap',
+    url: null,
+    placeholder: 'water_lap',
+    near: 7,
+    far: 62,
+    loop: true,
+    bus: 'ambience',
+    gain: 0.6,
+    note: 'SYNTHESISED. The 26 m channel under the bridge: enclosed water that slaps a bank rather than breaking. Emitted along the channel edge every 18 m.',
   },
   rain_tree_bells: {
     id: 'rain_tree_bells',
     url: null,
-    placeholder: null,
-    near: 8,
-    far: 40,
+    placeholder: 'canopy',
+    near: 12,
+    far: 85,
     loop: true,
     bus: 'ambience',
     gain: 0.6,
-    note: 'The ~150 clay bells and chimes in the Veli Ground rain tree, idling in the breeze. AWAITING RECORDING.',
+    note: 'SYNTHESISED (canopy). The crown of the rain tree in the breeze — 69 m of leaves, gusting. The ~150 clay bells are NOT in this loop; they are fired as one-shots from scattered points in the crown.',
   },
   rain_tree_chime: {
     id: 'rain_tree_chime',
     url: null,
-    placeholder: 'bell', // PLACEHOLDER
+    placeholder: 'bell',
     near: 8,
-    far: 40,
+    far: 55,
     loop: false,
     bus: 'ambience',
-    gain: 0.5,
+    gain: 0.4,
     maxVoices: 8,
-    note: 'One clay bell struck. Fired in a flurry by pulse() when the light theme changes. PLACEHOLDER (bell).',
+    note: 'PLACEHOLDER (bell). One clay bell struck. Fired sparsely while you are near the tree, and in a flurry by pulse() when the light theme changes.',
   },
   chenda_drums: {
     id: 'chenda_drums',
@@ -213,73 +212,73 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     loop: true,
     bus: 'music',
     gain: 0.85,
-    note: 'Chenda melam. Movable: the troupe walks, so the emitter moves with it. AWAITING RECORDING.',
+    note: 'SILENT. Chenda melam. AWAITING RECORDING — a chenda cannot be synthesised convincingly and a bad fake would be worse than the silence.',
   },
   pappanji_fire: {
     id: 'pappanji_fire',
     url: null,
     placeholder: null,
     near: 20,
-    far: 80,
+    far: 90,
     loop: true,
     bus: 'ambience',
     gain: 0.8,
-    note: 'Pappanji burning. Only live after midnight. AWAITING RECORDING.',
+    note: 'SILENT. Pappanji burning, only after midnight. AWAITING RECORDING. (A large fire is one of the few beds synthesis could take on later; it is not attempted here.)',
   },
   vendor_chai: {
     id: 'vendor_chai',
     url: null,
     placeholder: null,
     near: 3,
-    far: 15,
+    far: 16,
     loop: true,
     bus: 'voice',
     gain: 0.6,
-    note: 'Chai stall: kettle, glasses, the call. AWAITING RECORDING.',
+    note: 'SILENT. Chai stall: kettle, glasses, the call. AWAITING RECORDING.',
   },
   vendor_snacks: {
     id: 'vendor_snacks',
     url: null,
     placeholder: null,
     near: 3,
-    far: 15,
+    far: 16,
     loop: true,
     bus: 'voice',
     gain: 0.6,
-    note: 'Fried snacks: oil, tongs, paper. AWAITING RECORDING.',
+    note: 'SILENT. Fried snacks: oil, tongs, paper. AWAITING RECORDING.',
   },
   vendor_fish: {
     id: 'vendor_fish',
     url: null,
     placeholder: null,
     near: 3,
-    far: 15,
+    far: 16,
     loop: true,
     bus: 'voice',
     gain: 0.6,
-    note: 'Fish grill by the nets: ice, haggling, the grill. AWAITING RECORDING.',
+    note: 'SILENT. Fish grill: ice, haggling, the grill. AWAITING RECORDING.',
   },
   vendor_balloons: {
     id: 'vendor_balloons',
     url: null,
     placeholder: null,
     near: 3,
-    far: 15,
+    far: 16,
     loop: true,
     bus: 'voice',
     gain: 0.5,
-    note: 'Balloon and whistle seller. AWAITING RECORDING.',
+    note: 'SILENT. Balloon and whistle seller. AWAITING RECORDING.',
   },
   vendor_trinkets: {
     id: 'vendor_trinkets',
     url: null,
     placeholder: null,
     near: 3,
-    far: 15,
+    far: 16,
     loop: true,
     bus: 'voice',
     gain: 0.5,
-    note: 'Trinket stall: light-up toys, bangles. AWAITING RECORDING.',
+    note: 'SILENT. Trinket stall: light-up toys, bangles. AWAITING RECORDING.',
   },
   vehicle_scooter: {
     id: 'vehicle_scooter',
@@ -291,7 +290,7 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'sfx',
     gain: 0.7,
     doppler: true,
-    note: 'Scooter, attached to a mover. AWAITING RECORDING.',
+    note: 'SILENT, and PARKED: the street network is not mounted, so nothing drives near the festival. AWAITING RECORDING. The Doppler path is kept wired for when traffic returns.',
   },
   vehicle_auto: {
     id: 'vehicle_auto',
@@ -303,7 +302,7 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'sfx',
     gain: 0.7,
     doppler: true,
-    note: 'Auto-rickshaw, attached to a mover. AWAITING RECORDING.',
+    note: 'SILENT, and PARKED with the traffic. AWAITING RECORDING.',
   },
   vehicle_car: {
     id: 'vehicle_car',
@@ -315,109 +314,132 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'sfx',
     gain: 0.6,
     doppler: true,
-    note: 'Car / tourist taxi, attached to a mover. AWAITING RECORDING.',
+    note: 'SILENT, and PARKED with the traffic. AWAITING RECORDING.',
   },
   church_bells: {
     id: 'church_bells',
     url: null,
-    placeholder: 'bell', // PLACEHOLDER, pitched down by the engine
-    near: 30,
-    far: 300,
+    placeholder: 'bell',
+    near: 40,
+    far: 400,
     loop: false,
     bus: 'sfx',
     gain: 1,
     maxVoices: 4,
-    note: 'Santa Cruz Basilica and St Francis at midnight — the longest reach in the world after fireworks. PLACEHOLDER (bell, pitched down).',
+    note: 'PLACEHOLDER (bell, pitched down). Midnight. No church is mounted on the composed site, so this only sounds if something calls churchBells().',
   },
   fishing_nets_creak: {
     id: 'fishing_nets_creak',
     url: null,
     placeholder: null,
     near: 5,
-    far: 20,
+    far: 22,
     loop: true,
     bus: 'ambience',
     gain: 0.55,
-    note: 'Chinese fishing nets: timber creak, rope, pulley. AWAITING RECORDING.',
+    note: 'SILENT. Timber creak, rope, pulley. AWAITING RECORDING. Not emitted on the composed site: there are no fishing nets in it.',
   },
   crowd_murmur: {
     id: 'crowd_murmur',
     url: null,
-    placeholder: 'crowd_murmur', // PLACEHOLDER
-    near: 2,
-    far: 18,
+    placeholder: 'crowd_murmur',
+    near: 4,
+    far: 70,
     loop: true,
     bus: 'voice',
-    gain: 0.55,
-    // Several instances, one per cluster of people around the avatar, so an
-    // empty lane is silent and a packed ground is a roar.
-    maxVoices: 5,
-    note: 'Crowd, driven by how many avatars/NPCs stand within 15 m. PLACEHOLDER (crowd_murmur).',
+    gain: 0.5,
+    // One per knot of people, so an empty lane is silent and the floor roars.
+    maxVoices: 6,
+    note: 'PLACEHOLDER (crowd_murmur). Several quiet instances at the dance floor, the stall ring and the park rather than one loud loop, so the crowd has a shape you can walk into.',
   },
   crowd_cheer: {
     id: 'crowd_cheer',
     url: null,
     placeholder: null,
     near: 5,
-    far: 60,
+    far: 90,
     loop: false,
     bus: 'voice',
     gain: 0.8,
     maxVoices: 6,
-    note: 'A cheer. Starts at a point and spreads outward through the crowd. AWAITING RECORDING.',
+    note: 'SILENT. A cheer, spreading outward through the crowd. AWAITING RECORDING — a crowd cheer is the one crowd sound synthesis cannot carry.',
   },
   footstep_tar: {
     id: 'footstep_tar',
     url: null,
-    placeholder: null,
-    near: 1,
-    far: 12,
+    placeholder: 'step_tar',
+    near: 1.5,
+    far: 14,
     loop: false,
     bus: 'sfx',
-    gain: 0.5,
+    gain: 0.55,
     maxVoices: 6,
-    note: 'Footstep on tar road. AWAITING RECORDING.',
+    note: 'SYNTHESISED. Metalled road. Unreachable on the composed site (no streets are mounted); kept for when they return.',
   },
   footstep_sand: {
     id: 'footstep_sand',
     url: null,
-    placeholder: null,
-    near: 1,
-    far: 12,
+    placeholder: 'step_sand',
+    near: 1.5,
+    far: 14,
     loop: false,
     bus: 'sfx',
     gain: 0.5,
     maxVoices: 6,
-    note: 'Footstep on beach sand. AWAITING RECORDING.',
+    note: 'SYNTHESISED. The wetted strip at the water line, which is also where the avatar slows down.',
   },
   footstep_grass: {
     id: 'footstep_grass',
     url: null,
-    placeholder: null,
-    near: 1,
-    far: 12,
+    placeholder: 'step_grass',
+    near: 1.5,
+    far: 14,
     loop: false,
     bus: 'sfx',
     gain: 0.5,
     maxVoices: 6,
-    note: 'Footstep on the grass of the grounds. AWAITING RECORDING.',
+    note: 'SYNTHESISED. The festival ground itself: dry December grass over packed earth. The default surface.',
   },
   footstep_stone: {
     id: 'footstep_stone',
     url: null,
-    placeholder: null,
-    near: 1,
-    far: 12,
+    placeholder: 'step_stone',
+    near: 1.5,
+    far: 16,
     loop: false,
     bus: 'sfx',
-    gain: 0.5,
+    gain: 0.58,
     maxVoices: 6,
-    note: 'Footstep on stone paving. AWAITING RECORDING.',
+    note: 'SYNTHESISED. The promenade paving.',
+  },
+  footstep_wood: {
+    id: 'footstep_wood',
+    url: null,
+    placeholder: 'step_wood',
+    near: 1.5,
+    far: 20,
+    loop: false,
+    bus: 'sfx',
+    gain: 0.62,
+    maxVoices: 6,
+    note: 'SYNTHESISED. The jetty planks, suspended over water: a struck object with pitch.',
+  },
+  footstep_bridge: {
+    id: 'footstep_bridge',
+    url: null,
+    placeholder: 'step_bridge',
+    near: 1.5,
+    far: 26,
+    loop: false,
+    bus: 'sfx',
+    gain: 0.7,
+    maxVoices: 6,
+    note: 'SYNTHESISED. The arch bridge deck — a hollow box over the channel, which answers every step. Carries further than any other footstep because the deck radiates it.',
   },
   firework_crack: {
     id: 'firework_crack',
     url: null,
-    placeholder: 'firework_boom', // PLACEHOLDER, played dry and bright
+    placeholder: 'firework_boom',
     near: 40,
     far: 400,
     loop: false,
@@ -425,12 +447,12 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     gain: 0.9,
     omnipresent: true,
     maxVoices: 8,
-    note: 'Close firework: a sharp crack. Scheduled at distance / 343 s. PLACEHOLDER (firework_boom).',
+    note: 'PLACEHOLDER (firework_boom, played dry and bright). Close burst. Scheduled at distance / 343 s.',
   },
   firework_boom: {
     id: 'firework_boom',
     url: null,
-    placeholder: 'firework_boom', // PLACEHOLDER, low-passed with an echo tail
+    placeholder: 'firework_boom',
     near: 200,
     far: 4000,
     loop: false,
@@ -438,7 +460,7 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     gain: 0.8,
     omnipresent: true,
     maxVoices: 8,
-    note: 'Distant firework: a soft boom with echo off the water and the buildings. PLACEHOLDER (firework_boom).',
+    note: 'PLACEHOLDER (firework_boom, low-passed with an echo tail). Distant burst, off the water.',
   },
 }
 
@@ -447,5 +469,8 @@ export const ALL_SOURCE_IDS = Object.keys(SOURCES) as SourceId[]
 /** True when nothing will ever be heard from this id — useful in dev overlays. */
 export function isSilentSource(id: SourceId): boolean {
   const def = SOURCES[id]
+  // The PA is the one source with no buffer that still makes a sound: it is a
+  // live synth graph rather than a sample (djMusic.ts).
+  if (id === 'dj_stage') return false
   return def.url === null && def.placeholder === null
 }

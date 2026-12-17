@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": { "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.netcheck.tsbuildinfo" },
+  "include": ["src/net", "src/hooks", "src/world/RemotePlayers.tsx", "vite-env.d.ts"]
+}

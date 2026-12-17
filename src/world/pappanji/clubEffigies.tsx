@@ -21,6 +21,7 @@ import {
 import { createRng } from '../layout'
 import { EFFIGY_HEIGHT, burnStateAt } from './burn'
 import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
+import { CLUB_SITES } from '../stage/site'
 
 /**
  * clubEffigies.tsx — the other few dozen Pappanjis.
@@ -55,6 +56,13 @@ import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
  * ground itself excluded so the big Pappanji stands alone. Baked rather than
  * read from data/fort-kochi-layout.json at runtime: that file is a megabyte,
  * and this is 61 pairs of numbers.
+ *
+ * KEPT AS A FACT, NOT USED AS A PLACEMENT. These are Parade-Ground-frame
+ * coordinates on a street network this scene does not render, so an effigy at
+ * one of them would be standing 1.67 km away on a pavement that is not there.
+ * The effigies now stand at `CLUB_SITES` in stage/site.ts, which is eight
+ * hand-checked spots around this festival. Keep this here: if the city and its
+ * streets ever come back, this is where the eighty go.
  */
 export const CLUB_CORNERS: readonly (readonly [number, number])[] = [
   [-50.3, -40.6], [-49.2, 64], [19.1, 88.1], [7.7, 122.2],
@@ -572,7 +580,7 @@ function placeEffigies(seed: number, variantCount: number): ClubPlacement[][] {
   // tint shifts the archetype's palette rather than crushing it to black.
   const tints = ['#ffffff', '#ffd9b5', '#c8d8ff', '#ffc9c9', '#d6ffd8', '#f2e2ff', '#fff3bd']
 
-  for (const [cornerX, cornerZ] of CLUB_CORNERS) {
+  for (const [cornerX, cornerZ] of CLUB_SITES) {
     const count = rng() < SECOND_EFFIGY_CHANCE ? 2 : 1
     // The first effigy picks a corner; a second one goes on the far side of the
     // junction. Without this the two land on top of each other often enough to
@@ -689,20 +697,25 @@ export default function ClubEffigies({
 
   return (
     <>
-      {variants.map((variant, index) => (
-        <instancedMesh
-          key={`club-variant-${index}`}
-          ref={(mesh) => {
-            meshRefs.current[index] = mesh
-          }}
-          args={[variant.geometry, variant.material, variant.placements.length]}
-          castShadow
-          receiveShadow
-          // Scattered over 1 km of streets, so a single bounding sphere would
-          // never cull anything useful anyway.
-          frustumCulled={false}
-        />
-      ))}
+      {variants.map((variant, index) =>
+        // An archetype can draw no placements at all from eight sites. An
+        // InstancedMesh with count 0 allocates zero-length attribute buffers,
+        // which some drivers refuse; skipping it costs nothing.
+        variant.placements.length === 0 ? null : (
+          <instancedMesh
+            key={`club-variant-${index}`}
+            ref={(mesh) => {
+              meshRefs.current[index] = mesh
+            }}
+            args={[variant.geometry, variant.material, variant.placements.length]}
+            castShadow
+            receiveShadow
+            // Ringed around the festival rather than clustered, so one bounding
+            // sphere would cover the whole site and cull nothing.
+            frustumCulled={false}
+          />
+        ),
+      )}
     </>
   )
 }

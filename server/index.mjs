@@ -80,7 +80,8 @@
  *   HOST          bind address (default 0.0.0.0)
  *   TRUST_PROXY   "1" when behind Caddy/Fly/Render, so x-forwarded-for is the
  *                 real client address
- *   MAX_PER_IP    concurrent sockets per address (default 24)
+ *   MAX_PER_IP    concurrent sockets per address (default 400 — see below;
+ *                 most of the crowd shares a carrier NAT address)
  *   ORIGINS       comma-separated allowed Origins; unset means allow any
  */
 
@@ -99,6 +100,7 @@ import {
   decode,
   dequantPos,
   encodeError,
+  encodePong,
   encodeVoice,
   encodeWelcome,
   quantYaw,
@@ -106,13 +108,17 @@ import {
   readVoice,
   sanitizeAppearance,
   sanitizeName,
+  sanitizeResumeKey,
   sanitizeRoomId,
 } from './protocol.mjs'
 import {
   applyMove,
   createRoomRegistry,
+  detachPlayer,
   joinRoom,
-  leaveRoom,
+  purgeExpiredHolds,
+  refreshStaleVersions,
+  resumeInto,
   roomRecords,
   sendToPlayer,
   tickRoom,
@@ -123,12 +129,19 @@ const HOST = process.env.HOST ?? '0.0.0.0'
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'
 
 /**
- * Per-IP connection cap. Deliberately generous: a large share of players will
- * be on Indian mobile carriers behind CGNAT, where thousands of phones share
- * one public address. A tight cap would lock out a whole carrier, which is a
- * far worse outcome than one person opening six tabs.
+ * Per-IP connection cap.
+ *
+ * This has to be large, not merely "generous". Most of the crowd will be on
+ * Jio or Airtel mobile data, which is carrier-grade NAT: hundreds of phones in
+ * Fort Kochi can present the same public address, and a cap of a couple of
+ * dozen would silently lock out an entire carrier at five to midnight. The cap
+ * exists to stop one scripted host from eating the box, so it is set well below
+ * total capacity (ROOM_CAPACITY x MAX_ROOMS = 2000) and well above anything a
+ * shared NAT will legitimately produce.
+ *
+ * Raise it further, not lower, if a carrier is being turned away.
  */
-const MAX_PER_IP = Number(process.env.MAX_PER_IP ?? 24)
+const MAX_PER_IP = Number(process.env.MAX_PER_IP ?? 400)
 
 /** Token bucket per socket. A well-behaved client sends 10 moves a second; the
  *  bucket leaves room for bursts after a stall without letting a script flood. */
@@ -151,6 +164,36 @@ const registry = createRoomRegistry()
 /** @type {Map<string, number>} */
 const connectionsPerIp = new Map()
 
+/**
+ * Counters for /metrics. Plain integers updated on the hot path — no
+ * histograms, no labels, nothing that allocates per message. They exist so the
+ * night can be watched from a phone with `curl`, and so the load harness can
+ * read bandwidth from the server's own point of view instead of inferring it.
+ *
+ * Byte counts are payload bytes, not wire bytes: WebSocket framing adds 2-4
+ * bytes and TCP/IP another 40-ish per packet, so treat these as a floor.
+ */
+const stats = {
+  startedAt: Date.now(),
+  socketsOpened: 0,
+  socketsClosed: 0,
+  framesIn: 0,
+  framesOut: 0,
+  bytesIn: 0,
+  bytesOut: 0,
+  resumesTakeover: 0,
+  resumesAfterClose: 0,
+  resumesRejected: 0,
+  holdsExpired: 0,
+  pings: 0,
+  rejectedUpgrades: 0,
+  rateClosures: 0,
+}
+
+/** CPU reference point, so /metrics can report an average rather than a total
+ *  that means nothing without knowing the uptime. */
+const cpuStart = process.cpuUsage()
+
 // ---------------------------------------------------------------------------
 // HTTP: health check only. The world itself is static files served elsewhere.
 // ---------------------------------------------------------------------------
@@ -168,6 +211,109 @@ const http = createServer((req, res) => {
     )
     return
   }
+
+  /*
+   * Clock sync over plain HTTP.
+   *
+   * The WebSocket probe ('p'/'q') only starts once a player ENTERS the world,
+   * but the countdown is on screen from the moment the page loads — so without
+   * this a visitor who arrives at 23:59:50 with a three-second-fast phone would
+   * watch the last ten seconds, and possibly the burn itself, on the wrong
+   * clock. One fetch closes that window before anyone has tapped anything.
+   *
+   * It also happens to be the fallback that matters most on a festival network:
+   * where a captive portal or a corporate proxy blocks WebSocket upgrades
+   * entirely, the world runs single-player — but it still runs on the right
+   * clock, and Pappanji still burns at the same moment as everyone else's.
+   *
+   * Same arithmetic as the socket probe: echo the client's stamp, add ours.
+   */
+  if (req.url !== undefined && req.url.startsWith('/time')) {
+    const query = new URL(req.url, 'http://localhost').searchParams.get('c')
+    const echo = Number(query)
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      // Read cross-origin: the world is static files on another host entirely.
+      'access-control-allow-origin': '*',
+    })
+    res.end(JSON.stringify({ c: Number.isFinite(echo) ? echo : 0, n: Date.now() }))
+    return
+  }
+
+  // Operational view for the night, and the ground truth the load harness
+  // reads. Deliberately unauthenticated and read-only: it exposes counts, not
+  // names, positions or anything else about a player.
+  if (req.url === '/metrics') {
+    const cpu = process.cpuUsage(cpuStart)
+    const memory = process.memoryUsage()
+    const elapsedMs = Date.now() - stats.startedAt
+    const cpuMs = (cpu.user + cpu.system) / 1000
+    const live = registry.playerCount
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(
+      JSON.stringify({
+        protocol: PROTOCOL_VERSION,
+        uptimeMs: elapsedMs,
+        rooms: registry.roomCount,
+        players: live,
+        holding: registry.holdingCount,
+        sockets: wss.clients.size,
+        cpu: {
+          userMs: Math.round(cpu.user / 1000),
+          systemMs: Math.round(cpu.system / 1000),
+          /** Share of one core, averaged over the whole run. */
+          cores: Number((cpuMs / Math.max(1, elapsedMs)).toFixed(4)),
+        },
+        memory: {
+          rssMb: Number((memory.rss / 1048576).toFixed(1)),
+          heapUsedMb: Number((memory.heapUsed / 1048576).toFixed(1)),
+          heapTotalMb: Number((memory.heapTotal / 1048576).toFixed(1)),
+          /** Per connected player, which is the number that decides whether a
+           *  free 1 GB box survives midnight. */
+          rssKbPerPlayer: live === 0 ? 0 : Number((memory.rss / 1024 / live).toFixed(1)),
+        },
+        traffic: {
+          framesIn: stats.framesIn,
+          framesOut: stats.framesOut,
+          bytesIn: stats.bytesIn,
+          bytesOut: stats.bytesOut,
+          outBytesPerSec: Math.round(stats.bytesOut / Math.max(1, elapsedMs / 1000)),
+          inBytesPerSec: Math.round(stats.bytesIn / Math.max(1, elapsedMs / 1000)),
+        },
+        tick: {
+          count: tickStats.count,
+          /** Milliseconds spent building and sending one broadcast round. */
+          avgWorkMs: Number((tickStats.totalWorkMs / Math.max(1, tickStats.count)).toFixed(3)),
+          maxWorkMs: tickStats.maxWorkMs,
+          /** How far past its due time a tick ran. This is the one to watch. */
+          avgLatenessMs: Number(
+            (tickStats.totalLatenessMs / Math.max(1, tickStats.count)).toFixed(3),
+          ),
+          maxLatenessMs: tickStats.maxLatenessMs,
+          overruns: tickStats.overruns,
+          /** Achieved broadcast rate. Should sit at TICK_HZ; below it, every
+           *  client's interpolation buffer is running dry. */
+          achievedHz: Number(
+            (tickStats.count / Math.max(1, (Date.now() - stats.startedAt) / 1000)).toFixed(2),
+          ),
+        },
+        sessions: {
+          opened: stats.socketsOpened,
+          closed: stats.socketsClosed,
+          resumesTakeover: stats.resumesTakeover,
+          resumesAfterClose: stats.resumesAfterClose,
+          resumesRejected: stats.resumesRejected,
+          holdsExpired: stats.holdsExpired,
+          rejectedUpgrades: stats.rejectedUpgrades,
+          rateClosures: stats.rateClosures,
+          pings: stats.pings,
+        },
+      }),
+    )
+    return
+  }
+
   res.writeHead(404)
   res.end()
 })
@@ -193,6 +339,7 @@ http.on('upgrade', (req, socket, head) => {
   if (ALLOWED_ORIGINS.length > 0) {
     const origin = req.headers.origin
     if (typeof origin !== 'string' || !ALLOWED_ORIGINS.includes(origin)) {
+      stats.rejectedUpgrades++
       socket.destroy()
       return
     }
@@ -201,6 +348,7 @@ http.on('upgrade', (req, socket, head) => {
   const ip = clientAddress(req)
   const open = connectionsPerIp.get(ip) ?? 0
   if (open >= MAX_PER_IP) {
+    stats.rejectedUpgrades++
     socket.destroy()
     return
   }
@@ -212,6 +360,7 @@ http.on('upgrade', (req, socket, head) => {
 
 wss.on('connection', (ws, req, ip) => {
   connectionsPerIp.set(ip, (connectionsPerIp.get(ip) ?? 0) + 1)
+  stats.socketsOpened++
 
   const url = new URL(req.url ?? '/', 'http://localhost')
   const requestedRoom = sanitizeRoomId(url.searchParams.get('room'))
@@ -233,12 +382,52 @@ wss.on('connection', (ws, req, ip) => {
     if (ws.readyState === 1) {
       try {
         ws.send(text)
+        stats.framesOut++
+        stats.bytesOut += text.length
       } catch {
         // A send failure means the socket is going away; the close handler
         // cleans up. Swallowing it keeps one dead socket from aborting a
         // broadcast to 49 healthy ones.
       }
     }
+  }
+
+  /**
+   * Lets the room layer hang up on this socket when another one resumes the
+   * same player. Handed over as a closure rather than the socket itself so
+   * rooms.mjs stays free of any `ws` knowledge.
+   */
+  const closeSocket = (code, reason) => {
+    try {
+      ws.close(code, reason)
+    } catch {
+      try {
+        ws.terminate()
+      } catch {
+        /* already gone */
+      }
+      return
+    }
+    /*
+     * A close frame is a HANDSHAKE, and the socket we are superseding usually
+     * belongs to a phone that has already fallen off the network — so the reply
+     * never comes and the socket sits in CLOSING until a heartbeat kills it,
+     * holding its file descriptor and its buffers the whole time. Measured: the
+     * takeover test saw three sockets where two were expected.
+     *
+     * So ask politely, then hang up. The grace is for the case where the old
+     * socket IS alive (a second tab), which deserves to be told why it was
+     * dropped; the timer is for the far more common case where it is not.
+     */
+    setTimeout(() => {
+      if (ws.readyState !== 3) {
+        try {
+          ws.terminate()
+        } catch {
+          /* already gone */
+        }
+      }
+    }, 1000).unref()
   }
 
   // Liveness flag read by the heartbeat sweeper below. A browser answers ping
@@ -257,6 +446,8 @@ wss.on('connection', (ws, req, ip) => {
 
     const now = Date.now()
     const text = data.toString()
+    stats.framesIn++
+    stats.bytesIn += text.length
 
     // Parse before metering. Which budget a frame is charged to depends on its
     // type, and the type is only trustworthy once parsed — an earlier version
@@ -300,6 +491,7 @@ wss.on('connection', (ws, req, ip) => {
       if (tokens < 1) {
         strikes++
         if (strikes > RATE_STRIKES) {
+          stats.rateClosures++
           send(encodeError('rate', 'too many messages'))
           ws.close(1008, 'rate limit')
         }
@@ -308,10 +500,69 @@ wss.on('connection', (ws, req, ip) => {
       tokens -= 1
     }
 
+    if (message.t === MSG.PING) {
+      // Answered before anything else and without needing a session, so a
+      // client's clock is already right by the time it enters the world — the
+      // countdown on the entry screen is the first thing anyone reads.
+      //
+      // `now` is the receive stamp rather than a fresh read at send time: it is
+      // the closest thing we have to the midpoint of the round trip, and
+      // re-reading here would fold this handler's own work into the client's
+      // estimate of the network.
+      stats.pings++
+      send(encodePong(message.c, now))
+      return
+    }
+
     if (message.t === MSG.HELLO) {
       // Re-hello on an established session is ignored rather than fatal:
       // a flaky client retrying its handshake should not lose its player.
       if (session !== null) return
+
+      const resumeKey = sanitizeResumeKey(message.k)
+      if (resumeKey !== null) {
+        const claim = registry.claimResume(resumeKey)
+        if (claim !== null) {
+          const takeover = !claim.player.offline
+          const spawnX = Number.isFinite(Number(message.x))
+            ? dequantPos(Number(message.x))
+            : claim.player.x
+          const spawnZ = Number.isFinite(Number(message.z))
+            ? dequantPos(Number(message.z))
+            : claim.player.z
+          const player = resumeInto(
+            claim.room,
+            claim.player,
+            {
+              name: sanitizeName(message.n),
+              appearance: sanitizeAppearance(message.a),
+              x: spawnX,
+              z: spawnZ,
+              send,
+              closeSocket,
+            },
+            now,
+          )
+          session = { room: claim.room, player }
+          if (takeover) stats.resumesTakeover++
+          else stats.resumesAfterClose++
+          send(
+            encodeWelcome(
+              player.id,
+              claim.room.id,
+              roomRecords(claim.room),
+              registry.rotateResumeKey(claim.room, player),
+              true,
+            ),
+          )
+          return
+        }
+        // An unknown or expired key is not an error worth telling anyone about:
+        // the phone was simply away too long. Fall through to a fresh join,
+        // which — because the client replays the old room id in `?room=` — will
+        // usually still put them back among their friends.
+        stats.resumesRejected++
+      }
 
       const room = registry.acquireRoom(requestedRoom)
       if (room === null) {
@@ -344,6 +595,7 @@ wss.on('connection', (ws, req, ip) => {
         z: spawnZ,
         yaw: quantYaw(0),
         send,
+        closeSocket,
       })
       if (player === null) {
         send(encodeError('full', 'room filled up — reconnecting will find another'))
@@ -354,7 +606,15 @@ wss.on('connection', (ws, req, ip) => {
       session = { room, player }
       // joinRoom already told everyone else; the welcome lists them all,
       // including the new player, so the client can size its roster once.
-      send(encodeWelcome(player.id, room.id, roomRecords(room)))
+      send(
+        encodeWelcome(
+          player.id,
+          room.id,
+          roomRecords(room),
+          registry.rotateResumeKey(room, player),
+          false,
+        ),
+      )
       return
     }
 
@@ -406,15 +666,32 @@ wss.on('connection', (ws, req, ip) => {
     // here, since the client may be a cached older or newer build.
   })
 
+  let cleanedUp = false
   const cleanup = () => {
+    // Both 'error' and 'close' land here, and an error is always followed by a
+    // close, so without this guard the per-IP counter was decremented twice for
+    // every socket that failed — which over an evening lets an address hold far
+    // more connections than MAX_PER_IP allows.
+    if (cleanedUp) return
+    cleanedUp = true
+    stats.socketsClosed++
     const remaining = (connectionsPerIp.get(ip) ?? 1) - 1
     if (remaining <= 0) connectionsPerIp.delete(ip)
     else connectionsPerIp.set(ip, remaining)
 
     if (session !== null) {
-      leaveRoom(session.room, session.player.id)
-      registry.retireIfEmpty(session.room)
+      const { room, player } = session
       session = null
+      // THE HANDOVER GUARD. When a reconnecting socket resumed this player, the
+      // record's `send` was rebound to that socket and this one was closed —
+      // and this handler is the close we asked for. Detaching here would take
+      // the live session down with the dead one, so a record that no longer
+      // answers to our `send` is simply none of our business any more.
+      if (player.send !== send) return
+      // The record is held, not deleted: name, avatar, position, id and the
+      // room slot all stay put for RESUME_GRACE_MS. Everyone else sees a leave,
+      // so nothing is left standing on the promenade.
+      detachPlayer(room, player, Date.now())
     }
   }
 
@@ -438,10 +715,63 @@ wss.on('connection', (ws, req, ip) => {
 /** One shared 10 Hz tick for every room: 50 players in 40 rooms is still only
  *  a couple of thousand distance checks, and one timer is easier to reason
  *  about than one per room. */
+/**
+ * Tick health — the first thing that breaks under load, and therefore the first
+ * thing to measure.
+ *
+ * The broadcast loop builds a separate interest-filtered snapshot for every
+ * player, which is O(players^2) WITHIN a room. If that work ever takes longer
+ * than the 100 ms between ticks, the timer cannot keep up: the broadcast rate
+ * silently falls below 10 Hz, every client's interpolation buffer starts
+ * running dry, and the whole crowd begins to stutter. Nothing else reports
+ * that — CPU can look fine while the loop is late — so it is measured directly.
+ *
+ * `lateness` is how far past its due time a tick actually ran. Sustained
+ * lateness above a few tens of milliseconds is the signal to cut TICK_HZ or
+ * tighten INTEREST_RADIUS.
+ */
+const tickStats = {
+  count: 0,
+  lastAt: Date.now(),
+  totalWorkMs: 0,
+  maxWorkMs: 0,
+  totalLatenessMs: 0,
+  maxLatenessMs: 0,
+  /** Ticks that ran more than a whole period late — a dropped broadcast. */
+  overruns: 0,
+}
+
+const TICK_PERIOD_MS = 1000 / TICK_HZ
+
 const tick = setInterval(() => {
-  const now = Date.now()
-  for (const room of registry.rooms.values()) tickRoom(room, now)
-}, 1000 / TICK_HZ)
+  const startedAt = Date.now()
+  const lateness = Math.max(0, startedAt - tickStats.lastAt - TICK_PERIOD_MS)
+  tickStats.lastAt = startedAt
+  tickStats.count++
+  tickStats.totalLatenessMs += lateness
+  if (lateness > tickStats.maxLatenessMs) tickStats.maxLatenessMs = lateness
+  if (lateness > TICK_PERIOD_MS) tickStats.overruns++
+
+  const now = startedAt
+  for (const room of registry.rooms.values()) {
+    // Expired holds go before the broadcast, so a record whose phone never came
+    // back cannot keep a room alive or keep its slot for even one more tick.
+    const expired = purgeExpiredHolds(room, now)
+    for (const player of expired) {
+      registry.dropResumeKey(player)
+      stats.holdsExpired++
+    }
+    // Nudge anyone who has not changed in a while, so a crowd standing
+    // perfectly still is still heard from before clients prune them.
+    refreshStaleVersions(room, now)
+    tickRoom(room, now, tickStats.count)
+    if (room.players.size === 0) registry.retireIfEmpty(room)
+  }
+
+  const workMs = Date.now() - startedAt
+  tickStats.totalWorkMs += workMs
+  if (workMs > tickStats.maxWorkMs) tickStats.maxWorkMs = workMs
+}, TICK_PERIOD_MS)
 
 const heartbeat = setInterval(() => {
   for (const ws of wss.clients) {

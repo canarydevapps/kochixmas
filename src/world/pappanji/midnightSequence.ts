@@ -41,6 +41,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { SMOULDER_END, burnStateAt, type BurnState } from './burn'
+import { REHEARSAL } from './rehearsal'
 
 /** Seconds before the moment that the big countdown appears. */
 export const COUNTDOWN_LEAD = 60
@@ -58,6 +59,25 @@ export const VOICE_RADIUS_NORMAL = 5
 export const VOICE_RADIUS_WIDE = 20
 /** The firework show runs for ten minutes over the ground and the beach. */
 export const SHOW_DURATION = 600
+
+/**
+ * Seconds before the moment that the crowd turns to face the stage. The brief
+ * asks for a sequence rather than an event, and this is where it starts: not
+ * with a bang, but with four hundred people all turning the same way.
+ */
+export const TURN_LEAD = 60
+/**
+ * Seconds before the moment that attention moves from the stage to the effigy.
+ * Twelve, not ten: people look at the thing they are about to watch burn
+ * slightly before the number they are shouting runs out.
+ */
+export const EFFIGY_LEAD = 12
+/**
+ * Seconds before the moment the sky goes completely quiet. The shells for the
+ * wall at T-0 are already climbing through this silence, unlit, which is the
+ * best possible tell that something is coming.
+ */
+export const SKY_SILENCE = 25
 
 /** The sequence is over once the smoke has cleared and the show has finished. */
 export const SEQUENCE_END = Math.max(SMOULDER_END, SHOW_DURATION)
@@ -87,6 +107,20 @@ export type MidnightPhase =
   | 'show'
   /** T+600 onward. Embers and smoke; the world settles. */
   | 'afterglow'
+
+/**
+ * What the crowd should be looking at. The crowd simulation owns the bodies;
+ * this says where the heads go, so a thousand avatars turn together without the
+ * crowd module needing to know anything about the sequence.
+ *
+ * | value    | meaning                                                      |
+ * | -------- | ------------------------------------------------------------ |
+ * | `free`   | ordinary festival night. Look wherever you like.              |
+ * | `stage`  | the countdown is on the LED wall. Turn and face it.           |
+ * | `effigy` | the Pappanji. The last ten seconds, the ignition, the fold.   |
+ * | `sky`    | the fireworks. Heads up.                                      |
+ */
+export type Attention = 'free' | 'stage' | 'effigy' | 'sky'
 
 export type MidnightState = {
   /**
@@ -128,6 +162,14 @@ export type MidnightState = {
   fireworkIntensity: number
   /** The effigy's burn at this instant. See burn.ts. */
   burn: BurnState
+  /** Where the crowd's heads should be pointing. See `Attention`. */
+  attention: Attention
+  /**
+   * 0..1 — how firmly. The crowd should ease into a turn over a few seconds,
+   * not snap to it, and a few people never look at all; multiply your own
+   * per-agent willingness by this.
+   */
+  attentionStrength: number
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
@@ -217,7 +259,63 @@ export function midnightStateAt(t: number): MidnightState {
     voiceRadius: wideVoice ? VOICE_RADIUS_WIDE : VOICE_RADIUS_NORMAL,
     fireworkIntensity: fireworkIntensityAt(t),
     burn,
+    attention: attentionAt(t),
+    attentionStrength: attentionStrengthAt(t),
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Where everyone is looking                                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The attention timeline. Exported as DATA so a test can prove it is
+ * contiguous: every boundary below is the next segment's start, with no gap
+ * where `attentionAt` would have to guess and no overlap where two answers are
+ * defensible.
+ */
+export const ATTENTION_TIMELINE: readonly {
+  attention: Attention
+  from: number
+  to: number
+  why: string
+}[] = [
+  { attention: 'stage', from: -TURN_LEAD, to: -EFFIGY_LEAD,
+    why: 'the countdown comes up on the LED wall; the crowd turns to it' },
+  { attention: 'effigy', from: -EFFIGY_LEAD, to: 20,
+    why: 'the last ten, the ignition, and the first flames catching' },
+  { attention: 'sky', from: 20, to: 58,
+    why: 'the greeting and the opening barrage' },
+  { attention: 'effigy', from: 58, to: 96,
+    why: 'engulfed, then the frame buckles and the figure folds' },
+  { attention: 'sky', from: 96, to: SHOW_DURATION,
+    why: 'the long show over the water' },
+]
+
+function attentionAt(t: number): Attention {
+  for (const segment of ATTENTION_TIMELINE) {
+    if (t >= segment.from && t < segment.to) return segment.attention
+  }
+  return 'free'
+}
+
+/**
+ * How firmly to hold the turn. Eases in over three seconds at the start of the
+ * sequence and back out at the end, and dips briefly at each handover so the
+ * crowd looks away before looking somewhere else rather than teleporting its
+ * collective gaze.
+ */
+function attentionStrengthAt(t: number): number {
+  if (t < -TURN_LEAD || t >= SHOW_DURATION) return 0
+  const inFade = clamp01((t + TURN_LEAD) / 3)
+  const outFade = clamp01((SHOW_DURATION - t) / 8)
+  // Distance to the nearest handover, so the dip is symmetric around it.
+  let nearest = Infinity
+  for (const segment of ATTENTION_TIMELINE) {
+    nearest = Math.min(nearest, Math.abs(t - segment.from))
+  }
+  const handover = clamp01(nearest / 1.4)
+  return inFade * outFade * (0.45 + 0.55 * handover)
 }
 
 /** Greeting fades up over a second and lingers, then fades out over four. */
@@ -243,22 +341,59 @@ function cheerAt(t: number): number {
 }
 
 /**
- * The ten-minute show: a wall of shells at the moment itself, a sustained body,
- * and a second peak for the finale before it eases back.
+ * How busy the sky is, as one number, 0 .. ~4.
+ *
+ * ADVISORY, not authoritative. The actual show is a planned cue list in
+ * `world/sky/show.ts` — which shell, from which barge, at which second — and
+ * this is a smooth curve that follows its shape for everyone who needs "how
+ * loud is the sky right now" without wanting the running order: the audio
+ * layer's ducking, the LED wall's brightness, the dev overlay. The test suite
+ * asserts the two stay in step; if you reshape one, reshape the other.
+ *
+ * The shape, in order:
+ *
+ *   * a sparse pre-roll from T-58 while the crowd is turning — three or four
+ *     high shells out on the far water, the crew checking the wind;
+ *   * nothing at all from T-25 to T-0, so the count is the only thing in the
+ *     world. This silence is the most important twenty-five seconds in the file;
+ *   * the wall, at T-0;
+ *   * a barrage, then a pull-back while the greeting is up and the effigy is
+ *     catching, because those two have to be readable;
+ *   * a long body that dips through the burn itself — the fire should be the
+ *     warmest thing in frame when the figure folds;
+ *   * a build, a finale, and a full stop.
  */
 function fireworkIntensityAt(t: number): number {
+  // Pre-roll: a handful of singles while four hundred people turn round.
+  if (t < -SKY_SILENCE) {
+    if (t < -TURN_LEAD + 2) return 0
+    return lerp(0.55, 0.2, clamp01((t + TURN_LEAD - 2) / (TURN_LEAD - SKY_SILENCE - 2)))
+  }
+  // The silence. Twenty-five seconds of empty sky.
   if (t < 0) return 0
   if (t > SHOW_DURATION + 60) return 0
-  // Opening barrage.
-  if (t < 25) return lerp(4.2, 2.6, clamp01(t / 25))
-  // Long middle, drifting down so the burn itself stays the thing you watch.
-  if (t < SHOW_DURATION - 70) {
-    const p = clamp01((t - 25) / (SHOW_DURATION - 95))
-    return lerp(2.6, 1.5, p)
-  }
-  // Finale, then out.
-  if (t < SHOW_DURATION) return lerp(1.5, 4, clamp01((t - (SHOW_DURATION - 70)) / 70))
-  return lerp(4, 0, clamp01((t - SHOW_DURATION) / 60))
+  // The wall, then the opening barrage.
+  if (t < 26) return lerp(4.2, 2.6, clamp01(t / 26))
+  // Greeting and ignition: pull right back, and quickly, so both read.
+  if (t < 34) return lerp(2.6, 1.2, clamp01((t - 26) / 8))
+  // The climb up the trousers and into the jacket.
+  if (t < 130) return lerp(1.15, 1.2, clamp01((t - 34) / 96))
+  // Engulfed and folding. The sky steps out of the fire's way.
+  if (t < 215) return lerp(1.2, 0.74, clamp01((t - 130) / 85))
+  // The willow pass: curtains over the water, and not much else.
+  if (t < 300) return 0.78
+  // Colour pass, then the low near-water pass.
+  if (t < 480) return lerp(0.98, 1.26, clamp01((t - 300) / 180))
+  // The build.
+  if (t < 540) return lerp(1.3, 2.9, clamp01((t - 480) / 60))
+  // Finale.
+  if (t < SHOW_DURATION) return lerp(2.9, 3.6, clamp01((t - 540) / 60))
+  // The full stop. One willow at t = 600 and then the sky is EMPTY within two
+  // seconds — not a sixty-second fade. A show that trails off has no ending.
+  if (t < SHOW_DURATION + 2) return lerp(3.6, 0.3, clamp01((t - SHOW_DURATION) / 2))
+  // The long exhale: a handful of willows over the drifting smoke.
+  if (t < SHOW_DURATION + 62) return 0.25
+  return 0
 }
 
 /** The resting state, for a late subscriber that needs something to render. */
@@ -369,7 +504,17 @@ export const midnightBus = new MidnightBus()
  * can sample. There is exactly one writer (the driver hook) and the value is
  * plain data, so there is nothing to get out of sync.
  */
-let anchor: { seconds: number; at: number; replayHourly: boolean } | null = null
+type Anchor = {
+  seconds: number
+  at: number
+  replayHourly: boolean
+  /** Playback rate. 1 for the real night; `?rate=` for a rehearsal. */
+  rate: number
+  /** Seconds of sequence time one rehearsal loop covers. 0 = do not loop. */
+  loopSpan: number
+}
+
+let anchor: Anchor | null = null
 
 /** How many drivers are mounted. More than one means double-fired beats. */
 let driverCount = 0
@@ -389,7 +534,10 @@ const monotonicNow = (): number =>
  */
 export function liveSequenceSeconds(): number {
   if (anchor === null) return IDLE_T
-  const elapsed = (monotonicNow() - anchor.at) / 1000
+  let elapsed = ((monotonicNow() - anchor.at) / 1000) * anchor.rate
+  // A looping rehearsal folds elapsed time onto one pass of the show. Modulo of
+  // a non-negative number, so no branch is needed for the first loop.
+  if (anchor.loopSpan > 0) elapsed %= anchor.loopSpan
   return sequenceSeconds(anchor.seconds - elapsed, anchor.replayHourly)
 }
 
@@ -418,7 +566,11 @@ export function useMidnightSequence(
 ): MidnightState {
   const replayHourly = options.replayHourly ?? true
   const [state, setState] = useState<MidnightState>(() =>
-    midnightStateAt(sequenceSeconds(secondsToMidnight, replayHourly)),
+    midnightStateAt(
+      REHEARSAL !== null
+        ? REHEARSAL.startT
+        : sequenceSeconds(secondsToMidnight, replayHourly),
+    ),
   )
 
   // Re-anchor on every new server reading. In an effect, not during render:
@@ -427,7 +579,26 @@ export function useMidnightSequence(
   // before the frame loop below, so the anchor is always set before the first
   // tick samples it.
   useEffect(() => {
-    anchor = { seconds: secondsToMidnight, at: monotonicNow(), replayHourly }
+    if (REHEARSAL !== null) {
+      // A rehearsal ignores the countdown entirely — including a server-corrected
+      // one. It is still not a wall clock: `monotonicNow()` only measures the gap
+      // since this anchor was set. See rehearsal.ts.
+      anchor = {
+        seconds: REHEARSAL.startSeconds,
+        at: monotonicNow(),
+        replayHourly: false,
+        rate: REHEARSAL.rate,
+        loopSpan: REHEARSAL.loop ? REHEARSAL.loopSpan : 0,
+      }
+      return
+    }
+    anchor = {
+      seconds: secondsToMidnight,
+      at: monotonicNow(),
+      replayHourly,
+      rate: 1,
+      loopSpan: 0,
+    }
   }, [secondsToMidnight, replayHourly])
 
   useEffect(() => {

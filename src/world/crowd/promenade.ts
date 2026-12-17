@@ -60,6 +60,11 @@ export type PromenadeSample = {
 export type PromenadePath = {
   xs: Float64Array
   zs: Float64Array
+  /** Axis-aligned bounds of the centreline, for a cheap first rejection. */
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
   /** Unit tangent of the segment that STARTS at station i. */
   stx: Float64Array
   stz: Float64Array
@@ -136,9 +141,24 @@ export function promenadePath(): PromenadePath {
     stz[n - 1] = stz[n - 2]
   }
 
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (let i = 0; i < n; i++) {
+    if (xs[i] < minX) minX = xs[i]
+    if (xs[i] > maxX) maxX = xs[i]
+    if (zs[i] < minZ) minZ = zs[i]
+    if (zs[i] > maxZ) maxZ = zs[i]
+  }
+
   cached = {
     xs,
     zs,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
     stx,
     stz,
     cum,
@@ -184,6 +204,91 @@ export function samplePromenade(path: PromenadePath, s: number, out: PromenadeSa
 
 export function createPromenadeSample(): PromenadeSample {
   return { x: 0, z: 0, tx: 0, tz: 1, nx: 1, nz: 0 }
+}
+
+/** Where a world point sits relative to the promenade. */
+export type PromenadeProjection = {
+  /** Arc length of the nearest point on the centreline. */
+  s: number
+  /** Signed LANDWARD offset from the centreline. Negative is towards the water. */
+  u: number
+  /** |u| — how far off the centreline, regardless of side. */
+  off: number
+}
+
+export function createPromenadeProjection(): PromenadeProjection {
+  return { s: 0, u: 0, off: Number.POSITIVE_INFINITY }
+}
+
+/**
+ * Projects a world point onto the promenade: arc length plus landward offset.
+ *
+ * This is the inverse of `samplePromenade`, and it is how the crowd finds out
+ * where the PLAYER is in the one coordinate system the streams are expressed
+ * in. A stream is a queue along s; "somebody is standing in my lane" is a
+ * statement about s and u, and it cannot be answered in x and z without asking
+ * every group its own opinion of where the kerb is.
+ *
+ * Linear scan over the 310 stations, once a frame, for one point — roughly
+ * three microseconds. A binary search is not possible on a polyline that
+ * doubles back, and a cached hint would be wrong exactly once, on the frame the
+ * player is teleported, which is the frame it matters.
+ *
+ * Allocates nothing. `out.off` is Infinity only for a degenerate path.
+ */
+export function projectOntoPromenade(
+  path: PromenadePath,
+  x: number,
+  z: number,
+  out: PromenadeProjection,
+  /**
+   * If given, and the point is further than this from the path's bounding box,
+   * the scan is skipped and `out.off` is left at that lower bound. Callers that
+   * only want to know "is this well clear of the walkway?" — the crowd's
+   * build-time placement asks it tens of thousands of times — get an answer in
+   * four compares instead of 310 segment projections.
+   */
+  onlyWithin = Number.POSITIVE_INFINITY,
+): void {
+  const n = path.xs.length
+  out.s = 0
+  out.u = 0
+  out.off = Number.POSITIVE_INFINITY
+  if (n < 2) return
+
+  if (onlyWithin < Number.POSITIVE_INFINITY) {
+    const ox = x < path.minX ? path.minX - x : x > path.maxX ? x - path.maxX : 0
+    const oz = z < path.minZ ? path.minZ - z : z > path.maxZ ? z - path.maxZ : 0
+    const box = Math.hypot(ox, oz)
+    if (box > onlyWithin) {
+      out.off = box
+      return
+    }
+  }
+
+  let bestD2 = Number.POSITIVE_INFINITY
+  for (let i = 0; i < n - 1; i++) {
+    const ax = path.xs[i]
+    const az = path.zs[i]
+    const seg = path.cum[i + 1] - path.cum[i]
+    if (seg < 1e-9) continue
+    const tx = path.stx[i]
+    const tz = path.stz[i]
+    let t = (x - ax) * tx + (z - az) * tz
+    if (t < 0) t = 0
+    else if (t > seg) t = seg
+    const px = ax + tx * t
+    const pz = az + tz * t
+    const dx = x - px
+    const dz = z - pz
+    const d2 = dx * dx + dz * dz
+    if (d2 >= bestD2) continue
+    bestD2 = d2
+    out.s = path.cum[i] + t
+    // Landward normal is (tz, -tx); the dot product carries the sign.
+    out.u = dx * tz + dz * -tx
+  }
+  out.off = Math.sqrt(bestD2)
 }
 
 /* -------------------------------------------------------------------------- */

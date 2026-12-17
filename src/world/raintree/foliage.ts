@@ -28,21 +28,24 @@
 
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three'
 import {
-  BRANCH_COUNT,
-  BRANCH_LENGTH,
-  BRANCH_TILT,
   CANOPY_ANCHOR_Y,
   CANOPY_RADIUS,
   FOLIAGE_INNER,
   FOLIAGE_LIMIT,
   FOLIAGE_OUTER,
-  TAIL_RIM_U,
-  TRUNK_HEIGHT,
+  LIMBS,
   canopyPoint,
   crownNoise,
-  meridian,
+  scaleOf,
   surfaceNormal,
 } from './crown'
+
+/**
+ * Re-exported: the envelope test moved into `crown.ts` when the limb skeleton
+ * started needing it to know where to stop. Everything that used to import it
+ * from here still can.
+ */
+export { scaleOf } from './crown'
 
 /** Total leaf-cluster cards. Two crossed quads each: 4 triangles, 8 vertices. */
 export const CLUSTER_COUNT = 3000
@@ -60,7 +63,7 @@ export const CLUSTER_COUNT = 3000
  */
 const SIZE = 0.62
 /** Of those, how many hang under the skirt instead of sitting in the shell. */
-const UNDERSIDE_SHARE = 0.17
+const UNDERSIDE_SHARE = 0.22
 /** And how many are tied to a twig tip, so leaves visibly grow off branches. */
 const TWIG_SHARE = 0.1
 
@@ -68,6 +71,31 @@ const TWIG_SHARE = 0.1
 const GLOW_RADIUS = 3.6
 /** Higher saturates the glow sooner; tuned so strand structure stays visible. */
 const GLOW_GAIN = 0.13
+
+/**
+ * The far field, and the fix for the one view nobody had checked.
+ *
+ * The near gather above only sees bulbs within 3.6 m, which is right for the
+ * dome — out there a leaf is a hand's width from a string. It is wrong
+ * everywhere else: a leaf hanging under the skirt has no bulb within 3.6 m,
+ * so it baked to zero, and a third of the canopy's vertices came out with no
+ * bulb light at all. Those vertices are not in some unseen interior. They are
+ * the underside, which is the entire ceiling above a visitor walking the
+ * ground — and with nothing but the night ambient on them they land under 1%
+ * luminance, which is the "black sheets" complaint all over again, in the one
+ * place it had never been looked for.
+ *
+ * So: a second, coarse gather over the whole rig at a 1/STRIDE sample. Twenty
+ * thousand bulbs strung across a 60 m dome genuinely are a lit ceiling, and
+ * this is the light that ceiling throws downwards. It is a smooth field, so a
+ * sparse sample resolves it perfectly well, and it costs one extra pass at
+ * build time and nothing at all per frame.
+ */
+const FAR_STRIDE = 61
+/** Metres at which a distant bulb's contribution has halved. */
+const FAR_SCALE = 9
+/** Tuned so the darkest leaf clears black without flattening the near field. */
+const FAR_GAIN = 0.000052
 
 /**
  * How far out a leaf may reach, as a function of how near the rim it is.
@@ -78,9 +106,14 @@ const GLOW_GAIN = 0.13
 const RIM_TAPER = (u: number) =>
   FOLIAGE_LIMIT - 0.115 * Math.min(1, Math.max(0, (u - 0.82) / 0.18)) ** 1.2
 
-const TWIGS_PER_LIMB = 8
-const TWIG_SIDES = 5
-const TWIG_SEGMENTS = 2
+/**
+ * Branchlets per limb. Secondaries carry more than primaries do, because a
+ * secondary is already up inside the leaf mass and a primary spends most of
+ * its run in open air under the crown.
+ */
+const TWIGS_PER_LIMB = [5, 7] as const
+const TWIG_SIDES = 4
+const TWIG_SEGMENTS = 3
 
 const up = new Vector3(0, 1, 0)
 
@@ -97,11 +130,16 @@ export type TwigBuild = {
 }
 
 /**
- * Secondary branching off the seven main limbs.
+ * Branchlets off the shared limb skeleton.
  *
  * From underneath, a crown with no twigs is a ceiling with seven poles holding
  * it up. These are what make it read as a tree from below: thin tapered runs
  * climbing off the limbs into the leaf mass, with clusters hung on their tips.
+ *
+ * They hang off `LIMBS` — the same curves the wood mesh and the limb lights
+ * use — so a branchlet leaves its parent from the bark and at the angle the
+ * parent is actually travelling at that point, rather than from a straight
+ * line that no longer exists.
  */
 export function buildTwigs(rng: () => number): TwigBuild {
   const positions: number[] = []
@@ -115,44 +153,43 @@ export function buildTwigs(rng: () => number): TwigBuild {
   const e2 = new Vector3()
   const ring = new Vector3()
 
-  for (let limb = 0; limb < BRANCH_COUNT; limb++) {
-    const azimuth = (limb / BRANCH_COUNT) * Math.PI * 2
-    const cosA = Math.cos(azimuth)
-    const sinA = Math.sin(azimuth)
-    const cosT = Math.cos(BRANCH_TILT)
-    const sinT = Math.sin(BRANCH_TILT)
-    // The limb axis and its base, matching the cylinders in RainTree.
-    const axis = new Vector3(cosA * cosT, sinT, sinA * cosT).normalize()
-    const base = new Vector3(cosA * 2, TRUNK_HEIGHT - 0.2, sinA * 2)
+  for (const limb of LIMBS) {
+    const samples = limb.points.length - 1
+    if (samples < 3) continue
+    const count = TWIGS_PER_LIMB[limb.order]
 
-    for (let t = 0; t < TWIGS_PER_LIMB; t++) {
+    for (let t = 0; t < count; t++) {
       // Twigs come off the outer two thirds of the limb, never the fork.
-      const reach = BRANCH_LENGTH * (0.34 + 0.62 * (t + rng()) / TWIGS_PER_LIMB)
-      const start = base.clone().addScaledVector(axis, reach)
+      const f = 0.34 + 0.62 * ((t + rng()) / count)
+      const at = Math.min(samples, Math.max(1, Math.round(f * samples)))
+      const axis = limb.tangents[Math.min(limb.tangents.length - 1, at)]
+      const start = limb.points[at].clone()
 
       // Splay away from the limb, always with a strong upward component so the
       // twig climbs into the canopy rather than poking out of the silhouette.
       const splay = rng() * Math.PI * 2
-      e1.set(-sinA, 0, cosA)
-      e2.copy(axis).cross(e1).normalize()
+      e1.copy(limb.n1[Math.min(limb.n1.length - 1, at)])
+      e2.copy(limb.n2[Math.min(limb.n2.length - 1, at)])
       const dir = axis
         .clone()
         .addScaledVector(e1, Math.cos(splay) * (0.45 + rng() * 0.5))
         .addScaledVector(e2, Math.sin(splay) * (0.3 + rng() * 0.4))
         .addScaledVector(up, 0.25 + rng() * 0.35)
         .normalize()
+      // Leave from the bark rather than the axis.
+      start.addScaledVector(dir, limb.radii[at] * 0.9)
 
-      let length = 3.6 + rng() * 5.2
+      let length = 2.4 + rng() * 4.4
       // Stop short of the leaf shell: a twig that pierces the foliage reads as
       // a stick stuck through the tree.
       for (let guard = 0; guard < 12; guard++) {
         const tip = start.clone().addScaledVector(dir, length)
-        if (scaleOf(tip) <= FOLIAGE_INNER + 0.05) break
+        if (scaleOf(tip) <= FOLIAGE_INNER + 0.08) break
         length *= 0.85
       }
-      if (length < 1.2) continue
+      if (length < 1.0) continue
 
-      const baseR = 0.17 + rng() * 0.09
+      const baseR = limb.radii[at] * (0.3 + rng() * 0.18)
       const tipR = baseR * 0.3
 
       // Tapered tube, built by hand so the whole set stays one buffer.
@@ -206,65 +243,6 @@ export function buildTwigs(rng: () => number): TwigBuild {
   geometry.computeBoundingSphere()
 
   return { geometry, twigs, triangles: indices.length / 3 }
-}
-
-/**
- * Where a world point sits relative to the lit crown surface: 1.0 means it is
- * exactly on it, less means inside, more means it would stick out past the
- * bulbs.
- *
- * Because `canopyPoint` scales uniformly about the anchor, every scale of the
- * surface shares one ray from the anchor, so this is a one-dimensional search
- * along a known meridian rather than a general ray/surface intersection.
- *
- * Below the rim ray the dome has no surface overhead, so there is nothing to
- * occlude but the hanging curtain tails. There the envelope is the cylinder at
- * TAIL_RIM_U of the rim's reach — the innermost line a tail can hang on — so
- * leaves under the skirt stay inboard of every drip.
- */
-export function scaleOf(point: Vector3) {
-  const px = point.x
-  const py = point.y - CANOPY_ANCHOR_Y
-  const pz = point.z
-  const theta = Math.atan2(pz, px)
-  const horiz = Math.hypot(px, pz)
-  if (horiz < 1e-6) {
-    // On the axis: compare against the apex directly.
-    return Math.abs(py) / Math.max(1e-6, meridian(0, theta).y)
-  }
-
-  // Everything below compares elevations as cross products rather than angles.
-  // `horiz` and `m.r` are both non-negative, so m.y / m.r > py / horiz is the
-  // same question as m.y * horiz > py * m.r, without two arctangents a step.
-  const rim = meridian(1, theta)
-  if (py * rim.r <= rim.y * horiz) {
-    // Under the skirt: measure against the innermost line any curtain tail can
-    // hang on at this azimuth. A flat fraction of the rim is not good enough —
-    // the crown's radial lumps are several metres deep, so the tightest tail
-    // can sit well inside the rim. Sampling the band the curtains end in gives
-    // the real envelope.
-    let tightest = Infinity
-    for (let k = 0; k <= 8; k++) {
-      const r = meridian(TAIL_RIM_U + (1 - TAIL_RIM_U) * (k / 8), theta).r
-      if (r < tightest) tightest = r
-    }
-    return horiz / Math.max(1e-6, tightest)
-  }
-
-  // Elevation falls monotonically from the apex to the rim, so bisect.
-  // 13 halvings resolve u to 1e-4, which on a 31 m crown is a third of a
-  // millimetre; more than that is just wasted sines, and this runs tens of
-  // thousands of times while the tree is being built.
-  let lo = 0
-  let hi = 1
-  for (let i = 0; i < 13; i++) {
-    const mid = (lo + hi) * 0.5
-    const m = meridian(mid, theta)
-    if (m.y * horiz > py * m.r) lo = mid
-    else hi = mid
-  }
-  const m = meridian((lo + hi) * 0.5, theta)
-  return Math.hypot(px, py, pz) / Math.max(1e-6, Math.hypot(m.r, m.y))
 }
 
 type Placement = {
@@ -546,10 +524,12 @@ function shadeFor(depth: number, u: number, theta: number) {
   // The floor is not cosmetic. Measured through the renderer's ACES chain, a
   // leaf at 0.32 of albedo with no bulb near it lands at about 1% luminance at
   // night — black, and black canopies are the one thing this project keeps
-  // getting told off for. 0.58 is as deep as the shadow may go.
+  // getting told off for. 0.62 is as deep as the shadow may go, and it is 0.62
+  // rather than the 0.58 it was because `assemble` then multiplies the lower
+  // half of every card by 0.93, which quietly put the real floor at 0.54.
   const byDepth = 0.62 + 0.46 * Math.pow(Math.max(0, 1 - depth), 0.85)
   const mottle = 0.86 + 0.28 * crownNoise(u * 1.7 + 0.3, theta * 1.3)
-  return Math.min(1.25, Math.max(0.58, byDepth * mottle))
+  return Math.min(1.25, Math.max(0.62, byDepth * mottle))
 }
 
 function assemble(placements: Placement[], bulbs: Float32Array): FoliageBuild {
@@ -568,6 +548,15 @@ function assemble(placements: Placement[], bulbs: Float32Array): FoliageBuild {
 
   const grid = buildBulbGrid(bulbs, GLOW_RADIUS)
 
+  // Every FAR_STRIDE'th bulb, as a flat xyz list, for the far-field pass.
+  const far: number[] = []
+  for (let i = 0; i < bulbs.length; i += 3 * FAR_STRIDE) {
+    far.push(bulbs[i], bulbs[i + 1], bulbs[i + 2])
+  }
+  const farScale2 = FAR_SCALE * FAR_SCALE
+  // Scaled back up, so the result does not depend on the stride.
+  const farWeight = FAR_GAIN * FAR_STRIDE
+
   let minY = Infinity
   let glowSum = 0
   let glowMax = 0
@@ -580,6 +569,20 @@ function assemble(placements: Placement[], bulbs: Float32Array): FoliageBuild {
   for (let c = 0; c < count; c++) {
     const p = placements[c]
     projected += p.halfA * p.halfB * 4
+
+    // The far field, once per cluster rather than once per vertex. It varies
+    // on a nine-metre scale and a card is barely one metre across, so the
+    // eight corners of a card cannot tell the difference — and doing it here
+    // is eight times less work on a path that is already the slowest thing in
+    // the tree's build.
+    let distant = 0
+    for (let f = 0; f < far.length; f += 3) {
+      const dx = far[f] - p.centre.x
+      const dy = far[f + 1] - p.centre.y
+      const dz = far[f + 2] - p.centre.z
+      distant += 1 / (1 + (dx * dx + dy * dy + dz * dz) / farScale2)
+    }
+    const farTerm = farWeight * distant
 
     const base = v
     // Quad 0 lies in the surface: it is what covers the silhouette head-on.
@@ -662,7 +665,7 @@ function assemble(placements: Placement[], bulbs: Float32Array): FoliageBuild {
             }
           }
         }
-        const value = 1 - Math.exp(-GLOW_GAIN * sum)
+        const value = 1 - Math.exp(-(GLOW_GAIN * sum + farTerm))
         glow[v] = value
         glowSum += value
         if (value > glowMax) glowMax = value

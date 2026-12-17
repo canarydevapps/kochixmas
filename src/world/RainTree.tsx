@@ -1,4 +1,3 @@
-import { Instance, Instances } from '@react-three/drei'
 import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import {
@@ -7,27 +6,22 @@ import {
   BufferGeometry,
   Color,
   DoubleSide,
+  Euler,
+  FrontSide,
+  InstancedMesh,
+  Matrix4,
   MeshLambertMaterial,
   Object3D,
   Points,
-  Shape,
-  ShapeGeometry,
+  Quaternion,
   Sphere,
   Vector3,
   type ShaderMaterial,
 } from 'three'
 import { createRng } from './layout'
 import {
-  BRANCH_BASE_RADIUS,
-  BRANCH_COUNT,
-  BRANCH_LENGTH,
-  BRANCH_TILT,
-  BRANCH_TIP_RADIUS,
   CANOPY_RADIUS,
   TREE_HEIGHT,
-  TRUNK_BASE_RADIUS,
-  TRUNK_HEIGHT,
-  TRUNK_TOP_RADIUS,
   buildShellGeometry,
   canopyPoint,
   outwardFrom,
@@ -35,16 +29,25 @@ import {
 import { buildFoliage, buildTwigs } from './raintree/foliage'
 import { LEAF_ALPHA_TEST, buildLeafAtlas } from './raintree/leafTexture'
 import { BELL_COUNT, STAR_COUNT, buildLights } from './raintree/lights'
+import {
+  buildBellGeometry,
+  buildCordGeometry,
+  buildDappleTexture,
+  buildStarGeometry,
+} from './raintree/ornaments'
+import { buildWoodGeometry } from './raintree/wood'
 
 /**
  * The rain tree at Veli Ground, Fort Kochi — a ~200-year-old Samanea saman
  * about 80 ft (24 m) tall, buried under lights every New Year.
  *
- * The crown's measured shape lives in `raintree/crown.ts`; the leaves and the
- * secondary branching in `raintree/foliage.ts`; the bipinnate leaf atlas in
- * `raintree/leafTexture.ts`; and every bulb in `raintree/lights.ts`, which is
+ * The crown's measured shape and the limb skeleton live in `raintree/crown.ts`;
+ * the bole and the limbs in `raintree/wood.ts`; the leaves and the branchlets
+ * in `raintree/foliage.ts`; the bipinnate leaf atlas in
+ * `raintree/leafTexture.ts`; the bells, stars and the dappled light in
+ * `raintree/ornaments.ts`; and every bulb in `raintree/lights.ts`, which is
  * the part of the tree people actually come to see. What is left here is the
- * assembly: shaders, themes, the hanging ornaments and the tree itself.
+ * assembly: shaders, themes, the swinging ornaments and the tree itself.
  *
  * Decoration follows this season's real plan: ~2,000 string-light sets (the
  * dense curtain field and the drips that fall from it to the ground), 170
@@ -52,8 +55,8 @@ import { BELL_COUNT, STAR_COUNT, buildLights } from './raintree/lights'
  * tree-of-lights frame at the base.
  *
  * Every bulb, curtain strand and dancing ball is a single Points draw call;
- * every leaf in the tree is a second one. This has to stay cheap enough for a
- * mid-range Android phone.
+ * every leaf in the tree is a second one; all the wood is a third. This has to
+ * stay cheap enough for a mid-range Android phone.
  */
 
 /**
@@ -77,8 +80,6 @@ const FOLIAGE_COLOR = '#9fbe6e'
  * the old shell, so a gap reads as shadow rather than a hole cut in the world.
  */
 const SHELL_COLOR = '#74955a'
-
-const BARK_COLOR = '#4a3b2c'
 
 /**
  * How bright the baked bulb light is allowed to make a leaf at full night.
@@ -115,6 +116,16 @@ export const TREE_THEMES = [
   { year: 2019, color: '#23d85d' },
   { year: 2022, color: '#e9f1ff' },
 ] as const
+
+/**
+ * THE THEME PIN. Leave it `null` and the tree cycles all five years, which is
+ * the point of the thing — each colour is a year the tree was really lit.
+ *
+ * Set it to an index into TREE_THEMES above and the tree holds that one year
+ * forever: `0` pins it to the 2025 gold the client's reference photo shows.
+ * Nothing else has to change; the cross-fade simply never starts.
+ */
+export const PINNED_THEME: number | null = null
 
 const THEME_HOLD = 16
 const THEME_FADE = 3.5
@@ -214,50 +225,108 @@ const fragmentShader = /* glsl */ `
   }
 `
 
-/** Flat five-pointed star, like the big white ones hung across the canopy. */
-function makeStarGeometry(outer: number, inner: number) {
-  const shape = new Shape()
-  const points = 5
-  for (let i = 0; i < points * 2; i++) {
-    const radius = i % 2 === 0 ? outer : inner
-    const angle = (i / (points * 2)) * Math.PI * 2 - Math.PI / 2
-    const x = Math.cos(angle) * radius
-    const y = Math.sin(angle) * radius
-    if (i === 0) shape.moveTo(x, y)
-    else shape.lineTo(x, y)
+/**
+ * The wire the bulbs are clipped to.
+ *
+ * Twenty-odd thousand short segments, drawn only within a few tens of metres.
+ * The fade is the whole reason this is affordable: close up it is the detail
+ * that stops every bulb looking like it is floating, and past 55 m it costs
+ * nothing but the vertex transform, which is what keeps the aerial view — the
+ * one view that has already been signed off — pixel-for-pixel as it was.
+ */
+const wireVertexShader = /* glsl */ `
+  varying float vFade;
+  void main() {
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    // edge0 < edge1. A reversed smoothstep is undefined in GLSL and this
+    // codebase has shipped one twice.
+    vFade = 1.0 - smoothstep(16.0, 55.0, -mvPosition.z);
+    gl_Position = projectionMatrix * mvPosition;
   }
-  shape.closePath()
-  return new ShapeGeometry(shape)
-}
+`
+
+const wireFragmentShader = /* glsl */ `
+  uniform vec3 uColor;
+  varying float vFade;
+  void main() {
+    if (vFade <= 0.004) discard;
+    gl_FragColor = vec4(uColor, vFade * 0.75);
+  }
+`
+
+/**
+ * Dappled light and shade on the ground under the crown.
+ *
+ * Two texture lookups at different scales, drifting against each other, which
+ * is enough to read as leaf shadow moving in the wind without any of it being
+ * real. By day it darkens; at night it washes the ground with the theme's
+ * colour where the gaps in the canopy are, which is where the bulbs shine
+ * through. One blended disc, one draw call, no extra lights.
+ */
+const dappleVertexShader = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+
+const dappleFragmentShader = /* glsl */ `
+  uniform sampler2D uDapple;
+  uniform float uTime;
+  uniform float uNight;
+  uniform vec3 uGlow;
+  uniform vec3 uShade;
+
+  varying vec2 vUv;
+
+  void main() {
+    vec2 drift = vec2(uTime * 0.0045, uTime * 0.0027);
+    float coarse = texture2D(uDapple, vUv * 3.0 + drift).r;
+    float fine = texture2D(uDapple, vUv * 8.0 - drift * 1.7).r;
+    float cover = clamp(coarse * 0.72 + fine * 0.52 - 0.12, 0.0, 1.0);
+
+    // Soft rim, so the pool does not end in a drawn circle. edge0 < edge1.
+    float r = length(vUv - 0.5) * 2.0;
+    float edge = 1.0 - smoothstep(0.52, 1.0, r);
+    if (edge <= 0.002) discard;
+
+    vec3 tint = mix(uShade, uGlow, uNight);
+    float amount = mix(cover * 0.40, (1.0 - cover) * 0.34, uNight) * edge;
+    gl_FragColor = vec4(tint, amount);
+  }
+`
 
 type RainTreeProps = {
   /** 0 = daylight (lights off), 1 = night. */
   night: number
 }
 
-type BranchPlacement = {
-  key: string
-  position: [number, number, number]
-  rotation: [number, number, number]
-}
-
 export default function RainTree({ night }: RainTreeProps) {
   const pointsRef = useRef<Points>(null)
   const materialRef = useRef<ShaderMaterial>(null)
+  const bellsRef = useRef<InstancedMesh>(null)
+  const cordsRef = useRef<InstancedMesh>(null)
+  const dappleRef = useRef<ShaderMaterial>(null)
 
   const {
     geometry,
     shellGeometry,
+    woodGeometry,
+    wireGeometry,
     uniforms,
+    wireUniforms,
+    dappleUniforms,
     foliageUniforms,
     foliageGeometry,
     foliageMaterial,
     twigGeometry,
     starGeometry,
     apexGeometry,
+    bellGeometry,
+    cordGeometry,
     stars,
     bells,
-    branches,
   } = useMemo(() => {
     // Three independent random streams, one per subsystem. Changing the light
     // rig can no longer silently move the stars, and the leaves cannot move
@@ -280,6 +349,13 @@ export default function RainTree({ night }: RainTreeProps) {
       CANOPY_RADIUS * 1.35,
     )
 
+    const wires = new BufferGeometry()
+    wires.setAttribute('position', new BufferAttribute(rig.wires, 3))
+    wires.boundingSphere = new Sphere(
+      new Vector3(0, TREE_HEIGHT * 0.45, 0),
+      CANOPY_RADIUS * 1.35,
+    )
+
     // --- Leaves ------------------------------------------------------------
     // Built after the bulbs, because every leaf vertex bakes how much bulb
     // light reaches it. Twigs first: some of the leaf clusters hang off them.
@@ -292,8 +368,8 @@ export default function RainTree({ night }: RainTreeProps) {
     const sharedUniforms = {
       uTime: { value: 0 },
       uMix: { value: 0 },
-      uColorA: { value: new Color(TREE_THEMES[0].color) },
-      uColorB: { value: new Color(TREE_THEMES[1].color) },
+      uColorA: { value: new Color(TREE_THEMES[PINNED_THEME ?? 0].color) },
+      uColorB: { value: new Color(TREE_THEMES[PINNED_THEME ?? 1].color) },
       uPulse: { value: 1 },
     }
 
@@ -414,64 +490,57 @@ export default function RainTree({ night }: RainTreeProps) {
     })
 
     // --- 150 clay bells hanging under the crown ----------------------------
+    // Each one is an anchor on the crown, a drop, and a swing: the instance
+    // matrices are rebuilt every frame about the anchor, so the cord and the
+    // bell pivot together from the point the string is actually tied to.
     const bellList = Array.from({ length: BELL_COUNT }, (_, i) => {
       const theta = rng() * Math.PI * 2
       const u = 0.3 + rng() * 0.68
       const anchor = canopyPoint(u, theta, 1.0, new Vector3())
-      const drop = Math.min(1.2 + rng() * 2.6, Math.max(0, anchor.y - 3))
+      const drop = Math.min(1.2 + rng() * 2.6, Math.max(0.4, anchor.y - 3))
       return {
         key: `bell-${i}`,
-        position: [anchor.x, anchor.y - drop, anchor.z] as [number, number, number],
+        anchor,
+        drop,
         scale: 0.9 + rng() * 0.6,
+        // Clay bells under a tree are barely stirred; this is a slow, small
+        // conical swing, not a pendulum.
+        amplitude: 0.045 + rng() * 0.075,
+        speed: 0.5 + rng() * 0.45,
+        phase: rng() * Math.PI * 2,
       }
     })
 
-    // --- Main limbs --------------------------------------------------------
-    const up = new Vector3(0, 1, 0)
-    const dir = new Vector3()
-    const branchList: BranchPlacement[] = Array.from(
-      { length: BRANCH_COUNT },
-      (_, i) => {
-        const angle = (i / BRANCH_COUNT) * Math.PI * 2
-        dir
-          .set(
-            Math.cos(angle) * Math.cos(BRANCH_TILT),
-            Math.sin(BRANCH_TILT),
-            Math.sin(angle) * Math.cos(BRANCH_TILT),
-          )
-          .normalize()
-        dummy.quaternion.setFromUnitVectors(up, dir)
-        const mid = new Vector3(Math.cos(angle) * 2, TRUNK_HEIGHT - 0.2, Math.sin(angle) * 2)
-          .addScaledVector(dir, BRANCH_LENGTH / 2)
-        return {
-          key: `branch-${i}`,
-          position: [mid.x, mid.y, mid.z] as [number, number, number],
-          rotation: [dummy.rotation.x, dummy.rotation.y, dummy.rotation.z] as [
-            number,
-            number,
-            number,
-          ],
-        }
-      },
-    )
+    const wood = buildWoodGeometry()
 
     return {
       geometry: geom,
       shellGeometry: buildShellGeometry(),
+      woodGeometry: wood.geometry,
+      wireGeometry: wires,
       uniforms: sharedUniforms,
+      wireUniforms: { uColor: { value: new Color('#3a3630') } },
+      dappleUniforms: {
+        uDapple: { value: buildDappleTexture() },
+        uTime: { value: 0 },
+        uNight: { value: 0 },
+        uGlow: { value: new Color(TREE_THEMES[PINNED_THEME ?? 0].color) },
+        uShade: { value: new Color('#101c0d') },
+      },
       foliageUniforms: foliageGlow,
       foliageGeometry: foliage.geometry,
       foliageMaterial: leafMaterial,
       twigGeometry: twigs.geometry,
-      starGeometry: makeStarGeometry(1.25, 0.5),
-      apexGeometry: makeStarGeometry(2.6, 1.05),
+      starGeometry: buildStarGeometry(1.25, 0.5, 0.34),
+      apexGeometry: buildStarGeometry(2.6, 1.05, 0.72),
+      bellGeometry: buildBellGeometry(),
+      cordGeometry: buildCordGeometry(),
       stars: starList,
       bells: bellList,
-      branches: branchList,
     }
   }, [])
 
-  const themeIndex = useRef(0)
+  const themeIndex = useRef(PINNED_THEME ?? 0)
   const themeClock = useRef(0)
   /**
    * The foliage's glow strength, held by reference so the frame loop is not
@@ -481,37 +550,95 @@ export default function RainTree({ night }: RainTreeProps) {
    */
   const foliageGlowRef = useRef(foliageUniforms.uGlow)
 
+  /** Scratch for the bell matrices; 150 of them rebuild every frame. */
+  const swing = useMemo(
+    () => ({
+      matrix: new Matrix4(),
+      quaternion: new Quaternion(),
+      euler: new Euler(),
+      position: new Vector3(),
+      scale: new Vector3(),
+    }),
+    [],
+  )
+
   useFrame((state, rawDelta) => {
     const delta = Math.min(rawDelta, 0.05)
+    const time = state.clock.elapsedTime
 
     // Slow breathing pulse; lights fade out in daylight. Updated before the
     // bail-out below, so the leaves follow the hour even on a frame where the
     // bulb material has not been attached yet.
-    const breathe = 0.9 + Math.sin(state.clock.elapsedTime * 0.9) * 0.1
+    const breathe = 0.9 + Math.sin(time * 0.9) * 0.1
     // The leaves breathe with the bulbs that light them.
     foliageGlowRef.current.value = breathe * night * FOLIAGE_GLOW
+
+    // --- The bells swing ---------------------------------------------------
+    const bellMesh = bellsRef.current
+    const cordMesh = cordsRef.current
+    if (bellMesh && cordMesh) {
+      for (let i = 0; i < bells.length; i++) {
+        const bell = bells[i]
+        const a = bell.amplitude * Math.sin(time * bell.speed + bell.phase)
+        const b = bell.amplitude * 0.62 * Math.cos(time * bell.speed * 0.83 + bell.phase)
+        swing.euler.set(a, 0, b)
+        swing.quaternion.setFromEuler(swing.euler)
+
+        // Cord: a unit run from the anchor, stretched to the drop.
+        swing.scale.set(1, bell.drop, 1)
+        swing.matrix.compose(bell.anchor, swing.quaternion, swing.scale)
+        cordMesh.setMatrixAt(i, swing.matrix)
+
+        // Bell: the same pivot, translated down the swung cord.
+        swing.position
+          .set(0, -bell.drop, 0)
+          .applyQuaternion(swing.quaternion)
+          .add(bell.anchor)
+        swing.scale.setScalar(bell.scale)
+        swing.matrix.compose(swing.position, swing.quaternion, swing.scale)
+        bellMesh.setMatrixAt(i, swing.matrix)
+      }
+      bellMesh.instanceMatrix.needsUpdate = true
+      cordMesh.instanceMatrix.needsUpdate = true
+    }
 
     const material = materialRef.current
     if (!material) return
 
-    material.uniforms.uTime.value = state.clock.elapsedTime
+    material.uniforms.uTime.value = time
 
-    // Hold a theme, then cross-fade into the next one.
-    themeClock.current += delta
-    if (themeClock.current > THEME_HOLD + THEME_FADE) {
-      themeClock.current = 0
-      themeIndex.current = (themeIndex.current + 1) % TREE_THEMES.length
-      material.uniforms.uColorA.value.set(TREE_THEMES[themeIndex.current].color)
-      material.uniforms.uColorB.value.set(
-        TREE_THEMES[(themeIndex.current + 1) % TREE_THEMES.length].color,
-      )
+    // Hold a theme, then cross-fade into the next one — unless PINNED_THEME
+    // has fixed the tree to one year, in which case nothing moves at all.
+    if (PINNED_THEME === null) {
+      themeClock.current += delta
+      if (themeClock.current > THEME_HOLD + THEME_FADE) {
+        themeClock.current = 0
+        themeIndex.current = (themeIndex.current + 1) % TREE_THEMES.length
+        material.uniforms.uColorA.value.set(TREE_THEMES[themeIndex.current].color)
+        material.uniforms.uColorB.value.set(
+          TREE_THEMES[(themeIndex.current + 1) % TREE_THEMES.length].color,
+        )
+      }
+      material.uniforms.uMix.value =
+        themeClock.current <= THEME_HOLD
+          ? 0
+          : (themeClock.current - THEME_HOLD) / THEME_FADE
+    } else {
+      material.uniforms.uMix.value = 0
     }
-    material.uniforms.uMix.value =
-      themeClock.current <= THEME_HOLD
-        ? 0
-        : (themeClock.current - THEME_HOLD) / THEME_FADE
 
     material.uniforms.uPulse.value = breathe * night
+
+    const dapple = dappleRef.current
+    if (dapple) {
+      dapple.uniforms.uTime.value = time
+      dapple.uniforms.uNight.value = night
+      // The pool on the ground takes the colour the canopy is currently
+      // showing, cross-fade included.
+      dapple.uniforms.uGlow.value
+        .copy(material.uniforms.uColorA.value)
+        .lerp(material.uniforms.uColorB.value, material.uniforms.uMix.value)
+    }
   })
 
   const starBrightness = useMemo(
@@ -522,49 +649,65 @@ export default function RainTree({ night }: RainTreeProps) {
   return (
     <group>
       {/*
+        Dappled light and shade under the crown. Drawn first and with no depth
+        write, so it blends over the ground and under everything standing on
+        it. It is a blend, not a light: the brief for this tree is no new
+        three.js lights, and a 3,000 m2 disc of shadow-mapped spot would be
+        the most expensive object in the world.
+      */}
+      <mesh position={[0, 0.05, 0]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={-1}>
+        <circleGeometry args={[CANOPY_RADIUS * 1.12, 48]} />
+        <shaderMaterial
+          ref={dappleRef}
+          vertexShader={dappleVertexShader}
+          fragmentShader={dappleFragmentShader}
+          uniforms={dappleUniforms}
+          transparent
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/*
         The interior. Not the canopy — the leaves are. This only stops you
         seeing the far side's bulbs through a gap in the near foliage, so it
         sits well inside the leaf mass and is vertex-mottled rather than flat.
+
+        Single-sided, and that is the point: its triangles are wound outward,
+        so standing underneath the crown every one of them is back-facing and
+        culled. The player walking under this tree sees leaves, limbs and sky
+        through the gaps — never a ceiling.
       */}
       <mesh geometry={shellGeometry}>
-        <meshLambertMaterial
-          color={SHELL_COLOR}
-          vertexColors
-          flatShading
-          side={DoubleSide}
-        />
+        <meshLambertMaterial color={SHELL_COLOR} vertexColors flatShading side={FrontSide} />
       </mesh>
 
-      {/* Stout low bole */}
-      <mesh position-y={TRUNK_HEIGHT / 2} castShadow receiveShadow>
-        <cylinderGeometry
-          args={[TRUNK_TOP_RADIUS, TRUNK_BASE_RADIUS, TRUNK_HEIGHT, 14]}
-        />
-        <meshStandardMaterial color={BARK_COLOR} roughness={1} />
+      {/*
+        All the wood in the tree in one draw call: the buttressed bole and the
+        seven limbs with their fourteen secondaries, which carry on climbing
+        after the leaf mass starts rather than stopping at its edge.
+      */}
+      <mesh geometry={woodGeometry} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.97} metalness={0} />
       </mesh>
 
-      {/* Main limbs lifting into the crown, all finishing under the leaves */}
-      {branches.map((branch) => (
-        <mesh
-          key={branch.key}
-          position={branch.position}
-          rotation={branch.rotation}
-          castShadow
-        >
-          <cylinderGeometry
-            args={[BRANCH_TIP_RADIUS, BRANCH_BASE_RADIUS, BRANCH_LENGTH, 8]}
-          />
-          <meshStandardMaterial color={BARK_COLOR} roughness={1} />
-        </mesh>
-      ))}
-
-      {/* Secondary branching, so from underneath there are limbs and not a lid */}
+      {/* Branchlets, so from underneath there are twigs and not a lid */}
       <mesh geometry={twigGeometry} castShadow>
-        <meshLambertMaterial color={BARK_COLOR} />
+        <meshLambertMaterial color="#4a3b2c" />
       </mesh>
 
       {/* Every leaf in the tree, in one draw call */}
       <mesh geometry={foliageGeometry} material={foliageMaterial} castShadow />
+
+      {/* The string the bulbs are clipped to. Fades out past ~55 m. */}
+      <lineSegments geometry={wireGeometry} frustumCulled={false}>
+        <shaderMaterial
+          vertexShader={wireVertexShader}
+          fragmentShader={wireFragmentShader}
+          uniforms={wireUniforms}
+          transparent
+          depthWrite={false}
+        />
+      </lineSegments>
 
       {/* Every bulb, curtain strand and dancing ball, in one draw call */}
       <points ref={pointsRef} geometry={geometry} frustumCulled={false}>
@@ -580,30 +723,55 @@ export default function RainTree({ night }: RainTreeProps) {
       </points>
 
       {/* 170 stars across the canopy */}
-      <Instances limit={STAR_COUNT} geometry={starGeometry} frustumCulled={false}>
-        <meshBasicMaterial toneMapped={false} color={starBrightness} side={DoubleSide} />
-        {stars.map((star) => (
-          <Instance
-            key={star.key}
-            position={star.position}
-            rotation={star.rotation}
-            scale={star.scale}
-          />
-        ))}
-      </Instances>
+      <instancedMesh
+        args={[starGeometry, undefined, STAR_COUNT]}
+        frustumCulled={false}
+        ref={(mesh) => {
+          if (!mesh) return
+          const dummy = new Object3D()
+          stars.forEach((star, i) => {
+            dummy.position.set(...star.position)
+            dummy.rotation.set(...star.rotation)
+            dummy.scale.setScalar(star.scale)
+            dummy.updateMatrix()
+            mesh.setMatrixAt(i, dummy.matrix)
+          })
+          mesh.instanceMatrix.needsUpdate = true
+        }}
+      >
+        <meshBasicMaterial
+          toneMapped={false}
+          vertexColors
+          color={starBrightness}
+          side={DoubleSide}
+        />
+      </instancedMesh>
 
-      {/* 150 clay bells */}
-      <Instances limit={BELL_COUNT} frustumCulled={false}>
-        <cylinderGeometry args={[0.09, 0.2, 0.32, 8, 1, true]} />
+      {/* 150 clay bells, and the cords they hang on */}
+      <instancedMesh
+        ref={cordsRef}
+        args={[cordGeometry, undefined, BELL_COUNT]}
+        frustumCulled={false}
+      >
+        <meshLambertMaterial color="#6a5a44" side={DoubleSide} />
+      </instancedMesh>
+      <instancedMesh
+        ref={bellsRef}
+        args={[bellGeometry, undefined, BELL_COUNT]}
+        frustumCulled={false}
+        castShadow
+      >
         <meshStandardMaterial color="#b4542c" roughness={0.85} side={DoubleSide} />
-        {bells.map((bell) => (
-          <Instance key={bell.key} position={bell.position} scale={bell.scale} />
-        ))}
-      </Instances>
+      </instancedMesh>
 
       {/* Finial star at the crown, as in the 2023/2024/2025 photographs */}
       <mesh geometry={apexGeometry} position={[0, TREE_HEIGHT + 1.8, 0]}>
-        <meshBasicMaterial toneMapped={false} color={starBrightness} side={DoubleSide} />
+        <meshBasicMaterial
+          toneMapped={false}
+          vertexColors
+          color={starBrightness}
+          side={DoubleSide}
+        />
       </mesh>
 
       {/* The tree throws real light on the crowd underneath */}

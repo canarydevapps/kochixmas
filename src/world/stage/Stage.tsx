@@ -13,10 +13,9 @@ import { createRng } from '../layout'
 import {
   STAGE_DECK_HEIGHT,
   STAGE_DEPTH,
-  STAGE_POSITION,
   STAGE_WIDTH,
-  STAGE_YAW,
 } from './audienceZones'
+import { STAGE_SITE, STAGE_SITE_YAW } from './site'
 import { advanceBeatClock } from './beatClock'
 import { createLedWall } from './ledWall'
 import { mergePanels, mergeStruts, trussStruts, type Panel, type Strut } from './meshKit'
@@ -350,7 +349,15 @@ export default function Stage({
   })
 
   return (
-    <group position={[STAGE_POSITION.x, 0, STAGE_POSITION.z]} rotation={[0, STAGE_YAW, 0]}>
+    /*
+      Rooted at the SITE, not at the surveyed Parade Ground position.
+      `STAGE_POSITION` in audienceZones.ts is a real fact about the real ground
+      1.67 km away; mounting the deck there put it past the fog, where the
+      countdown nobody could see appeared on an LED wall nobody could see.
+      See site.ts for the whole story and for the one line to change if the
+      Scene ever mounts this outside its Veli-frame group.
+    */
+    <group position={[STAGE_SITE[0], 0, STAGE_SITE[1]]} rotation={[0, STAGE_SITE_YAW, 0]}>
       {/* Deck: plywood top over a black skirt, as every hired stage is. */}
       <mesh position={[0, DECK - 0.045, 0]} receiveShadow castShadow>
         <boxGeometry args={[STAGE_WIDTH, 0.09, STAGE_DEPTH]} />

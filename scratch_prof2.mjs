@@ -1,0 +1,13 @@
+import { createJiti } from 'jiti'
+const jiti = createJiti(import.meta.url, { interopDefault: true, jsx: true, fsCache: false, moduleCache: false })
+const PZ = await jiti.import('./src/world/veli/park/playZones.ts')
+const PARK = await jiti.import('./src/world/veli/park/site.ts')
+let s=performance.now()
+for(let i=0;i<20000;i++) PZ.isInsidePark(300+(i%80), 1570+(i%60), -1)
+console.log('isInsidePark x20000 ms', (performance.now()-s).toFixed(1))
+s=performance.now()
+for(let i=0;i<20000;i++) PARK.distanceToFort(300+(i%80),1570+(i%60))
+console.log('distanceToFort x20000 ms', (performance.now()-s).toFixed(1))
+s=performance.now()
+for(let i=0;i<20000;i++) PARK.groundEastEdgeAt(1570+(i%60))
+console.log('groundEastEdgeAt x20000 ms', (performance.now()-s).toFixed(1))

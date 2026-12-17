@@ -1,7 +1,17 @@
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
-import { AdditiveBlending, Color, type ShaderMaterial } from 'three'
+import { AdditiveBlending, Color, Vector3, type Group, type Mesh, type ShaderMaterial } from 'three'
+import { MAX_WAVE_HEIGHT } from '../water'
 import {
+  publishObstruction,
+  registerReflectors,
+  releaseObstruction,
+  releaseReflectors,
+  waterDatum,
+} from '../water/datum'
+import type { Reflector } from '../water/reflections'
+import {
+  DECK_THICKNESS,
   DEFAULT_ARCH_RISE,
   DEFAULT_DECK_HEIGHT,
   DEFAULT_DECK_WIDTH,
@@ -9,6 +19,8 @@ import {
   DEFAULT_SPAN,
   LIGHT_COOL,
   LIGHT_WARM,
+  SOFFIT_MARGIN,
+  bridgeReflectors,
   buildDeckGeometry,
   buildGlowGeometry,
   buildLightPoints,
@@ -158,6 +170,8 @@ export default function RainbowBridge({
   deckWidth = DEFAULT_DECK_WIDTH,
   seed = DEFAULT_SEED,
 }: RainbowBridgeProps) {
+  const root = useRef<Group>(null)
+  const pool = useRef<Mesh>(null)
   const bulbMaterial = useRef<ShaderMaterial>(null)
   const poolMaterial = useRef<ShaderMaterial>(null)
 
@@ -195,8 +209,100 @@ export default function RainbowBridge({
     }
   }, [built])
 
+  /**
+   * The lights this bridge offers the water, kept in WORLD metres.
+   *
+   * Built in local coordinates and transformed by the group's own
+   * `matrixWorld`, so a bridge that is moved, turned or re-levelled hands the
+   * water the truth rather than the number it was authored with. Rebuilt only
+   * when the group has actually moved — see the frame callback.
+   */
+  const reflectors = useMemo<Reflector[]>(
+    () =>
+      bridgeReflectors(built.dims).map((r) => ({
+        x: r.x,
+        y: r.y,
+        z: r.z,
+        color: r.color,
+        intensity: r.intensity,
+      })),
+    [built],
+  )
+  const localReflectors = useMemo(() => bridgeReflectors(built.dims), [built])
+  const placed = useRef({ x: NaN, y: NaN, z: NaN })
+  const scratch = useMemo(() => new Vector3(), [])
+
+  useEffect(() => {
+    registerReflectors('bridge', reflectors)
+    return () => releaseReflectors('bridge')
+  }, [reflectors])
+
+  useEffect(() => () => releaseObstruction('bridge'), [])
+
   useFrame((state) => {
     const elapsed = state.clock.elapsedTime
+
+    /*
+     * WHERE THIS BRIDGE ACTUALLY IS, republished whenever it moves.
+     *
+     * This module is authored at the waterline: local y = 0 is the water and
+     * the deck comes out at local `deckHeight`. Whether that is TRUE in the
+     * world depends entirely on where the scene mounted the group, and on this
+     * project it was mounted at y = 0 while the water sat at 0.06 — so the
+     * clearance figure the boats were checking was 6 cm optimistic and nothing
+     * could tell. Publishing the soffit's world height makes the check immune
+     * to the mount, and lets a mis-mounted bridge fail the same assertion as an
+     * over-tall boat.
+     */
+    const group = root.current
+    if (group) {
+      group.updateWorldMatrix(true, false)
+      const matrix = group.matrixWorld
+      const moved =
+        matrix.elements[12] !== placed.current.x ||
+        matrix.elements[13] !== placed.current.y ||
+        matrix.elements[14] !== placed.current.z
+      if (moved) {
+        placed.current = {
+          x: matrix.elements[12],
+          y: matrix.elements[13],
+          z: matrix.elements[14],
+        }
+        for (let i = 0; i < reflectors.length; i++) {
+          const local = localReflectors[i]
+          scratch.set(local.x, local.y, local.z).applyMatrix4(matrix)
+          reflectors[i].x = scratch.x
+          reflectors[i].y = scratch.y
+          reflectors[i].z = scratch.z
+        }
+        scratch
+          .set(0, built.dims.deckHeight - DECK_THICKNESS - SOFFIT_MARGIN, 0)
+          .applyMatrix4(matrix)
+        publishObstruction('bridge', {
+          soffitY: scratch.y,
+          x: scratch.x,
+          z: scratch.z,
+          label: 'the Rainbow Bridge soffit',
+        })
+      }
+
+      /*
+       * The glow pool is a flat quad standing in for the arch's reflection, and
+       * it has to sit CLEAR of the water or it z-fights with it. It used to sit
+       * at local y 0.06 — which, with the scene mounting this group at 0 and the
+       * water at exactly 0.06, put it dead coplanar with the still surface and
+       * left it flickering in and out as the swell crossed it. So it is levelled
+       * off the water's own published datum, a full wave crest clear, rather
+       * than off a constant. Every frame, because the water may be re-levelled
+       * without this group moving at all.
+       */
+      const quad = pool.current
+      if (quad) {
+        quad.position.y =
+          waterDatum().level + MAX_WAVE_HEIGHT + 0.08 - group.matrixWorld.elements[13]
+      }
+    }
+
     if (bulbMaterial.current) {
       bulbMaterial.current.uniforms.uTime.value = elapsed
       bulbMaterial.current.uniforms.uNight.value = night
@@ -218,7 +324,7 @@ export default function RainbowBridge({
   const { dims } = built
 
   return (
-    <group>
+    <group ref={root}>
       {/* White painted steel: ribs, bracing, hangers, outriggers, handrails. */}
       <mesh geometry={built.steel} castShadow receiveShadow>
         <meshStandardMaterial
@@ -264,9 +370,10 @@ export default function RainbowBridge({
             />
           </points>
 
-          {/* What the bridge throws down onto the channel. Sits 6 cm clear of
-              the water plane with depth writes off, so it cannot z-fight. */}
-          <mesh position={[0, 0.06, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          {/* What the bridge throws down onto the channel. Levelled off the
+              water's own datum every frame, a full wave crest clear, with depth
+              writes off -- see the frame callback. */}
+          <mesh ref={pool} position={[0, 0.3, 0]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[built.pool.length, built.pool.width]} />
             <shaderMaterial
               ref={poolMaterial}

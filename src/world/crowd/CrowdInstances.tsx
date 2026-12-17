@@ -86,6 +86,7 @@ import {
   type PersonAppearance,
   type PersonBody,
 } from './person'
+import { updatePlayerPresence, type PlayerPose } from './player'
 
 /* -------------------------------------------------------------------------- */
 /* Geometry                                                                    */
@@ -474,6 +475,23 @@ const RESERVE_RADIUS_MAX: number = LOD_BANDS[CHEAP_TIER_BAND - 1]
  * hundred metres away would be exactly backwards.
  */
 const RESERVE_RADIUS_MIN = 10
+/**
+ * How close to the PLAYER a cheap-tier dancer has to be before it is promoted
+ * back to full articulation, in metres.
+ *
+ * The dance floor ranks its people by depth from the barricade and cheapens
+ * everything past FLOOR_ARTICULATED_CAP, which at the default phase is the back
+ * third of the floor. That is exactly right for a camera at the front of the
+ * crush and exactly wrong for a PLAYER standing in the back rows, who is
+ * surrounded by the people the floor decided nobody could see — re-posed every
+ * ninth frame, two metres from their face.
+ *
+ * Seven metres is about as far as a figure still reads as a person rather than
+ * a shape, and the promotions are charged to `articulatedReserve` like any
+ * other, so this cannot overspend the device budget: it only changes who gets
+ * it, which is the whole job of the reserve.
+ */
+const PLAYER_ARTICULATE = 7
 /** How fast the reserve radius chases its target. One frame's correction. */
 const RESERVE_TRACK = 0.08
 
@@ -515,6 +533,13 @@ type CrowdInstancesProps = {
    * network. See the seam contract in behaviours.ts.
    */
   placement?: CrowdPlacement
+  /**
+   * Where the player is standing, if they are in the world. A STABLE MUTABLE
+   * OBJECT read every frame — `src/player/localPose` is exactly one — never a
+   * fresh `{x, z}`, which would re-render the whole crowd sixty times a second.
+   * See ./player.ts for the seam.
+   */
+  player?: PlayerPose | null
 }
 
 export default function CrowdInstances({
@@ -524,6 +549,7 @@ export default function CrowdInstances({
   phase,
   beat,
   placement = simulatedPlacement,
+  player = null,
 }: CrowdInstancesProps) {
   const meshes = useRef<Partial<Record<PartKey, InstancedMesh>>>({})
 
@@ -722,6 +748,11 @@ export default function CrowdInstances({
     // safe whatever order R3F runs the DJ's own useFrame in.
     const beatState = beat.advance(state.clock.elapsedTime, phase)
 
+    // Resolved BEFORE the placement steps, so the avoidance, the articulation
+    // reserve below and any navigation-backed placement that replaces the
+    // built-in one all read the same answer on the same frame.
+    updatePlayerPresence(world.player, player, delta)
+
     if (!placement.ready) return
     placement.step(world, delta)
 
@@ -748,6 +779,26 @@ export default function CrowdInstances({
     const camX = state.camera.position.x
     const camY = state.camera.position.y
     const camZ = state.camera.position.z
+
+    /**
+     * WHO "THE FRONT" IS WHEN THERE IS A PLAYER.
+     *
+     * The articulation reserve is spent on whoever is nearest, and until now
+     * "nearest" meant nearest the CAMERA. In third person the camera sits four
+     * to six metres behind and above the avatar, which is enough to put the
+     * person you are standing face to face with further from the camera than
+     * two people behind you — so the figure filling a quarter of the screen was
+     * competing for the reserve on the strength of a distance measured from
+     * somewhere you are not. Keyed to the player instead, the reserve is spent
+     * on the people you are among.
+     *
+     * Culling and the LOD bands stay on the camera, because those are about how
+     * big somebody is on screen and that is the camera's question, not the
+     * player's.
+     */
+    const playerActive = world.player.active
+    const focusX = world.player.x
+    const focusZ = world.player.z
 
     let budget = MAX_POSE_UPDATES
     let stopped = -1
@@ -819,12 +870,30 @@ export default function CrowdInstances({
       // agent keeps its place in the crowd at full density and simply re-poses
       // less often. Thinning it instead would strip the floor from the back and
       // then, inevitably, from the front.
-      if (agent.tier === 'cheap' && band < CHEAP_TIER_BAND) band = CHEAP_TIER_BAND
-      else if (!agent.dancer && band < CHEAP_TIER_BAND) {
+      if (agent.tier === 'cheap' && band < CHEAP_TIER_BAND) {
+        // See PLAYER_ARTICULATE: the back of the floor is only "the back" from
+        // the barricade, and the player can walk round behind it.
+        let promoted = false
+        if (playerActive && reserveUsed < world.articulatedReserve) {
+          const fx = agent.x - focusX
+          const fz = agent.z - focusZ
+          if (fx * fx + fz * fz < PLAYER_ARTICULATE * PLAYER_ARTICULATE) {
+            reserveUsed++
+            promoted = true
+          }
+        }
+        if (!promoted) band = CHEAP_TIER_BAND
+      } else if (!agent.dancer && band < CHEAP_TIER_BAND) {
         // Everyone else competes for the reserve by distance to the camera. The
         // nearest keep their every-frame pose; the rest drop to the cheap
         // stride. Same rule as the floor, different definition of "the back".
-        if (distSq > reserveRadiusSq) band = CHEAP_TIER_BAND
+        let focusSq = distSq
+        if (playerActive) {
+          const fx = agent.x - focusX
+          const fz = agent.z - focusZ
+          focusSq = fx * fx + fz * fz
+        }
+        if (focusSq > reserveRadiusSq) band = CHEAP_TIER_BAND
         else reserveUsed++
       }
       if (needsPose[i] === 0 && (frame + i) % LOD_STRIDE[band] !== 0) continue

@@ -7,7 +7,7 @@
  *
  *   - `../veli/dj/danceZone` publishes the dance floor, the rig, the speaker
  *     stacks, the barricade, the crowd-count curve and `danceIntensityAt`.
- *   - `../veli/park` publishes 37 play zones, the walkways, the gates, the
+ *   - `../veli/park` publishes 47 play zones, the walkways, the gates, the
  *     compound wall line and `activityAt`, the one busyness curve the park's
  *     equipment animation and its crowd must share.
  *

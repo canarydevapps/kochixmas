@@ -64,6 +64,13 @@ import {
 } from 'three'
 import { DEFAULT_NAVIGATION_CLEARANCE } from '../bridge'
 import {
+  lowestObstruction,
+  registerReflectors,
+  releaseReflectors,
+  surfaceHeightAt,
+  waterDatum,
+} from '../water/datum'
+import {
   AIR_DRAFT,
   BULB_OFFSETS,
   SEAT_OFFSETS,
@@ -77,9 +84,9 @@ import {
   DEFAULT_LANE_HALF_WIDTH,
   TRAIL_SAMPLES,
   createFleet,
-  defaultWaterHeight,
   diagnoseLanes,
   prepareLanes,
+  resolveLanes,
   stepFleet,
   trailSample,
   type Route,
@@ -110,10 +117,28 @@ export type BoatsProps = {
   /** How many boats. Default 12. */
   count?: number
   /**
-   * Sits the hulls on the swell and gives them their pitch and roll. Supplied
-   * by the water module; falls back to a gentle lagoon swell of its own.
+   * The SWELL, measured from still water -- `waterHeightAt` from the water
+   * module, or anything with its shape. The still-water level itself is added
+   * on top (see `level`), so this is the wave and not the world height.
+   *
+   * Omitted, the fleet floats on `surfaceHeightAt` from `../water/datum`, which
+   * is the live surface including its level, its night amplitude and its shore
+   * damping -- the same surface the shader draws. That is the better default
+   * and the one to use.
    */
   waterHeightAt?: WaterHeight
+  /**
+   * World y of still water. Defaults to whatever the water module published.
+   *
+   * THIS IS NOT COSMETIC. The water mesh is drawn at its level and the wave
+   * model is measured from zero, so a fleet that floats on the raw wave sits
+   * `level` metres off the surface. With the scene's level of 0.06 the hulls
+   * were 6 cm UNDER an opaque, depth-writing water surface, which put every
+   * wake quad (drawn 3 cm above the hull's waterline) beneath it: the entire
+   * wake -- Kelvin arms, stern wash, lantern streak -- was invisible, and
+   * nothing in the type system could notice.
+   */
+  level?: number
   /** Same fleet on every reload for a given seed. Default 20261231. */
   seed?: number
   /**
@@ -144,15 +169,24 @@ export type BoatsProps = {
    */
   clearance?: number
   /**
-   * Draw a warm streak under each boat standing in for its reflection. Leave it
-   * on unless you are feeding `onReflectors` to the water module, which
-   * reflects the lanterns properly and would otherwise draw them twice.
+   * Draw a warm streak under each boat standing in for its reflection.
+   *
+   * Defaults to OFF, because the lanterns are registered with the water module
+   * (see `publishReflectors`) and it reflects them properly. Turn it on only
+   * when the water is not reflecting them, or every lantern is drawn twice.
    */
   reflectionStreaks?: boolean
   /**
-   * Called each frame with the fleet's lanterns, for the water module's
-   * `reflectors`. The array and the objects in it are REUSED between frames:
-   * read them immediately, never keep a reference.
+   * Offer the fleet's lanterns to the water module to reflect. Default true.
+   *
+   * The water is mounted as a flat sibling of this component, so there is no
+   * prop path between them; the registry in `../water/datum` is that path.
+   */
+  publishReflectors?: boolean
+  /**
+   * Called each frame with the fleet's lanterns, in world metres. The array and
+   * the objects in it are REUSED between frames: read them immediately, never
+   * keep a reference.
    */
   onReflectors?: (lights: readonly BoatReflector[]) => void
 }
@@ -246,10 +280,12 @@ export default function Boats({
   routes,
   count = 12,
   waterHeightAt,
+  level,
   seed = 20261231,
   laneHalfWidth = DEFAULT_LANE_HALF_WIDTH,
   clearance = DEFAULT_NAVIGATION_CLEARANCE,
-  reflectionStreaks = true,
+  reflectionStreaks = false,
+  publishReflectors = true,
   onReflectors,
 }: BoatsProps) {
   const hulls = useRef<InstancedMesh>(null)
@@ -273,20 +309,42 @@ export default function Boats({
 
   const { fleet, rejected, notes } = useMemo(() => {
     const prepared = prepareLanes(routes)
+    // Settle the lanes before laying a fleet on them: two that overlap will
+    // gridlock, and a gridlocked fleet is worse than a smaller one. See
+    // `resolveLanes` — this is where half the composed fleet stopped parking
+    // itself in open water.
+    const resolved = resolveLanes(prepared.lanes, laneHalfWidth)
     const built = createFleet(
-      prepared.lanes,
+      resolved.lanes,
       Math.max(0, Math.floor(count)),
       seed,
-      laneHalfWidth,
+      resolved.laneHalfWidth,
     )
     return {
       fleet: built,
       rejected: prepared.rejected,
-      notes: diagnoseLanes(prepared.lanes, built.laneHalfWidth),
+      notes: [...resolved.notes, ...diagnoseLanes(resolved.lanes, built.laneHalfWidth)],
     }
   }, [routes, count, seed, laneHalfWidth])
 
   const boatCount = fleet.boats.length
+
+  /**
+   * WORLD height of the water under a point -- the thing every hull, every wake
+   * quad and every lantern is placed against.
+   *
+   * With no `waterHeightAt` this is the water module's own live surface, level
+   * and night amplitude and shore damping included. With one, it is that swell
+   * plus the still-water level, read from the datum when no `level` was passed
+   * so the fleet tracks the water even if the scene re-levels it.
+   */
+  const surfaceAt = useMemo<WaterHeight>(() => {
+    if (!waterHeightAt) return surfaceHeightAt
+    if (level !== undefined) {
+      return (x, z, t) => level + waterHeightAt(x, z, t)
+    }
+    return (x, z, t) => waterDatum().level + waterHeightAt(x, z, t)
+  }, [waterHeightAt, level])
 
   /* --- things that should fail loudly, not quietly ---------------------- */
   useEffect(() => {
@@ -302,14 +360,27 @@ export default function Boats({
     if (triangleCount(bodyGeometry) < 1) {
       console.error('[Boats] the hull merged to nothing. Check boatModel.merge().')
     }
-    if (AIR_DRAFT > clearance) {
-      console.error(
-        `[Boats] air draft ${AIR_DRAFT.toFixed(2)} m exceeds the ${clearance.toFixed(
-          2,
-        )} m clearance: the canopies will clip. Lower BOAT.canopy.`,
-      )
-    }
-  }, [rejected, boatCount, bodyGeometry, clearance, notes])
+  }, [rejected, boatCount, bodyGeometry, notes])
+
+  /**
+   * THE AIR-DRAFT CHECK, made in WORLD metres on the first frame.
+   *
+   * It used to compare `AIR_DRAFT` against a clearance NUMBER the bridge module
+   * exports -- its soffit height measured from its own local origin. That is
+   * only the true clearance if the bridge is mounted exactly at the waterline,
+   * and it was not: the scene mounted it at y = 0 with the water at 0.06, so
+   * the figure being checked was 6 cm optimistic and no assertion could see it.
+   *
+   * The bridge now publishes the WORLD y of its lowest member, so the check is
+   * soffit-against-roof in the frame both things are actually drawn in, and a
+   * mis-mounted bridge fails the same assertion as an over-tall boat. Run from
+   * a frame callback rather than an effect because the bridge's own effect
+   * ordering relative to this one is not something either module may assume.
+   */
+  const checked = useRef(false)
+  useEffect(() => {
+    checked.current = false
+  }, [clearance, level, boatCount])
 
   /**
    * Seat transforms, local to the hull and fixed per boat: who sits where, how
@@ -395,7 +466,11 @@ export default function Boats({
     [boatCount],
   )
 
-  /** Reused every frame; only ever handed out through `onReflectors`. */
+  /**
+   * The fleet's lanterns, in world metres, reused every frame. Handed to the
+   * water module through the registry and to the caller through
+   * `onReflectors`; both read them inside their own frame callback.
+   */
   const reflectors = useMemo(() => {
     const out: BoatReflector[] = []
     for (let b = 0; b < boatCount; b++) {
@@ -403,6 +478,12 @@ export default function Boats({
     }
     return out
   }, [boatCount])
+
+  useEffect(() => {
+    if (!publishReflectors || boatCount === 0) return
+    registerReflectors('boats', reflectors)
+    return () => releaseReflectors('boats')
+  }, [publishReflectors, reflectors, boatCount])
 
   /* --- scratch, so the frame loop allocates nothing ---------------------- */
   const scratch = useMemo(
@@ -447,8 +528,33 @@ export default function Boats({
     const wakeMesh = wake.current
     if (!hullMesh || !peopleMesh || !bulbMesh || !wakeMesh) return
 
-    const height: WaterHeight = waterHeightAt ?? defaultWaterHeight
+    const height = surfaceAt
     stepFleet(fleet, delta, height)
+
+    if (!checked.current) {
+      checked.current = true
+      const still = level ?? waterDatum().level
+      const roofY = still + AIR_DRAFT
+      const obstruction = lowestObstruction()
+      const soffitY = obstruction ? obstruction.soffitY : still + clearance
+      const margin = soffitY - roofY
+      const where = obstruction ? obstruction.label : 'the declared clearance'
+      if (margin < 0) {
+        console.error(
+          `[Boats] the fleet does not fit under ${where}: roof reaches y ${roofY.toFixed(3)} ` +
+            `(still water ${still.toFixed(3)} + air draft ${AIR_DRAFT.toFixed(3)}) against a ` +
+            `soffit at y ${soffitY.toFixed(3)} — ${(-margin * 100).toFixed(1)} cm of ` +
+            `interference. Lower BOAT.canopy, raise the soffit, or mount one of the two at ` +
+            `the same water level as the other.`,
+        )
+      } else if (margin < 0.06) {
+        console.warn(
+          `[Boats] only ${(margin * 100).toFixed(1)} cm under ${where} (roof y ` +
+            `${roofY.toFixed(3)}, soffit y ${soffitY.toFixed(3)}). That is inside the ` +
+            `swell's own 20.2 cm peak, so a crest at the wrong moment will clip.`,
+        )
+      }
+    }
 
     const s = scratch
     const seatStride = SEAT_OFFSETS.length
@@ -487,7 +593,9 @@ export default function Boats({
         bulbPositions[at + 2] = s.bulb.z
       }
 
-      if (onReflectors) {
+      {
+        // World metres, including the water's own level, because `boat.y` is
+        // now the world height of the hull's waterline and not the raw wave.
         const reflector = reflectors[b]
         reflector.x = boat.x
         reflector.z = boat.z

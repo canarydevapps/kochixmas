@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>canarymas shader compile harness</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #000;
+        color: #9f9;
+        font: 12px/1.5 ui-monospace, monospace;
+      }
+      #log {
+        padding: 8px;
+        white-space: pre-wrap;
+      }
+      /* The R3F root needs a real box or the canvas comes out 0x0 and nothing
+         is ever drawn, which would mean nothing is ever compiled either. */
+      #r3f {
+        width: 640px;
+        height: 360px;
+        position: fixed;
+        right: 0;
+        bottom: 0;
+        opacity: 0.01;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="log">starting…</div>
+    <div id="r3f"></div>
+    <script type="module" src="/tests/browser/shaderHarness.tsx"></script>
+  </body>
+</html>

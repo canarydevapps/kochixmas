@@ -10,7 +10,9 @@
   },
   "scripts": {
     "start": "node index.mjs",
-    "dev": "node --watch index.mjs"
+    "dev": "node --watch index.mjs",
+    "test": "node test/protocol-contract.mjs && node test/interpolation.mjs && node test/clock.mjs && node test/reconnect.mjs",
+    "test:load": "node test/load.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

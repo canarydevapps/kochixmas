@@ -1,0 +1,50 @@
+{
+  /*
+   * TYPECHECKING FOR THE TEST SUITE.
+   *
+   * `tsconfig.app.json` includes only `src`, and `tsconfig.node.json` only
+   * `vite.config.ts`, so until this file existed NOTHING typechecked the
+   * tests. That matters more here than it usually would: this tree has already
+   * been through a whole repository where `"strict": true` was missing from
+   * the config, so every "verified under strict" claim for weeks had checked
+   * far less than it claimed. A test suite that is not itself typechecked is
+   * the same mistake one level up — it can assert against a field that no
+   * longer exists and still be green, because `undefined === undefined`.
+   *
+   * Deliberately NOT referenced from `tsconfig.json`, so `npm run build` is
+   * unchanged and a type error in a test can never block a deploy. Run it with
+   * `npm run test:types`.
+   *
+   * `strict` and the four extra checks below are copied from
+   * `tsconfig.app.json` on purpose: the tests are held to the same standard as
+   * the code they check. `erasableSyntaxOnly` is included because the browser
+   * helper runs under node's own type stripping when the browser suite is being
+   * debugged by hand, and that rejects parameter properties and enums too.
+   */
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "target": "es2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "esnext",
+    "types": ["node", "vite/client"],
+    "allowArbitraryExtensions": true,
+    "skipLibCheck": true,
+
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    /* `server/protocol.mjs` is plain JavaScript with no types; the contract
+       test imports it on purpose, so JS has to be resolvable. */
+    "allowJs": true,
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["tests", "vitest.config.ts"]
+}

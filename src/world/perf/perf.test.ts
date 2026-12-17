@@ -1,0 +1,291 @@
+/**
+ * Tests for the parts of the harness that are arithmetic rather than hardware.
+ *
+ *     node --test src/world/perf/perf.test.ts
+ *
+ * Node 23+ strips the types itself, so there is no build step and no test
+ * runner to install. That matters more than it sounds: a measurement tool
+ * whose own sums are wrong does not report a problem, it INVENTS one, and
+ * somebody then spends a night optimising a subsystem that was never the
+ * cost. The quantiles, the instancing multiply and the throughput divisions
+ * are the three places that could silently lie, so they are the three places
+ * with tests.
+ *
+ * What is deliberately NOT tested here: the GPU timer, the calibration pass
+ * and the probe. Those need a GPU, a WebGL2 context and a running render loop;
+ * in Node they would need so much mocking that the test would only prove the
+ * mock works. They are verified by running `measure()` against the live page,
+ * which is the only honest way to check them.
+ *
+ * `sceneCensus` IS tested here, and can be, because it imports `Object3D` as a
+ * TYPE only -- it walks `children`, reads a few `is*` flags and counts. Plain
+ * objects shaped like three's are enough, and the test below is the reason the
+ * module takes `Object3D` rather than `Scene`.
+ */
+
+/*
+ * `tsconfig.app.json` sets `types: ["vite/client"]`, which stops TypeScript
+ * picking up `@types/node` automatically even though it is installed. A
+ * triple-slash reference is explicit and is honoured regardless of that
+ * option, so this file typechecks without anyone having to widen the app's
+ * tsconfig for the sake of one test.
+ */
+/// <reference types="node" />
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Object3D } from 'three'
+import { quantile, summarise, round } from './stats.ts'
+import { censusOf, hideSubtree } from './sceneCensus.ts'
+import { postTrafficBytes, project, MIDRANGE_ANDROID, type FrameDemand } from './budget.ts'
+
+test('quantile interpolates and does not fall off the ends', () => {
+  const sorted = [1, 2, 3, 4, 5]
+  assert.equal(quantile(sorted, 0), 1)
+  assert.equal(quantile(sorted, 1), 5)
+  assert.equal(quantile(sorted, 0.5), 3)
+  // 0.25 of four gaps is one gap: exactly the second element.
+  assert.equal(quantile(sorted, 0.25), 2)
+  // Between elements it interpolates rather than rounding to a neighbour.
+  assert.equal(quantile([0, 10], 0.5), 5)
+  assert.equal(quantile([], 0.5), 0)
+  assert.equal(quantile([7], 0.9), 7)
+})
+
+test('summarise reports the floor and the tail separately from the mean', () => {
+  // Ninety-nine cheap frames and one catastrophic one: the shape a real frame
+  // sample actually has.
+  const samples = [...Array<number>(99).fill(10), 1000]
+  const summary = summarise(samples)
+  assert.equal(summary.n, 100)
+  assert.equal(summary.median, 10)
+  assert.equal(summary.p05, 10)
+  // The mean is dragged almost 10% above a figure no frame ever took, which is
+  // precisely why nothing in the harness is budgeted against it.
+  assert.ok(summary.mean > 19 && summary.mean < 20)
+  // p95 stays in the body of the distribution with one outlier in a hundred.
+  assert.equal(summary.p95, 10)
+  assert.deepEqual(summarise([]), { n: 0, p05: 0, median: 0, p95: 0, mean: 0 })
+})
+
+test('round does not accumulate binary float noise', () => {
+  assert.equal(round(0.1 + 0.2, 3), 0.3)
+  assert.equal(round(2.5551, 2), 2.56)
+  assert.equal(round(1234.5678, 0), 1235)
+})
+
+test('census counts instanced triangles per instance, not per buffer', () => {
+  // The crowd's shape: one InstancedMesh, a small body, many copies. A census
+  // that reported the buffer size would say 420 triangles for 880 people.
+  const crowd = group('crowd', [
+    instancedMesh(880, 1260, { castShadow: true }),
+  ])
+  const nodes = census(group('root', [crowd]))
+  assert.equal(nodes.length, 1)
+  assert.equal(nodes[0].label, 'crowd')
+  assert.equal(nodes[0].instances, 880)
+  assert.equal(nodes[0].triangles, 880 * (1260 / 3))
+  assert.equal(nodes[0].drawables, 1)
+  assert.equal(nodes[0].shadowCasters, 1)
+})
+
+test('census ignores hidden subtrees, so it agrees with the renderer', () => {
+  const visible = group('shown', [mesh(300)])
+  const hidden = group('hidden', [mesh(90_000)])
+  hidden.visible = false
+  const nodes = census(group('root', [visible, hidden]))
+  const byLabel = new Map(nodes.map((node) => [node.label, node]))
+  assert.equal(byLabel.get('shown')?.triangles, 100)
+  assert.equal(byLabel.get('hidden')?.triangles, 0)
+  assert.equal(byLabel.get('hidden')?.drawables, 0)
+})
+
+test('census sorts by triangles and names anonymous groups structurally', () => {
+  const small = group('', [mesh(30)])
+  const big = group('', [mesh(3000)])
+  const nodes = census(group('root', [small, big]))
+  assert.equal(nodes[0].triangles, 1000)
+  assert.equal(nodes[1].triangles, 10)
+  // No name and no perfTag: the label has to come from the structure.
+  assert.match(nodes[0].label, /Group\[Mesh\]/)
+})
+
+test('census prefers an explicit perfTag over a name', () => {
+  const tagged = group('whatever', [mesh(3)])
+  tagged.userData.perfTag = 'veli/dj'
+  assert.equal(census(group('root', [tagged]))[0].label, 'veli/dj')
+})
+
+test('census counts only lights that cost a shader loop', () => {
+  const lit = group('lights', [
+    { ...base(), isLight: true },
+    { ...base(), isLight: true, isAmbientLight: true },
+    { ...base(), isLight: true, isHemisphereLight: true },
+  ])
+  assert.equal(census(group('root', [lit]))[0].lights, 1)
+})
+
+test('hideSubtree restores visibility even when the body throws', () => {
+  const node = group('x', [])
+  assert.equal(node.visible, true)
+  assert.throws(() => {
+    hideSubtree(node as unknown as Object3D, () => {
+      assert.equal(node.visible, false)
+      throw new Error('boom')
+    })
+  }, /boom/)
+  assert.equal(node.visible, true)
+})
+
+test('post-processing traffic counts a read and a write for every pass', () => {
+  // The bloom chain as this project actually builds it: a half-float scene
+  // target at full resolution plus a pinned 360 px mip chain.
+  const framePixels = 1920 * 1080
+  const bytes = postTrafficBytes({
+    fullScreenPasses: 2,
+    framePixels,
+    frameBytesPerPixel: 8,
+    mipPixels: 0,
+    mipBytesPerPixel: 8,
+  })
+  // 2 passes x 2.07 Mpx x 8 bytes, read and written: ~66 MB.
+  assert.equal(bytes, 2 * framePixels * 8 * 2)
+  assert.ok(bytes / 1e6 > 66 && bytes / 1e6 < 67)
+
+  /*
+   * And the finding this test exists to pin down: the pinned 360 px mip chain
+   * is NOT a rounding error beside the full-resolution passes. Six passes at
+   * 360x203 half-float is ~7 MB of traffic against the full passes' ~66 MB --
+   * about a ninth, not a hundredth.
+   *
+   * Which says where the lever is. Halving BLOOM_WIDTH would take a ninth of
+   * the chain's cost down to a thirty-sixth and leave 90% of it untouched,
+   * because the expensive part is the two FULL-RESOLUTION passes, and those
+   * scale with the display, not with BLOOM_WIDTH. The pinned mip was already
+   * the right decision; the remaining cost is the half-float scene target.
+   */
+  const withMips = postTrafficBytes({
+    fullScreenPasses: 2,
+    framePixels,
+    frameBytesPerPixel: 8,
+    mipPixels: 360 * 203 * 6,
+    mipBytesPerPixel: 8,
+  })
+  const mipShare = (withMips - bytes) / bytes
+  assert.ok(mipShare > 0.08 && mipShare < 0.15, `mip share ${mipShare}`)
+})
+
+test('project turns a demand into limits that sum to its floor', () => {
+  const demand: FrameDemand = {
+    pixels: 1_000_000,
+    triangles: 500_000,
+    drawCalls: 60,
+    postBytes: 32_000_000,
+    shadowTexels: 2048 * 2048,
+  }
+  const projection = project(demand, MIDRANGE_ANDROID)
+  const gpuLines = projection.lines.filter(
+    (line) => !line.limit.includes('CPU'),
+  )
+  const sum = gpuLines.reduce((total, line) => total + line.ms, 0)
+  // The floor is the GPU lines only -- draw-call submission is CPU and runs
+  // alongside, so adding it in would double-count the frame.
+  assert.ok(Math.abs(sum - projection.floorMs) < 0.05, `${sum} vs ${projection.floorMs}`)
+  // Sorted worst-first, and the verdict names the worst.
+  assert.ok(projection.lines[0].ms >= projection.lines[1].ms)
+  assert.ok(projection.verdict.includes(projection.lines[0].limit))
+})
+
+test('project is monotonic in every input', () => {
+  const base: FrameDemand = {
+    pixels: 1_000_000,
+    triangles: 500_000,
+    drawCalls: 60,
+    postBytes: 32_000_000,
+    shadowTexels: 0,
+  }
+  const floor = project(base, MIDRANGE_ANDROID).floorMs
+  for (const key of ['pixels', 'triangles', 'postBytes', 'shadowTexels'] as const) {
+    const worse = project({ ...base, [key]: base[key] + 1_000_000 }, MIDRANGE_ANDROID)
+    assert.ok(worse.floorMs > floor, `${key} did not increase the floor`)
+  }
+})
+
+test('the verdict refuses to promise 60 Hz once the floor passes a frame', () => {
+  const heavy: FrameDemand = {
+    pixels: 2_500_000,
+    triangles: 2_000_000,
+    drawCalls: 200,
+    postBytes: 120_000_000,
+    shadowTexels: 4096 * 4096,
+  }
+  const projection = project(heavy, MIDRANGE_ANDROID)
+  assert.ok(projection.floorMs > 22)
+  assert.doesNotMatch(projection.verdict, /room at 60/)
+})
+
+/* --- the smallest thing that is shaped like a three.js object ------------ */
+
+type FakeObject = {
+  type: string
+  name: string
+  visible: boolean
+  castShadow: boolean
+  userData: Record<string, unknown>
+  children: FakeObject[]
+  isMesh?: boolean
+  isLight?: boolean
+  isAmbientLight?: boolean
+  isHemisphereLight?: boolean
+  count?: number
+  geometry?: { index: { count: number } | null }
+  material?: { type: string }
+}
+
+function base(): FakeObject {
+  return {
+    type: 'Object3D',
+    name: '',
+    visible: true,
+    castShadow: false,
+    userData: {},
+    children: [],
+  }
+}
+
+function group(name: string, children: FakeObject[]): FakeObject {
+  return { ...base(), type: 'Group', name, children }
+}
+
+function mesh(vertices: number): FakeObject {
+  return {
+    ...base(),
+    type: 'Mesh',
+    isMesh: true,
+    geometry: { index: { count: vertices } },
+    material: { type: 'MeshStandardMaterial' },
+  }
+}
+
+function instancedMesh(
+  count: number,
+  vertices: number,
+  options: { castShadow?: boolean } = {},
+): FakeObject {
+  return {
+    ...mesh(vertices),
+    type: 'InstancedMesh',
+    count,
+    castShadow: options.castShadow ?? false,
+  }
+}
+
+/**
+ * The one cast in this file. `censusOf` wants an `Object3D`; a `FakeObject` is
+ * not one, and making it one would mean constructing real three.js objects,
+ * which would drag a renderer into a test of arithmetic. The cast is confined
+ * to this function so every test above reads as ordinary code.
+ */
+function census(root: FakeObject) {
+  return censusOf(root as unknown as Object3D)
+}

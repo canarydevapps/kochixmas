@@ -21,6 +21,23 @@
  */
 
 export { default as Stage, type StageProps } from './Stage'
+
+/**
+ * Where the stage, the effigy and the club effigies actually stand on this
+ * site, as opposed to where they stand on the real Parade Ground 1.67 km away.
+ * Read site.ts before moving any of them.
+ */
+export {
+  CHANNEL_BANK_Z,
+  CLUB_SITES,
+  PAPPANJI_SITE,
+  PAPPANJI_SITE_YAW,
+  SITE_TREE,
+  STAGE_SITE,
+  STAGE_SITE_YAW,
+  STAGE_TO_EFFIGY,
+  siteWorldPosition,
+} from './site'
 export { default as Performers, type PerformersProps } from './Performers'
 
 export {

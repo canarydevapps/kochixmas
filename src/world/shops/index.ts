@@ -3,14 +3,19 @@
  *
  * Two separate things live here:
  *
- * 1. `Stalls` — the walk-up stalls that ring the ground on the night: chaya,
- *    snacks, ice cream (cart and van), balloons, light-up toys, Santa caps.
- *    Placed from the real Parade Ground outline, plus the band of stalls under
- *    the rain tree at Veli Ground.
+ * 1. `Stalls` — the walk-up night market: chaya, banana fritters and kappa,
+ *    grilled corn, ice cream from a chest and from a van, cotton candy,
+ *    balloons, light-up toys and Santa caps. A vendor works behind every
+ *    counter and there is a queue at every counter.
  *
  *    ```tsx
- *    <Stalls night={daylight.nightFactor} rings={['parade', 'veli']} />
+ *    <Stalls night={daylight.nightFactor} />
  *    ```
+ *
+ *    It defaults to the Veli bazaar only — a packed ring under the rain tree
+ *    plus a double-sided lane you can walk down. Pass
+ *    `rings={['parade', 'veli']}` to add the Parade Ground frontage 1.6 km
+ *    north, which is correct survey but is currently unreachable.
  *
  * 2. `createShopfronts` — painted frontages for 63 real Fort Kochi businesses
  *    at their real surveyed positions, each turned to face the real road
@@ -30,15 +35,57 @@
  * "© OpenStreetMap contributors".
  */
 
+export { default as Stalls, type StallsProps } from './Stalls'
+
 export {
-  default as Stalls,
-  stallSites,
+  CRAFT_OF,
+  PROP,
+  REACH,
+  RUN_PITCH,
+  STALL_DEPTH,
+  STALL_HEIGHT,
   STALL_MAX_HEIGHT,
+  STALL_STATIONS,
+  STALL_WIDTH,
+  TARP_APEX,
   VELI_TREE_CENTRE,
+  VENDOR_STAND_OUT,
+  stallBasis,
+  stallKeepOut,
+  stallSites,
+  stallToWorld,
   type StallKind,
+  type StallRing,
   type StallSite,
-  type StallsProps,
-} from './Stalls'
+  type Station,
+  type VendorCraft,
+} from './stallLayout'
+
+export {
+  LIGHT,
+  STALL_SIGN_REQUESTS,
+  buildStalls,
+  type BalloonInstance,
+  type GlowQuad,
+  type LightCloud,
+  type PersonSpec,
+  type StallBuild,
+} from './stallBuild'
+
+export { createBaker, type Baker } from './meshBake'
+
+export {
+  createVendorFrame,
+  drawCustomerProps,
+  drawVendorProps,
+  phoneIsOut,
+  poseCustomer,
+  poseVendor,
+  stallPalette,
+  type CustomerRole,
+  type VendorActivity,
+  type VendorFrame,
+} from './vendorWork'
 
 export {
   createShopfronts,
@@ -52,8 +99,10 @@ export {
   buildSignAtlas,
   createSignMesh,
   SIGN_CAPACITY,
+  STALL_SIGN_LAYOUT,
   type SignAtlas,
   type SignBoard,
+  type SignLayout,
   type SignMesh,
   type SignRequest,
 } from './signAtlas'
