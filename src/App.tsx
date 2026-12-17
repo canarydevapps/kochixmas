@@ -12,6 +12,18 @@ import { useDaylight } from './hooks/useDaylight'
 import { supportsWebGL } from './lib/webgl'
 import Scene from './world/Scene'
 
+/**
+ * How far through the evening we are, 0 to 1, over the last six hours before
+ * midnight. Drives who is still about: families and children early, a thinner
+ * and older crowd as it gets late. Queues empty out, benches fill up.
+ */
+function eveningPhase(countdown: CountdownValue): number {
+  if (countdown.arrived) return 1
+  const SPAN_MS = 6 * 60 * 60 * 1000
+  if (countdown.remaining >= SPAN_MS) return 0
+  return 1 - countdown.remaining / SPAN_MS
+}
+
 /** The show builds through the last hour, peaks at midnight, then eases off. */
 function fireworkIntensity(countdown: CountdownValue): number {
   if (countdown.arrived) {
@@ -56,6 +68,7 @@ export default function App() {
             firstPerson={firstPerson}
             walking={walking}
             audio={audio}
+            phase={eveningPhase(countdown)}
           />
         </Canvas>
       ) : (

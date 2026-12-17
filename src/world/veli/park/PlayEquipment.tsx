@@ -1,0 +1,789 @@
+import { useFrame } from '@react-three/fiber'
+import { useMemo, useRef } from 'react'
+import {
+  BoxGeometry,
+  CircleGeometry,
+  Color,
+  CylinderGeometry,
+  Euler,
+  Object3D,
+  TorusGeometry,
+  type BufferGeometry,
+  type InstancedMesh,
+} from 'three'
+import { createRng } from '../../layout'
+import {
+  rideVigour,
+  rockerAngle,
+  roundaboutAngle,
+  seesawAngle,
+  swingAngle,
+} from './animation'
+import {
+  EQUIPMENT,
+  PALETTE,
+  PARK_CENTRE,
+  type EquipmentPiece,
+  type Vec3,
+  coverPark,
+  createPartList,
+} from './site'
+
+/**
+ * The play kit on the east side of the rain tree: swings, slides, seesaws, a
+ * roundabout, a jungle gym, spring rockers and a sand pit — galvanised pipe
+ * under sun-faded enamel, which is what Kerala municipal play equipment is.
+ *
+ * DRAW CALLS: 7 for the whole kit, at any distance.
+ *   1 painted steel + plastic (every fixed frame, ladder, chute, rail, merged)
+ *   1 concrete, kerbs, tyres and sand (merged)
+ *   2 swing batches, one per rope length (seat + chains rotate as one rigid
+ *     body about the top bar, so each swing is a single instance matrix)
+ *   1 seesaw batch   1 roundabout batch   1 spring-rocker batch
+ * Nothing here is ever re-created: geometry is built once in useMemo and the
+ * only per-frame work is ~15 instance matrices.
+ */
+
+/** Painted-steel pipe, the common material of every frame. */
+function pipe(radius: number, length: number, radialSegments = 7): CylinderGeometry {
+  return new CylinderGeometry(radius, radius, length, radialSegments, 1)
+}
+
+/** Rotates a local point by the piece's yaw and offsets it into the world. */
+function toWorld(piece: EquipmentPiece, lx: number, ly: number, lz: number): Vec3 {
+  const cos = Math.cos(piece.yaw)
+  const sin = Math.sin(piece.yaw)
+  // three's rotation-y: x' = x cos + z sin, z' = -x sin + z cos.
+  return [piece.x + lx * cos + lz * sin, ly, piece.z - lx * sin + lz * cos]
+}
+
+type SwingInstance = {
+  pivot: Vec3
+  yaw: number
+  seed: number
+}
+
+type SwingBatch = {
+  key: string
+  rope: number
+  geometry: BufferGeometry
+  instances: SwingInstance[]
+}
+
+type PivotInstance = {
+  pivot: Vec3
+  yaw: number
+  seed: number
+}
+
+/* ------------------------------------------------------------------ *
+ * Moving sub-assemblies. Each is modelled with its ORIGIN AT ITS PIVOT,
+ * which is what makes a one-matrix-per-instance animation correct: a
+ * swing really does rotate about the top bar, not about its seat.
+ * ------------------------------------------------------------------ */
+
+/** Two chains and a seat, hanging from the origin. */
+function buildSwingUnit(rope: number, toddler: boolean): BufferGeometry {
+  const parts = createPartList()
+  const chainColor = PALETTE.galvanised
+
+  for (const side of [-1, 1]) {
+    parts.add(pipe(0.016, rope, 5), chainColor, {
+      position: [side * (toddler ? 0.17 : 0.23), -rope / 2, 0],
+      shade: 0.9,
+    })
+  }
+
+  if (toddler) {
+    // A bucket seat: floor, back and two sides, in moulded plastic.
+    parts.add(new BoxGeometry(0.36, 0.05, 0.3), PALETTE.plasticRed, {
+      position: [0, -rope + 0.02, 0],
+    })
+    parts.add(new BoxGeometry(0.36, 0.22, 0.04), PALETTE.plasticRed, {
+      position: [0, -rope + 0.13, -0.13],
+    })
+    for (const side of [-1, 1]) {
+      parts.add(new BoxGeometry(0.04, 0.2, 0.3), PALETTE.plasticRed, {
+        position: [side * 0.18, -rope + 0.12, 0],
+      })
+    }
+  } else {
+    parts.add(new BoxGeometry(0.46, 0.05, 0.19), PALETTE.plasticBlue, {
+      position: [0, -rope, 0],
+    })
+  }
+
+  return parts.merge()
+}
+
+/** Plank, seats and grab handles, pivoting about the origin (the fulcrum). */
+function buildSeesawUnit(halfLength: number): BufferGeometry {
+  const parts = createPartList()
+  parts.add(new BoxGeometry(halfLength * 2, 0.09, 0.3), PALETTE.steelYellow, {
+    shade: 0.95,
+  })
+  for (const side of [-1, 1]) {
+    parts.add(new BoxGeometry(0.42, 0.06, 0.34), PALETTE.plasticRed, {
+      position: [side * (halfLength - 0.18), 0.07, 0],
+    })
+    // Grab handle: two short uprights and a cross bar.
+    for (const across of [-1, 1]) {
+      parts.add(pipe(0.022, 0.4, 5), PALETTE.steelBlue, {
+        position: [side * (halfLength - 0.62), 0.24, across * 0.13],
+      })
+    }
+    const bar = pipe(0.025, 0.3, 6)
+    bar.rotateX(Math.PI / 2)
+    parts.add(bar, PALETTE.steelBlue, {
+      position: [side * (halfLength - 0.62), 0.44, 0],
+    })
+  }
+  return parts.merge()
+}
+
+/** Deck, hub and grab rails, spinning about the origin (the centre column). */
+function buildRoundaboutUnit(radius: number): BufferGeometry {
+  const parts = createPartList()
+  const sectorColors = [
+    PALETTE.steelRed,
+    PALETTE.steelYellow,
+    PALETTE.steelBlue,
+    PALETTE.steelGreen,
+    PALETTE.steelRed,
+    PALETTE.steelYellow,
+  ]
+
+  parts.add(new CylinderGeometry(radius, radius * 0.96, 0.1, 20, 1), PALETTE.steelBlue, {
+    shade: 0.9,
+  })
+  parts.add(new CylinderGeometry(0.3, 0.3, 0.16, 10, 1), PALETTE.galvanised, {
+    position: [0, 0.1, 0],
+  })
+
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2
+    const color = sectorColors[i]
+    // Outer upright, inner upright and the radial grab bar between them.
+    parts.add(pipe(0.027, 0.78), color, {
+      position: [Math.cos(angle) * (radius - 0.2), 0.44, Math.sin(angle) * (radius - 0.2)],
+    })
+    parts.add(pipe(0.027, 0.78), color, {
+      position: [Math.cos(angle) * 0.34, 0.44, Math.sin(angle) * 0.34],
+    })
+    const span = radius - 0.54
+    const bar = pipe(0.027, span, 6)
+    bar.rotateZ(Math.PI / 2)
+    bar.rotateY(-angle)
+    parts.add(bar, color, {
+      position: [
+        Math.cos(angle) * (0.34 + span / 2),
+        0.81,
+        Math.sin(angle) * (0.34 + span / 2),
+      ],
+    })
+    // A grip rib across the deck, so the spin reads even from above.
+    const rib = new BoxGeometry(radius - 0.4, 0.03, 0.12)
+    rib.rotateY(-angle)
+    parts.add(rib, PALETTE.steelWhite, {
+      position: [
+        Math.cos(angle) * (radius / 2),
+        0.06,
+        Math.sin(angle) * (radius / 2),
+      ],
+      shade: 0.85,
+    })
+  }
+
+  return parts.merge()
+}
+
+/**
+ * A spring rocker's body, pivoting about the origin (the top of the coil).
+ * Built in near-white so every instance can be tinted a different colour with
+ * setColorAt: five identical yellow horses would look like a catalogue.
+ */
+function buildRockerUnit(): BufferGeometry {
+  const parts = createPartList()
+  // Flat cut-out body, the way these are actually made, from sheet steel.
+  parts.add(new BoxGeometry(1.02, 0.34, 0.06), '#ffffff', { position: [0, 0.3, 0] })
+  parts.add(new BoxGeometry(0.28, 0.3, 0.06), '#ffffff', { position: [0.42, 0.52, 0] })
+  parts.add(new BoxGeometry(0.34, 0.06, 0.26), '#f2efe6', { position: [-0.02, 0.5, 0] })
+  const handle = pipe(0.028, 0.28, 6)
+  handle.rotateX(Math.PI / 2)
+  parts.add(handle, '#dcdfe1', { position: [0.36, 0.62, 0] })
+  const footrest = pipe(0.024, 0.26, 6)
+  footrest.rotateX(Math.PI / 2)
+  parts.add(footrest, '#dcdfe1', { position: [-0.3, 0.28, 0] })
+  return parts.merge()
+}
+
+/* ------------------------------------------------------------------ *
+ * Fixed structure, modelled per piece in its own local frame.
+ * ------------------------------------------------------------------ */
+
+function buildSwingFrame(
+  piece: EquipmentPiece,
+  paint: ReturnType<typeof createPartList>,
+  hard: ReturnType<typeof createPartList>,
+  rng: () => number,
+  swings: SwingInstance[],
+): void {
+  const spacing = piece.toddler ? 1.45 : 1.8
+  const barHeight = piece.size + 0.42
+  const halfSpan = ((piece.bays - 1) * spacing) / 2
+  const legSpread = barHeight * 0.45
+
+  const local = createPartList()
+
+  // Top bar along local X.
+  const bar = pipe(0.055, halfSpan * 2 + 1, 8)
+  bar.rotateZ(Math.PI / 2)
+  local.add(bar, PALETTE.galvanised, { position: [0, barHeight, 0], shade: 0.95 })
+
+  // A-frame legs at both ends, splayed fore and aft of the bar.
+  for (const end of [-1, 1]) {
+    for (const splay of [-1, 1]) {
+      const base = splay * legSpread
+      const length = Math.hypot(barHeight, legSpread)
+      local.add(pipe(0.05, length, 7), PALETTE.steelRed, {
+        position: [end * (halfSpan + 0.42), barHeight / 2, base / 2],
+        // Rotating a +Y cylinder by t about X sends it to (0, cos t, sin t),
+        // so this aims it from the footing up to the bar.
+        rotation: [Math.atan2(-base, barHeight), 0, 0],
+        shade: 0.88 + rng() * 0.16,
+      })
+      // Concrete footing, cast in the ground.
+      hard.add(new CylinderGeometry(0.2, 0.24, 0.22, 8, 1), PALETTE.concrete, {
+        position: toWorld(piece, end * (halfSpan + 0.42), 0.06, base),
+        shade: 0.9,
+      })
+    }
+    // Tie bar between the two legs.
+    const tie = pipe(0.03, legSpread * 2, 6)
+    tie.rotateX(Math.PI / 2)
+    local.add(tie, PALETTE.steelRed, {
+      position: [end * (halfSpan + 0.42), barHeight * 0.45, 0],
+      shade: 0.9,
+    })
+  }
+
+  paint.addBaked(local.merge(), {
+    position: [piece.x, 0, piece.z],
+    rotation: [0, piece.yaw, 0],
+  })
+
+  for (let bay = 0; bay < piece.bays; bay++) {
+    swings.push({
+      pivot: toWorld(piece, -halfSpan + bay * spacing, barHeight - 0.06, 0),
+      yaw: piece.yaw,
+      seed: rng() * 997,
+    })
+  }
+}
+
+function buildSlide(
+  piece: EquipmentPiece,
+  paint: ReturnType<typeof createPartList>,
+  hard: ReturnType<typeof createPartList>,
+  rng: () => number,
+): void {
+  const deck = piece.size
+  const local = createPartList()
+  const frameColor = piece.toddler ? PALETTE.steelGreen : PALETTE.steelBlue
+
+  // Tower: four posts, a deck and a waist-high guard.
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      local.add(pipe(0.05, deck + 0.95, 7), frameColor, {
+        position: [sx * 0.55, (deck + 0.95) / 2, sz * 0.55],
+        shade: 0.9 + rng() * 0.14,
+      })
+      hard.add(new CylinderGeometry(0.17, 0.2, 0.2, 8, 1), PALETTE.concrete, {
+        position: toWorld(piece, sx * 0.55, 0.05, sz * 0.55),
+      })
+    }
+  }
+  local.add(new BoxGeometry(1.26, 0.08, 1.26), PALETTE.plasticYellow, {
+    position: [0, deck, 0],
+  })
+  // Guard rails on the three sides that are not the chute.
+  for (const side of [
+    { position: [0, deck + 0.5, -0.6] as Vec3, size: [1.26, 0.06, 0.05] },
+    { position: [0, deck + 0.5, 0.6] as Vec3, size: [1.26, 0.06, 0.05] },
+    { position: [-0.6, deck + 0.5, 0] as Vec3, size: [0.05, 0.06, 1.26] },
+  ]) {
+    local.add(
+      new BoxGeometry(side.size[0], side.size[1], side.size[2]),
+      PALETTE.steelRed,
+      { position: side.position },
+    )
+  }
+
+  // Ladder on the far side from the chute.
+  const stringerLength = Math.hypot(deck, 0.9)
+  for (const sz of [-1, 1]) {
+    local.add(pipe(0.035, stringerLength, 6), PALETTE.galvanised, {
+      position: [-0.95, deck / 2, sz * 0.32],
+      rotation: [0, 0, Math.atan2(0.9, deck)],
+    })
+  }
+  const rungs = Math.max(3, Math.round(deck / 0.3))
+  for (let i = 1; i <= rungs; i++) {
+    const t = i / (rungs + 1)
+    const rung = pipe(0.025, 0.64, 6)
+    rung.rotateX(Math.PI / 2)
+    local.add(rung, PALETTE.steelYellow, {
+      position: [-0.55 - 0.9 * (1 - t), deck * t, 0],
+    })
+  }
+
+  // Chute: segments down a curve that steepens at the top and flattens into a
+  // run-out, which is how a real slide is shaped so children stop safely.
+  const reach = deck * 1.9
+  const segments = 9
+  const height = (t: number) => 0.28 + (deck - 0.28) * Math.pow(1 - t, 1.7)
+  for (let i = 0; i < segments; i++) {
+    const t0 = i / segments
+    const t1 = (i + 1) / segments
+    const x0 = 0.6 + reach * t0
+    const x1 = 0.6 + reach * t1
+    const y0 = height(t0)
+    const y1 = height(t1)
+    const run = x1 - x0
+    const drop = y1 - y0
+    const length = Math.hypot(run, drop)
+    const tilt = Math.atan2(drop, run)
+    const chuteColor = piece.toddler ? PALETTE.plasticGreen : PALETTE.plasticRed
+    local.add(new BoxGeometry(length + 0.02, 0.06, 0.64), chuteColor, {
+      position: [(x0 + x1) / 2, (y0 + y1) / 2, 0],
+      rotation: [0, 0, tilt],
+    })
+    // Side walls keep the slide reading as a chute, not a plank.
+    for (const sz of [-1, 1]) {
+      local.add(new BoxGeometry(length + 0.02, 0.2, 0.05), chuteColor, {
+        position: [(x0 + x1) / 2, (y0 + y1) / 2 + 0.12, sz * 0.32],
+        rotation: [0, 0, tilt],
+        shade: 0.85,
+      })
+    }
+  }
+  // Chute legs partway down.
+  local.add(pipe(0.035, height(0.62), 6), PALETTE.galvanised, {
+    position: [0.6 + reach * 0.62, height(0.62) / 2, 0],
+  })
+
+  paint.addBaked(local.merge(), {
+    position: [piece.x, 0, piece.z],
+    rotation: [0, piece.yaw, 0],
+  })
+}
+
+function buildClimber(
+  piece: EquipmentPiece,
+  paint: ReturnType<typeof createPartList>,
+  hard: ReturnType<typeof createPartList>,
+  rng: () => number,
+): void {
+  const height = piece.size
+  const half = 1.2
+  const local = createPartList()
+  const colors = [PALETTE.steelRed, PALETTE.steelYellow, PALETTE.steelBlue, PALETTE.steelGreen]
+
+  let colorIndex = 0
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      local.add(pipe(0.045, height, 7), colors[colorIndex++ % colors.length], {
+        position: [sx * half, height / 2, sz * half],
+        shade: 0.86 + rng() * 0.2,
+      })
+      hard.add(new CylinderGeometry(0.16, 0.19, 0.2, 8, 1), PALETTE.concrete, {
+        position: toWorld(piece, sx * half, 0.05, sz * half),
+      })
+    }
+  }
+
+  // Top square, then monkey bars across it.
+  for (const sz of [-1, 1]) {
+    const top = pipe(0.04, half * 2, 6)
+    top.rotateZ(Math.PI / 2)
+    local.add(top, PALETTE.galvanised, { position: [0, height, sz * half] })
+  }
+  for (const sx of [-1, 1]) {
+    const top = pipe(0.04, half * 2, 6)
+    top.rotateX(Math.PI / 2)
+    local.add(top, PALETTE.galvanised, { position: [sx * half, height, 0] })
+  }
+  for (let i = 1; i < 7; i++) {
+    const rung = pipe(0.028, half * 2, 6)
+    rung.rotateX(Math.PI / 2)
+    local.add(rung, PALETTE.steelWhite, {
+      position: [-half + (i * (half * 2)) / 7, height - 0.04, 0],
+      shade: 0.9,
+    })
+  }
+  // Climbing ladder up one face, and a half-height platform on the other.
+  for (let i = 1; i < 5; i++) {
+    const rung = pipe(0.028, half * 2, 6)
+    rung.rotateZ(Math.PI / 2)
+    local.add(rung, PALETTE.steelYellow, {
+      position: [0, (i * height) / 5, -half],
+    })
+  }
+  local.add(new BoxGeometry(1.1, 0.07, 0.9), PALETTE.plasticBlue, {
+    position: [half - 0.55, height * 0.45, half - 0.45],
+  })
+
+  paint.addBaked(local.merge(), {
+    position: [piece.x, 0, piece.z],
+    rotation: [0, piece.yaw, 0],
+  })
+}
+
+function buildRoundaboutBase(
+  piece: EquipmentPiece,
+  paint: ReturnType<typeof createPartList>,
+  hard: ReturnType<typeof createPartList>,
+): void {
+  const pad = new CircleGeometry(piece.size + 0.7, 24)
+  pad.rotateX(-Math.PI / 2)
+  hard.add(pad, PALETTE.concrete, { position: [piece.x, 0.03, piece.z], shade: 0.96 })
+  paint.add(new CylinderGeometry(0.16, 0.2, 0.44, 10, 1), PALETTE.galvanised, {
+    position: [piece.x, 0.22, piece.z],
+  })
+}
+
+function buildSeesawBase(
+  piece: EquipmentPiece,
+  paint: ReturnType<typeof createPartList>,
+  hard: ReturnType<typeof createPartList>,
+): void {
+  const local = createPartList()
+  const pivotHeight = 0.62
+  for (const sz of [-1, 1]) {
+    local.add(pipe(0.045, Math.hypot(pivotHeight, 0.34), 7), PALETTE.steelBlue, {
+      position: [0, pivotHeight / 2, sz * 0.17],
+      rotation: [Math.atan2(-sz * 0.34, pivotHeight), 0, 0],
+    })
+  }
+  const axle = pipe(0.03, 0.42, 6)
+  axle.rotateX(Math.PI / 2)
+  local.add(axle, PALETTE.galvanised, { position: [0, pivotHeight, 0] })
+  paint.addBaked(local.merge(), {
+    position: [piece.x, 0, piece.z],
+    rotation: [0, piece.yaw, 0],
+  })
+
+  // Half-buried tyres as bumpers under each end — universal, and free realism.
+  for (const side of [-1, 1]) {
+    const tyre = new TorusGeometry(0.33, 0.1, 6, 12)
+    tyre.rotateX(Math.PI / 2)
+    hard.add(tyre, '#23201e', {
+      position: toWorld(piece, side * (piece.size - 0.1), 0.06, 0),
+    })
+  }
+}
+
+function buildRockerBases(
+  piece: EquipmentPiece,
+  paint: ReturnType<typeof createPartList>,
+  hard: ReturnType<typeof createPartList>,
+  rng: () => number,
+  rockers: PivotInstance[],
+): void {
+  const spacing = 2.5
+  const half = ((piece.bays - 1) * spacing) / 2
+  for (let bay = 0; bay < piece.bays; bay++) {
+    const lx = -half + bay * spacing
+    hard.add(new CylinderGeometry(0.26, 0.3, 0.16, 10, 1), PALETTE.concrete, {
+      position: toWorld(piece, lx, 0.04, 0),
+    })
+    // The coil: five rings, which reads as a spring for a few hundred verts.
+    for (let ring = 0; ring < 5; ring++) {
+      const coil = new TorusGeometry(0.11, 0.026, 5, 10)
+      coil.rotateX(Math.PI / 2)
+      paint.add(coil, PALETTE.steelWhite, {
+        position: toWorld(piece, lx, 0.14 + ring * 0.08, 0),
+        shade: 0.9,
+      })
+    }
+    rockers.push({
+      pivot: toWorld(piece, lx, 0.52, 0),
+      yaw: piece.yaw,
+      seed: rng() * 997,
+    })
+  }
+}
+
+function buildSandpit(
+  piece: EquipmentPiece,
+  hard: ReturnType<typeof createPartList>,
+  rng: () => number,
+): void {
+  const radius = piece.size / 2
+  const sand = new CircleGeometry(radius, 20)
+  sand.rotateX(-Math.PI / 2)
+  hard.add(sand, PALETTE.sand, { position: [piece.x, 0.04, piece.z] })
+  // A kerb of painted blocks, alternating like every kerb in Kochi.
+  const blocks = 16
+  for (let i = 0; i < blocks; i++) {
+    const angle = (i / blocks) * Math.PI * 2
+    const block = new BoxGeometry(0.46, 0.22, 0.2)
+    block.rotateY(-angle - Math.PI / 2)
+    hard.add(block, i % 2 === 0 ? PALETTE.kerbWhite : PALETTE.kerbRed, {
+      position: [
+        piece.x + Math.cos(angle) * radius,
+        0.09,
+        piece.z + Math.sin(angle) * radius,
+      ],
+      shade: 0.88 + rng() * 0.18,
+    })
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Component
+ * ------------------------------------------------------------------ */
+
+type PlayEquipmentProps = {
+  /** 0..1 from playZones.activityAt(phase) — how hard the park is playing. */
+  activity: number
+}
+
+/** Beyond this the moving parts are a pixel wide; stop paying for them. */
+const ANIMATION_RANGE = 320
+
+export default function PlayEquipment({ activity }: PlayEquipmentProps) {
+  const build = useMemo(() => {
+    const rng = createRng(70451)
+    const paint = createPartList()
+    const hard = createPartList()
+
+    const seesaws: PivotInstance[] = []
+    const roundabouts: PivotInstance[] = []
+    const rockers: PivotInstance[] = []
+    const swingRopes = new Map<string, SwingInstance[]>()
+
+    for (const piece of EQUIPMENT) {
+      switch (piece.kind) {
+        case 'swings': {
+          const batch: SwingInstance[] = []
+          buildSwingFrame(piece, paint, hard, rng, batch)
+          const key = `${piece.size}-${piece.toddler ? 'tot' : 'big'}`
+          const existing = swingRopes.get(key)
+          if (existing) existing.push(...batch)
+          else swingRopes.set(key, batch)
+          break
+        }
+        case 'slide':
+          buildSlide(piece, paint, hard, rng)
+          break
+        case 'climber':
+          buildClimber(piece, paint, hard, rng)
+          break
+        case 'roundabout':
+          buildRoundaboutBase(piece, paint, hard)
+          roundabouts.push({
+            pivot: [piece.x, 0.44, piece.z],
+            yaw: piece.yaw,
+            seed: rng() * 997,
+          })
+          break
+        case 'seesaw':
+          buildSeesawBase(piece, paint, hard)
+          seesaws.push({
+            pivot: toWorld(piece, 0, 0.62, 0),
+            yaw: piece.yaw,
+            seed: rng() * 997,
+          })
+          break
+        case 'rockers':
+          buildRockerBases(piece, paint, hard, rng, rockers)
+          break
+        case 'sandpit':
+          buildSandpit(piece, hard, rng)
+          break
+      }
+    }
+
+    const swingBatches: SwingBatch[] = [...swingRopes.entries()].map(([key, instances]) => {
+      const rope = Number.parseFloat(key)
+      return {
+        key,
+        rope,
+        geometry: coverPark(buildSwingUnit(rope, key.endsWith('tot'))),
+        instances,
+      }
+    })
+
+    const rockerPalette = [
+      PALETTE.plasticYellow,
+      PALETTE.plasticBlue,
+      PALETTE.plasticGreen,
+      PALETTE.plasticRed,
+    ]
+    const rockerTints = rockers.map(
+      () => new Color(rockerPalette[Math.floor(rng() * rockerPalette.length)]),
+    )
+
+    return {
+      paintGeometry: paint.merge(),
+      hardGeometry: hard.merge(),
+      swingBatches,
+      seesaws,
+      seesawGeometry: coverPark(buildSeesawUnit(1.8)),
+      roundabouts,
+      roundaboutGeometry: coverPark(buildRoundaboutUnit(2.2)),
+      rockers,
+      rockerTints,
+      rockerGeometry: coverPark(buildRockerUnit()),
+    }
+  }, [])
+
+  const swingRefs = useRef<(InstancedMesh | null)[]>([])
+  const seesawRef = useRef<InstancedMesh>(null)
+  const roundaboutRef = useRef<InstancedMesh>(null)
+  const rockerRef = useRef<InstancedMesh>(null)
+  const dummy = useMemo(() => new Object3D(), [])
+  // 'YXZ' so the piece's yaw is applied first and the ride angle second — the
+  // swing then travels across the frame, not across the world's z axis.
+  const euler = useMemo(() => new Euler(0, 0, 0, 'YXZ'), [])
+
+  /**
+   * three fills instanceMatrix with zeros, not identities, so every batch must
+   * be written at least once or it renders as nothing. This flag lets the LOD
+   * cut-off skip frames without ever skipping that first write.
+   */
+  const posed = useRef(false)
+
+  useFrame((state) => {
+    // LOD: the park is 1.5 km from the Parade Ground. Don't animate a speck.
+    const camera = state.camera
+    const dx = camera.position.x - PARK_CENTRE[0]
+    const dz = camera.position.z - PARK_CENTRE[2]
+    const tooFar = dx * dx + dz * dz > ANIMATION_RANGE * ANIMATION_RANGE
+    if (tooFar && posed.current) return
+    posed.current = true
+
+    const time = state.clock.elapsedTime
+
+    build.swingBatches.forEach((batch, batchIndex) => {
+      const mesh = swingRefs.current[batchIndex]
+      if (!mesh) return
+      for (let i = 0; i < batch.instances.length; i++) {
+        const swing = batch.instances[i]
+        const vigour = rideVigour(swing.seed, activity)
+        const angle = swingAngle(time, swing.seed, batch.rope, vigour)
+        dummy.position.set(...swing.pivot)
+        euler.set(angle, swing.yaw, 0, 'YXZ')
+        dummy.quaternion.setFromEuler(euler)
+        dummy.scale.setScalar(1)
+        dummy.updateMatrix()
+        mesh.setMatrixAt(i, dummy.matrix)
+      }
+      mesh.instanceMatrix.needsUpdate = true
+    })
+
+    const seesawMesh = seesawRef.current
+    if (seesawMesh) {
+      for (let i = 0; i < build.seesaws.length; i++) {
+        const seesaw = build.seesaws[i]
+        const vigour = rideVigour(seesaw.seed, activity)
+        const tilt = seesawAngle(time, seesaw.seed, vigour)
+        dummy.position.set(...seesaw.pivot)
+        // 'YZX': yaw first, then tilt about the plank's own long axis.
+        euler.set(0, seesaw.yaw, tilt, 'YZX')
+        dummy.quaternion.setFromEuler(euler)
+        dummy.scale.setScalar(1)
+        dummy.updateMatrix()
+        seesawMesh.setMatrixAt(i, dummy.matrix)
+      }
+      seesawMesh.instanceMatrix.needsUpdate = true
+    }
+
+    const roundaboutMesh = roundaboutRef.current
+    if (roundaboutMesh) {
+      for (let i = 0; i < build.roundabouts.length; i++) {
+        const ride = build.roundabouts[i]
+        const spin = roundaboutAngle(time, ride.seed, Math.max(0.25, activity))
+        dummy.position.set(...ride.pivot)
+        euler.set(0, spin, 0, 'YXZ')
+        dummy.quaternion.setFromEuler(euler)
+        dummy.scale.setScalar(1)
+        dummy.updateMatrix()
+        roundaboutMesh.setMatrixAt(i, dummy.matrix)
+      }
+      roundaboutMesh.instanceMatrix.needsUpdate = true
+    }
+
+    const rockerMesh = rockerRef.current
+    if (rockerMesh) {
+      // Tint each rocker once: the geometry is white so this is its colour.
+      const needsTint = rockerMesh.instanceColor === null
+      for (let i = 0; i < build.rockers.length; i++) {
+        if (needsTint) rockerMesh.setColorAt(i, build.rockerTints[i])
+        const rocker = build.rockers[i]
+        const vigour = rideVigour(rocker.seed, activity)
+        const tilt = rockerAngle(time, rocker.seed, vigour)
+        dummy.position.set(...rocker.pivot)
+        euler.set(0, rocker.yaw, tilt, 'YZX')
+        dummy.quaternion.setFromEuler(euler)
+        dummy.scale.setScalar(1)
+        dummy.updateMatrix()
+        rockerMesh.setMatrixAt(i, dummy.matrix)
+      }
+      rockerMesh.instanceMatrix.needsUpdate = true
+      if (rockerMesh.instanceColor) rockerMesh.instanceColor.needsUpdate = true
+    }
+  })
+
+  return (
+    <group>
+      {/* Every fixed painted frame, ladder, chute and rail: one draw call. */}
+      <mesh geometry={build.paintGeometry} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.52} metalness={0.18} flatShading />
+      </mesh>
+
+      {/* Concrete, kerbs, tyres and sand. */}
+      <mesh geometry={build.hardGeometry} receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.95} />
+      </mesh>
+
+      {build.swingBatches.map((batch, index) => (
+        <instancedMesh
+          key={batch.key}
+          ref={(mesh) => {
+            swingRefs.current[index] = mesh
+          }}
+          args={[undefined, undefined, batch.instances.length]}
+          geometry={batch.geometry}
+        >
+          <meshStandardMaterial vertexColors roughness={0.5} metalness={0.2} />
+        </instancedMesh>
+      ))}
+
+      <instancedMesh
+        ref={seesawRef}
+        args={[undefined, undefined, build.seesaws.length]}
+        geometry={build.seesawGeometry}
+      >
+        <meshStandardMaterial vertexColors roughness={0.52} metalness={0.18} />
+      </instancedMesh>
+
+      <instancedMesh
+        ref={roundaboutRef}
+        args={[undefined, undefined, build.roundabouts.length]}
+        geometry={build.roundaboutGeometry}
+      >
+        <meshStandardMaterial vertexColors roughness={0.5} metalness={0.2} />
+      </instancedMesh>
+
+      <instancedMesh
+        ref={rockerRef}
+        args={[undefined, undefined, build.rockers.length]}
+        geometry={build.rockerGeometry}
+      >
+        <meshStandardMaterial vertexColors roughness={0.55} metalness={0.12} />
+      </instancedMesh>
+    </group>
+  )
+}

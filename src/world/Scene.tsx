@@ -7,6 +7,7 @@ import Fireworks from './Fireworks'
 import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
 import FortKochiCity from './city'
+import VeliPark from './veli/park'
 import type { Daylight } from './daylight'
 
 /**
@@ -88,6 +89,8 @@ type SceneProps = {
   walking: boolean
   /** Shared audio engine, owned by App so the mixer UI can reach it too. */
   audio: SpatialAudioApi
+  /** 0..1 through the evening. Families early, thinning crowd near midnight. */
+  phase: number
 }
 
 export default function Scene({
@@ -96,6 +99,7 @@ export default function Scene({
   firstPerson,
   walking,
   audio,
+  phase,
 }: SceneProps) {
   const night = daylight.nightFactor
 
@@ -192,6 +196,14 @@ export default function Scene({
       <group position={[VELI_GROUND[0], 0, VELI_GROUND[1]]}>
         <RainTree night={night} />
       </group>
+
+      {/*
+        The play park, east of the tree. Mounted with NO transform on purpose:
+        it is already built in surveyed world metres, and its published crowd
+        zones are in the same frame, so wrapping it in a positioned group would
+        desync the park from its own zone contract.
+      */}
+      <VeliPark night={night} phase={phase} />
 
       {/* Sky events follow the view, so they read wherever the player stands. */}
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
