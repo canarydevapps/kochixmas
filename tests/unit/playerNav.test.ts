@@ -181,9 +181,7 @@ describe('collision response', () => {
       x = out.x
       z = out.z
     }
-    expect(Math.hypot(x - startX, z - startZ)).toBeLessThan 
-      ? expect(Math.hypot(x - startX, z - startZ)).toBeLessThan(1e-3)
-      : undefined
+    expect(Math.hypot(x - startX, z - startZ)).toBeLessThan(1e-3)
   })
 
   it('never ends a frame inside anything, sprinting into every structure', () => {
@@ -303,12 +301,6 @@ describe('the festival is one connected place', () => {
       Math.floor((TREE[1] + 44 - bounds.minZ) / STEP) * w +
       Math.floor((TREE[0] - bounds.minX) / STEP)
     seen[start] = 1
-    queue[tail += 1] = start
-    head = 1
-    tail += 0
-    // Re-seed properly: the queue holds cell indices, head trails tail.
-    head = 0
-    tail = 0
     queue[tail] = start
     tail += 1
     let open = 0

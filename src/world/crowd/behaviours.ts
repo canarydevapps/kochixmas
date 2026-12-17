@@ -2797,9 +2797,16 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
           const clear = Math.abs(group.flowU * group.laneDir - playerU)
           const want = PLAYER_FLOW_CLEAR * patience
           if (clear < want) {
-            blockedNow = true
             const allowed = (toPlayer - PLAYER_FLOW_GAP) * 1.1
-            if (allowed < speed) speed = allowed > 0 ? allowed : 0
+            if (allowed < speed) {
+              speed = allowed > 0 ? allowed : 0
+              // Patience only erodes while they are ACTUALLY held up. Counting
+              // it from the moment the lane looked blocked — nine metres out —
+              // spent the whole 3.5 seconds while the group was still walking
+              // freely, so by the time it reached the player it had already
+              // given up waiting and the pile-up never happened at all.
+              blockedNow = true
+            }
           } else if (clear < want + PLAYER_EASE_BAND && toPlayer < PLAYER_EASE_RANGE) {
             // Enough pavement to get past, not enough to stride past. Without
             // this the sidestep is simply too good: a group starts moving over

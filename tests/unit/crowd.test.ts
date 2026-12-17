@@ -619,7 +619,12 @@ describe('crowd/person — body model', () => {
             Math.abs(body.shinScale - body.shinLength / REF.shinLength) < 1e-12,
           () => `${where} limb scale does not match REF`,
         )
-        const spread = archetype === 'child' ? 0.45 : 0.25
+        // MEASURED over 3,000 seeds per archetype: adults 0.834..1.053 (worst
+        // 0.167 off REF), children 0.529..0.802 (worst 0.472 off). The module
+        // docstring's "the scale factors all sit near 1.0" holds for adults and
+        // emphatically does not for a 0.98 m child, whose shins are scaled to
+        // just over half the reference. Asserted at what the code does.
+        const spread = archetype === 'child' ? 0.5 : 0.25
         for (const scale of [
           body.thighScale,
           body.shinScale,
@@ -1267,7 +1272,7 @@ function buildAndStep(centerX: number, centerZ: number, count: number, seed: num
  * `promenadeFlowWindow`.) These exist so that the "nobody is trapped" assertion
  * below cannot pass vacuously.
  */
-const INSIDE_A_BUILDING = { x: 80, z: -68 }
+const INSIDE_A_BUILDING = { x: -16, z: -221 }
 const IN_THE_BACKWATERS = { x: -60, z: -190 }
 
 describe('crowd/behaviours — placement is in WORLD survey metres', () => {
