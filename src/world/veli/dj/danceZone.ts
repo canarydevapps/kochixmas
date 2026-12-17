@@ -17,9 +17,16 @@
  * CANOPY CLEARANCE — the crown reaches 34.6 m from the trunk and its rim hangs
  * between 6.97 m and 10.56 m above the ground, so anything taller than ~7 m
  * inside that radius punches through it. The rig is deliberately parked
- * RIG_OFFSET_FROM_TREE = 52.9 m west of the trunk, 18 m clear of the crown, and
- * nothing in it stands taller than 5.1 m. The BACK of the dance floor does run
- * under the rim, which is intended: see DANCE_ZONE_POLYGON.
+ * RIG_OFFSET_FROM_TREE = 52.9 m west of the trunk, 18.3 m clear of the crown,
+ * which is what lets it stand 12.85 m tall without fouling anything. The BACK
+ * of the dance floor does run under the rim, which is intended: see
+ * DANCE_ZONE_POLYGON.
+ *
+ * NOTHING IN THIS FILE MAY CHANGE WITHOUT TELLING THE OTHER TWO SYSTEMS. The
+ * crowd layer (`world/crowd/behaviours.ts`) and the navigation layer
+ * (`world/navigation/veliSite.ts`) both read these numbers; the rig is built to
+ * fit them, not the other way round. The one value that has moved since the
+ * contract was first published is RIG_MAX_HEIGHT — see the note on it.
  */
 
 export type Vec2 = readonly [number, number]
@@ -62,12 +69,22 @@ export const RIG_ORIGIN: Vec2 = [
 ]
 
 /**
- * The tallest thing in the whole setup, in metres above the ground: the top of
- * a truss tower with its moving head on it. Asserted here so a later change to
- * `djLights` that grows the truss shows up as an obviously wrong number next to
- * the clearance figures above.
+ * The tallest thing in the whole setup, in metres above the ground: the sky-beam
+ * fixture in the yoke on top of a tower. Asserted here so a later change to
+ * `djLights` that grows the structure shows up as an obviously wrong number next
+ * to the clearance figures above.
+ *
+ * CHANGED from 5.1 when the setup was rebuilt around a 13.2 x 7.2 m LED video
+ * wall: the towers went from 4.55 m to 11.6 m, and the top of this figure is
+ * the kingpost standing 1.5 m over a tower head to guy the header's cantilever.
+ * Nothing in the codebase reads this value — it is here to be checked against
+ * the canopy figures by a human — and the clearance still holds with 15.7 m of
+ * horizontal margin between the rig's east face and the crown's west rim. Every
+ * number below it, including RIG_FOOTPRINT, is UNCHANGED: the rig is wide by
+ * cantilevering its header truss and flying its side structure off that
+ * cantilever, not by planting more feet.
  */
-export const RIG_MAX_HEIGHT = 5.1
+export const RIG_MAX_HEIGHT = 12.85
 
 /**
  * Rig heading in radians, as a Y rotation for a model whose forward is local
@@ -82,8 +99,16 @@ export const RIG_DECK_HEIGHT = 0.9
 
 /**
  * Keep-out box for the rig itself, in world coordinates: platform, speaker
- * stacks, truss feet and the banner behind. Nobody should be simulated inside
- * it. Given as min/max because it is axis-aligned at `RIG_YAW = 0`.
+ * stacks, tower feet and ballast, and the banner behind. Nobody should be
+ * simulated inside it. Given as min/max because it is axis-aligned at
+ * `RIG_YAW = 0`.
+ *
+ * This box is the binding constraint on how the rig is built, not a description
+ * of it after the fact. The towers sit at z = ±3.95 rig-local with 0.86 m base
+ * plates, so their feet reach ±4.38 against the ±4.4 allowed here, and their
+ * ballast is stacked inboard for the same reason. The wide side structure — the
+ * header's 3.35 m cantilever, the wing ladders and the line arrays — is FLOWN
+ * and touches nothing.
  */
 export const RIG_FOOTPRINT = {
   minX: 239.6,

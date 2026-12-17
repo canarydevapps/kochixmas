@@ -139,17 +139,30 @@ export function isInsidePark(x: number, z: number, margin = 0): boolean {
  * ------------------------------------------------------------------ */
 
 export const PALETTE = {
-  steelRed: '#b8392c',
-  steelYellow: '#d79c22',
-  steelBlue: '#2d6ea4',
+  /**
+   * PLAY KIT is deliberately the most saturated thing in the whole world. A
+   * municipal playground is repainted every couple of years in whatever primary
+   * enamel the contractor has, and in the reference photograph it reads as a
+   * block of pure red and yellow against an otherwise muted waterfront. The
+   * sun-faded values these used to carry were honest about the paint and wrong
+   * about the picture: from 200 m the park went grey-brown and vanished.
+   * The fence, wall and paving below stay faded — only the kit shouts.
+   */
+  steelRed: '#d4291a',
+  steelYellow: '#f2ad12',
+  steelBlue: '#1c6fc4',
   steelGreen: '#2f7d4f',
-  steelWhite: '#d6d1c2',
-  galvanised: '#949b9f',
+  steelWhite: '#e8e4d8',
+  galvanised: '#9aa1a5',
   /** Moulded plastic chutes and seats are glossier and brighter than paint. */
-  plasticRed: '#d8493a',
-  plasticYellow: '#efb02a',
-  plasticBlue: '#3b83c4',
-  plasticGreen: '#4aa35c',
+  plasticRed: '#e8321f',
+  plasticYellow: '#ffbe16',
+  plasticBlue: '#1a7ad8',
+  plasticGreen: '#2eb152',
+  /** Tent fabric on the shade canopies: the brightest surface in the park. */
+  canopyWhite: '#f7f4ec',
+  /** The shaded underside of that fabric, so the roofs read as solid. */
+  canopyUnder: '#cfc8b6',
   concrete: '#b3aea2',
   kerbWhite: '#ded8c8',
   kerbRed: '#b5402f',
@@ -282,6 +295,12 @@ export type EquipmentKind =
   | 'climber'
   | 'rockers'
   | 'sandpit'
+  /**
+   * The multi-level fort: three roofed towers linked by bridges, with two
+   * tube slides and a climbing wall. There is exactly one, and it is the
+   * centrepiece of the park. See `FORT` for its dimensions.
+   */
+  | 'structure'
 
 export type EquipmentPiece = {
   id: string
@@ -301,7 +320,128 @@ export type EquipmentPiece = {
   label: string
 }
 
+/* ------------------------------------------------------------------ *
+ * The fort — the park's centrepiece, big enough to need its own table.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Dimensions of the multi-level fort, in the piece's own LOCAL frame
+ * (local +x runs along the three towers, local +z is the yellow-slide side).
+ * PlayEquipment builds from this; ParkFurniture lays matting from it; the
+ * planting sampler and the clearance audit measure against it. One table.
+ */
+export const FORT = {
+  /** West (tallest) to east. `half` is half the square deck footprint. */
+  towers: [
+    { lx: -3.3, lz: 0, deck: 2.4, half: 1.0 },
+    { lx: 0.9, lz: 0, deck: 1.6, half: 1.0 },
+    { lx: 4.6, lz: 0, deck: 1.0, half: 0.9 },
+  ],
+  /** Eaves sit this far above a deck; the apex this far above the eaves. */
+  roofClear: 1.95,
+  roofRise: 0.95,
+  /** Deck slab thickness, and the height of the guard rail above a deck. */
+  deckThickness: 0.09,
+  railHeight: 0.62,
+  /**
+   * Tube slides as plan beziers in the local frame: start, control, end, with
+   * the entry deck index and the tube's inside radius. The height profile is
+   * the same steep-then-flat curve a real chute has (see `chuteHeight`).
+   */
+  tubes: [
+    {
+      from: [-3.3, -1.0] as const,
+      control: [-3.3, -3.4] as const,
+      to: [-5.9, -4.6] as const,
+      tower: 0,
+      radius: 0.44,
+    },
+    {
+      from: [0.9, 1.0] as const,
+      control: [0.9, 3.2] as const,
+      to: [3.5, 4.4] as const,
+      tower: 1,
+      radius: 0.4,
+    },
+  ],
+  /**
+   * Plan obstacle, as local rectangles: the tower-and-bridge core, then one
+   * corridor per tube slide. A union of three rects is a far tighter fit than
+   * the 12 x 10 m bounding box, which would otherwise swallow two benches and
+   * a path. `distanceToFort` measures against these.
+   */
+  obstacles: [
+    // The core reaches further than the towers do: -5.4 takes in the ladder at
+    // the west end and 6.5 the climbing wall at the east. Both used to fall
+    // outside it, which left them standing on bare grass with the planting
+    // sampler free to grow a shrub through them.
+    [-5.4, -1.2, 6.5, 1.2],
+    [-6.5, -5.2, -2.3, -0.8],
+    [-0.1, 0.8, 4.1, 5.0],
+  ] as const,
+} as const
+
+/** Height of a chute `t` of the way down from `deck` to its run-out. */
+export function chuteHeight(t: number, deck: number, runOut = 0.3): number {
+  return runOut + (deck - runOut) * Math.pow(1 - t, 1.7)
+}
+
+/** Quadratic bezier, used for the tube-slide plan curves. */
+export function bezier2(
+  from: readonly [number, number],
+  control: readonly [number, number],
+  to: readonly [number, number],
+  t: number,
+): readonly [number, number] {
+  const u = 1 - t
+  return [
+    u * u * from[0] + 2 * u * t * control[0] + t * t * to[0],
+    u * u * from[1] + 2 * u * t * control[1] + t * t * to[1],
+  ]
+}
+
+/** Turns a world point into the fort's local frame. Inverse of `toWorld`. */
+export function fortLocal(x: number, z: number): readonly [number, number] {
+  const piece = equipmentById('play-fort')
+  if (!piece) return [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]
+  const dx = x - piece.x
+  const dz = z - piece.z
+  const cos = Math.cos(piece.yaw)
+  const sin = Math.sin(piece.yaw)
+  // toWorld is x' = x cos + z sin, z' = -x sin + z cos; this is its transpose.
+  return [dx * cos - dz * sin, dx * sin + dz * cos]
+}
+
+/**
+ * Plan distance in metres from a world point to the fort, 0 if the point is
+ * underneath it. Use this, not a radius around `play-fort`: the fort is an
+ * 11 m long L, and a circle big enough to contain it would wrongly condemn
+ * half the north court.
+ */
+export function distanceToFort(x: number, z: number): number {
+  const [lx, lz] = fortLocal(x, z)
+  let best = Number.POSITIVE_INFINITY
+  for (const [x0, z0, x1, z1] of FORT.obstacles) {
+    const ox = Math.max(x0 - lx, 0, lx - x1)
+    const oz = Math.max(z0 - lz, 0, lz - z1)
+    best = Math.min(best, Math.hypot(ox, oz))
+  }
+  return best
+}
+
 export const EQUIPMENT: readonly EquipmentPiece[] = [
+  {
+    id: 'play-fort',
+    kind: 'structure',
+    x: 336.5,
+    z: 1540.5,
+    // A few degrees off the grid: nothing in a real park is laid out square.
+    yaw: 0.07,
+    bays: 3,
+    size: 2.4,
+    toddler: false,
+    label: 'adventure fort',
+  },
   {
     id: 'swings-main',
     kind: 'swings',
@@ -327,8 +467,11 @@ export const EQUIPMENT: readonly EquipmentPiece[] = [
   {
     id: 'climber',
     kind: 'climber',
-    x: 333,
-    z: 1540,
+    // Moved out of the north court to make room for the fort, which now owns
+    // that block. The monkey bars read as a second-string piece beside it, so
+    // they earn more of the eye down on the south lawn.
+    x: 330.8,
+    z: 1610,
     yaw: 0.25,
     bays: 1,
     size: 2.4,
@@ -460,7 +603,12 @@ export const PATHS: readonly PathRun[] = [
   // Spurs east into each court.
   { from: [SPINE_X, 1516], to: [336, 1516], width: 2.4 },
   { from: [336, 1516], to: [345, 1524], width: 2.2 },
-  { from: [SPINE_X, 1541], to: [338, 1541], width: 2.4 },
+  // The fort. The old spur ran straight through where it now stands, so the
+  // approach stops at the edge of its safety matting and two flank paths carry
+  // the walkers round it, north and south, to the perimeter loop.
+  { from: [SPINE_X, 1541], to: [328.8, 1541], width: 2.4 },
+  { from: [SPINE_X, 1532], to: [348.5, 1530], width: 2.2 },
+  { from: [SPINE_X, 1550], to: [345, 1549], width: 2.2 },
   { from: [SPINE_X, 1558], to: [346, 1558], width: 2.4 },
   { from: [327.5, 1577], to: [345, 1575], width: 2.6 },
   { from: [SPINE_X, 1598], to: [345, 1600], width: 2.4 },
@@ -483,10 +631,12 @@ export const BENCHES: readonly BenchSpec[] = [
   { id: 'b01', x: 326.5, z: 1513, lookAt: [331, 1518] },
   { id: 'b02', x: 336.5, z: 1514.5, lookAt: [331, 1518] },
   { id: 'b03', x: 345.5, z: 1527.5, lookAt: [341.5, 1523] },
-  { id: 'b04', x: 328.5, z: 1536, lookAt: [333, 1540] },
-  { id: 'b05', x: 337.5, z: 1544.5, lookAt: [333, 1540] },
+  // b04, b05 and b07 were pushed clear of the fort and its two tube slides;
+  // all three still look straight at it, which is what a parent wants.
+  { id: 'b04', x: 327.5, z: 1534.5, lookAt: [332, 1537] },
+  { id: 'b05', x: 334.5, z: 1546.5, lookAt: [338.5, 1543] },
   { id: 'b06', x: 346.5, z: 1552, lookAt: [342.5, 1557] },
-  { id: 'b07', x: 332, z: 1551, lookAt: [327.5, 1554.5] },
+  { id: 'b07', x: 332, z: 1552.6, lookAt: [327.5, 1554.5] },
   { id: 'b08', x: 325, z: 1566.5, lookAt: [327.5, 1561.5] },
   { id: 'b09', x: 334, z: 1578.5, lookAt: [338.6, 1573] },
   { id: 'b10', x: 344.5, z: 1577.5, lookAt: [338.6, 1573] },
@@ -506,16 +656,20 @@ export type LampSpec = {
 }
 
 /**
- * CLEARANCE AUDIT — the 5 m spine lamps are the tallest things in this park.
- * Two of them stand inside the rain tree's 34.6 m crown, at 25.9 m and 32.1 m
- * from the trunk (the next is at 35.7 m, in the open). The canopy underside
- * there is 7 m or more, so each has at least 2 m of air above it and both are
- * well under UNDER_CANOPY_HEIGHT_LIMIT. The only other things beneath the
- * crown are the 4.4 m gate-arch posts at 23.9 m and the 1.5 m wall at 23.1 m.
- * The
- * tallest play equipment, the big slide's tower at 3.55 m, stands 71 m out in
- * the open. A child swinging at a full 45-degree arc peaks about 2.2 m up,
- * 69 m from the trunk. Nothing in the park touches the tree.
+ * CLEARANCE AUDIT — the fort's tallest finial, at 5.66 m (5.30 m to the roof
+ * apex under it), is now the highest thing in this park; the 5 m spine lamps
+ * come second. Two of those
+ * lamps stand inside the rain tree's 34.6 m crown, at 25.9 m and 32.1 m from
+ * the trunk (the next is at 35.7 m, in the open). The canopy underside there
+ * is 7 m or more, so each has at least 2 m of air above it and both are well
+ * under UNDER_CANOPY_HEIGHT_LIMIT. The only other things beneath the crown are
+ * the 4.4 m gate-arch posts at 23.9 m and the 1.5 m wall at 23.1 m.
+ *
+ * Everything added for the reference image is in the open: the fort stands
+ * 55.5 m from the trunk, the nearest shade canopy (4.54 m to its finial) 36.7 m,
+ * and the palms are height-capped against `canopyClearanceAt` where they fall
+ * inside the crown. A child swinging at a full 45-degree arc peaks about 2.2 m
+ * up, 69 m from the trunk. Nothing in the park touches the tree.
  */
 export const LAMPS: readonly LampSpec[] = [
   { x: 320.6, z: 1508, height: 5 },
@@ -533,6 +687,76 @@ export const LAMPS: readonly LampSpec[] = [
   { x: 350, z: 1620, height: 4.2 },
   { x: 341, z: 1650, height: 4.2 },
 ]
+
+/* ------------------------------------------------------------------ *
+ * Shade canopies — the open-sided, pale-roofed shelters dotted round a
+ * Kerala park. Visually they do a lot of work: a peaked white roof is the
+ * one surface here that catches whatever light there is, so after dark
+ * they read as bright shapes floating over the dark lawn, which is exactly
+ * how they look in the reference photograph.
+ * ------------------------------------------------------------------ */
+
+export type CanopySpec = {
+  id: string
+  x: number
+  z: number
+  /** Roof radius at the eaves, in metres. */
+  radius: number
+  /** Height of the eaves above ground. */
+  eaves: number
+  /** How far the apex rises above the eaves. */
+  rise: number
+  /** 6 for the hexagonal shelters, 4 for the square ones. */
+  sides: number
+  /** Where someone sheltering under it is most likely to be looking. */
+  lookAt: readonly [number, number]
+}
+
+export const CANOPIES: readonly CanopySpec[] = [
+  { id: 'c1', x: 331, z: 1525, radius: 3, eaves: 2.55, rise: 1.3, sides: 6, lookAt: [331, 1518] },
+  {
+    id: 'c2',
+    x: 345.6,
+    z: 1544.5,
+    radius: 3,
+    eaves: 2.55,
+    rise: 1.3,
+    sides: 6,
+    lookAt: [338, 1541],
+  },
+  // The big one, inside the main gate: the first thing a visitor walks under.
+  {
+    id: 'c3',
+    x: 331,
+    z: 1570,
+    radius: 3.4,
+    eaves: 2.7,
+    rise: 1.5,
+    sides: 6,
+    lookAt: [338.6, 1573],
+  },
+  {
+    id: 'c4',
+    x: 339.5,
+    z: 1587,
+    radius: 3,
+    eaves: 2.55,
+    rise: 1.3,
+    sides: 6,
+    lookAt: [336, 1595],
+  },
+  { id: 'c5', x: 348, z: 1608, radius: 2.8, eaves: 2.4, rise: 1.2, sides: 4, lookAt: [340, 1608] },
+  { id: 'c6', x: 333, z: 1648, radius: 3, eaves: 2.55, rise: 1.3, sides: 6, lookAt: [336, 1636] },
+]
+
+/** Plan distance to the nearest canopy's eaves line, or Infinity if there are none. */
+export function distanceToCanopy(x: number, z: number): number {
+  let best = Number.POSITIVE_INFINITY
+  for (const canopy of CANOPIES) {
+    best = Math.min(best, Math.hypot(x - canopy.x, z - canopy.z) - canopy.radius)
+  }
+  return best
+}
 
 /**
  * Instanced parts are placed in world space by their instance matrices, so the

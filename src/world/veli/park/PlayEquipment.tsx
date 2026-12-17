@@ -28,11 +28,22 @@ import {
   coverPark,
   createPartList,
 } from './site'
+import { buildFort, pipe, toWorld } from './structures'
 
 /**
- * The play kit on the east side of the rain tree: swings, slides, seesaws, a
- * roundabout, a jungle gym, spring rockers and a sand pit — galvanised pipe
- * under sun-faded enamel, which is what Kerala municipal play equipment is.
+ * The play kit on the east side of the rain tree: the fort, swings, slides,
+ * seesaws, a roundabout, a jungle gym, spring rockers and a sand pit —
+ * galvanised pipe under hard primary enamel, which is what Kerala municipal
+ * play equipment is.
+ *
+ * THE FORT is the centrepiece: three roofed towers at 2.4 m, 1.6 m and 1.0 m
+ * linked by two plank bridges, with a red tube slide off the tall tower, a
+ * yellow one off the middle, a ladder at the west end and a climbing wall at
+ * the east. Roughly 11 m by 10 m on plan and 5.3 m to the tallest apex, which
+ * makes it the biggest built thing in the park and the thing the eye lands on.
+ * (5.66 m to the finial tip above that apex.)
+ * Its dimensions live in `FORT` in ./site, not here, because ParkFurniture
+ * lays matting from the same table and the planting sampler avoids it.
  *
  * DRAW CALLS: 7 for the whole kit, at any distance.
  *   1 painted steel + plastic (every fixed frame, ladder, chute, rail, merged)
@@ -43,19 +54,6 @@ import {
  * Nothing here is ever re-created: geometry is built once in useMemo and the
  * only per-frame work is ~15 instance matrices.
  */
-
-/** Painted-steel pipe, the common material of every frame. */
-function pipe(radius: number, length: number, radialSegments = 7): CylinderGeometry {
-  return new CylinderGeometry(radius, radius, length, radialSegments, 1)
-}
-
-/** Rotates a local point by the piece's yaw and offsets it into the world. */
-function toWorld(piece: EquipmentPiece, lx: number, ly: number, lz: number): Vec3 {
-  const cos = Math.cos(piece.yaw)
-  const sin = Math.sin(piece.yaw)
-  // three's rotation-y: x' = x cos + z sin, z' = -x sin + z cos.
-  return [piece.x + lx * cos + lz * sin, ly, piece.z - lx * sin + lz * cos]
-}
 
 type SwingInstance = {
   pivot: Vec3
@@ -589,6 +587,9 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
         }
         case 'slide':
           buildSlide(piece, paint, hard, rng)
+          break
+        case 'structure':
+          buildFort(piece, paint, hard, rng)
           break
         case 'climber':
           buildClimber(piece, paint, hard, rng)

@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { createRng } from '../../layout'
 
 /**
@@ -14,6 +15,14 @@ import { createRng } from '../../layout'
  * a second per consumer — exactly the churn that causes GC hitches on the
  * mid-range Android phones this scene has to hold 30 fps on.
  */
+
+/**
+ * The seed the whole Veli corner is built from: the drop pattern, the gel
+ * order, the DJ's own fidgets and the rig geometry. Exported because the crowd
+ * layer needs the same one to fall back to, and because a magic 7701 copied
+ * into three modules is how two of them end up on different nights.
+ */
+export const DJ_SEED = 7701
 
 /** Four beats to the bar, eight bars to a phrase — standard dance-floor grid. */
 export const BEATS_PER_BAR = 4
@@ -210,4 +219,33 @@ export function createBeatClock(seed: number): BeatClock {
       return state
     },
   }
+}
+
+/* --------------------------------------------------------- react door --- */
+
+/**
+ * One beat clock for the whole evening, memoised for the lifetime of the
+ * component that calls it.
+ *
+ * WHY this exists: the rig, the DJ and the DANCERS all have to be on the same
+ * grid, and the dancers are rendered by `world/crowd`, which is a sibling of
+ * this module rather than a child of it. Before this the clock was created
+ * privately inside `VeliDj`, so the only thing the crowd could do was run a
+ * second clock on the same seed — identical in shape but a few frames adrift,
+ * because the two started integrating on different frames. The scene can now
+ * own the clock and hand the same object to both:
+ *
+ * ```tsx
+ * const beat = useDjBeatClock()
+ * <VeliDj night={night} phase={phase} clock={beat} />
+ * <Crowd night={night} phase={phase} beat={beat} />
+ * ```
+ *
+ * Both sides call `advance` at the top of their own frame callback; the first
+ * one each frame does the integration and the rest read the same answer, so
+ * subscriber order never matters. Omit `clock` on `VeliDj` and it still makes
+ * its own, which is what keeps the component usable on its own.
+ */
+export function useDjBeatClock(seed: number = DJ_SEED): BeatClock {
+  return useMemo(() => createBeatClock(seed), [seed])
 }

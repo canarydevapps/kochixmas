@@ -14,7 +14,7 @@
 import { BoxGeometry, BufferGeometry, Color, Float32BufferAttribute } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { FESTIVE_COLORS, createRng } from '../../layout'
-import { LAMPS, type Vec3 } from './site'
+import { CANOPIES, LAMPS, type Vec3 } from './site'
 
 /** Short posts that exist only to carry festoon strings. */
 export const FESTOON_POSTS: readonly { x: number; z: number; height: number }[] = [
@@ -187,6 +187,31 @@ export function buildLighting(seed = 31207): LightingBuild {
       bulbs,
       wireParts,
     )
+  }
+
+  /* A string of bulbs tucked up under the eaves of every shade canopy. These
+   * cost nothing — they join the one instanced bulb batch and the one haze
+   * cloud that already exist — and they are what turns six pale roofs into six
+   * lanterns after dark, which is how the canopies read in the reference
+   * photograph. Hung just inside the fascia so the roof hides the bulb itself
+   * and you see the light, not the lamp. */
+  for (const canopy of CANOPIES) {
+    const count = Math.max(6, Math.round((canopy.radius * Math.PI * 2) / 0.8))
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2
+      const colored = rng() > 0.72
+      bulbs.push({
+        position: [
+          canopy.x + Math.cos(angle) * (canopy.radius - 0.22),
+          canopy.eaves - 0.16,
+          canopy.z + Math.sin(angle) * (canopy.radius - 0.22),
+        ] as Vec3,
+        color: colored
+          ? palette[Math.floor(rng() * palette.length)]
+          : new Color(WARM_WHITE),
+        scale: colored ? 0.85 + rng() * 0.3 : 1.05 + rng() * 0.25,
+      })
+    }
   }
 
   // Lamp lenses: one glowing disc under each shade.

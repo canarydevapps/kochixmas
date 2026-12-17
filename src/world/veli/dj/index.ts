@@ -10,13 +10,36 @@
  *
  * `danceZone` is the contract for the crowd: this module renders the rig, the
  * lights and the DJ, and deliberately renders none of the audience.
+ *
+ * To put the dancers on the same kick as the lights, own the clock in the scene
+ * and hand the same object to both:
+ *
+ *   const beat = useDjBeatClock()
+ *   <VeliDj night={night} phase={phase} clock={beat} />
+ *   <Crowd night={night} phase={phase} beat={beat} />
  */
 export { VeliDj, default as DjSetup, DJ_STAND_X } from './DjSetup'
 export type { VeliDjProps, DjSetupProps } from './DjSetup'
 export { default as Dj } from './Dj'
 export type { DjProps } from './Dj'
 export * from './danceZone'
-export { createBeatClock, bpmForPhase, BEATS_PER_BAR, BARS_PER_PHRASE } from './beat'
+export {
+  BARS_PER_PHRASE,
+  BEATS_PER_BAR,
+  bpmForPhase,
+  createBeatClock,
+  DJ_SEED,
+  useDjBeatClock,
+} from './beat'
 export type { BeatClock, BeatState } from './beat'
 export { PAR_PALETTE, createDjLightRig, FIXTURE_COUNT } from './djLights'
-export type { Fixture, FixtureKind, DjLightRig } from './djLights'
+export type { Fixture, FixtureKind, DjLightRig, WallSpill } from './djLights'
+export {
+  createVideoWall,
+  WALL_BOTTOM,
+  WALL_CENTRE_Y,
+  WALL_HEIGHT,
+  WALL_WIDTH,
+  WALL_X,
+} from './videoWall'
+export type { VideoWall, VideoWallOptions } from './videoWall'

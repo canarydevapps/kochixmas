@@ -14,7 +14,15 @@
  *   rotation-y use `-heading` (see `yawForHeading` in ./site).
  */
 
-import { BENCHES, EQUIPMENT, GATES, PARK, faceTowards, isInsidePark } from './site'
+import {
+  BENCHES,
+  CANOPIES,
+  EQUIPMENT,
+  GATES,
+  PARK,
+  faceTowards,
+  isInsidePark,
+} from './site'
 
 export type Vec2 = readonly [number, number]
 
@@ -75,7 +83,10 @@ type QueueSpec = {
 const QUEUES: readonly QueueSpec[] = [
   { equipment: 'swings-main', at: [328.6, 1521.2], radius: 1.7, capacity: 6 },
   { equipment: 'slide-big', at: [343.8, 1526.4], radius: 1.4, capacity: 5 },
-  { equipment: 'climber', at: [330.4, 1543], radius: 1.8, capacity: 5 },
+  // At the foot of the fort's ladder, on the end of the approach path. The
+  // fort is three times the size of anything else here, so it queues like it.
+  { equipment: 'play-fort', at: [330.6, 1541.4], radius: 1.9, capacity: 9 },
+  { equipment: 'climber', at: [328.2, 1613], radius: 1.8, capacity: 5 },
   { equipment: 'roundabout', at: [339.6, 1559.8], radius: 1.5, capacity: 5 },
   { equipment: 'seesaw-north', at: [330.2, 1552.4], radius: 1.2, capacity: 3 },
   { equipment: 'seesaw-south', at: [330.3, 1563.8], radius: 1.2, capacity: 3 },
@@ -101,6 +112,11 @@ type WatchSpec = {
 const WATCHES: readonly WatchSpec[] = [
   { id: 'watch-north-court', at: [335.5, 1513], lookAt: [334, 1521], radius: 4.5, capacity: 14 },
   { id: 'watch-slide', at: [346, 1521], lookAt: [341.5, 1523], radius: 3, capacity: 8 },
+  // Three sides of the fort: the ladder end, and the mouth of each tube slide,
+  // where a parent stands to catch whoever comes out of it.
+  { id: 'watch-fort-west', at: [327.5, 1538], lookAt: [332, 1539], radius: 2.4, capacity: 7 },
+  { id: 'watch-fort-north', at: [336, 1533], lookAt: [336.5, 1537], radius: 2.6, capacity: 8 },
+  { id: 'watch-fort-south', at: [338, 1549], lookAt: [338, 1544], radius: 2.6, capacity: 8 },
   { id: 'watch-central-court', at: [336.5, 1552], lookAt: [340.5, 1558], radius: 5, capacity: 16 },
   { id: 'watch-seesaws', at: [324.5, 1558], lookAt: [327.5, 1558], radius: 2.6, capacity: 7 },
   { id: 'watch-toddler', at: [341, 1577.5], lookAt: [338.6, 1573], radius: 4.5, capacity: 14 },
@@ -141,6 +157,28 @@ function buildZones(): PlayZone[] {
       facing: faceTowards(watch.at[0], watch.at[1], watch.lookAt),
       capacity: watch.capacity,
       lateNight: 0.3,
+    })
+  }
+
+  /**
+   * Under each shade canopy. These are `watch` zones, deliberately — NOT a new
+   * kind. `PLAY_BEHAVIOURS` in crowd/behaviours is a record keyed by
+   * PlayZoneKind and crowdFlow branches on the same four strings, so inventing
+   * a fifth would be an undefined lookup in two other agents' modules. Standing
+   * in the shade looking at the play is what `watch` already means.
+   */
+  for (const canopy of CANOPIES) {
+    zones.push({
+      id: `shelter-${canopy.id}`,
+      kind: 'watch',
+      equipment: null,
+      center: [canopy.x, 0, canopy.z],
+      // Inside the posts, so nobody stands with a column through their chest.
+      radius: Math.max(0.8, canopy.radius - 1.1),
+      facing: faceTowards(canopy.x, canopy.z, canopy.lookAt),
+      capacity: Math.round(canopy.radius * 2.4),
+      // A roof is worth more as the night cools and the dew comes down.
+      lateNight: 0.55,
     })
   }
 
@@ -248,9 +286,20 @@ export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
     [336, 1516],
     [345, 1524],
   ],
+  // The fort blocks the old straight spur at z = 1541: the approach now dead
+  // ends at its matting and the walkers go round, north or south. These three
+  // mirror PATHS in ./site exactly — agents walk on paving that exists.
   [
     [322.3, 1541],
-    [338, 1541],
+    [328.8, 1541],
+  ],
+  [
+    [322.3, 1532],
+    [348.5, 1530],
+  ],
+  [
+    [322.3, 1550],
+    [345, 1549],
   ],
   [
     [322.3, 1558],

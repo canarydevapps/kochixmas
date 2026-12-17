@@ -16,7 +16,9 @@ import { createRng } from '../../layout'
 import { FESTOON_POSTS, buildLighting, lampBrightness } from './Lighting'
 import {
   BENCHES,
+  CANOPIES,
   EQUIPMENT,
+  FORT,
   GATES,
   LAMPS,
   PALETTE,
@@ -24,33 +26,49 @@ import {
   PARK_CENTRE,
   PATHS,
   type EquipmentPiece,
-  type Vec3,
+  type PartList,
+  canopyClearanceAt,
   coverPark,
   createPartList,
+  distanceToCanopy,
+  distanceToFort,
   faceTowards,
   isInsidePark,
   parkEastFenceAt,
 } from './site'
+import { buildCanopy, buildPalm } from './structures'
 
 /**
  * Everything in the park that is not play equipment: the paving, the lawn, the
  * rubber safety matting, the compound wall and railing, benches, bins, lamp
- * posts, ornamental planting — and the festoons and lamp glow from Lighting.
+ * posts, the white shade canopies, ornamental planting and palms — and the
+ * festoons and lamp glow from Lighting.
  *
- * DRAW CALLS: 10.
+ * DRAW CALLS: 6.
  *   1 ground (lawn, paths, mats — one merged, vertex-coloured plane set)
- *   1 masonry and timber (wall plinth, kerbs, bench frames and slats, bins)
- *   1 painted steel (railings, lamp posts, festoon posts, bin bodies)
- *   4 planting (shrubs, trunks, ashoka crowns, round crowns)
- *   1 festoon wire   1 bulbs + lenses   1 additive haze
- * The last three plus the shrubs switch off beyond 240 m, where they are
- * sub-pixel: that is the LOD.
+ *   1 masonry and fabric (wall plinth, kerbs, benches, canopy roofs)
+ *   1 painted steel (railings, lamps, festoon posts and wire, canopy columns)
+ *   1 planting (shrubs, trunks, ashoka crowns, round crowns, palms — baked)
+ *   1 bulbs + lenses   1 additive haze
+ * This was 10. The four instanced planting batches are now one baked geometry
+ * and the festoon wire rides along in the steel; the two that remain separate
+ * must, because they are unlit and additive respectively.
+ *
+ * The bulbs and the haze switch off beyond DETAIL_RANGE. Everything else draws
+ * at any distance: from across Veli Ground the park's glow is most of what you
+ * can see of it, so cutting it early is cutting the thing itself.
  */
 
 type Vec2 = readonly [number, number]
 
-/** Beyond this the small stuff is smaller than a pixel on a phone. */
-const DETAIL_RANGE = 240
+/**
+ * Beyond this the festoon bulbs are smaller than a pixel. It used to be 240 m,
+ * which also switched off the shrubs; now that only two draw calls hang off it
+ * and both are the park's night-time glow, it reaches much further — the glow
+ * is how the park reads from the far side of Veli Ground, and killing it at
+ * 240 m put a dark hole where the brief wants the eye to land.
+ */
+const DETAIL_RANGE = 650
 
 /**
  * Sodium-lamp warmth. The park is allowed no real lights, so without this the
@@ -138,6 +156,32 @@ function pieceRect(
   )
 }
 
+/**
+ * An arbitrary rectangle in a piece's local frame, as world corners. `pieceRect`
+ * can only centre a rectangle and slide it along local x; the fort's matting is
+ * three rectangles that are off-centre in both axes, so it needs this.
+ */
+function localRect(
+  piece: EquipmentPiece,
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+): Vec2[] {
+  const cos = Math.cos(piece.yaw)
+  const sin = Math.sin(piece.yaw)
+  const corners: Vec2[] = [
+    [x0, z0],
+    [x1, z0],
+    [x1, z1],
+    [x0, z1],
+  ]
+  return corners.map(
+    ([lx, lz]) =>
+      [piece.x + lx * cos + lz * sin, piece.z - lx * sin + lz * cos] as Vec2,
+  )
+}
+
 /** Shortest distance from a point to a line segment, in plan. */
 function distanceToSegment(x: number, z: number, from: Vec2, to: Vec2): number {
   const dx = to[0] - from[0]
@@ -153,7 +197,7 @@ function distanceToSegment(x: number, z: number, from: Vec2, to: Vec2): number {
  * Hardscape builders
  * ------------------------------------------------------------------ */
 
-type Parts = ReturnType<typeof createPartList>
+type Parts = PartList
 
 /**
  * A run of compound wall: a low masonry plinth with tubular railing above it,
@@ -352,7 +396,19 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     /* --- Rubber safety matting under each piece of equipment --- */
     for (const piece of EQUIPMENT) {
       const color = rng() > 0.5 ? PALETTE.matRed : PALETTE.matGreen
-      if (piece.kind === 'swings') {
+      if (piece.kind === 'structure') {
+        /* The fort's safety surface is the union of the three local rectangles
+         * it declares as its plan obstacle, each grown by 0.9 m of run-off.
+         * One box round the lot would be 12 by 10 m and would swallow both
+         * flank paths; three rectangles follow the L the fort actually is. */
+        for (const [x0, z0, x1, z1] of FORT.obstacles) {
+          ground.add(
+            flatQuad(localRect(piece, x0 - 0.9, z0 - 0.9, x1 + 0.9, z1 + 0.9), 0.07),
+            PALETTE.matRed,
+            { shade: 0.92 },
+          )
+        }
+      } else if (piece.kind === 'swings') {
         // Long enough to cover the swept arc in front of and behind the seats.
         const span = (piece.bays - 1) * (piece.toddler ? 1.45 : 1.8) + 2.4
         ground.add(flatQuad(pieceRect(piece, span, piece.size * 2.6), 0.07), color, {
@@ -426,13 +482,22 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       })
     }
 
+    /* --- Shade canopies --- */
+    for (const canopy of CANOPIES) buildCanopy(steel, masonry, canopy, rng)
+
     /* --- Planting. Rejection sampling keeps shrubs off the paving and --- *
      * out of the swept volume of anything that moves.                      */
     const isClear = (x: number, z: number, clearance: number): boolean => {
       if (!isInsidePark(x, z, 2.2)) return false
       for (const piece of EQUIPMENT) {
+        // The fort is an 11 m L; a radius around its centre would be either
+        // far too small or would condemn the whole north court. It measures
+        // itself, below.
+        if (piece.kind === 'structure') continue
         if (Math.hypot(x - piece.x, z - piece.z) < piece.size * 1.6 + clearance) return false
       }
+      if (distanceToFort(x, z) < 1.6 + clearance) return false
+      if (distanceToCanopy(x, z) < 0.9 + clearance) return false
       for (const run of PATHS) {
         if (distanceToSegment(x, z, run.from, run.to) < run.width / 2 + clearance) return false
       }
@@ -442,67 +507,105 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       for (const lamp of LAMPS) {
         if (Math.hypot(x - lamp.x, z - lamp.z) < 1.2 + clearance) return false
       }
+      for (const post of FESTOON_POSTS) {
+        if (Math.hypot(x - post.x, z - post.z) < 1.2 + clearance) return false
+      }
       return true
     }
 
-    const shrubs: { position: Vec3; scale: Vec3; color: Color }[] = []
-    const trunks: { position: Vec3; scale: Vec3 }[] = []
-    const ashoka: { position: Vec3; scale: Vec3; color: Color }[] = []
-    const crowns: { position: Vec3; scale: Vec3; color: Color }[] = []
+    /**
+     * ONE batch for every green thing: shrubs, ornamental trees and palms, all
+     * baked with vertex colours into a single geometry. These were four drei
+     * <Instances> before, which cost four draw calls to save about 9000
+     * triangles of memory — the wrong trade on a phone, where the frame is
+     * bound by draw calls and 9000 triangles is a rounding error. Baking also
+     * lets the palms lean individually, which instancing could not.
+     */
+    const planting = createPartList()
 
-    for (let attempt = 0; attempt < 900 && shrubs.length < 78; attempt++) {
+    for (let attempt = 0; attempt < 900 && planting.length < 78; attempt++) {
       const x = PARK.west + 1 + rng() * 36
       const z = PARK.north + 2 + rng() * 156
       if (!isClear(x, z, 0.8)) continue
       const spread = 0.5 + rng() * 0.55
-      shrubs.push({
-        position: [x, spread * 0.55, z],
-        scale: [spread, spread * (0.7 + rng() * 0.4), spread],
-        color: new Color(rng() > 0.45 ? PALETTE.shrubDark : PALETTE.shrubLight),
-      })
+      planting.add(
+        new IcosahedronGeometry(1, 1),
+        rng() > 0.45 ? PALETTE.shrubDark : PALETTE.shrubLight,
+        {
+          position: [x, spread * 0.55, z],
+          scale: [spread, spread * (0.7 + rng() * 0.4), spread],
+          shade: 0.85 + rng() * 0.3,
+        },
+      )
     }
 
     // Ornamental trees: slim Ashoka columns along the walls and a few
     // round-crowned ones on the lawn. Never another rain tree.
-    for (let attempt = 0; attempt < 600 && trunks.length < 22; attempt++) {
+    let trees = 0
+    for (let attempt = 0; attempt < 600 && trees < 22; attempt++) {
       const x = PARK.west + 2 + rng() * 34
       const z = PARK.north + 4 + rng() * 150
       if (!isClear(x, z, 2.4)) continue
       const column = rng() > 0.42
       const height = column ? 5.2 + rng() * 2.2 : 3.6 + rng() * 1.6
-      trunks.push({
+      // Under the rain tree's crown the sky has a ceiling. Anything that would
+      // grow up through it is simply not planted there.
+      if (height + 0.6 > canopyClearanceAt(x, z)) continue
+      trees += 1
+      planting.add(new CylinderGeometry(0.1, 0.16, 1, 6, 1), PALETTE.bark, {
         position: [x, height * 0.22, z],
         scale: [0.5 + rng() * 0.25, height * 0.44, 0.5 + rng() * 0.25],
       })
       if (column) {
-        ashoka.push({
+        planting.add(new ConeGeometry(1, 1, 7, 1), rng() > 0.5 ? '#2d5f38' : '#356b3d', {
           position: [x, height * 0.62, z],
           scale: [0.78 + rng() * 0.2, height * 0.72, 0.78 + rng() * 0.2],
-          color: new Color(rng() > 0.5 ? '#2d5f38' : '#356b3d'),
         })
       } else {
         const spread = 1.5 + rng() * 0.8
-        crowns.push({
+        planting.add(new IcosahedronGeometry(1, 1), rng() > 0.5 ? '#3c7340' : '#4a8248', {
           position: [x, height * 0.72, z],
           scale: [spread, spread * 0.78, spread],
-          color: new Color(rng() > 0.5 ? '#3c7340' : '#4a8248'),
         })
       }
     }
+
+    // Coconut palms. Height-capped against the rain tree's crown, so none of
+    // them ever pushes a frond up through its underside.
+    let palms = 0
+    for (let attempt = 0; attempt < 700 && palms < 14; attempt++) {
+      const x = PARK.west + 3 + rng() * 32
+      const z = PARK.north + 6 + rng() * 148
+      if (!isClear(x, z, 3.2)) continue
+      const wanted = 6.2 + rng() * 2.8
+      const ceiling = canopyClearanceAt(x, z) - 1.4
+      if (ceiling < 5) continue
+      palms += 1
+      buildPalm(
+        planting,
+        x,
+        z,
+        Math.min(wanted, ceiling),
+        0.5 + rng() * 0.7,
+        rng() * Math.PI * 2,
+        rng,
+      )
+    }
+
+    /* --- Festoon wire, merged into the steel batch rather than a mesh of --- *
+     * its own: it is a dark 35 mm line, and at that size nobody can tell a    *
+     * painted wire from a galvanised one. One draw call saved.               */
+    const lighting = buildLighting()
+    // `add` takes ownership and disposes the source; nothing renders
+    // `lighting.wire` after this point, only its bulbs, lenses and haze.
+    steel.add(lighting.wire, '#2a2622', { shade: 0.9 })
 
     return {
       groundGeometry: ground.merge(),
       steelGeometry: steel.merge(),
       masonryGeometry: masonry.merge(),
-      shrubs,
-      trunks,
-      ashoka,
-      crowns,
-      lighting: buildLighting(),
-      shrubGeometry: coverPark(new IcosahedronGeometry(1, 1)),
-      trunkGeometry: coverPark(new CylinderGeometry(0.1, 0.16, 1, 6, 1)),
-      ashokaGeometry: coverPark(new ConeGeometry(1, 1, 7, 1)),
-      crownGeometry: coverPark(new IcosahedronGeometry(1, 1)),
+      plantingGeometry: coverPark(planting.merge()),
+      lighting,
     }
   }, [])
 
@@ -535,7 +638,9 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
         />
       </mesh>
 
-      {/* Wall plinth, gate piers, bench frames and slats. */}
+      {/* Wall plinth, gate piers, bench frames, and the canopy roofs. The
+          roofs carry vertex colours above 1.0, which is what makes them the
+          brightest surface in the park under the same emissive wash. */}
       <mesh geometry={build.masonryGeometry} castShadow receiveShadow>
         <meshStandardMaterial
           vertexColors
@@ -545,7 +650,7 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
         />
       </mesh>
 
-      {/* Railings, lamp posts, festoon posts, bins. */}
+      {/* Railings, lamp posts, festoon posts and wire, bins, canopy columns. */}
       <mesh geometry={build.steelGeometry} castShadow>
         <meshStandardMaterial
           vertexColors
@@ -556,75 +661,18 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
         />
       </mesh>
 
-      {/* Ornamental trees: trunks, Ashoka columns, round crowns. */}
-      <Instances limit={Math.max(1, build.trunks.length)} geometry={build.trunkGeometry}>
+      {/* Every green thing: shrubs, Ashoka columns, round crowns, palms. */}
+      <mesh geometry={build.plantingGeometry} castShadow receiveShadow>
         <meshStandardMaterial
-          color={PALETTE.bark}
-          roughness={1}
-          emissive={LAMP_WASH_COLOR}
-          emissiveIntensity={lampWash * 0.5}
-        />
-        {build.trunks.map((trunk, index) => (
-          <Instance key={`trunk-${index}`} position={trunk.position} scale={trunk.scale} />
-        ))}
-      </Instances>
-      <Instances limit={Math.max(1, build.ashoka.length)} geometry={build.ashokaGeometry}>
-        <meshStandardMaterial
+          vertexColors
           roughness={0.95}
           flatShading
           emissive={LAMP_WASH_COLOR}
           emissiveIntensity={lampWash * 0.5}
         />
-        {build.ashoka.map((tree, index) => (
-          <Instance
-            key={`ashoka-${index}`}
-            position={tree.position}
-            scale={tree.scale}
-            color={tree.color}
-          />
-        ))}
-      </Instances>
-      <Instances limit={Math.max(1, build.crowns.length)} geometry={build.crownGeometry}>
-        <meshStandardMaterial
-          roughness={0.95}
-          flatShading
-          emissive={LAMP_WASH_COLOR}
-          emissiveIntensity={lampWash * 0.5}
-        />
-        {build.crowns.map((tree, index) => (
-          <Instance
-            key={`crown-${index}`}
-            position={tree.position}
-            scale={tree.scale}
-            color={tree.color}
-          />
-        ))}
-      </Instances>
-
-      {/* Festoon wire is lit, not emissive: it should read as a dark line. */}
-      <mesh geometry={build.lighting.wire}>
-        <meshStandardMaterial color="#2a2622" roughness={0.9} />
       </mesh>
 
       <group ref={detail}>
-        {/* Shrubs and flower beds. */}
-        <Instances limit={Math.max(1, build.shrubs.length)} geometry={build.shrubGeometry}>
-          <meshStandardMaterial
-            roughness={1}
-            flatShading
-            emissive={LAMP_WASH_COLOR}
-            emissiveIntensity={lampWash * 0.5}
-          />
-          {build.shrubs.map((shrub, index) => (
-            <Instance
-              key={`shrub-${index}`}
-              position={shrub.position}
-              scale={shrub.scale}
-              color={shrub.color}
-            />
-          ))}
-        </Instances>
-
         {/* Festoon bulbs and lamp lenses — emissive geometry, no real lights. */}
         <Instances
           limit={build.lighting.bulbs.length + build.lighting.lenses.length}

@@ -15,8 +15,9 @@ import { activityAt } from './playZones'
  * Wrapping it in a positioned group would move the park off the surveyed
  * ground and away from the zones `playZones` publishes to the crowd.
  *
- * TOTAL DRAW CALLS: 17 near, 13 far (see PlayEquipment and ParkFurniture).
- * Per-frame CPU: about 15 instance matrices, and nothing at all beyond 320 m.
+ * TOTAL DRAW CALLS: 13 near, 11 beyond 650 m (see PlayEquipment and
+ * ParkFurniture). Per-frame CPU: about 15 instance matrices, and nothing at
+ * all beyond 320 m.
  *
  * NIGHT: the park carries no three.js lights of its own, so `night` also
  * drives a warm emissive floor on every surface — the wash the lamp posts

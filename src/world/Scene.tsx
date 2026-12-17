@@ -26,7 +26,7 @@ import Stalls from './shops/Stalls'
 import { Stage, ledMessageAt, programmeAt } from './stage'
 import Traffic from './traffic'
 import type { VehicleKindId, VehicleState } from './traffic'
-import { VeliDj } from './veli/dj'
+import { VeliDj, useDjBeatClock } from './veli/dj'
 import VeliPark from './veli/park'
 import type { AvatarAnimState } from './avatar/animations'
 import type { AvatarAppearance } from './avatar/AvatarRig'
@@ -224,6 +224,14 @@ export default function Scene({
   blockedIds,
 }: SceneProps) {
   const night = daylight.nightFactor
+
+  /**
+   * ONE beat clock for the whole festival. The DJ rig owns it and the dance
+   * floor borrows it, so the lights and the bodies move on the same kick.
+   * Without this the crowd ran a private clock on the same seed -- which
+   * matches from mount, but a remount leaves the dancers off the rig's grid.
+   */
+  const beat = useDjBeatClock()
   // The evening's running order, keyed to the Kochi clock.
   const programme = programmeAt(daylight.hour)
 
@@ -305,7 +313,7 @@ export default function Scene({
         `phase` is what fills the floor -- 38 dancers early, 319 by mid-evening,
         front-biased and facing the decks.
       */}
-      <Crowd night={night} phase={phase} density={1} center={WORLD_CENTER} />
+      <Crowd night={night} phase={phase} density={1} center={WORLD_CENTER} beat={beat} />
 
       {/*
         Everything below was written in the old Fort Kochi frame, against Veli
@@ -354,7 +362,7 @@ export default function Scene({
           The DJ rig, west of the tree. Like the park, it is already in surveyed
           metres and placed relative to the trunk, so it mounts with no transform.
         */}
-        <VeliDj night={night} phase={phase} />
+        <VeliDj night={night} phase={phase} clock={beat} />
 
         {/*
           The play park, east of the tree. Mounted with NO transform on purpose:
