@@ -33,7 +33,10 @@ export default function Countdown({
   return (
     <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-5 sm:p-8">
       <header className="text-center">
-        <p className="text-[0.6rem] tracking-[0.4em] text-white/50 uppercase sm:text-xs">
+        <p className="text-base font-semibold tracking-[0.3em] text-white/85 lowercase sm:text-xl">
+          {EVENT.brand}
+        </p>
+        <p className="mt-1 text-[0.55rem] tracking-[0.4em] text-white/40 uppercase sm:text-[0.65rem]">
           {EVENT.venue} · {EVENT.city}
         </p>
       </header>

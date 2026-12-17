@@ -1,0 +1,4 @@
+# Keep source line endings stable so builds hash identically everywhere.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

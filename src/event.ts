@@ -3,6 +3,8 @@
  * here — nothing in the 3D world hard-codes them.
  */
 export const EVENT = {
+  /** Shown as the wordmark on screen and as the browser tab title. */
+  brand: 'canarymas',
   city: 'Kochi',
   venue: 'Fort Kochi',
   year: 2027,
