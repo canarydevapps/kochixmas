@@ -2,7 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useImperativeHandle, useMemo, useRef } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
-import type { Mesh, Object3D, PerspectiveCamera } from 'three'
+import type { Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
 import AvatarRig, { AVATAR_BASE_HEIGHT, avatarScaleFor } from './AvatarRig'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
 import {
@@ -14,6 +14,29 @@ import {
 } from './animations'
 import type { AvatarAnimState, AvatarEmote } from './animations'
 import { pollGamepad, useAvatarInput } from '../../avatar/useAvatarInput'
+import {
+  FOLLOW_CAMERA,
+  createFollowCamera,
+  orbitFollowCamera,
+  updateFollowCamera,
+} from './camera/followCamera'
+import type { FollowCameraConfig, FollowCameraInput } from './camera/followCamera'
+import { buildVeliCameraObstacles } from './camera/festivalObstacles'
+import {
+  EMPTY_OBSTACLES,
+  createObstacleIndex,
+  offsetObstacles,
+} from './camera/obstacles'
+import type { ObstacleSet } from './camera/obstacles'
+import { TREE as PARK_TREE } from '../veli/park/site'
+import { TREE as SITE_TREE } from '../marine/composition'
+import {
+  clamp,
+  createSpring,
+  shortestAngle,
+  snapSpring,
+  stepAngleSpring,
+} from './camera/spring'
 
 /**
  * Third-person character controller, framed to match the GTA V reference the
@@ -21,10 +44,12 @@ import { pollGamepad, useAvatarInput } from '../../avatar/useAvatarInput'
  * ~11 degrees so you can read the ground ahead, character sitting slightly off
  * frame centre.
  *
- * The camera is never parented to the avatar — it is placed each frame from a
- * damped yaw / pitch / distance, so it trails the body the way a camera
- * operator would. (Parenting it to the head would be first person with extra
- * steps, and would inherit every animation bob.)
+ * The camera itself lives in `./camera/followCamera` — a pure numeric rig with
+ * no three.js and no React, so it can be driven for a hundred thousand frames
+ * in a bare Node process and have its framerate independence, its lack of
+ * overshoot and its collision actually MEASURED rather than eyeballed. This
+ * file is the part that cannot be: input binding, the character simulation, and
+ * copying the rig's output onto the real camera.
  *
  * Movement is a true character controller: the avatar turns toward the
  * camera-relative input direction and then walks along its OWN facing. Walking
@@ -32,43 +57,11 @@ import { pollGamepad, useAvatarInput } from '../../avatar/useAvatarInput'
  * so we simply never do it.
  */
 
-const TAU = Math.PI * 2
-
-/** Everything worth tuning by eye. Pass a partial via `cameraConfig`. */
-export type ThirdPersonCameraConfig = {
-  /** Metres behind the avatar. */
-  distance: number
-  minDistance: number
-  maxDistance: number
-  /**
-   * Resting elevation of the camera above the aim point, radians. The camera's
-   * own downward tilt ends up roughly the same angle.
-   * With the defaults the lens sits at aimHeight + distance*sin(pitch)
-   * = 1.20 + 3.9*0.199 = ~1.98 m, looking down ~11.4 degrees.
-   */
-  pitch: number
-  pitchMin: number
-  pitchMax: number
-  /** Height above the avatar's feet the camera aims at, metres. Lower than the
-   *  chest on purpose: it pushes the head up to about a third from the top of
-   *  frame, as in the reference shot. */
-  aimHeight: number
-  /** Metres the framing is nudged sideways. POSITIVE puts the character to the
-   *  RIGHT of frame centre (the camera trucks left), keeping the view straight
-   *  ahead clear. */
-  shoulderOffset: number
-  /** Vertical field of view, degrees. */
-  fov: number
-  /** Easing rates, in "e-folds per second". Higher = tighter, less lag. */
-  positionDamping: number
-  targetDamping: number
-  orbitDamping: number
-  /** Seconds after a manual look before the camera drifts back behind. */
-  autoFollowDelay: number
-  autoFollowRate: number
-  /** Camera collision. */
-  collisionSkin: number
-  collisionMinDistance: number
+/**
+ * The camera rig, plus the input sensitivities that are properties of the mouse
+ * and the pad rather than of the camera. Pass a partial via `cameraConfig`.
+ */
+export type ThirdPersonCameraConfig = FollowCameraConfig & {
   /** Radians of orbit per pixel dragged. */
   dragSensitivity: number
   /** Radians per second at full right-stick deflection. */
@@ -79,22 +72,7 @@ export type ThirdPersonCameraConfig = {
 
 /** Defaults, matched to the GTA V framing reference. */
 export const GTA_CAMERA: ThirdPersonCameraConfig = {
-  distance: 3.9,
-  minDistance: 2.2,
-  maxDistance: 9,
-  pitch: 0.2,
-  pitchMin: -0.2,
-  pitchMax: 1.0,
-  aimHeight: 1.2,
-  shoulderOffset: 0.45,
-  fov: 55,
-  positionDamping: 7,
-  targetDamping: 10,
-  orbitDamping: 12,
-  autoFollowDelay: 1.4,
-  autoFollowRate: 1.6,
-  collisionSkin: 0.3,
-  collisionMinDistance: 1.1,
+  ...FOLLOW_CAMERA,
   dragSensitivity: 0.0042,
   stickSensitivity: 2.4,
   zoomStep: 0.5,
@@ -103,8 +81,16 @@ export const GTA_CAMERA: ThirdPersonCameraConfig = {
 /** Body feel. Separate from the camera because they are tuned against
  *  different things — these against the walk cycle, those against the eye. */
 export const AVATAR_MOTION = {
-  /** How fast the body swings round to face the input direction. */
-  turnDamping: 11,
+  /**
+   * Seconds for the body to come round to a new heading, standing still and at
+   * a sprint. A spring, not a snap: the old controller teleported the heading
+   * whenever speed was under 0.15 m/s, which meant every departure from a
+   * standstill began with a one-frame pop of the whole avatar.
+   */
+  turnSmoothing: 0.085,
+  sprintTurnSmoothing: 0.2,
+  /** Hard cap on turn rate, radians/second. About one turn per second. */
+  maxTurnRate: 7.5,
   /** Speed ramps, so the gait never has to jump a cadence. */
   accelDamping: 9,
   decelDamping: 14,
@@ -117,6 +103,16 @@ export const AVATAR_MOTION = {
  *  camera against the floor. */
 const MAX_COLLIDER_RADIUS = 60
 const COLLIDER_REFRESH = 1.0
+
+/**
+ * How far around the player the analytic obstacle set is kept live, and how
+ * often that window is rebuilt. The boom is only a few metres long, so there is
+ * no point distance-testing the DJ rig while you are in the park — but rebuild
+ * it often enough that nothing can be walked up to between refreshes. At the
+ * 5.4 m/s sprint, 0.25 s covers 1.35 m, well inside the 14 m window.
+ */
+const OBSTACLE_WINDOW = 14
+const OBSTACLE_REFRESH = 0.25
 
 export type SurfaceSpeedFn = (x: number, z: number) => number
 export type GroundHeightFn = (x: number, z: number) => number
@@ -176,7 +172,17 @@ export type ThirdPersonControllerProps = {
   enabled?: boolean
   /** Overrides on top of GTA_CAMERA. */
   cameraConfig?: Partial<ThirdPersonCameraConfig>
-  /** Pull the camera in when scenery blocks it. Default true. */
+  /**
+   * Analytic camera collision — the tree trunk, the fort, the canopy roofs, the
+   * DJ rig. Default true. Pass `false` to disable, or an `ObstacleSet` to
+   * replace the festival table with your own (useful if the Veli cluster is
+   * carried onto the site by a different transform than the one derived here).
+   */
+  cameraObstacles?: boolean | ObstacleSet
+  /**
+   * Also raycast real scene meshes, to catch scenery the analytic table does
+   * not know about (stalls, the stage, the Pappanji). Default true.
+   */
   cameraCollision?: boolean
   /** Restrict the collision raycast to these objects (cheaper, more
    *  predictable). Default: every reasonably sized mesh in the scene. */
@@ -190,17 +196,6 @@ export type ThirdPersonControllerProps = {
   /** Rendered inside the avatar group — name tags, held props, lights. */
   children?: ReactNode
   ref?: Ref<ThirdPersonHandle>
-}
-
-const clamp = (value: number, min: number, max: number) =>
-  value < min ? min : value > max ? max : value
-
-/** Signed shortest way round from `from` to `to`. */
-function shortestAngle(from: number, to: number): number {
-  let delta = (to - from) % TAU
-  if (delta > Math.PI) delta -= TAU
-  if (delta < -Math.PI) delta += TAU
-  return delta
 }
 
 /** Frame-rate independent easing factor — vital when mobile drops to 30 fps. */
@@ -305,6 +300,18 @@ export function speedForHold(
   return jog + (sprint - jog) * t * t * (3 - 2 * t)
 }
 
+/**
+ * The Veli cluster (tree, park, DJ rig) is authored in the Fort Kochi survey
+ * frame and carried onto the composed Marine Drive site by ONE group offset in
+ * the scene. The camera walks in composed-site metres, so the obstacle table
+ * has to be carried by the same offset — derived from the two modules' own
+ * idea of where the rain tree stands rather than copied, so it cannot drift.
+ */
+export const VELI_SITE_OFFSET: readonly [number, number] = [
+  SITE_TREE[0] - PARK_TREE.x,
+  SITE_TREE[1] - PARK_TREE.z,
+]
+
 export default function ThirdPersonController({
   appearance,
   spawn = [0, 0, 0],
@@ -317,6 +324,7 @@ export default function ThirdPersonController({
   emote = null,
   enabled = true,
   cameraConfig,
+  cameraObstacles = true,
   cameraCollision = true,
   collideWith,
   positionRef,
@@ -352,37 +360,79 @@ export default function ThirdPersonController({
   // Mount-only: `spawn` places the avatar once, it is not a leash.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const position = useMemo(() => new Vector3(spawn[0], spawn[1], spawn[2]), [])
-  const heading = useRef(spawnHeading)
+  /** Body facing, as a critically damped spring rather than a lerp or a snap. */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const heading = useMemo(() => createSpring(spawnHeading), [])
   const speed = useRef(0)
   /** Seconds of sustained movement. Drives the walk -> jog -> run build-up. */
   const held = useRef(0)
   /** Seconds since input stopped, so a momentary pause does not reset momentum. */
   const idleFor = useRef(0)
-  const yaw = useRef(spawnHeading)
-  const pitch = useRef(cfg.pitch)
-  const orbitYaw = useRef(spawnHeading)
-  const orbitPitch = useRef(cfg.pitch)
-  const distance = useRef(cfg.distance)
-  const smoothDistance = useRef(cfg.distance)
-  const lastLookAt = useRef(-Infinity)
+  /** The player's own dolly, metres on top of the config distance. */
+  const zoom = useRef(0)
   const reportTimer = useRef(0)
-  const needsCameraSnap = useRef(true)
+  /**
+   * The frame clock, mirrored for the DOM listeners. They used to stamp
+   * `performance.now() / 1000`, which is PAGE uptime, against a frame time that
+   * is seconds-since-mount: the two are minutes apart, so one mouse drag put
+   * `lastManualLook` far in the future and auto-follow never ran again.
+   */
+  const frameTime = useRef(0)
 
   const animator = useMemo(() => createAnimator('idle'), [])
   const colliders = useRef<Object3D[]>([])
   const colliderAge = useRef(Infinity)
   const raycaster = useMemo(() => new Raycaster(), [])
+  /** Reused hit buffer: `intersectObjects` allocates a fresh array otherwise,
+   *  which is one throwaway array and one sort per frame for the whole session. */
+  const hits = useMemo<Intersection[]>(() => [], [])
 
-  const scratch = useMemo(
+  /* ---------------- the camera rig ---------------- */
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rigCamera = useMemo(() => createFollowCamera(cfg, spawnHeading), [])
+
+  /**
+   * The full obstacle table, built once, and a windowed view of it that is
+   * rebuilt a few times a second around the player. The window is what the
+   * sphere cast actually walks, so the cost of the cast does not grow with the
+   * size of the world.
+   */
+  const obstacleIndex = useMemo(() => {
+    const source: ObstacleSet =
+      cameraObstacles === false
+        ? EMPTY_OBSTACLES
+        : cameraObstacles === true
+          ? offsetObstacles(
+              buildVeliCameraObstacles(),
+              VELI_SITE_OFFSET[0],
+              VELI_SITE_OFFSET[1],
+            )
+          : cameraObstacles
+    return createObstacleIndex(source)
+  }, [cameraObstacles])
+  const obstacleAge = useRef(Infinity)
+
+  const cameraInput = useMemo<FollowCameraInput>(
     () => ({
-      desired: new Vector3(),
-      target: new Vector3(),
-      smoothTarget: new Vector3(),
-      camPos: new Vector3(),
-      offset: new Vector3(),
+      x: spawn[0],
+      y: spawn[1],
+      z: spawn[2],
+      groundY: spawn[1],
+      heading: spawnHeading,
+      speed: 0,
+      topSpeed: SPRINT_SPEED,
+      zoom: 0,
+      time: 0,
     }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
+
+  // Two reused vectors: three's camera and raycaster APIs want Vector3, and
+  // allocating one per frame is 3,600 objects a minute for the GC to walk.
+  const scratchLook = useMemo(() => new Vector3(), [])
+  const scratchDir = useMemo(() => new Vector3(), [])
 
   const report = useMemo<AvatarMoveReport>(
     () => ({ position, heading: spawnHeading, speed: 0, state: 'idle', running: false }),
@@ -394,36 +444,37 @@ export default function ThirdPersonController({
     ref,
     () => ({
       position,
-      getHeading: () => heading.current,
+      getHeading: () => heading.value,
       getSpeed: () => speed.current,
       shake: shakeCamera,
       teleport: (x: number, y: number, z: number, facing?: number) => {
         position.set(x, y, z)
         if (facing !== undefined) {
-          heading.current = facing
-          orbitYaw.current = facing
-          yaw.current = facing
+          snapSpring(heading, facing)
+          rigCamera.orbitYaw = facing
         }
         speed.current = 0
-        needsCameraSnap.current = true
+        held.current = 0
+        rigCamera.needsSnap = true
       },
     }),
-    [position],
+    [position, heading, rigCamera],
   )
 
   /* ---------------- field of view ---------------- */
 
+  // The rig drives `fov` every frame (it widens with speed, which is where most
+  // of the sense of velocity comes from), so this effect only has to remember
+  // what the FOV was and hand it back on unmount.
   useEffect(() => {
     const perspective = camera as PerspectiveCamera
     if (!perspective.isPerspectiveCamera) return
     const previous = perspective.fov
-    perspective.fov = cfg.fov
-    perspective.updateProjectionMatrix()
     return () => {
       perspective.fov = previous
       perspective.updateProjectionMatrix()
     }
-  }, [camera, cfg.fov])
+  }, [camera])
 
   /* ---------------- camera orbit input ---------------- */
 
@@ -451,13 +502,13 @@ export default function ThirdPersonController({
       lastX = event.clientX
       lastY = event.clientY
 
-      orbitYaw.current -= dx * settings.dragSensitivity
-      orbitPitch.current = clamp(
-        orbitPitch.current + dy * settings.dragSensitivity,
-        settings.pitchMin,
-        settings.pitchMax,
+      orbitFollowCamera(
+        rigCamera,
+        settings,
+        -dx * settings.dragSensitivity,
+        dy * settings.dragSensitivity,
+        frameTime.current,
       )
-      lastLookAt.current = performance.now() / 1000
     }
 
     const endDrag = (event: PointerEvent) => {
@@ -471,10 +522,10 @@ export default function ThirdPersonController({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       const settings = cfgRef.current
-      distance.current = clamp(
-        distance.current + Math.sign(event.deltaY) * settings.zoomStep,
-        settings.minDistance,
-        settings.maxDistance,
+      zoom.current = clamp(
+        zoom.current + Math.sign(event.deltaY) * settings.zoomStep,
+        settings.minDistance - settings.distance,
+        settings.maxDistance - settings.distance,
       )
     }
 
@@ -491,17 +542,18 @@ export default function ThirdPersonController({
       canvas.removeEventListener('pointercancel', endDrag)
       canvas.removeEventListener('wheel', onWheel)
     }
-  }, [gl])
+  }, [gl, rigCamera])
 
   // A new resting distance should be adopted, not glided to from the old one.
   useEffect(() => {
-    distance.current = clamp(cfg.distance, cfg.minDistance, cfg.maxDistance)
+    zoom.current = 0
   }, [cfg.distance, cfg.minDistance, cfg.maxDistance])
 
   useFrame((state, rawDelta) => {
     // Clamp: a GC hitch or a backgrounded tab must not teleport the avatar.
     const dt = Math.min(rawDelta, 0.05)
     const time = state.clock.elapsedTime
+    frameTime.current = time
     // useFrame re-reads its callback each render, so `cfg` here is always live.
     const settings = cfg
 
@@ -510,13 +562,13 @@ export default function ThirdPersonController({
     /* ---------------- orbit ---------------- */
 
     if (input.lookX !== 0 || input.lookY !== 0) {
-      orbitYaw.current -= input.lookX * settings.stickSensitivity * dt
-      orbitPitch.current = clamp(
-        orbitPitch.current + input.lookY * settings.stickSensitivity * dt,
-        settings.pitchMin,
-        settings.pitchMax,
+      orbitFollowCamera(
+        rigCamera,
+        settings,
+        -input.lookX * settings.stickSensitivity * dt,
+        input.lookY * settings.stickSensitivity * dt,
+        time,
       )
-      lastLookAt.current = time
     }
 
     /* ---------------- movement ---------------- */
@@ -525,8 +577,9 @@ export default function ThirdPersonController({
     const strafeInput = enabled ? input.strafe : 0
 
     // Input is camera-relative: the camera looks along (-sin yaw, 0, -cos yaw).
-    const sinYaw = Math.sin(yaw.current)
-    const cosYaw = Math.cos(yaw.current)
+    const camYaw = rigCamera.yaw.value
+    const sinYaw = Math.sin(camYaw)
+    const cosYaw = Math.cos(camYaw)
     let dirX = -sinYaw * forwardInput + cosYaw * strafeInput
     let dirZ = -cosYaw * forwardInput - sinYaw * strafeInput
 
@@ -540,13 +593,14 @@ export default function ThirdPersonController({
 
       const targetHeading = Math.atan2(-dirX, -dirZ)
 
-      if (speed.current < 0.15) {
-        // From a standstill, snap: sitting through a damped pivot reads as lag.
-        heading.current = targetHeading
-      } else {
-        heading.current +=
-          shortestAngle(heading.current, targetHeading) * damp(AVATAR_MOTION.turnDamping, dt)
-      }
+      // The body comes round on its own spring. Quicker standing still — a
+      // pivot on the spot is almost instant in real life — and slower at a
+      // sprint, where you lean into a turn instead of pivoting.
+      const fast = clamp(speed.current / SPRINT_SPEED, 0, 1)
+      const turnSmoothing =
+        AVATAR_MOTION.turnSmoothing +
+        (AVATAR_MOTION.sprintTurnSmoothing - AVATAR_MOTION.turnSmoothing) * fast
+      stepAngleSpring(heading, targetHeading, turnSmoothing, dt, AVATAR_MOTION.maxTurnRate)
 
       // Momentum builds while you keep going. Shift accrues it faster, which
       // means running is something you wind up into rather than a switch.
@@ -557,7 +611,7 @@ export default function ThirdPersonController({
       // Ease off while swinging round a hard turn, so the body does not slide
       // crabwise through the corner.
       const alignment = Math.sqrt(
-        Math.max(0, Math.cos(shortestAngle(heading.current, targetHeading))),
+        Math.max(0, Math.cos(shortestAngle(heading.value, targetHeading))),
       )
       // A hard turn costs momentum, as it does on your feet. Without this you
       // can sprint round a right angle, which reads as a vehicle, not a person.
@@ -565,6 +619,9 @@ export default function ThirdPersonController({
 
       targetSpeed = base * inputMagnitude * Math.max(0, surface) * alignment
     } else {
+      // Bleed the turn spring's velocity when the stick is released, or the
+      // body keeps rotating after you have let go.
+      stepAngleSpring(heading, heading.value, AVATAR_MOTION.turnSmoothing, dt)
       idleFor.current += dt
       if (idleFor.current > SPEED_RAMP.resetAfter) {
         held.current = 0
@@ -583,8 +640,8 @@ export default function ThirdPersonController({
     // Travel along the BODY's forward vector — never sideways.
     if (speed.current > 0) {
       const step = speed.current * dt
-      position.x += -Math.sin(heading.current) * step
-      position.z += -Math.cos(heading.current) * step
+      position.x += -Math.sin(heading.value) * step
+      position.z += -Math.cos(heading.value) * step
 
       if (bounds) {
         position.x = clamp(position.x, bounds.minX, bounds.maxX)
@@ -609,47 +666,37 @@ export default function ThirdPersonController({
       rigHandle.applyPose(pose)
       if (rigHandle.group) {
         rigHandle.group.position.copy(position)
-        rigHandle.group.rotation.y = heading.current
+        rigHandle.group.rotation.y = heading.value
       }
     }
 
     /* ---------------- camera ---------------- */
 
-    // Drift back behind the avatar once the player stops steering the camera.
-    if (moving && time - lastLookAt.current > settings.autoFollowDelay) {
-      orbitYaw.current +=
-        shortestAngle(orbitYaw.current, heading.current) * damp(settings.autoFollowRate, dt)
+    // Keep the analytic obstacle window around the player.
+    obstacleAge.current += dt
+    if (obstacleAge.current >= OBSTACLE_REFRESH || rigCamera.needsSnap) {
+      obstacleAge.current = 0
+      obstacleIndex.refresh(position.x, position.z, OBSTACLE_WINDOW)
     }
 
-    const orbitEase = needsCameraSnap.current ? 1 : damp(settings.orbitDamping, dt)
-    yaw.current += shortestAngle(yaw.current, orbitYaw.current) * orbitEase
-    pitch.current += (orbitPitch.current - pitch.current) * orbitEase
+    cameraInput.x = position.x
+    cameraInput.y = position.y
+    cameraInput.z = position.z
+    cameraInput.groundY = position.y
+    cameraInput.heading = heading.value
+    cameraInput.speed = speed.current
+    cameraInput.topSpeed = SPRINT_SPEED
+    cameraInput.zoom = zoom.current
+    cameraInput.time = time
 
-    const { desired, target, smoothTarget, camPos, offset } = scratch
+    updateFollowCamera(rigCamera, settings, cameraInput, dt, obstacleIndex.active)
 
-    // Truck the whole framing sideways — camera AND aim point by the same
-    // vector — so the character sits off-centre instead of the camera just
-    // rotating to re-centre them.
-    const camRight = { x: Math.cos(yaw.current), z: -Math.sin(yaw.current) }
-    target.set(
-      position.x - camRight.x * settings.shoulderOffset,
-      position.y + settings.aimHeight,
-      position.z - camRight.z * settings.shoulderOffset,
-    )
-    if (needsCameraSnap.current) smoothTarget.copy(target)
-    else smoothTarget.lerp(target, damp(settings.targetDamping, dt))
-
-    // Spherical offset. "Behind" uses the same yaw the body does, which is why
-    // auto-follow can ease orbitYaw straight to `heading`.
-    const cosPitch = Math.cos(pitch.current)
-    offset.set(
-      Math.sin(yaw.current) * cosPitch,
-      Math.sin(pitch.current),
-      Math.cos(yaw.current) * cosPitch,
-    )
-
-    let wanted = distance.current
-
+    /*
+     * Scene meshes, as a SECOND opinion on top of the analytic table: stalls,
+     * the stage and the Pappanji are nobody's survey table, and this catches
+     * them. It is a single ray rather than a sphere cast, so it is backed off
+     * by the same radius the analytic cast uses.
+     */
     if (cameraCollision) {
       colliderAge.current += dt
       if (collideWith) {
@@ -660,34 +707,56 @@ export default function ThirdPersonController({
       }
 
       if (colliders.current.length > 0) {
-        raycaster.set(smoothTarget, offset)
-        raycaster.near = 0
-        raycaster.far = wanted
-        const hits = raycaster.intersectObjects(colliders.current, false)
-        const first = hits[0]
-        if (first) {
-          wanted = Math.max(settings.collisionMinDistance, first.distance - settings.collisionSkin)
+        const originX = rigCamera.lookX
+        const originY = rigCamera.lookY
+        const originZ = rigCamera.lookZ
+        let dx = rigCamera.x - originX
+        let dy = rigCamera.y - originY
+        let dz = rigCamera.z - originZ
+        const span = Math.hypot(dx, dy, dz)
+        if (span > 0.05) {
+          dx /= span
+          dy /= span
+          dz /= span
+          scratchLook.set(originX, originY, originZ)
+          scratchDir.set(dx, dy, dz)
+          raycaster.set(scratchLook, scratchDir)
+          raycaster.near = 0
+          raycaster.far = span
+          hits.length = 0
+          raycaster.intersectObjects(colliders.current, false, hits)
+          const first = hits[0]
+          if (first) {
+            const allowed = Math.max(
+              settings.collisionMinDistance,
+              first.distance - settings.collisionRadius,
+            )
+            if (allowed < span) {
+              // Pull the lens straight down the same line. No spring here: the
+              // analytic boom already eases, and a wall found by the ray must
+              // not be allowed to swallow the lens for a single frame.
+              rigCamera.x = originX + dx * allowed
+              rigCamera.y = originY + dy * allowed
+              rigCamera.z = originZ + dz * allowed
+              rigCamera.posX.value = rigCamera.x
+              rigCamera.posY.value = rigCamera.y
+              rigCamera.posZ.value = rigCamera.z
+              if (rigCamera.boom > allowed) rigCamera.boom = allowed
+            }
+          }
         }
       }
     }
 
-    // Snap inward (never let a wall swallow the lens), ease back outward.
-    if (wanted < smoothDistance.current) smoothDistance.current = wanted
-    else smoothDistance.current += (wanted - smoothDistance.current) * damp(4, dt)
+    camera.position.set(rigCamera.x, rigCamera.y, rigCamera.z)
+    scratchLook.set(rigCamera.lookX, rigCamera.lookY, rigCamera.lookZ)
+    camera.lookAt(scratchLook)
 
-    desired.copy(offset).multiplyScalar(smoothDistance.current).add(smoothTarget)
-    // Never dip below the ground the avatar is standing on.
-    desired.y = Math.max(desired.y, position.y + 0.45)
-
-    if (needsCameraSnap.current) {
-      camPos.copy(desired)
-      needsCameraSnap.current = false
-    } else {
-      camPos.copy(camera.position).lerp(desired, damp(settings.positionDamping, dt))
+    const perspective = camera as PerspectiveCamera
+    if (perspective.isPerspectiveCamera && Math.abs(perspective.fov - rigCamera.fov) > 0.01) {
+      perspective.fov = rigCamera.fov
+      perspective.updateProjectionMatrix()
     }
-
-    camera.position.copy(camPos)
-    camera.lookAt(smoothTarget)
 
     /* ---------------- shake ---------------- */
 
@@ -716,7 +785,7 @@ export default function ThirdPersonController({
       reportTimer.current += dt
       if (reportTimer.current >= reportInterval) {
         reportTimer.current = 0
-        report.heading = heading.current
+        report.heading = heading.value
         report.speed = speed.current
         report.state = nextState
         report.running = input.running
@@ -724,6 +793,12 @@ export default function ThirdPersonController({
       }
     }
   })
+
+  // Keep the rig honest about a config swap: a new FOV or boom length should be
+  // adopted on the next frame rather than sprung to from the old one.
+  useEffect(() => {
+    rigCamera.needsSnap = true
+  }, [cfg, rigCamera])
 
   if (!showAvatar) return null
 

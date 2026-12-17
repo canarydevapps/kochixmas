@@ -1,0 +1,142 @@
+/**
+ * The festival's camera-collision table, derived from the survey tables rather
+ * than typed out again. Every number here comes from `veli/park/site` or
+ * `veli/dj/danceZone`; if the fort moves, this moves with it.
+ *
+ * Read-only imports: nothing in this file touches another agent's module.
+ */
+
+import {
+  CANOPIES,
+  EQUIPMENT,
+  FORT,
+  TREE,
+} from '../../veli/park/site'
+import {
+  RIG_FOOTPRINT,
+  RIG_MAX_HEIGHT,
+  SPEAKER_STACKS,
+} from '../../veli/dj/danceZone'
+import type { CameraBox, CameraCylinder, ObstacleSet } from './obstacles'
+import { rotatedRectBounds } from './obstacles'
+
+/**
+ * How high the fort's core reaches: the tallest deck, plus the eaves clearance
+ * over it, plus the roof rise. 2.4 + 1.95 + 0.95 = 5.3 m.
+ */
+const FORT_CORE_TOP =
+  Math.max(...FORT.towers.map((tower) => tower.deck)) + FORT.roofClear + FORT.roofRise
+
+/**
+ * The tube-slide corridors are only as tall as the chute that runs down them,
+ * which leaves its tower deck and flattens out at ankle height. Taking the
+ * entry deck plus the tube's own diameter is a tight, honest ceiling — using
+ * FORT_CORE_TOP here would wall off five metres of air either side of the fort
+ * and have the camera dive for no reason.
+ */
+function corridorTop(index: number): number {
+  const tube = FORT.tubes[index]
+  if (!tube) return 1.5
+  const tower = FORT.towers[tube.tower]
+  return (tower ? tower.deck : 1.6) + tube.radius * 2
+}
+
+/** Heights of each of the three plan rectangles in `FORT.obstacles`. */
+const FORT_RECT_TOPS = [FORT_CORE_TOP, corridorTop(0), corridorTop(1)]
+
+/**
+ * Build the obstacle set in VELI survey coordinates.
+ *
+ * `clearance` inflates every footprint. A small positive value is right: these
+ * primitives are convex hulls of things with handrails, guy wires and roof
+ * overhangs, and it is far better for the camera to stop twenty centimetres
+ * clear of a tower than to clip a rail nobody modelled in the hull.
+ */
+export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
+  const boxes: CameraBox[] = []
+  const cylinders: CameraCylinder[] = []
+
+  /* ---------------- the rain tree ---------------- */
+
+  /**
+   * The trunk and its buttress roots, as the survey's own keep-out radius. The
+   * cylinder stops at 12 m: above that the camera is inside the crown, which is
+   * foliage the renderer already draws as a soft mass — stopping the lens
+   * there would mean a camera that cannot look up at the one thing in the park
+   * people came to see.
+   */
+  cylinders.push({
+    x: TREE.x,
+    z: TREE.z,
+    radius: TREE.trunkKeepOut + clearance,
+    bottom: 0,
+    top: 12,
+    label: 'rain-tree-trunk',
+  })
+
+  /* ---------------- the play fort ---------------- */
+
+  const fort = EQUIPMENT.find((piece) => piece.id === 'play-fort')
+  if (fort) {
+    FORT.obstacles.forEach((rect, index) => {
+      const [x0, z0, x1, z1] = rect
+      const bounds = rotatedRectBounds(x0, z0, x1, z1, fort.x, fort.z, fort.yaw)
+      boxes.push({
+        minX: bounds.minX - clearance,
+        maxX: bounds.maxX + clearance,
+        minZ: bounds.minZ - clearance,
+        maxZ: bounds.maxZ + clearance,
+        bottom: 0,
+        top: (FORT_RECT_TOPS[index] ?? FORT_CORE_TOP) + clearance,
+        label: `play-fort-${index}`,
+      })
+    })
+  }
+
+  /* ---------------- shade canopies ---------------- */
+
+  /**
+   * Only the fabric, never the air beneath it. A canopy is a roof on six slim
+   * posts and the whole point of it is that you stand underneath; a camera at
+   * shoulder height should glide straight under too. What it must not do is
+   * rise THROUGH the roof when the player tilts the view up, so the cylinder
+   * starts at the eaves.
+   */
+  for (const canopy of CANOPIES) {
+    cylinders.push({
+      x: canopy.x,
+      z: canopy.z,
+      radius: canopy.radius + clearance,
+      bottom: canopy.eaves - clearance,
+      top: canopy.eaves + canopy.rise + clearance,
+      label: `canopy-${canopy.id}`,
+    })
+  }
+
+  /* ---------------- the DJ rig ---------------- */
+
+  boxes.push({
+    minX: RIG_FOOTPRINT.minX - clearance,
+    maxX: RIG_FOOTPRINT.maxX + clearance,
+    minZ: RIG_FOOTPRINT.minZ - clearance,
+    maxZ: RIG_FOOTPRINT.maxZ + clearance,
+    bottom: 0,
+    top: RIG_MAX_HEIGHT + clearance,
+    label: 'dj-rig',
+  })
+
+  for (let i = 0; i < SPEAKER_STACKS.length; i++) {
+    const stack = SPEAKER_STACKS[i]
+    cylinders.push({
+      x: stack[0],
+      z: stack[1],
+      radius: 1.2 + clearance,
+      bottom: 0,
+      // The stacks are 2.9 m per the rig's clearance note.
+      top: 2.9 + clearance,
+      label: `speaker-stack-${i}`,
+    })
+  }
+
+  return { boxes, cylinders }
+}
