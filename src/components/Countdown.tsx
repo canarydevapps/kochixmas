@@ -5,6 +5,8 @@ const pad = (value: number) => String(value).padStart(2, '0')
 
 type CountdownProps = {
   value: CountdownValue
+  /** Hidden when the 3D world isn't rendering — there's nothing to drag. */
+  showControlsHint?: boolean
 }
 
 function Unit({ value, label }: { value: string; label: string }) {
@@ -21,7 +23,7 @@ function Unit({ value, label }: { value: string; label: string }) {
 }
 
 /** Deliberately sparse — the world is the point, this just keeps the time. */
-export default function Countdown({ value }: CountdownProps) {
+export default function Countdown({ value, showControlsHint = true }: CountdownProps) {
   return (
     <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-5 sm:p-8">
       <header className="text-center">
@@ -49,9 +51,11 @@ export default function Countdown({ value }: CountdownProps) {
           </>
         )}
 
-        <p className="mt-1 text-[0.6rem] text-white/25 sm:text-[0.65rem]">
-          drag to look around · scroll to zoom
-        </p>
+        {showControlsHint && (
+          <p className="mt-1 text-[0.6rem] text-white/25 sm:text-[0.65rem]">
+            drag to look around · scroll to zoom
+          </p>
+        )}
       </footer>
     </div>
   )

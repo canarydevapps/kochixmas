@@ -1,7 +1,10 @@
 import { Canvas } from '@react-three/fiber'
+import { useState } from 'react'
 import Countdown from './components/Countdown'
+import StaticBackdrop from './components/StaticBackdrop'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
+import { supportsWebGL } from './lib/webgl'
 import Scene from './world/Scene'
 
 /** The show builds through the last hour, peaks at midnight, then eases off. */
@@ -19,18 +22,24 @@ function fireworkIntensity(countdown: CountdownValue): number {
 
 export default function App() {
   const countdown = useCountdown(EVENT.target)
+  // Checked once on mount; a device does not grow a GPU mid-session.
+  const [canRender3D] = useState(supportsWebGL)
 
   return (
     <div className="relative h-full w-full bg-[#050912]">
-      <Canvas
-        shadows
-        dpr={[1, 2]}
-        camera={{ position: [12, 26, 78], fov: 55, near: 0.1, far: 900 }}
-      >
-        <Scene intensity={fireworkIntensity(countdown)} />
-      </Canvas>
+      {canRender3D ? (
+        <Canvas
+          shadows
+          dpr={[1, 2]}
+          camera={{ position: [12, 26, 78], fov: 55, near: 0.1, far: 900 }}
+        >
+          <Scene intensity={fireworkIntensity(countdown)} />
+        </Canvas>
+      ) : (
+        <StaticBackdrop />
+      )}
 
-      <Countdown value={countdown} />
+      <Countdown value={countdown} showControlsHint={canRender3D} />
     </div>
   )
 }
