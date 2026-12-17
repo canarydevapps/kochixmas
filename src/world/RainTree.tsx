@@ -34,6 +34,7 @@ import {
 } from './raintree/crown'
 import { buildFoliage, buildTwigs } from './raintree/foliage'
 import { LEAF_ALPHA_TEST, buildLeafAtlas } from './raintree/leafTexture'
+import { BELL_COUNT, STAR_COUNT, buildLights } from './raintree/lights'
 
 /**
  * The rain tree at Veli Ground, Fort Kochi — a ~200-year-old Samanea saman
@@ -41,51 +42,19 @@ import { LEAF_ALPHA_TEST, buildLeafAtlas } from './raintree/leafTexture'
  *
  * The crown's measured shape lives in `raintree/crown.ts`; the leaves and the
  * secondary branching in `raintree/foliage.ts`; the bipinnate leaf atlas in
- * `raintree/leafTexture.ts`. What is left here is the light rig, which is the
- * part of the tree people actually come to see.
+ * `raintree/leafTexture.ts`; and every bulb in `raintree/lights.ts`, which is
+ * the part of the tree people actually come to see. What is left here is the
+ * assembly: shaders, themes, the hanging ornaments and the tree itself.
  *
  * Decoration follows this season's real plan: ~2,000 string-light sets (the
- * dense curtain field below), 170 stars, 150 clay bells and 100+ dancing
- * balls, with a big green tree-of-lights frame at the base.
+ * dense curtain field and the drips that fall from it to the ground), 170
+ * stars, 150 clay bells and 100+ dancing balls, with a big green
+ * tree-of-lights frame at the base.
  *
  * Every bulb, curtain strand and dancing ball is a single Points draw call;
  * every leaf in the tree is a second one. This has to stay cheap enough for a
  * mid-range Android phone.
  */
-
-/**
- * In the photographs the lights are not a scatter — they are vertical curtain
- * strands pulled from the crown top down over the whole dome, so the dome is
- * covered in streaks running down it everywhere, not just a fringe at the rim.
- * Each curtain is a run of bulbs along one meridian plus a free-hanging tail.
- */
-const CURTAINS = 260
-const CURTAIN_SURFACE_BULBS = 30
-const CURTAIN_TAIL_BULBS = 7
-/** A loose scatter on top of the curtains so the streaks are not a grid. */
-const CANOPY_FILL = 3200
-
-const TRUNK_LIGHTS = 900
-const STAR_COUNT = 170
-const BELL_COUNT = 150
-const BALL_COUNT = 110
-
-/**
- * The green tree-of-lights frame at the base. Measured off the 2023 red photo:
- * it spans 0.185 of the tree's width and 0.36 of its height, so ~12 m across
- * and ~8.5 m tall, standing clear of the trunk. Three copies ringed around the
- * trunk so it reads as a lit tree shape from every angle in a 3D world.
- */
-const MOTIF_FRAMES = 3
-const MOTIF_RADIUS = 5
-const MOTIF_HALF_WIDTH = 5.4
-const MOTIF_HEIGHT = 8.6
-
-/** Kinds, matched in the vertex shader. */
-const KIND_CANOPY = 0
-const KIND_GREEN = 1
-const KIND_TAIL = 2
-const KIND_BALL = 3
 
 /**
  * Leaf albedo, and the single most important number in this file.
@@ -128,20 +97,27 @@ const FOLIAGE_GLOW = 1.4
  */
 const FOLIAGE_TRANSLUCENCY = 0.5
 
-/** One theme per year, as the tree has actually been decorated. */
+/**
+ * One theme per year, as the tree has actually been decorated — gold first.
+ *
+ * The order is the only thing that decides what a visitor sees when the page
+ * opens, and the reference the client is matching is the 2025 gold year: a
+ * dense warm-gold mass, not the 2023 red. Sampling the lit canopy out of the
+ * five-year strip gives a mid-tone of #fff046 once normalised, which is this
+ * hue a stop brighter; the bulbs' own twinkle and the additive stacking of a
+ * dense field carry the rest of the way, so the stored colour stays the warm
+ * #ffd23c rather than being pushed to white.
+ */
 export const TREE_THEMES = [
+  { year: 2025, color: '#ffd23c' },
   { year: 2023, color: '#ff2740' },
   { year: 2024, color: '#2f6dff' },
-  { year: 2025, color: '#ffd23c' },
   { year: 2019, color: '#23d85d' },
   { year: 2022, color: '#e9f1ff' },
 ] as const
 
 const THEME_HOLD = 16
 const THEME_FADE = 3.5
-
-/** The dancing balls are their own mixed colours, not the canopy theme. */
-const BALL_COLORS = ['#ff4d6d', '#ffd23c', '#2fd3ff', '#8f5bff', '#38e08a', '#ff8a3c']
 
 const vertexShader = /* glsl */ `
   uniform float uTime;
@@ -164,14 +140,19 @@ const vertexShader = /* glsl */ `
     vec3 themed = mix(uColorA, uColorB, uMix) * aTint;
 
     vec3 base;
-    if (aKind > 2.5) {
+    if (aKind > 3.5) {
+      // The trunk wrap, the limb runs and the knot at the fork: warm gold
+      // white and brighter than the canopy, so the burst radiating out of the
+      // centre of the tree reads from the ground.
+      base = mix(themed, vec3(1.0, 0.93, 0.72), 0.5) * aTint * 1.2;
+    } else if (aKind > 2.5) {
       base = aTint * 1.25;                                  // dancing balls
     } else if (aKind > 1.5) {
-      // Free-hanging tails below the rim: theme colour, a touch warmer, the
-      // way the drips read slightly amber against the dome in the photos.
-      base = mix(themed, vec3(1.0, 0.82, 0.45), 0.22);
+      // Free-hanging drips below the rim: theme colour, a touch warmer, the
+      // way the falling strands read slightly amber against the dome.
+      base = mix(themed, vec3(1.0, 0.82, 0.45), 0.3);
     } else if (aKind > 0.5) {
-      base = vec3(0.17, 0.88, 0.42) * aTint;                // green frame + trunk
+      base = vec3(0.17, 0.88, 0.42) * aTint;                // green base motif
     } else {
       base = themed;                                        // canopy curtains
     }
@@ -182,19 +163,34 @@ const vertexShader = /* glsl */ `
     vColor = base * (twinkle + sparkle * 1.8) * uPulse;
     vAlpha = 0.85 + sparkle * 0.15;
 
-    // Dancing balls sway; everything else has aBob = 0.
+    // Only the dancing balls and the free-hanging drips move; every other
+    // bulb is tied to something solid and carries aBob = 0.
+    //
+    // A ball bobs up and down. A drip must not: it hangs within a metre of the
+    // ground and of the leaves either side of it, so it only drifts sideways,
+    // by an amplitude the build ramped in along the strand. isBall keeps both
+    // in one branchless expression, and leaves the balls' motion exactly as
+    // it was.
+    float isBall = step(2.5, aKind) * (1.0 - step(3.5, aKind));
     vec3 displaced = position;
-    displaced.y += aBob * sin(uTime * 1.6 + aSeed * 19.0);
-    displaced.x += aBob * 0.5 * cos(uTime * 1.1 + aSeed * 13.0);
+    displaced.y += aBob * isBall * sin(uTime * 1.6 + aSeed * 19.0);
+    displaced.x += aBob * mix(
+      sin(uTime * 0.6 + aSeed * 7.0),
+      0.5 * cos(uTime * 1.1 + aSeed * 13.0),
+      isBall
+    );
+    displaced.z += aBob * (1.0 - isBall) * 0.6 * cos(uTime * 0.47 + aSeed * 5.0);
 
     vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     // Clamped: standing right under the crown a near bulb would otherwise
     // blow up into a full-screen additive quad and wreck mobile fill rate.
+    // Tighter than it was, because there are now about twice as many bulbs
+    // and the fill they cost up close is what a phone runs out of first.
     gl_PointSize = clamp(
       (aSize + aSparkle * 1.4) * (300.0 / max(-mvPosition.z, 0.001)),
       0.0,
-      22.0
+      17.0
     );
   }
 `
@@ -263,296 +259,34 @@ export default function RainTree({ night }: RainTreeProps) {
     bells,
     branches,
   } = useMemo(() => {
-    const rng = createRng(1886)
-
-    // Push-based so the shapes can be authored freely without hand-counting.
-    const positions: number[] = []
-    const tints: number[] = []
-    const seeds: number[] = []
-    const sizes: number[] = []
-    const kinds: number[] = []
-    const sparkles: number[] = []
-    const bobs: number[] = []
-
-    /**
-     * Canopy bulbs only — the curtains, their tails and the loose fill. These
-     * are the lights that are physically among the leaves, and they are the
-     * ones the foliage bake gathers from. The trunk wrap and the green frame
-     * at the base are metres below the lowest leaf and would only smear a
-     * false glow across the underside.
-     */
-    const canopyBulbs: number[] = []
-
-    const write = (
-      point: Vector3,
-      kind: number,
-      size: number,
-      sparkle: number,
-      tint: Color,
-      bob = 0,
-    ) => {
-      positions.push(point.x, point.y, point.z)
-      tints.push(tint.r, tint.g, tint.b)
-      seeds.push(rng())
-      sizes.push(size)
-      kinds.push(kind)
-      sparkles.push(sparkle)
-      bobs.push(bob)
-      if (kind === KIND_CANOPY || kind === KIND_TAIL) {
-        canopyBulbs.push(point.x, point.y, point.z)
-      }
-    }
-
-    const grey = (value: number) => new Color(value, value, value)
-    const scratch = new Vector3()
-
-    // --- Curtain strands over the whole dome -------------------------------
-    // The streaks in the photographs run from near the crown top straight down
-    // the outside of the dome and past the rim. Each curtain follows one
-    // meridian, so the dome ends up covered in vertical lines everywhere.
-    for (let s = 0; s < CURTAINS; s++) {
-      const theta0 = rng() * Math.PI * 2
-      // A slight twist, because the real strings are never pulled dead
-      // straight down a meridian.
-      const drift = (rng() - 0.5) * 0.25
-      // Biased towards the top: that is where the strands visibly converge.
-      const uStart = 0.03 + 0.5 * Math.pow(rng(), 1.6)
-      const uEnd = Math.min(1, 0.86 + rng() * 0.17)
-      // Sitting just proud of the lit surface keeps the line clear of the leaves.
-      const lift = 1.004 + rng() * 0.02
-
-      let tail = new Vector3()
-      for (let i = 0; i < CURTAIN_SURFACE_BULBS; i++) {
-        const t = i / (CURTAIN_SURFACE_BULBS - 1)
-        // t^0.85 puts a few more bulbs out at the rim, where the surface area is.
-        const u = uStart + (uEnd - uStart) * Math.pow(t, 0.85)
-        const theta = theta0 + drift * (u - uStart)
-        const point = canopyPoint(u, theta, lift, new Vector3())
-        // Tiny per-bulb jitter so the lines are strings, not laser beams.
-        point.x += (rng() - 0.5) * 0.25
-        point.z += (rng() - 0.5) * 0.25
-        write(
-          point,
-          KIND_CANOPY,
-          1.45 + rng() * 0.65,
-          rng() > 0.93 ? 1 : 0,
-          grey(0.85 + rng() * 0.3),
-        )
-        if (i === CURTAIN_SURFACE_BULBS - 1) tail = point.clone()
-      }
-
-      // Free-hanging tail below the rim. Clamped so a dip in the lumpy rim
-      // can never push a strand through the ground.
-      const drop = Math.min(1.5 + rng() * 6.5, Math.max(0, tail.y - 2.2))
-      if (drop > 0.8) {
-        for (let i = 1; i <= CURTAIN_TAIL_BULBS; i++) {
-          const t = i / CURTAIN_TAIL_BULBS
-          scratch.set(
-            tail.x + (rng() - 0.5) * 0.3,
-            tail.y - drop * t,
-            tail.z + (rng() - 0.5) * 0.3,
-          )
-          write(
-            scratch,
-            KIND_TAIL,
-            1.3 + rng() * 0.5,
-            rng() > 0.9 ? 1 : 0,
-            grey(0.9 + rng() * 0.2),
-          )
-        }
-      }
-    }
-
-    // --- Loose fill, so the curtains do not read as a wireframe -------------
-    for (let i = 0; i < CANOPY_FILL; i++) {
-      const theta = rng() * Math.PI * 2
-      // sqrt keeps the scatter even per unit of surface rather than per unit
-      // of radius, which would crowd the trunk.
-      const u = Math.sqrt(rng()) * 0.99
-      canopyPoint(u, theta, 1.004 + rng() * 0.03, scratch)
-      write(
-        scratch,
-        KIND_CANOPY,
-        1.4 + rng() * 0.7,
-        rng() > 0.93 ? 1 : 0,
-        grey(0.85 + rng() * 0.3),
-      )
-    }
-
-    // --- Trunk and limbs, wrapped green ------------------------------------
-    for (let i = 0; i < TRUNK_LIGHTS; i++) {
-      const tint = grey(0.9 + rng() * 0.2)
-      if (rng() < 0.5) {
-        const h = rng() * TRUNK_HEIGHT
-        const angle = h * 2.4 + rng() * 0.5
-        // The bole tapers 2.5 -> 1.5, so wrap a hand's width outside it.
-        const radius =
-          TRUNK_BASE_RADIUS +
-          0.12 -
-          (h / TRUNK_HEIGHT) * (TRUNK_BASE_RADIUS - TRUNK_TOP_RADIUS)
-        scratch.set(Math.cos(angle) * radius, 0.4 + h, Math.sin(angle) * radius)
-      } else {
-        const branch = Math.floor(rng() * BRANCH_COUNT)
-        const angle = (branch / BRANCH_COUNT) * Math.PI * 2
-        const reach = rng() * BRANCH_LENGTH
-        const spin = rng() * Math.PI * 2
-        // Wrapped around the limb on its own surface, not buried inside the
-        // cylinder — a bulb inside the limb is as invisible as one inside the
-        // canopy. e1/e2 are the two unit normals of the limb axis.
-        const limbRadius =
-          BRANCH_BASE_RADIUS -
-          (reach / BRANCH_LENGTH) * (BRANCH_BASE_RADIUS - BRANCH_TIP_RADIUS)
-        const offset = limbRadius + 0.18
-        const cosA = Math.cos(angle)
-        const sinA = Math.sin(angle)
-        const cosT = Math.cos(BRANCH_TILT)
-        const sinT = Math.sin(BRANCH_TILT)
-        const e1x = -sinA
-        const e1z = cosA
-        const e2x = -cosA * sinT
-        const e2y = cosT
-        const e2z = -sinA * sinT
-        const cs = Math.cos(spin) * offset
-        const sn = Math.sin(spin) * offset
-        scratch.set(
-          cosA * (2 + reach * cosT) + e1x * cs + e2x * sn,
-          TRUNK_HEIGHT - 0.2 + reach * sinT + e2y * sn,
-          sinA * (2 + reach * cosT) + e1z * cs + e2z * sn,
-        )
-      }
-      write(scratch, KIND_GREEN, 1.5 + rng() * 0.6, rng() > 0.9 ? 1 : 0, tint)
-    }
-
-    // --- The green tree-of-lights frame at the base ------------------------
-    // Three flat frames ringed around the trunk at MOTIF_RADIUS. They stand
-    // clear of the bole (radius <= 2.5) and finish below the limbs, so nothing
-    // can occlude them. Brighter tints than the trunk wrap because in the
-    // photos this structure is the one thing that outshines the dome.
-    const motifTint = () => grey(1.25 + rng() * 0.25)
-    for (let f = 0; f < MOTIF_FRAMES; f++) {
-      const azimuth = (f / MOTIF_FRAMES) * Math.PI * 2 + 0.4
-      const cx = Math.cos(azimuth) * MOTIF_RADIUS
-      const cz = Math.sin(azimuth) * MOTIF_RADIUS
-      // Tangential axis of this frame, so it faces outwards.
-      const tx = -Math.sin(azimuth)
-      const tz = Math.cos(azimuth)
-      const place = (sideways: number, height: number) =>
-        scratch.set(cx + tx * sideways, height, cz + tz * sideways)
-
-      // Stout stylised trunk: two uprights with rungs between them.
-      const trunkTop = MOTIF_HEIGHT * 0.42
-      for (let i = 0; i < 26; i++) {
-        const h = 0.35 + (i / 25) * trunkTop
-        for (const side of [-1, 1]) {
-          write(place(side * 0.45, h), KIND_GREEN, 2.6 + rng() * 0.8, 0, motifTint())
-        }
-      }
-      for (let i = 0; i < 7; i++) {
-        const h = 0.8 + (i / 6) * (trunkTop - 0.8)
-        for (let k = 0; k < 3; k++) {
-          write(
-            place(-0.45 + (k / 2) * 0.9, h),
-            KIND_GREEN,
-            2.3 + rng() * 0.6,
-            0,
-            motifTint(),
-          )
-        }
-      }
-
-      // Branch pairs arcing up and out. The reach follows a sine of height so
-      // the tips trace the rounded crown the frame has in the photographs.
-      const branchLevels = 6
-      for (let b = 0; b < branchLevels; b++) {
-        const hb = trunkTop * 0.55 + (b / (branchLevels - 1)) * (MOTIF_HEIGHT * 0.52)
-        const shape = Math.sin(Math.PI * ((hb - 1.2) / (MOTIF_HEIGHT - 0.6)))
-        const reach = MOTIF_HALF_WIDTH * Math.pow(Math.max(0.15, shape), 0.7)
-        const rise = reach * 0.45
-        for (const side of [-1, 1]) {
-          for (let i = 0; i < 14; i++) {
-            const t = (i + 1) / 14
-            const bend = Math.sin((t * Math.PI) / 2)
-            write(
-              place(side * (0.45 + reach * bend), hb + rise * (1 - Math.cos(bend))),
-              KIND_GREEN,
-              2.4 + rng() * 0.7,
-              rng() > 0.85 ? 1 : 0,
-              motifTint(),
-            )
-          }
-          // A little curl at each tip, the way the real frame is scrolled.
-          const tipS = side * (0.45 + reach)
-          const tipH = hb + rise
-          for (let i = 0; i < 5; i++) {
-            const a = (i / 5) * Math.PI * 1.4
-            write(
-              place(tipS - side * 0.5 * (1 - Math.cos(a)), tipH + 0.5 * Math.sin(a)),
-              KIND_GREEN,
-              2.4 + rng() * 0.7,
-              0,
-              motifTint(),
-            )
-          }
-        }
-      }
-
-      // Crown spray over the frame's top.
-      for (let k = 0; k < 3; k++) {
-        const lean = (k - 1) * 0.9
-        for (let i = 0; i < 9; i++) {
-          const t = i / 8
-          write(
-            place(lean * t, MOTIF_HEIGHT * 0.78 + t * (MOTIF_HEIGHT * 0.22)),
-            KIND_GREEN,
-            2.4 + rng() * 0.8,
-            rng() > 0.8 ? 1 : 0,
-            motifTint(),
-          )
-        }
-      }
-    }
-
-    // --- 100+ dancing balls under the crown --------------------------------
-    const ballPalette = BALL_COLORS.map((hex) => new Color(hex))
-    for (let i = 0; i < BALL_COUNT; i++) {
-      const theta = rng() * Math.PI * 2
-      const u = 0.2 + rng() * 0.75
-      const anchor = canopyPoint(u, theta, 1.0, new Vector3())
-      const drop = Math.min(1.5 + rng() * 3.5, Math.max(0, anchor.y - 3))
-      scratch.set(anchor.x, anchor.y - drop, anchor.z)
-      write(
-        scratch,
-        KIND_BALL,
-        3.4 + rng() * 1.6,
-        0,
-        ballPalette[Math.floor(rng() * ballPalette.length)],
-        0.35 + rng() * 0.5,
-      )
-    }
+    // Three independent random streams, one per subsystem. Changing the light
+    // rig can no longer silently move the stars, and the leaves cannot move
+    // the bulbs — which is what happened when all three drew from a single
+    // sequence in file order.
+    const rig = buildLights(createRng(1886))
 
     const geom = new BufferGeometry()
-    geom.setAttribute('position', new BufferAttribute(Float32Array.from(positions), 3))
-    geom.setAttribute('aTint', new BufferAttribute(Float32Array.from(tints), 3))
-    geom.setAttribute('aSeed', new BufferAttribute(Float32Array.from(seeds), 1))
-    geom.setAttribute('aSize', new BufferAttribute(Float32Array.from(sizes), 1))
-    geom.setAttribute('aKind', new BufferAttribute(Float32Array.from(kinds), 1))
-    geom.setAttribute('aSparkle', new BufferAttribute(Float32Array.from(sparkles), 1))
-    geom.setAttribute('aBob', new BufferAttribute(Float32Array.from(bobs), 1))
+    geom.setAttribute('position', new BufferAttribute(rig.positions, 3))
+    geom.setAttribute('aTint', new BufferAttribute(rig.tints, 3))
+    geom.setAttribute('aSeed', new BufferAttribute(rig.seeds, 1))
+    geom.setAttribute('aSize', new BufferAttribute(rig.sizes, 1))
+    geom.setAttribute('aKind', new BufferAttribute(rig.kinds, 1))
+    geom.setAttribute('aSparkle', new BufferAttribute(rig.sparkles, 1))
+    geom.setAttribute('aBob', new BufferAttribute(rig.bobs, 1))
+    // The drips hang nearly to the ground now, so the rig is no longer a cap
+    // over the crown and the bounds have to cover the whole tree.
     geom.boundingSphere = new Sphere(
-      new Vector3(0, TREE_HEIGHT * 0.5, 0),
-      CANOPY_RADIUS * 1.25,
+      new Vector3(0, TREE_HEIGHT * 0.45, 0),
+      CANOPY_RADIUS * 1.35,
     )
 
     // --- Leaves ------------------------------------------------------------
     // Built after the bulbs, because every leaf vertex bakes how much bulb
     // light reaches it. Twigs first: some of the leaf clusters hang off them.
-    // Its own random stream, deliberately. Drawing the leaves from the shared
-    // one would have shifted every number after them, and quietly moved all
-    // 170 stars and 150 bells that are already signed off. The light rig's
-    // output is byte-for-byte what it was before the leaves existed.
+    // Its own random stream, deliberately — see above.
     const leafRng = createRng(1886 ^ 0x1eaf)
     const twigs = buildTwigs(leafRng)
-    const foliage = buildFoliage(leafRng, Float32Array.from(canopyBulbs), twigs.twigs)
+    const foliage = buildFoliage(leafRng, rig.canopyBulbs, twigs.twigs)
     const atlas = buildLeafAtlas(leafRng)
 
     const sharedUniforms = {
@@ -654,6 +388,11 @@ export default function RainTree({ night }: RainTreeProps) {
     // --- 170 stars pinned across the whole crown ---------------------------
     // Area-weighted (sqrt) so they cover the dome evenly from apex to rim,
     // which is how they are strung in the photographs — not just near the top.
+    //
+    // Third stream. These used to take whatever the light rig had left the
+    // shared sequence on, which made every star and bell in the tree a hostage
+    // to the bulb count; pinning them here is what lets the rig be tuned.
+    const rng = createRng(1886 ^ 0x57a5)
     const dummy = new Object3D()
     const facing = new Vector3()
     const starList = Array.from({ length: STAR_COUNT }, (_, i) => {

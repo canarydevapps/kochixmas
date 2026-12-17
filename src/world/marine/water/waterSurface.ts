@@ -980,7 +980,13 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       varying float vShore;
 
       #include <fog_pars_fragment>
-      #include <tonemapping_pars_fragment>
+      // NOTE: do NOT #include <tonemapping_pars_fragment> here. three.js
+      // injects it into the fragment PREFIX for every non-raw ShaderMaterial
+      // whenever toneMapping !== NoToneMapping, so including it again
+      // redefines toneMappingExposure and every tone-map function, and the
+      // shader silently fails to compile -- the water renders as nothing.
+      // The <tonemapping_fragment> call site below still works: it is the
+      // prefix copy that declares it.
 
       ${reflectionsGlsl(capacity)}
 

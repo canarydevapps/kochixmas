@@ -64,7 +64,13 @@ const VELI_TO_MARINE: [number, number, number] = [
   0,
   TREE[1] - VELI_GROUND[1],
 ]
-const CITY_RADIUS = 940
+/**
+ * How far out the city is built. Deliberately TIGHT: the festival -- ground,
+ * tree, park, promenade, bridge and the water -- fits inside about 420 m, and
+ * everything past that is city the visitor never walks to. A wide radius cost
+ * frame rate and made the festival itself look small in frame.
+ */
+const CITY_RADIUS = 430
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -72,8 +78,8 @@ const CITY_RADIUS = 940
  * to the apex, so any camera above the apex flattens it into a disc and throws
  * away the mushroom silhouette that makes the tree recognisable.
  */
-const ORBIT_POSITION: [number, number, number] = [-70, 268, 556]
-const ORBIT_TARGET: [number, number, number] = [10, 0, -172]
+const ORBIT_POSITION: [number, number, number] = [26, 196, 448]
+const ORBIT_TARGET: [number, number, number] = [-24, 14, -138]
 
 /*
  * Vehicle audio. The traffic renderer reuses its state array and the objects
@@ -234,7 +240,7 @@ export default function Scene({
       <AudioListenerRig audio={audio} />
 
       <color attach="background" args={[daylight.skyColor]} />
-      <fog attach="fog" args={[daylight.fogColor, 320, 1750]} />
+      <fog attach="fog" args={[daylight.fogColor, 170, 760]} />
 
       {/* Light levels stay readable at every hour; only the colour shifts. */}
       <ambientLight intensity={daylight.ambientIntensity} color={daylight.hemiSkyColor} />

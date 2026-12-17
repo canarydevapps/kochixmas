@@ -52,10 +52,7 @@ export const BRIDGE: readonly [number, number] = [46, -186]
  * backwaters on the right. Drawn as a polygon, 26 m wide to match the span.
  */
 export const CHANNEL: readonly (readonly [number, number])[] = [
-  [-430, -199],
-  [210, -199],
-  [210, -173],
-  [-430, -173],
+  [-300, -199], [210, -199], [210, -173], [-300, -173],
 ]
 
 /**
@@ -63,15 +60,14 @@ export const CHANNEL: readonly (readonly [number, number])[] = [
  * boat can run from under the bridge straight out into open water.
  */
 export const OPEN_WATER: readonly (readonly [number, number])[] = [
-  [118, -900], [1500, -900], [1500, 900], [150, 900],
-  [138, 420], [128, 120], [122, -173],
-  [210, -173], [210, -199], [120, -199], [116, -460],
+  [118, -430], [560, -430], [560, 470], [150, 470],
+  [138, 400], [128, 120], [122, -173],
+  [210, -173], [210, -199], [120, -199], [116, -330],
 ]
 
 /** The boat jetty, reaching out from the right-hand shore. Bottom-right. */
 export const JETTY: readonly (readonly [number, number])[] = [
-  [196, 300],
-  [268, 318],
+  [150, 250], [214, 268],
 ]
 
 /**
@@ -80,7 +76,7 @@ export const JETTY: readonly (readonly [number, number])[] = [
  * real shapes for that reason.
  */
 export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
-  [[-360, -186], [-120, -186], [40, -186], [170, -186], [260, -230], [380, -300], [520, -360]],
-  [[300, 420], [360, 240], [420, 40], [470, -140], [530, -330], [600, -500]],
-  [[840, 400], [700, 190], [600, -20], [520, -230], [460, -440]],
+  [[-250, -186], [-120, -186], [40, -186], [170, -186], [250, -215], [330, -260], [400, -300]],
+  [[260, 380], [300, 230], [346, 60], [386, -110], [430, -270]],
+  [[500, 330], [452, 160], [412, -20], [386, -200]],
 ]
