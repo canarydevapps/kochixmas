@@ -988,14 +988,23 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
       motion.goalZ[i] = motion.z[leader]
     }
 
-    motion.goalIsFinal[i] = 1
     const leaderBehaviour = behaviourCode[leader]
+    const leaderMoving =
+      leaderBehaviour === B_WALKING ||
+      leaderBehaviour === B_HURRYING ||
+      leaderBehaviour === B_STROLLING ||
+      leaderBehaviour === B_LEAVING
+    // A slot beside a moving leader is a thing you TRACK, not a destination you
+    // arrive at: easing off near it leaves followers trudging at a third of
+    // their pace for the whole walk, which then has the leader waiting for them
+    // for ever. Only the final settling-in beside a stopped leader is an
+    // arrival.
+    motion.goalIsFinal[i] = leaderMoving ? 0 : 1
     const distance = Math.hypot(motion.x[i] - motion.goalX[i], motion.z[i] - motion.goalZ[i])
-    // Lengthen your stride when you have fallen behind. Without this a group
-    // never closes up, the leader waits for ever, and most of the crowd stands
-    // around looking over its shoulder.
-    motion.prefSpeed[i] =
-      baseSpeed[i] * flow.phase.pace * (1 + Math.min(0.35, distance * 0.08))
+    // Walk at your group's pace, lengthening your stride when you fall behind.
+    motion.prefSpeed[i] = leaderMoving
+      ? Math.max(motion.speed[leader], baseSpeed[i] * 0.5) * (1 + Math.min(0.45, distance * 0.1))
+      : baseSpeed[i] * flow.phase.pace
 
     if (leaderBehaviour === B_LEAVING) {
       behaviourCode[i] = B_LEAVING

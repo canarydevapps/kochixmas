@@ -179,7 +179,9 @@ const KIT = {
   floorTom: new Vector3(-0.62, 0.55, 0.74),
   crash: new Vector3(-0.86, 1.38, 0.7),
   ride: new Vector3(-0.78, 1.16, 0.82),
-  seat: 0.52,
+  // Real throne height. Sitting lower than this straightens the legs out and
+  // the seated knee bend disappears.
+  seat: 0.56,
 } as const
 
 function drawDrumKit(sink: FigureSink): void {
@@ -252,8 +254,10 @@ function poseDrummer(performer: Performer, beat: BeatState): void {
   // Seated: the pelvis rides just above the throne and bounces with the kick.
   const bounce = Math.pow(beat.pulse, 2) * 0.018
   pose.pelvis.set(0, KIT.seat + 0.055 - bounce, -0.02)
-  pose.footLeft.set(-0.3, 0.0, 0.58)
-  pose.footRight.set(0.24, 0.0, 0.62)
+  // +X is the figure's LEFT: the left foot works the hi-hat pedal out to the
+  // left, the right foot sits on the kick pedal just right of centre.
+  pose.footLeft.set(0.3, 0.0, 0.56)
+  pose.footRight.set(-0.12, 0.0, 0.6)
   // The kick foot rocks on the pedal rather than lifting off it.
   pose.footRight.y = 0.012 + 0.05 * (1 - strikeEnvelope(kickPhase))
   pose.footLeft.y = 0.012 + 0.035 * (1 - strikeEnvelope(snarePhase))

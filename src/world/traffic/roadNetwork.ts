@@ -261,6 +261,49 @@ export function signedZoneDistance(x: number, z: number, zones: readonly Zone[])
   return best
 }
 
+/**
+ * A grid-bucketed "is this point inside one of these polygons" test. Fort
+ * Kochi's buildings come right up to the road edge, so parked vehicles have to
+ * be checked against 800-odd footprints; a plain loop would be 800 polygon
+ * tests per candidate, and there are thousands of candidates.
+ */
+export function createFootprintIndex(
+  polygons: readonly Polygon[],
+  cellSize = 25,
+): (x: number, z: number) => boolean {
+  const buckets = new Map<string, Polygon[]>()
+  for (const polygon of polygons) {
+    if (polygon.length < 3) continue
+    let minX = Infinity
+    let maxX = -Infinity
+    let minZ = Infinity
+    let maxZ = -Infinity
+    for (const point of polygon) {
+      if (point[0] < minX) minX = point[0]
+      if (point[0] > maxX) maxX = point[0]
+      if (point[1] < minZ) minZ = point[1]
+      if (point[1] > maxZ) maxZ = point[1]
+    }
+    for (let cx = Math.floor(minX / cellSize); cx <= Math.floor(maxX / cellSize); cx++) {
+      for (let cz = Math.floor(minZ / cellSize); cz <= Math.floor(maxZ / cellSize); cz++) {
+        const key = `${cx}|${cz}`
+        let bucket = buckets.get(key)
+        if (!bucket) {
+          bucket = []
+          buckets.set(key, bucket)
+        }
+        bucket.push(polygon)
+      }
+    }
+  }
+  return (x: number, z: number): boolean => {
+    const bucket = buckets.get(`${Math.floor(x / cellSize)}|${Math.floor(z / cellSize)}`)
+    if (!bucket) return false
+    for (const polygon of bucket) if (pointInPolygon(x, z, polygon)) return true
+    return false
+  }
+}
+
 /** True when the point falls inside a barricaded zone. */
 export function isBarricaded(x: number, z: number, zones: readonly Zone[]): boolean {
   for (const zone of zones) if (pointInPolygon(x, z, zone.outline)) return true

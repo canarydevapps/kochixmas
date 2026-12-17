@@ -50,14 +50,25 @@ export type ParkedOptions = {
   seed: number
   /** Hard cap on how many parked vehicles are generated. */
   max: number
+  /**
+   * Optional test for ground a vehicle cannot occupy — building footprints, in
+   * practice. Fort Kochi's buildings stand right on the road edge, so without
+   * this about 7% of the parked rank ends up inside a wall.
+   */
+  blocked?: (x: number, z: number) => boolean
 }
 
-/** Narrowest road each class will park on, metres. */
+/**
+ * Narrowest road each class will park on, metres. Because a parked body is set
+ * out past the kerb line, even a car on a 5.5 m street leaves the running lane
+ * clear — it is standing on the verge, on somebody's doorstep, which is exactly
+ * what these streets look like on the night.
+ */
 const MIN_ROAD_WIDTH: Record<VehicleModel['klass'], number> = {
   'two-wheeler': 3.0,
-  'three-wheeler': 4.8,
-  car: 6.8,
-  heavy: 8.4,
+  'three-wheeler': 4.2,
+  car: 5.2,
+  heavy: 7.5,
   cart: 3.0,
 }
 
@@ -71,7 +82,7 @@ const DENSITY_FALLOFF = 210
 const MAX_WALK = 480
 
 export function buildParkedVehicles(options: ParkedOptions): ParkedVehicle[] {
-  const { network, models, seed, max } = options
+  const { network, models, seed, max, blocked } = options
   const rng = createRng(seed)
 
   // Model pickers, one per road-width bracket, weighted by `parkedShare`.
@@ -153,15 +164,32 @@ export function buildParkedVehicles(options: ParkedOptions): ParkedVehicle[] {
           const x = sample.x + normalX * offset
           const z = sample.z + normalZ * offset
 
-          let yaw: number
+          let yawValue: number
           if (noseIn) {
             // Nose pointed at the kerb, with the slight fan a real rank has.
-            yaw = Math.atan2(normalX, normalZ) + (rng() - 0.5) * 0.22
+            yawValue = Math.atan2(normalX, normalZ) + (rng() - 0.5) * 0.22
           } else {
             // Parallel, facing the way traffic runs on this side.
             const travelX = side * sample.dirX
             const travelZ = side * sample.dirZ
-            yaw = Math.atan2(travelX, travelZ) + (rng() - 0.5) * 0.08
+            yawValue = Math.atan2(travelX, travelZ) + (rng() - 0.5) * 0.08
+          }
+
+          // Reject the spot if the body would stand in a wall. Nose, centre and
+          // tail are all tested: a centre-only test still leaves bodies buried
+          // in the frontages that line these streets.
+          const yaw = yawValue
+          if (blocked) {
+            const noseX = Math.sin(yaw) * model.length * 0.45
+            const noseZ = Math.cos(yaw) * model.length * 0.45
+            if (
+              blocked(x, z) ||
+              blocked(x + noseX, z + noseZ) ||
+              blocked(x - noseX, z - noseZ)
+            ) {
+              s += stride
+              continue
+            }
           }
 
           // Early arrivals take the spots nearest the police line; latecomers
@@ -205,11 +233,14 @@ export function buildParkedVehicles(options: ParkedOptions): ParkedVehicle[] {
       const normalZ = side * -sample.dirX
       // Carts stand clear of the carriageway, facing it to serve the crowd.
       const offset = link.width * 0.5 + 0.9
+      const cartX = sample.x + normalX * offset
+      const cartZ = sample.z + normalZ * offset
+      if (blocked && blocked(cartX, cartZ)) continue
       candidates.push({
         model: entry.index,
         colorIndex: -1,
-        x: sample.x + normalX * offset,
-        z: sample.z + normalZ * offset,
+        x: cartX,
+        z: cartZ,
         yaw: Math.atan2(-normalX, -normalZ) + (rng() - 0.5) * 0.4,
         appearAt: 0.02 + rng() * 0.2,
         halfLength: entry.model.length * 0.5,

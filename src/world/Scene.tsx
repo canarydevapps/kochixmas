@@ -191,6 +191,23 @@ export default function Scene({
       </group>
 
       {/*
+        People are NOT mounted yet, deliberately.
+
+        Crowd is written against the old fictional promenade, and its LOD
+        compares each agent's LOCAL x/z against the camera's WORLD position:
+
+            const dx = agent.x - camX   // local 0..+-96 minus world ~329
+
+        So every person measures ~1,700 m away and is parked at zero scale.
+        Moving the whole group into place does relocate the instances, but the
+        LOD maths never sees the transform, so the crowd stays invisible and
+        costs CPU for nothing. Mounting it would be worse than leaving it out.
+
+        The crowd agent is rebasing onto surveyed metres. This goes back in,
+        as a plain <Crowd night density />, the moment that lands.
+      */}
+
+      {/*
         The Pappanji at the Parade Ground, on the area centroid of the real
         surveyed outline. It is 1.6 km north of here, so it is beyond the fog
         from Veli Ground -- it exists and burns on time, but you cannot yet

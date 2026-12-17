@@ -49,7 +49,13 @@ import layoutUrl from '../../../data/fort-kochi-layout.json?url'
 import Barricades, { buildBarricades } from './barricades'
 import { TrafficSim, type StaticObstacle } from './driving'
 import { buildParkedVehicles } from './parked'
-import { buildRoadNetwork, createBarricadedZones, type LayoutRoad, type Zone } from './roadNetwork'
+import {
+  buildRoadNetwork,
+  createBarricadedZones,
+  createFootprintIndex,
+  type LayoutRoad,
+  type Zone,
+} from './roadNetwork'
 import {
   createPillionGeometry,
   createRiderGeometry,
@@ -81,7 +87,8 @@ const LIGHTS_ON = 0.12
  * ------------------------------------------------------------------ */
 
 type Landmark = { key: string; name: string; x: number; z: number; outline?: number[][] }
-type LayoutFile = { roads: LayoutRoad[]; landmarks: Landmark[] }
+type Building = { points?: number[][]; outline?: number[][] }
+type LayoutFile = { roads: LayoutRoad[]; landmarks: Landmark[]; buildings?: Building[] }
 
 /**
  * Fetched rather than imported so the megabyte of OSM geometry stays out of the
@@ -410,12 +417,35 @@ function TrafficWorld({
     [layout, zones, centerX, centerZ, radius],
   )
 
+  /**
+   * Building footprints, so no parked vehicle is left standing in a wall. Only
+   * the ones near the simulated area are indexed.
+   */
+  const blocked = useMemo(() => {
+    const reach = radius + 60
+    const footprints: number[][][] = []
+    for (const building of layout.buildings ?? []) {
+      const points = building.points ?? building.outline
+      if (!points || points.length < 3) continue
+      if (
+        points.every(
+          (point) =>
+            Math.abs(point[0] - centerX) > reach || Math.abs(point[1] - centerZ) > reach,
+        )
+      ) {
+        continue
+      }
+      footprints.push(points)
+    }
+    return createFootprintIndex(footprints)
+  }, [layout, centerX, centerZ, radius])
+
   /** Parked, sorted by arrival time so `phase` is a simple prefix. */
   const parked = useMemo(() => {
-    const list = buildParkedVehicles({ network, models, seed: seed + 7, max: maxParked })
+    const list = buildParkedVehicles({ network, models, seed: seed + 7, max: maxParked, blocked })
     list.sort((a, b) => a.appearAt - b.appearAt)
     return list
-  }, [network, models, seed, maxParked])
+  }, [network, models, seed, maxParked, blocked])
 
   const barricades = useMemo(
     () => buildBarricades(layout.roads, zones, seed + 13),

@@ -49,6 +49,12 @@ export type VehicleAgent = {
   stuck: number
   /** Personal pace multiplier, so not everyone drives the same. */
   pace: number
+  /**
+   * Whether this driver bothers to indicate. Plenty do not, and a street where
+   * every single vehicle indicates every turn looks stranger than one where
+   * some do not.
+   */
+  indicates: boolean
   /** Phase offset so indicators across the city blink out of step. */
   blinkOffset: number
 }
@@ -112,7 +118,7 @@ const STUCK_GIVE_UP = 12
  */
 const STRAIGHT_ENOUGH = 0.45
 /** Indicators come on this far before the turn, metres. */
-const INDICATOR_LEAD = 24
+const INDICATOR_LEAD = 20
 /** A turn needs to be at least this sharp to be worth indicating, radians. */
 const INDICATOR_MIN_TURN = 0.33
 
@@ -292,6 +298,7 @@ export class TrafficSim {
       nextDwellIn: 10 + this.rng() * 90,
       stuck: 0,
       pace: 0.85 + this.rng() * 0.3,
+      indicates: this.rng() < (model.klass === 'two-wheeler' ? 0.55 : 0.78),
       blinkOffset: this.rng() * Math.PI * 2,
     }
     return this.respawn(agent) ? agent : null
@@ -700,7 +707,7 @@ export class TrafficSim {
       // Recomputed, because the route may have advanced to a new lane above.
       const nextTurn = this.turnAhead(agent)
       const endDistance = current.length - agent.s
-      if (Math.abs(nextTurn) > INDICATOR_MIN_TURN && endDistance < INDICATOR_LEAD) {
+      if (agent.indicates && Math.abs(nextTurn) > INDICATOR_MIN_TURN && endDistance < INDICATOR_LEAD) {
         agent.indicator = nextTurn > 0 ? 1 : -1
       } else {
         agent.indicator = 0

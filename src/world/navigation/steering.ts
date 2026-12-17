@@ -336,21 +336,22 @@ export function stepAgent(
     toGoalX /= goalDist
     toGoalZ /= goalDist
 
-    // Keep left: slide the aim point toward the left kerb, but never further
-    // than the corridor can take it.
+    // Keep left: aim at a point a fixed number of METRES to the left of the
+    // target, within whatever room the corridor has, fading out as you arrive.
+    // Expressing it as a sideways offset rather than an angle matters: an angle
+    // grows without limit as the target gets close, which had people spiralling
+    // into every waypoint and fighting the turn-rate limit the whole way there.
     const room = Math.max(0, clearance - radius - 0.2)
-    const lane = Math.min(params.laneOffset, room) * (density > 6 ? 0.35 : 1)
-    if (lane > 0.05 && goalDist > 2) {
-      const aimX = toGoalX
-      const aimZ = toGoalZ
-      const shift = lane / Math.max(2, goalDist)
-      // Left of travel in this frame (x east, z south) is (dz, -dx).
-      toGoalX = aimX + aimZ * shift
-      toGoalZ = aimZ - aimX * shift
-      const renorm = Math.hypot(toGoalX, toGoalZ)
+    const lane =
+      Math.min(params.laneOffset, room) * (density > 6 ? 0.35 : 1) * Math.min(1, goalDist / 8)
+    if (lane > 0.05) {
+      // Left of travel (x east, z south) is (dz, -dx).
+      const offsetX = toGoalX * goalDist + toGoalZ * lane
+      const offsetZ = toGoalZ * goalDist - toGoalX * lane
+      const renorm = Math.hypot(offsetX, offsetZ)
       if (renorm > 1e-4) {
-        toGoalX /= renorm
-        toGoalZ /= renorm
+        toGoalX = offsetX / renorm
+        toGoalZ = offsetZ / renorm
       }
     }
 
@@ -401,7 +402,9 @@ export function stepAgent(
     if (delta > maxStep || delta < -maxStep) {
       const clamped = motion.yaw[i] + (delta > 0 ? maxStep : -maxStep)
       // Re-aim the velocity along the body, losing a little speed in the turn.
-      const turnLoss = 1 - Math.min(0.45, Math.abs(delta) * 0.25)
+      // Only a real turn costs speed — charging it for every small correction
+      // quietly halves everybody's walking pace.
+      const turnLoss = 1 - Math.min(0.3, Math.max(0, Math.abs(delta) - 0.3) * 0.35)
       speed *= turnLoss
       vx = Math.sin(clamped) * speed
       vz = Math.cos(clamped) * speed

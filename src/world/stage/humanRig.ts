@@ -48,7 +48,9 @@ export const BODY = {
   ankleY: 0.085,
   shin: 0.42,
   thigh: 0.44,
-  hipY: 0.945,
+  // A touch under the straight-leg height, so a standing figure always has a
+  // little knee bend instead of locking out and stretching the shin.
+  hipY: 0.93,
   hipHalfWidth: 0.095,
   abdomen: 0.24,
   chest: 0.22,
@@ -295,11 +297,29 @@ export function poseStanding(
 export const ARM_POLE_LEFT = new Vector3()
 export const ARM_POLE_RIGHT = new Vector3()
 
+const ARM_REACH = (BODY.upperArm + BODY.forearm) * 0.985
+const reachDelta = new Vector3()
+
+/**
+ * Pull a hand target back to within arm's reach of its shoulder. Without this
+ * an over-ambitious gesture silently stretches the forearm, because two-bone
+ * IK keeps the end effector where it was told and lengthens the last bone.
+ * Clamping the target instead keeps every figure's proportions honest.
+ */
+function clampToReach(shoulder: Vector3, hand: Vector3): void {
+  reachDelta.subVectors(hand, shoulder)
+  const distance = reachDelta.length()
+  if (distance <= ARM_REACH || distance < 1e-5) return
+  hand.copy(shoulder).addScaledVector(reachDelta, ARM_REACH / distance)
+}
+
 /**
  * Resolve both arms from hand targets. The pole hints point back and out from
  * the body, which is where a human's elbows actually sit.
  */
 export function poseArms(pose: FigurePose, elbowOut = 0.75, elbowBack = 0.6): void {
+  clampToReach(pose.shoulderLeft, pose.handLeft)
+  clampToReach(pose.shoulderRight, pose.handRight)
   ARM_POLE_LEFT.set(elbowOut, -0.35, -elbowBack).normalize()
   ARM_POLE_RIGHT.set(-elbowOut, -0.35, -elbowBack).normalize()
   solveTwoBone(

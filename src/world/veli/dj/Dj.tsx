@@ -21,10 +21,15 @@ import { createPainter } from './geometryKit'
  * This is seen from two metres away over the barricade, so it is not a capsule:
  * it is a jointed figure with real proportions — 1.72 m, 0.39 m across the
  * shoulders, a 0.33 m upper arm and a 0.37 m forearm — and the hands are placed
- * by a two-bone IK solve onto the actual positions of the decks, the mixer, the
- * laptop and his own headphone cup. Nothing is keyframed and no model is loaded;
- * every pose is solved from the beat clock, so he is on the same grid as the
- * lights down to the frame.
+ * by a two-bone IK solve onto the actual positions of the decks, the mixer and
+ * his own headphone cup. Nothing is keyframed and no model is loaded; every pose
+ * is solved from the beat clock, so he is on the same grid as the lights down to
+ * the frame.
+ *
+ * `DjSetup` stands him 0.58 m behind the console's centre line. That number is
+ * not arbitrary: any further back and the solver has to clamp the arms dead
+ * straight to make the jog wheels, which is the single most obvious tell in a
+ * posed figure; any closer and his chest goes through the table.
  *
  * Figure space: y = 0 at the soles, +x is forward (he faces the dance floor),
  * +z is the DJ's own right. The caller parks this group on the platform deck.
@@ -66,10 +71,16 @@ const GEAR_TRIM = '#3c4049'
  * reachable without the arms locking straight, which is why the figure stands
  * 0.70 m behind the table centre and not flush against it.
  */
-const TARGET_DECK_LEFT = new Vector3(0.56, 1.02, -0.33)
-const TARGET_DECK_RIGHT = new Vector3(0.56, 1.02, 0.33)
-const TARGET_MIXER = new Vector3(0.6, 1.01, 0.02)
-const TARGET_LAPTOP = new Vector3(0.74, 1.2, 0.06)
+const TARGET_DECK_LEFT = new Vector3(0.42, 1.07, -0.33)
+const TARGET_DECK_RIGHT = new Vector3(0.42, 1.07, 0.33)
+const TARGET_MIXER = new Vector3(0.44, 1.07, 0.02)
+/**
+ * Hand on the table beside the laptop, not on it. The laptop screen is 0.86 m
+ * from his shoulder and a 0.70 m arm cannot reach it without locking straight
+ * and leaving the hand hovering in mid-air — and in any case a DJ looks at the
+ * laptop far more often than he touches it, so this pose is a lean and a glance.
+ */
+const TARGET_LAPTOP = new Vector3(0.48, 1.1, -0.05)
 /** His own left headphone cup — where the hand goes to cue the next track. */
 const TARGET_CUE = new Vector3(-0.02, 1.57, -0.15)
 /** Overhead. Beyond arm's length on purpose: the IK clamps it to a straight arm. */

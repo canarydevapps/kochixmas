@@ -799,21 +799,21 @@ function createLedGeometry(seed: number): BufferGeometry {
     }
   }
 
-  // Two VU ladders on the mixer, green through amber to red.
+  // Two VU ladders laid along the mixer face, green through amber to red. The
+  // rung's height up the meter is stored in aSeed, which the shader compares
+  // against the current punch to decide how far the needle has swung.
   for (let channel = 0; channel < 2; channel++) {
     for (let rung = 0; rung < 8; rung++) {
       const t = rung / 7
       push(
-        -0.03,
+        -0.24 + t * 0.2,
         TABLE_Y + 0.104,
-        -0.03 + channel * 0.05 + t * 0.0,
+        -0.03 + channel * 0.05,
         t > 0.84 ? '#ff3a2a' : t > 0.6 ? '#ffb02a' : '#39e06a',
         LED_VU,
         1.5,
         t,
       )
-      // The ladder runs along the mixer face, so step the position too.
-      positions[positions.length - 3] = -0.24 + t * 0.2
     }
   }
 
@@ -876,10 +876,34 @@ function createLedGeometry(seed: number): BufferGeometry {
   return geometry
 }
 
+/**
+ * Everything rigid in the setup, welded into one vertex-coloured geometry:
+ * 7,304 triangles (10,626 vertices, no groups) covering the platform, console,
+ * both speaker stacks, the truss, ten fixture bodies, the cable runs, the
+ * barricade and the props — in a single draw call. Exported so the triangle
+ * budget can be measured without a browser.
+ */
+export function buildRigGeometry(seed: number): BufferGeometry {
+  const painter = createPainter()
+  addPlatform(painter)
+  addConsole(painter)
+  addSpeakerStack(painter, -1)
+  addSpeakerStack(painter, 1)
+  addTrussTowers(painter)
+  addFixtureBodies(painter, seed)
+  addCables(painter)
+  addBarrier(painter)
+  return painter.build()
+}
+
 /* --------------------------------------------------------- component --- */
 
-/** Where the DJ stands on the deck: 0.70 m behind the console's near edge. */
-export const DJ_STAND_X = -0.7
+/**
+ * Where the DJ stands on the deck: 0.58 m behind the console's centre line,
+ * which leaves 5 cm between his chest and the back edge of the table. See the
+ * note in `Dj.tsx` — this distance is what keeps his elbows bent.
+ */
+export const DJ_STAND_X = -0.58
 
 export type DjSetupProps = {
   /** 0 = daylight, 1 = night. The component never reads a clock itself. */
@@ -900,18 +924,7 @@ export default function DjSetup({ night, phase, clock, seed = 7701 }: DjSetupPro
   const leds = useRef<Points>(null)
   const ledMaterial = useRef<ShaderMaterial>(null)
 
-  const rigGeometry = useMemo(() => {
-    const painter = createPainter()
-    addPlatform(painter)
-    addConsole(painter)
-    addSpeakerStack(painter, -1)
-    addSpeakerStack(painter, 1)
-    addTrussTowers(painter)
-    addFixtureBodies(painter, seed)
-    addCables(painter)
-    addBarrier(painter)
-    return painter.build()
-  }, [seed])
+  const rigGeometry = useMemo(() => buildRigGeometry(seed), [seed])
 
   const rigMaterial = useMemo(
     () => new MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.12 }),
