@@ -1,11 +1,16 @@
-/** Shared world dimensions so ground, roads, buildings and props stay aligned. */
-export const BLOCK_PITCH = 16
-export const GRID_RADIUS = 3
-export const ROAD_WIDTH = 6
-export const CITY_EXTENT = (GRID_RADIUS * 2 + 1) * BLOCK_PITCH
-export const WORLD_EXTENT = 400
+/**
+ * Shared geometry of the waterfront so the water, promenade, nets, palms and
+ * boats all line up. The shore runs along the X axis; the backwater extends
+ * into negative Z, the land into positive Z.
+ */
+export const SHORE_Z = 0
+export const WATER_EXTENT = 700
+export const PROMENADE_DEPTH = 11
+export const PROMENADE_LENGTH = 220
+export const PROMENADE_HEIGHT = 1.6
+export const SKYLINE_Z = -185
 
-/** Deterministic PRNG (mulberry32) so the city looks the same on every reload. */
+/** Deterministic PRNG (mulberry32) so the scene is identical on every reload. */
 export function createRng(seed: number) {
   let s = seed >>> 0
   return () => {
@@ -16,14 +21,13 @@ export function createRng(seed: number) {
   }
 }
 
-/** Every block coordinate in the city grid, centre plaza excluded. */
-export function cityBlocks() {
-  const blocks: { gx: number; gz: number }[] = []
-  for (let gx = -GRID_RADIUS; gx <= GRID_RADIUS; gx++) {
-    for (let gz = -GRID_RADIUS; gz <= GRID_RADIUS; gz++) {
-      if (gx === 0 && gz === 0) continue
-      blocks.push({ gx, gz })
-    }
-  }
-  return blocks
-}
+/** Festive palette reused by fireworks, lanterns and signage. */
+export const FESTIVE_COLORS = [
+  '#ffd36b',
+  '#ff7a59',
+  '#ff4f8b',
+  '#b06bff',
+  '#58d3ff',
+  '#7dffa8',
+  '#fff3c4',
+]
