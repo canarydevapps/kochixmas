@@ -74,6 +74,11 @@ export default function App() {
             appearance={appearance}
             audio={audio}
             phase={eveningPhase(countdown)}
+            secondsToMidnight={
+              countdown.arrived
+                ? -countdown.elapsed / 1000
+                : countdown.remaining / 1000
+            }
           />
         </Canvas>
       ) : (

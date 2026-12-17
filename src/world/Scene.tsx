@@ -7,6 +7,7 @@ import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
+import Pappanji from './pappanji'
 import VeliPark from './veli/park'
 import type { AvatarAppearance } from './avatar/AvatarRig'
 import type { Daylight } from './daylight'
@@ -99,6 +100,14 @@ type SceneProps = {
   audio: SpatialAudioApi
   /** 0..1 through the evening. Families early, thinning crowd near midnight. */
   phase: number
+  /**
+   * Seconds until midnight; negative afterwards. Drives the whole burn.
+   *
+   * CAVEAT: this is the visitor's own device clock. On the night it needs a
+   * server offset, or a visitor whose phone is four minutes fast will watch the
+   * Pappanji catch fire while everyone around them is still counting.
+   */
+  secondsToMidnight: number
 }
 
 export default function Scene({
@@ -108,6 +117,7 @@ export default function Scene({
   appearance,
   audio,
   phase,
+  secondsToMidnight,
 }: SceneProps) {
   const night = daylight.nightFactor
 
@@ -179,6 +189,14 @@ export default function Scene({
       <group position={[VELI_GROUND[0], 0, VELI_GROUND[1]]}>
         <RainTree night={night} />
       </group>
+
+      {/*
+        The Pappanji at the Parade Ground, on the area centroid of the real
+        surveyed outline. It is 1.6 km north of here, so it is beyond the fog
+        from Veli Ground -- it exists and burns on time, but you cannot yet
+        travel to watch it. That journey is the next thing to build.
+      */}
+      <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
 
       {/*
         The play park, east of the tree. Mounted with NO transform on purpose:

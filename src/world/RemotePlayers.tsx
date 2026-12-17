@@ -1,0 +1,355 @@
+import { createInstances, type PositionMesh } from '@react-three/drei'
+import { useFrame } from '@react-three/fiber'
+import { useEffect, useMemo, useRef } from 'react'
+import { CanvasTexture, Color, SRGBColorSpace, Sprite, SpriteMaterial } from 'three'
+
+import type { RemotePlayerView } from '../net/interpolation'
+import { ROOM_CAPACITY, STATE } from '../net/protocol'
+import type { RoomApi } from '../net/useRoom'
+import { PROMENADE_HEIGHT } from './layout'
+
+/**
+ * Everyone else in the room.
+ *
+ * Two draw calls for the avatars — one instanced capsule for bodies, one
+ * instanced sphere for heads — plus at most MAX_TAGS sprite name tags. Fifty
+ * individually-meshed avatars with fifty troika text labels would cost over a
+ * hundred draw calls and will not hold 30 fps on a phone, which is what most of
+ * the crowd will be holding on the night.
+ *
+ * The component holds no React state and never re-renders while people move:
+ * positions come from `room.sample()` inside useFrame and are written straight
+ * onto the instance transforms. Joining and leaving changes nothing in the tree
+ * either — all ROOM_CAPACITY slots exist from the start and unused ones are
+ * parked far below the world, because remounting instances mid-evening would
+ * churn drei's subscription list.
+ */
+
+/** Same palettes as Crowd.tsx, duplicated rather than imported because Crowd
+ *  owns its own look and this file must not reach into it. Keep them in step so
+ *  real players blend into the ambient crowd. */
+const CLOTHES = [
+  '#e04f6a',
+  '#f0a63c',
+  '#4fb0e0',
+  '#8a6fe0',
+  '#4fd08a',
+  '#e8e2d4',
+  '#e07ab0',
+  '#d8c44a',
+]
+const SKIN = ['#8d5a3b', '#a9704a', '#6f4429', '#c08b5e']
+
+/** Name tags past this are unreadable anyway, and drawing them costs a draw
+ *  call each. */
+const TAG_DISTANCE = 40
+const TAG_DISTANCE_SQ = TAG_DISTANCE * TAG_DISTANCE
+/** Tag budget. Nearest-first, so the people you are actually talking to get
+ *  labelled and the far side of the crowd does not. */
+const MAX_TAGS = 10
+const TAG_WIDTH = 1.9
+const TAG_HEIGHT = 0.48
+const TAG_CANVAS_WIDTH = 256
+const TAG_CANVAS_HEIGHT = 64
+
+/** Beyond this an avatar is a couple of pixels; skip it. The server's 80 m
+ *  interest radius means we rarely have anyone further, but the room roster
+ *  does include people across the whole 1700 m world. */
+const DRAW_DISTANCE = 220
+const DRAW_DISTANCE_SQ = DRAW_DISTANCE * DRAW_DISTANCE
+
+/** Parking spot for unused instance slots: far below the sea bed, scaled to
+ *  nothing. Zero scale can produce degenerate normals, hence the tiny value. */
+const PARKED_Y = -1000
+const PARKED_SCALE = 0.0001
+
+/** Appearance heights arrive in centimetres; Crowd.tsx's unit-height avatar is
+ *  about 1.52 m tall, so this converts one to the other. */
+const HEIGHT_UNIT_CM = 152
+
+// Module scope on purpose: createInstances() mints a React context per call, so
+// calling it per render would detach every instance from its parent.
+const [BodyInstances, BodyInstance] = createInstances()
+const [HeadInstances, HeadInstance] = createInstances()
+
+type TagHandle = {
+  sprite: Sprite
+  canvas: HTMLCanvasElement
+  context: CanvasRenderingContext2D | null
+  texture: CanvasTexture
+  material: SpriteMaterial
+  /** Last name painted into the canvas, so we only repaint when it changes. */
+  painted: string | null
+}
+
+function paintTag(tag: TagHandle, name: string): void {
+  const ctx = tag.context
+  if (ctx === null) return
+  const w = TAG_CANVAS_WIDTH
+  const h = TAG_CANVAS_HEIGHT
+  ctx.clearRect(0, 0, w, h)
+
+  // Soft dark plate so a white name stays legible against fireworks.
+  ctx.fillStyle = 'rgba(8, 10, 18, 0.55)'
+  const radius = 16
+  ctx.beginPath()
+  ctx.moveTo(radius, 2)
+  ctx.lineTo(w - radius, 2)
+  ctx.quadraticCurveTo(w - 2, 2, w - 2, radius)
+  ctx.lineTo(w - 2, h - radius)
+  ctx.quadraticCurveTo(w - 2, h - 2, w - radius, h - 2)
+  ctx.lineTo(radius, h - 2)
+  ctx.quadraticCurveTo(2, h - 2, 2, h - radius)
+  ctx.lineTo(2, radius)
+  ctx.quadraticCurveTo(2, 2, radius, 2)
+  ctx.closePath()
+  ctx.fill()
+
+  ctx.font = '600 30px system-ui, -apple-system, "Segoe UI", sans-serif'
+  ctx.fillStyle = '#f4efe2'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(name, w / 2, h / 2 + 1, w - 24)
+
+  tag.texture.needsUpdate = true
+  tag.painted = name
+}
+
+/** Palette lookup that cannot land out of bounds. Appearance indices come off
+ *  the wire; a negative or fractional one must tint an avatar oddly, not throw
+ *  inside useFrame and take the canvas down. */
+function pickColor(palette: Color[], index: number): Color {
+  const safe = Number.isFinite(index) ? Math.abs(Math.floor(index)) % palette.length : 0
+  return palette[safe]
+}
+
+type RemotePlayersProps = {
+  room: RoomApi
+  /** Ground height under a world position. Defaults to the promenade deck,
+   *  since the protocol carries only x/z — when terrain lands, pass a sampler
+   *  here instead of widening the wire format. */
+  groundHeight?: (x: number, z: number) => number
+  /**
+   * Players the local user has blocked: neither heard nor seen, so their body,
+   * head and name tag are all skipped. Supplied by whoever owns the block list
+   * (the voice layer publishes it on its own bus) — this file deliberately does
+   * not import from src/voice, so rendering stays independent of whether voice
+   * is even mounted.
+   */
+  blockedIds?: ReadonlySet<string>
+}
+
+export default function RemotePlayers({ room, groundHeight, blockedIds }: RemotePlayersProps) {
+  const slots = useMemo(() => Array.from({ length: ROOM_CAPACITY }, (_, i) => i), [])
+  const bodyRefs = useRef<(PositionMesh | null)[]>([])
+  const headRefs = useRef<(PositionMesh | null)[]>([])
+
+  /** Reused every frame; sample() writes into it in place. */
+  const views = useRef<RemotePlayerView[]>([])
+  /** Scratch for the nearest-tags selection, so the frame allocates nothing. */
+  const tagPicks = useRef<{ index: number; distanceSq: number }[]>(
+    Array.from({ length: MAX_TAGS }, () => ({ index: -1, distanceSq: Infinity })),
+  )
+
+  const palette = useMemo(
+    () => ({
+      cloth: CLOTHES.map((hex) => new Color(hex)),
+      skin: SKIN.map((hex) => new Color(hex)),
+    }),
+    [],
+  )
+
+  const tags = useMemo<TagHandle[]>(() => {
+    const list: TagHandle[] = []
+    for (let i = 0; i < MAX_TAGS; i++) {
+      const canvas = document.createElement('canvas')
+      canvas.width = TAG_CANVAS_WIDTH
+      canvas.height = TAG_CANVAS_HEIGHT
+      const texture = new CanvasTexture(canvas)
+      texture.colorSpace = SRGBColorSpace
+      const material = new SpriteMaterial({
+        map: texture,
+        transparent: true,
+        // Tags are occluded by buildings (depthTest) but must not punch holes
+        // in the fireworks drawn after them (no depthWrite).
+        depthWrite: false,
+      })
+      const sprite = new Sprite(material)
+      sprite.scale.set(TAG_WIDTH, TAG_HEIGHT, 1)
+      sprite.visible = false
+      sprite.renderOrder = 10
+      list.push({
+        sprite,
+        canvas,
+        context: canvas.getContext('2d'),
+        texture,
+        material,
+        painted: null,
+      })
+    }
+    return list
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      for (const tag of tags) {
+        tag.texture.dispose()
+        tag.material.dispose()
+      }
+    }
+  }, [tags])
+
+  useFrame(({ camera, clock }) => {
+    const count = room.sample(views.current)
+    const time = clock.elapsedTime
+    const camX = camera.position.x
+    const camZ = camera.position.z
+
+    const picks = tagPicks.current
+    for (const pick of picks) {
+      pick.index = -1
+      pick.distanceSq = Infinity
+    }
+
+    // Visible players are packed into the low slots and the remainder parked,
+    // so blocked and out-of-range players cost nothing but a skipped iteration.
+    // `slot` therefore tracks instances used, while `index` tracks the sampled
+    // view — the two diverge as soon as anyone is skipped, and the tag picks
+    // below store the view index, not the slot.
+    let slot = 0
+
+    for (let index = 0; index < count && slot < ROOM_CAPACITY; index++) {
+      const view = views.current[index]
+
+      // A blocked player is neither heard nor seen. Checked before anything
+      // else so no work is done on their behalf at all.
+      if (blockedIds !== undefined && blockedIds.has(view.id)) continue
+
+      const dx = view.x - camX
+      const dz = view.z - camZ
+      const distanceSq = dx * dx + dz * dz
+      if (distanceSq > DRAW_DISTANCE_SQ) continue
+
+      const body = bodyRefs.current[slot]
+      const head = headRefs.current[slot]
+      if (body === null || body === undefined || head === null || head === undefined) continue
+      slot++
+
+      const height = view.appearance[2] / HEIGHT_UNIT_CM
+      const ground = groundHeight === undefined ? PROMENADE_HEIGHT : groundHeight(view.x, view.z)
+
+      // A small vertical bob sells walking without any skeletal animation —
+      // the whole crowd is two instanced primitives, so this is the only motion
+      // cue available and it costs one sine per avatar.
+      const moving = view.state === STATE.WALK || view.state === STATE.RUN
+      const bobSpeed = view.state === STATE.RUN ? 11 : 6
+      const bobAmount = moving ? (view.state === STATE.RUN ? 0.07 : 0.04) : 0
+      // Offset per avatar so fifty people do not bob in lockstep. The id is
+      // base36; its code points make a cheap stable phase. `|| 0` guards the
+      // short-id case, where charCodeAt returns NaN and would poison the
+      // transform for the rest of the session.
+      const phase = ((view.id.charCodeAt(0) || 0) + (view.id.charCodeAt(1) || 0) * 7) * 0.37
+      const bob = bobAmount === 0 ? 0 : Math.abs(Math.sin(time * bobSpeed + phase)) * bobAmount
+      // Cheering reads as a bounce on the spot.
+      const cheer = view.state === STATE.CHEER ? Math.abs(Math.sin(time * 5 + phase)) * 0.12 : 0
+
+      body.position.set(view.x, ground + 0.7 * height + bob + cheer, view.z)
+      body.rotation.y = view.yaw
+      body.scale.set(1, height, 1)
+      body.color.copy(pickColor(palette.cloth, view.appearance[0]))
+
+      head.position.set(view.x, ground + 1.52 * height + bob + cheer, view.z)
+      head.scale.setScalar(1)
+      head.color.copy(pickColor(palette.skin, view.appearance[1]))
+
+      // Nearest-N insertion into a fixed array: cheaper than sorting and bounded
+      // by MAX_TAGS regardless of how packed the room is.
+      if (view.name.length > 0 && distanceSq <= TAG_DISTANCE_SQ) {
+        let candidateIndex = index
+        let candidateDistance = distanceSq
+        for (let t = 0; t < MAX_TAGS; t++) {
+          if (candidateDistance < picks[t].distanceSq) {
+            const displacedIndex = picks[t].index
+            const displacedDistance = picks[t].distanceSq
+            picks[t].index = candidateIndex
+            picks[t].distanceSq = candidateDistance
+            if (displacedIndex === -1) break
+            candidateIndex = displacedIndex
+            candidateDistance = displacedDistance
+          }
+        }
+      }
+    }
+
+    // Everything we did not fill this frame: park it below the sea bed.
+    for (let parked = slot; parked < ROOM_CAPACITY; parked++) {
+      const body = bodyRefs.current[parked]
+      const head = headRefs.current[parked]
+      if (body === null || body === undefined || head === null || head === undefined) continue
+      body.position.y = PARKED_Y
+      head.position.y = PARKED_Y
+      body.scale.setScalar(PARKED_SCALE)
+      head.scale.setScalar(PARKED_SCALE)
+    }
+
+    for (let t = 0; t < MAX_TAGS; t++) {
+      const tag = tags[t]
+      const pick = picks[t]
+      if (pick.index === -1) {
+        tag.sprite.visible = false
+        continue
+      }
+      const view = views.current[pick.index]
+      if (tag.painted !== view.name) paintTag(tag, view.name)
+      const height = view.appearance[2] / HEIGHT_UNIT_CM
+      const ground = groundHeight === undefined ? PROMENADE_HEIGHT : groundHeight(view.x, view.z)
+      tag.sprite.position.set(view.x, ground + 1.52 * height + 0.42, view.z)
+      // Fade out over the last few metres of range so tags do not pop.
+      const distance = Math.sqrt(pick.distanceSq)
+      tag.material.opacity = Math.min(1, Math.max(0, (TAG_DISTANCE - distance) / 6))
+      tag.sprite.visible = true
+    }
+  })
+
+  return (
+    <group>
+      {/* Bodies — one draw call. Same capsule as the ambient crowd. */}
+      <BodyInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+        <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
+        <meshStandardMaterial roughness={0.75} />
+        {slots.map((slot) => (
+          <BodyInstance
+            key={`body-${slot}`}
+            ref={(instance) => {
+              bodyRefs.current[slot] = instance
+            }}
+            position={[0, PARKED_Y, 0]}
+            scale={PARKED_SCALE}
+          />
+        ))}
+      </BodyInstances>
+
+      {/* Heads — one draw call. */}
+      <HeadInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+        <sphereGeometry args={[0.17, 10, 8]} />
+        <meshStandardMaterial roughness={0.8} />
+        {slots.map((slot) => (
+          <HeadInstance
+            key={`head-${slot}`}
+            ref={(instance) => {
+              headRefs.current[slot] = instance
+            }}
+            position={[0, PARKED_Y, 0]}
+            scale={PARKED_SCALE}
+          />
+        ))}
+      </HeadInstances>
+
+      {/* Name tags. Sprites rather than drei <Text>: no SDF atlas, no troika
+          worker, and the texture is a 256x64 canvas drawn once per name. */}
+      {tags.map((tag, i) => (
+        <primitive key={`tag-${i}`} object={tag.sprite} />
+      ))}
+    </group>
+  )
+}

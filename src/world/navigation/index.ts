@@ -1,0 +1,82 @@
+/**
+ * Crowd navigation and steering for Fort Kochi.
+ *
+ * The crowd RENDERER (src/world/crowd) owns how a person looks and how their
+ * limbs move. This layer owns where they go and how they steer, and hands over
+ * a flat per-agent state every frame. Start at `useCrowdSimulation` — the
+ * output contract is documented at the top of that file.
+ *
+ *   layoutSource  typed access to data/fort-kochi-layout.json
+ *   walkable      1 m raster of standable ground, surfaces, clearance
+ *   navGraph      the street graph (+ lattices across open ground)
+ *   routing       A*, string-pulling, corner rounding, route cache
+ *   steering      neighbour avoidance, keep-left, density slowdown
+ *   crowdFlow     destinations, queues, groups, the evening's phases
+ *   useCrowdSimulation  fixed-timestep tick, LOD banding, the output buffers
+ */
+
+export {
+  getLayout,
+  landmark,
+  loadLayout,
+  setLayout,
+} from './layoutSource'
+export type {
+  FortKochiLayout,
+  LayoutArea,
+  LayoutBuilding,
+  LayoutLandmark,
+  LayoutPoi,
+  LayoutRing,
+  LayoutRoad,
+  RoadKind,
+  Vec2,
+} from './layoutSource'
+
+export {
+  buildWalkableField,
+  getWalkableField,
+  pointInPolygon,
+  polygonArea,
+  polygonBounds,
+} from './walkable'
+export type { Surface, WalkableField, WalkableOptions, WalkableStats } from './walkable'
+
+export { buildNavGraph, getNavGraph } from './navGraph'
+export type { NavGraph, NavGraphOptions, NavGraphStats } from './navGraph'
+
+export { clearRouteCache, createRouteBuffer, findRoute, routingStats } from './routing'
+export type { RouteBuffer, RouteOptions, RoutingStats } from './routing'
+
+export {
+  DEFAULT_STEERING,
+  angleDelta,
+  createAgentHash,
+  createAgentMotion,
+  headingOf,
+  rebuildAgentHash,
+  stepAgent,
+} from './steering'
+export type { AgentHash, AgentMotion, SteeringParams } from './steering'
+
+export { BEHAVIOURS, createCrowdFlow, eveningHour, phaseAt } from './crowdFlow'
+export type {
+  Attractor,
+  AttractorKind,
+  Behaviour,
+  CrowdFlow,
+  CrowdFlowOptions,
+  CrowdFlowStats,
+  CrowdPhase,
+  PhaseName,
+  RouteBudget,
+} from './crowdFlow'
+
+export { createCrowdSimulation, useCrowdSimulation } from './useCrowdSimulation'
+export type {
+  CrowdAgentView,
+  CrowdSimulation,
+  CrowdSimulationOptions,
+  CrowdSimulationStats,
+  UseCrowdSimulationOptions,
+} from './useCrowdSimulation'

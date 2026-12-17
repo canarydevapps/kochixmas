@@ -1,0 +1,454 @@
+/**
+ * Local steering: how a person actually moves between waypoints.
+ *
+ * Model = goal seeking + neighbour separation + a reciprocal (RVO-lite)
+ * head-on dodge + wall clearance, all blended into a desired velocity, then
+ * rate-limited so nobody snaps round. On top of that:
+ *
+ *  - KEEP LEFT. India walks and drives on the left, so the waypoint a person
+ *    aims at is nudged to their left inside the corridor, and head-on dodges
+ *    are biased to pass left-shoulder-first. It is a soft preference: in a
+ *    jammed lane people still slip past on whichever side is open.
+ *  - DENSITY SLOWS YOU DOWN. Preferred speed is divided by local crowding, so
+ *    1.35 m/s on an empty street becomes a 0.3 m/s shuffle in the crush at the
+ *    Parade Ground gate. This is what makes a crowd look like a crowd rather
+ *    than a swarm of ball bearings.
+ *  - NOBODY TELEPORTS THROUGH A WALL. Every integration step is tested against
+ *    the walkable raster; a blocked step is slid along the obstacle instead.
+ *
+ * Neighbours come from a linked-list spatial hash rebuilt each simulation step:
+ * clearing 2 048 heads plus one link per agent, then 9 bucket walks per query.
+ * No N² pass over the crowd anywhere.
+ *
+ * COST: ~1.5 µs per fully steered agent per simulation step (measured on the
+ * shape of the work, not a phone). At 15 Hz with ~200 agents in the near band
+ * that is ~0.3 ms per simulation step, i.e. under 0.2 ms of an average 33 ms
+ * frame. See useCrowdSimulation for how the bands are scheduled.
+ */
+
+import type { WalkableField } from './walkable'
+
+export interface AgentMotion {
+  capacity: number
+  x: Float32Array
+  z: Float32Array
+  vx: Float32Array
+  vz: Float32Array
+  /** Facing, radians. `rotation.y = yaw` points a +Z-forward model along travel. */
+  yaw: Float32Array
+  /** Current ground speed, m/s. */
+  speed: Float32Array
+  /** What this person would walk at on an empty street, m/s. */
+  prefSpeed: Float32Array
+  /** Personal space radius, m (shoulder half-width plus a little). */
+  radius: Float32Array
+  /** Current steering target (a route waypoint, a queue slot, a stall front). */
+  goalX: Float32Array
+  goalZ: Float32Array
+  /** Where to look while standing still. */
+  faceX: Float32Array
+  faceZ: Float32Array
+  /** 1 = deliberately standing (queueing, watching, waiting for a straggler). */
+  hold: Uint8Array
+  /**
+   * 1 = the current goal is the end of the walk, not a waypoint on the way.
+   * Only then does anybody slow down to arrive: easing off at every rounded
+   * corner is what makes a crowd look like it is wading through treacle.
+   */
+  goalIsFinal: Uint8Array
+  /** 1 = simulated at all. */
+  active: Uint8Array
+  /** Smoothed neighbour count, used for the crowd-density speed falloff. */
+  density: Float32Array
+}
+
+export function createAgentMotion(capacity: number): AgentMotion {
+  return {
+    capacity,
+    x: new Float32Array(capacity),
+    z: new Float32Array(capacity),
+    vx: new Float32Array(capacity),
+    vz: new Float32Array(capacity),
+    yaw: new Float32Array(capacity),
+    speed: new Float32Array(capacity),
+    prefSpeed: new Float32Array(capacity),
+    radius: new Float32Array(capacity),
+    goalX: new Float32Array(capacity),
+    goalZ: new Float32Array(capacity),
+    faceX: new Float32Array(capacity),
+    faceZ: new Float32Array(capacity),
+    hold: new Uint8Array(capacity),
+    goalIsFinal: new Uint8Array(capacity),
+    active: new Uint8Array(capacity),
+    density: new Float32Array(capacity),
+  }
+}
+
+// --- spatial hash -----------------------------------------------------------
+
+export interface AgentHash {
+  readonly cellSize: number
+  readonly invCell: number
+  readonly mask: number
+  readonly head: Int32Array
+  readonly next: Int32Array
+  readonly cell: Int32Array
+}
+
+export function createAgentHash(capacity: number, cellSize = 2.5): AgentHash {
+  // Table ≥ 4× capacity, power of two, so collisions are rare and the index is
+  // a mask rather than a modulo.
+  let size = 64
+  while (size < capacity * 4) size <<= 1
+  return {
+    cellSize,
+    invCell: 1 / cellSize,
+    mask: size - 1,
+    head: new Int32Array(size),
+    next: new Int32Array(capacity),
+    cell: new Int32Array(capacity),
+  }
+}
+
+function hashCell(gx: number, gz: number, mask: number): number {
+  // Two large primes — cheap, and spreads a street grid well.
+  return ((gx * 73856093) ^ (gz * 19349663)) & mask
+}
+
+/** Rebuild the hash for the agents listed in `indices`. O(agents). */
+export function rebuildAgentHash(
+  hash: AgentHash,
+  motion: AgentMotion,
+  indices: Int32Array,
+  count: number,
+): void {
+  hash.head.fill(-1)
+  for (let k = 0; k < count; k++) {
+    const i = indices[k]
+    const gx = Math.floor(motion.x[i] * hash.invCell)
+    const gz = Math.floor(motion.z[i] * hash.invCell)
+    const bucket = hashCell(gx, gz, hash.mask)
+    hash.cell[i] = gz * 100003 + gx // exact cell id, to reject hash collisions
+    hash.next[i] = hash.head[bucket]
+    hash.head[bucket] = i
+  }
+}
+
+// --- parameters -------------------------------------------------------------
+
+export interface SteeringParams {
+  /** Neighbour query radius, m. Beyond ~2.5 m people simply do not react. */
+  neighbourRadius: number
+  /** Separation strength. */
+  separation: number
+  /** Reciprocal head-on avoidance strength. */
+  avoidance: number
+  /** Seconds of look-ahead for the head-on dodge. */
+  timeHorizon: number
+  /** How strongly a head-on dodge prefers going left, 0-1. */
+  keepLeftBias: number
+  /** Lateral offset toward the kerb on the left, m. */
+  laneOffset: number
+  /** Comfortable distance from a wall or railing, m. */
+  wallClearance: number
+  /** Wall repulsion strength. */
+  wallPush: number
+  /** Velocity blend time constant, s. Bigger = more deliberate, less twitchy. */
+  responseTime: number
+  /** Maximum heading change, rad/s. ~2.6 is a brisk pivot, not a snap. */
+  maxTurnRate: number
+  /** Density falloff: speed /= 1 + densityFalloff × (neighbours − 1). */
+  densityFalloff: number
+  /** Slowest a moving person goes before they are considered stopped, m/s. */
+  minSpeed: number
+  /**
+   * Nobody exceeds this, m/s, whatever the group catch-up or avoidance terms
+   * ask for. 1.9 is a hurried walk; past it people read as jogging.
+   */
+  maxSpeed: number
+  /** Distance at which a waypoint counts as reached, m. */
+  arriveRadius: number
+  /** Start easing off this far from the final target, m. */
+  slowRadius: number
+}
+
+export const DEFAULT_STEERING: SteeringParams = {
+  neighbourRadius: 2.5,
+  separation: 2.2,
+  avoidance: 1.6,
+  timeHorizon: 2.2,
+  keepLeftBias: 0.7,
+  laneOffset: 0.9,
+  wallClearance: 0.75,
+  wallPush: 1.8,
+  responseTime: 0.32,
+  maxTurnRate: 2.6,
+  densityFalloff: 0.22,
+  minSpeed: 0.22,
+  maxSpeed: 1.9,
+  arriveRadius: 1.1,
+  slowRadius: 2.5,
+}
+
+const gradient = { x: 0, z: 0 }
+const probe = { x: 0, z: 0 }
+
+/** Shortest signed angle from `from` to `to`. */
+export function angleDelta(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2)
+  if (d > Math.PI) d -= Math.PI * 2
+  if (d < -Math.PI) d += Math.PI * 2
+  return d
+}
+
+/**
+ * `rotation.y` for a model whose forward axis is +Z (the three.js default for
+ * anything authored facing the camera). Documented here because the crowd
+ * renderer consumes it.
+ */
+export function headingOf(dx: number, dz: number): number {
+  return Math.atan2(dx, dz)
+}
+
+/**
+ * Advance one agent by `dt`.
+ *
+ * `avoid = false` is the cheap LOD path: goal seeking, walls and integration
+ * only, no neighbour query. Used for people far enough away that a shoulder
+ * brush is invisible.
+ */
+export function stepAgent(
+  motion: AgentMotion,
+  i: number,
+  hash: AgentHash,
+  field: WalkableField,
+  dt: number,
+  params: SteeringParams,
+  avoid: boolean,
+): void {
+  const px = motion.x[i]
+  const pz = motion.z[i]
+  const radius = motion.radius[i]
+
+  let toGoalX = motion.goalX[i] - px
+  let toGoalZ = motion.goalZ[i] - pz
+  const goalDist = Math.hypot(toGoalX, toGoalZ)
+
+  // --- neighbours -----------------------------------------------------------
+  let sepX = 0
+  let sepZ = 0
+  let avoidX = 0
+  let avoidZ = 0
+  let neighbours = 0
+
+  if (avoid) {
+    const r = params.neighbourRadius
+    const r2 = r * r
+    const gx = Math.floor(px * hash.invCell)
+    const gz = Math.floor(pz * hash.invCell)
+    const heading = motion.yaw[i]
+    const headX = Math.sin(heading)
+    const headZ = Math.cos(heading)
+
+    for (let cz = -1; cz <= 1; cz++) {
+      for (let cx = -1; cx <= 1; cx++) {
+        const exact = (gz + cz) * 100003 + (gx + cx)
+        let j = hash.head[hashCell(gx + cx, gz + cz, hash.mask)]
+        while (j >= 0) {
+          if (j === i || hash.cell[j] !== exact) {
+            j = hash.next[j]
+            continue
+          }
+          const dx = motion.x[j] - px
+          const dz = motion.z[j] - pz
+          const d2 = dx * dx + dz * dz
+          if (d2 > r2 || d2 < 1e-6) {
+            j = hash.next[j]
+            continue
+          }
+          const d = Math.sqrt(d2)
+          neighbours++
+
+          // Separation, stronger the deeper the personal space is breached, and
+          // weaker for people behind you — walkers only dodge what they see.
+          const overlap = radius + motion.radius[j] + 0.25
+          const strength = d < overlap ? 1 : Math.max(0, (r - d) / (r - overlap))
+          const ahead = (dx * headX + dz * headZ) / d
+          const visibility = 0.35 + 0.65 * Math.max(0, ahead)
+          const push = (strength * visibility) / d
+          sepX -= dx * push
+          sepZ -= dz * push
+
+          // Reciprocal head-on dodge: only if we are actually closing, and only
+          // out to a couple of seconds. Halved because they dodge us too.
+          const rvx = motion.vx[i] - motion.vx[j]
+          const rvz = motion.vz[i] - motion.vz[j]
+          const closing = rvx * dx + rvz * dz
+          if (closing < 0) {
+            const relSpeed2 = rvx * rvx + rvz * rvz
+            if (relSpeed2 > 1e-4) {
+              const ttc = -closing / relSpeed2
+              if (ttc < params.timeHorizon) {
+                const urgency = (1 - ttc / params.timeHorizon) * 0.5
+                // Sidestep perpendicular to the line between us. (dz,-dx) is
+                // our left; prefer it unless the other side is much better.
+                const leftX = dz / d
+                const leftZ = -dx / d
+                const alreadyLeft = motion.vx[i] * leftX + motion.vz[i] * leftZ
+                const sign = alreadyLeft > 0.25 ? 1 : alreadyLeft < -0.6 ? -1 : 1
+                const bias = sign > 0 ? 1 : 1 - params.keepLeftBias
+                avoidX += leftX * urgency * sign * bias
+                avoidZ += leftZ * urgency * sign * bias
+              }
+            }
+          }
+          j = hash.next[j]
+        }
+      }
+    }
+  }
+
+  // Smooth the crowding estimate so speed does not flicker as people pass.
+  const densityBlend = Math.min(1, dt * 3)
+  motion.density[i] += (neighbours - motion.density[i]) * densityBlend
+  const density = motion.density[i]
+
+  // --- walls ----------------------------------------------------------------
+  const clearance = field.clearanceGradient(px, pz, gradient)
+  let wallX = 0
+  let wallZ = 0
+  if (clearance < params.wallClearance + radius) {
+    const deficit = params.wallClearance + radius - clearance
+    wallX = gradient.x * deficit
+    wallZ = gradient.z * deficit
+  }
+
+  // --- desired velocity -------------------------------------------------------
+  let desiredX = 0
+  let desiredZ = 0
+  let preferred = 0
+
+  if (motion.hold[i] === 1) {
+    // Standing: still resist being shoved into a wall or through someone.
+    desiredX = (sepX * params.separation + wallX * params.wallPush) * 0.45
+    desiredZ = (sepZ * params.separation + wallZ * params.wallPush) * 0.45
+  } else if (goalDist > 1e-4) {
+    toGoalX /= goalDist
+    toGoalZ /= goalDist
+
+    // Keep left: slide the aim point toward the left kerb, but never further
+    // than the corridor can take it.
+    const room = Math.max(0, clearance - radius - 0.2)
+    const lane = Math.min(params.laneOffset, room) * (density > 6 ? 0.35 : 1)
+    if (lane > 0.05 && goalDist > 2) {
+      const aimX = toGoalX
+      const aimZ = toGoalZ
+      const shift = lane / Math.max(2, goalDist)
+      // Left of travel in this frame (x east, z south) is (dz, -dx).
+      toGoalX = aimX + aimZ * shift
+      toGoalZ = aimZ - aimX * shift
+      const renorm = Math.hypot(toGoalX, toGoalZ)
+      if (renorm > 1e-4) {
+        toGoalX /= renorm
+        toGoalZ /= renorm
+      }
+    }
+
+    preferred = Math.min(params.maxSpeed, motion.prefSpeed[i]) * field.speedScaleAt(px, pz)
+    preferred /= 1 + params.densityFalloff * Math.max(0, density - 1)
+    // Ease into the final metre or two rather than stopping dead — but only at
+    // the actual destination, never at an intermediate waypoint.
+    if (motion.goalIsFinal[i] === 1 && goalDist < params.slowRadius) {
+      preferred *= Math.max(0.18, goalDist / params.slowRadius)
+    }
+
+    desiredX =
+      toGoalX * preferred + sepX * params.separation + avoidX * params.avoidance + wallX * params.wallPush
+    desiredZ =
+      toGoalZ * preferred + sepZ * params.separation + avoidZ * params.avoidance + wallZ * params.wallPush
+
+    // Never let the avoidance terms turn a walk into a sprint.
+    const desiredSpeed = Math.hypot(desiredX, desiredZ)
+    const cap = Math.min(params.maxSpeed, Math.max(preferred, params.minSpeed) * 1.25)
+    if (desiredSpeed > cap) {
+      desiredX = (desiredX / desiredSpeed) * cap
+      desiredZ = (desiredZ / desiredSpeed) * cap
+    }
+  }
+
+  // --- blend, turn-rate limit, integrate ---------------------------------------
+  const blend = Math.min(1, dt / params.responseTime)
+  let vx = motion.vx[i] + (desiredX - motion.vx[i]) * blend
+  let vz = motion.vz[i] + (desiredZ - motion.vz[i]) * blend
+  let speed = Math.hypot(vx, vz)
+
+  if (motion.hold[i] === 1) {
+    // Standing people look at what they came to see, and turn their head and
+    // shoulders to it slowly — never at walking turn rate.
+    const fx = motion.faceX[i] - px
+    const fz = motion.faceZ[i] - pz
+    if (Math.abs(fx) + Math.abs(fz) > 0.05) {
+      const delta = angleDelta(motion.yaw[i], headingOf(fx, fz))
+      const maxStep = params.maxTurnRate * 0.5 * dt
+      motion.yaw[i] += Math.max(-maxStep, Math.min(maxStep, delta))
+    }
+  } else if (speed > 1e-4) {
+    // Bodies rotate at a human rate; the velocity follows the body, not the
+    // other way round, which is what kills the jitter in dense packs.
+    const want = headingOf(vx, vz)
+    const delta = angleDelta(motion.yaw[i], want)
+    const maxStep = params.maxTurnRate * dt
+    if (delta > maxStep || delta < -maxStep) {
+      const clamped = motion.yaw[i] + (delta > 0 ? maxStep : -maxStep)
+      // Re-aim the velocity along the body, losing a little speed in the turn.
+      const turnLoss = 1 - Math.min(0.45, Math.abs(delta) * 0.25)
+      speed *= turnLoss
+      vx = Math.sin(clamped) * speed
+      vz = Math.cos(clamped) * speed
+      motion.yaw[i] = clamped
+    } else {
+      motion.yaw[i] += delta * Math.min(1, dt * 10)
+    }
+  }
+
+  if (speed < params.minSpeed * 0.4 && motion.hold[i] === 0 && goalDist > params.arriveRadius) {
+    // Jammed solid: keep a token shuffle so the legs still read as walking.
+    const nudge = params.minSpeed * 0.4
+    vx = Math.sin(motion.yaw[i]) * nudge
+    vz = Math.cos(motion.yaw[i]) * nudge
+    speed = nudge
+  }
+
+  let nx = px + vx * dt
+  let nz = pz + vz * dt
+
+  if (!field.canStand(nx, nz)) {
+    // Slide along the obstacle: drop the component heading into it.
+    field.clearanceGradient(px, pz, gradient)
+    const intoWall = vx * -gradient.x + vz * -gradient.z
+    if (intoWall > 0) {
+      vx += gradient.x * intoWall
+      vz += gradient.z * intoWall
+    }
+    nx = px + vx * dt
+    nz = pz + vz * dt
+    if (!field.canStand(nx, nz)) {
+      // Give up on moving this step rather than clip through anything.
+      nx = px
+      nz = pz
+      vx *= 0.3
+      vz *= 0.3
+      speed = Math.hypot(vx, vz)
+      if (!field.canStand(px, pz) && field.snap(px, pz, probe, 12)) {
+        nx = probe.x
+        nz = probe.z
+      }
+    }
+  }
+
+  motion.x[i] = nx
+  motion.z[i] = nz
+  motion.vx[i] = vx
+  motion.vz[i] = vz
+  motion.speed[i] = speed
+}

@@ -68,7 +68,11 @@ const fragmentShader = /* glsl */ `
     if (dist > 0.5) discard;
 
     // Soft round spark with a hot core.
-    float falloff = smoothstep(0.5, 0.0, dist);
+    // NOT smoothstep(0.5, 0.0, dist): a reversed smoothstep, where edge0 is
+    // greater than edge1, is undefined behaviour in the GLSL spec. Desktop
+    // drivers happen to do the sensible thing; a mobile GPU is under no
+    // obligation to. Same curve, defined everywhere.
+    float falloff = 1.0 - smoothstep(0.0, 0.5, dist);
     float core = pow(falloff, 3.0);
     gl_FragColor = vec4(vColor * (falloff + core * 1.6), vAlpha * falloff);
   }

@@ -1,0 +1,861 @@
+/**
+ * The instanced crowd renderer.
+ *
+ * ONE InstancedMesh PER BODY PART, not per person. Every head in the crowd is
+ * one instance of one head mesh, every thigh one instance of one thigh mesh,
+ * and a per-instance matrix is written each frame. That is what buys fully
+ * articulated limbs at a fixed ~14 draw calls no matter how many people are
+ * out — a mesh per person would be hundreds of draw calls and would not run on
+ * a phone at any crowd size.
+ *
+ * ---------------------------------------------------------------------------
+ * PERFORMANCE BUDGET (the hard constraint: mid-range Android, 30 fps)
+ *
+ * Draw calls: 14, constant. 8 body-part meshes (torso, hips, head, hair,
+ *   upper arm, forearm, thigh, shin), 5 accessory meshes (skirt, cap, glasses,
+ *   prop, spark) and 1 contact-shadow disc.
+ *
+ * Triangles: ~945 per person — about 200 for the torso group, 180 for the
+ *   head and hair, and roughly 60-70 for each of the eight limb segments. At
+ *   the default crowd of 200 that is ~190k triangles in a single opaque pass.
+ *   Real shadow casting is deliberately off: the scene's shadow map covers
+ *   260 m at 2048 px, so a 1.7 m person would get about eight pixels of
+ *   mush, and the extra 14 passes cost far more than a cheap dark disc under
+ *   each pair of feet, which is what actually grounds them.
+ *
+ * Matrix work: 13 instance matrices per person (torso, hips, head, hair,
+ *   2 upper arms, 2 forearms, 2 thighs, 2 shins, disc) plus up to 5
+ *   accessories, on top of 13 skeleton nodes. Call it ~40 matrix operations
+ *   per fully posed person, around 8 microseconds. MAX_POSE_UPDATES caps that
+ *   at 150 people per frame — about 1.2 ms — and a rotating cursor guarantees
+ *   that nobody is starved when the cap bites.
+ *
+ * LOD: three bands by distance to the camera. Near (<28 m) poses every frame;
+ *   mid (<65 m) every third frame; far every ninth. Past 190 m people are
+ *   parked as zero-scale instances. A far person is about eight pixels tall,
+ *   so a pose that is up to 0.3 s stale is invisible, while the cost of the
+ *   crowd behind you falls by 9x.
+ *
+ * Buffer uploads: the whole instanceMatrix of each mesh is re-uploaded on any
+ *   frame it changed — 200 people x 16 floats x 14 meshes is about 180 KB a
+ *   frame, which is nothing next to the matrix maths itself.
+ * ---------------------------------------------------------------------------
+ */
+
+import { useFrame } from '@react-three/fiber'
+import { useEffect, useMemo, useRef } from 'react'
+import {
+  BoxGeometry,
+  BufferAttribute,
+  CircleGeometry,
+  Color,
+  ConeGeometry,
+  CylinderGeometry,
+  DynamicDrawUsage,
+  IcosahedronGeometry,
+  Matrix4,
+  Object3D,
+  SphereGeometry,
+  type BufferGeometry,
+  type InstancedMesh,
+} from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { effectiveBehaviour, stepCrowd, type CrowdWorld } from './behaviours'
+import { createPose, poseBody, type PoseInput } from './gait'
+import {
+  REF,
+  forearmColor,
+  hipColor,
+  shinColor,
+  thighColor,
+  upperArmColor,
+  type PersonAppearance,
+  type PersonBody,
+} from './person'
+
+/* -------------------------------------------------------------------------- */
+/* Geometry                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** Flat vertex colour on a geometry, so one mesh can be two-tone. */
+function paint(geometry: BufferGeometry, hex: string): BufferGeometry {
+  const color = new Color(hex)
+  const count = geometry.attributes.position.count
+  const colors = new Float32Array(count * 3)
+  for (let i = 0; i < count; i++) {
+    colors[i * 3] = color.r
+    colors[i * 3 + 1] = color.g
+    colors[i * 3 + 2] = color.b
+  }
+  geometry.setAttribute('color', new BufferAttribute(colors, 3))
+  return geometry
+}
+
+/**
+ * The chest, built in a normalised box: y runs 0 (waist) to 1 (shoulder line)
+ * and the cross-section is a unit circle, so the per-person scale
+ * (shoulderWidth, chestLength, chestDepth) turns it into a torso that is WIDE
+ * AND SHALLOW — 0.40 m across by 0.21 m deep for an adult male. That flattened
+ * cross-section, plus the taper to a 75% waist, is the first reason the figure
+ * stops reading as a cylinder.
+ *
+ * The deltoid caps and the trapezius bridge are baked in with pre-corrected
+ * radii, so that after the anisotropic body scale they come out round rather
+ * than as flat discs. They matter: a horizontal shoulder line terminated by
+ * two round bulges is the most recognisable thing about a human outline.
+ */
+/**
+ * The ribcage is baked NARROWER than the shoulder line — 0.37 m across against
+ * a 0.49 m shoulder span — precisely so the deltoid caps stand proud of it.
+ * If the chest fills the full shoulder width the caps are swallowed and the
+ * outline goes back to being a tube with a bump on top.
+ */
+const TORSO_CHEST_RATIO = 0.95
+const TORSO_DEPTH_RATIO = 0.84
+
+function makeTorsoGeometry(): BufferGeometry {
+  // The per-person scale this geometry is written for, at the reference adult.
+  // Baked spheres are pre-divided by it so they come out round rather than as
+  // flat discs once the anisotropic body scale is applied.
+  const SX = 0.4 / TORSO_CHEST_RATIO
+  const SY = 0.337
+  const SZ = 0.211 / TORSO_DEPTH_RATIO
+
+  // Tapers from the shoulder line to a waist 75% as wide.
+  const chest = new CylinderGeometry(0.42, 0.315, 1, 10)
+  chest.translate(0, 0.5, 0)
+
+  const parts: BufferGeometry[] = [chest]
+
+  const deltoid = 0.055
+  for (const side of [-1, 1]) {
+    const cap = new SphereGeometry(1, 6, 4)
+    cap.scale(deltoid / SX, deltoid / SY, deltoid / SZ)
+    cap.translate(side * 0.45, 0.93, 0)
+    parts.push(cap)
+  }
+
+  // Trapezius: a flattened lens bridging the two caps, which turns a flat
+  // shoulder "table" into the sloped line real shoulders have.
+  const traps = new SphereGeometry(1, 8, 3)
+  traps.scale(0.18 / SX, 0.035 / SY, 0.075 / SZ)
+  traps.translate(0, 0.9, 0)
+  parts.push(traps)
+
+  const neckRadius = 0.056
+  const neck = new CylinderGeometry(1, 1, 1, 8, 1, true)
+  neck.scale(neckRadius / SX, 0.33, neckRadius / SZ)
+  neck.translate(0, 1.09, 0)
+  parts.push(neck)
+
+  return mergeGeometries(parts)
+}
+
+/**
+ * The pelvis block: widest at the trochanters, narrowing up to the waist. Set
+ * below the chest it puts a visible notch in the middle of the silhouette,
+ * which is the second reason the figure stops reading as a single tube.
+ */
+function makeHipsGeometry(): BufferGeometry {
+  const block = new CylinderGeometry(0.44, 0.5, 1, 10)
+  block.translate(0, 0.5, 0)
+  const seat = new SphereGeometry(0.5, 8, 2, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2)
+  return mergeGeometries([block, seat])
+}
+
+/**
+ * One limb segment, hanging from its joint at y = 0 down to y = -length. The
+ * taper (thigh 0.095 -> 0.068 m) and the joint bulge at the top are what make
+ * a leg read as a leg; a uniform capsule reads as a pipe.
+ */
+function makeLimbGeometry(
+  rTop: number,
+  rBottom: number,
+  length: number,
+  end: BufferGeometry | null,
+): BufferGeometry {
+  const shaft = new CylinderGeometry(rTop, rBottom, length, 6, 1, true)
+  shaft.translate(0, -length / 2, 0)
+  const joint = new SphereGeometry(rTop, 6, 3)
+  const parts: BufferGeometry[] = [shaft, joint]
+  if (end) {
+    parts.push(end)
+  } else {
+    const tip = new SphereGeometry(rBottom, 6, 2)
+    tip.translate(0, -length, 0)
+    parts.push(tip)
+  }
+  return mergeGeometries(parts)
+}
+
+function makeForearmGeometry(): BufferGeometry {
+  // The hand: a flattened ellipsoid, longer than it is thick, hanging off the
+  // wrist. Hands are small but they close the end of the arm; without them the
+  // forearm looks amputated at anything closer than twenty metres.
+  const hand = new SphereGeometry(REF.handRadius, 6, 3)
+  hand.scale(1, 1.45, 0.6)
+  hand.translate(0, -(REF.forearmLength + REF.handRadius * 0.9), 0)
+  return makeLimbGeometry(REF.forearmTop, REF.forearmBottom, REF.forearmLength, hand)
+}
+
+function makeShinGeometry(): BufferGeometry {
+  // The foot is baked into the shin rather than given its own instance: it
+  // saves two matrices per person, and because the shin is near vertical at
+  // footfall the foot lands flat anyway, while during swing it points — which
+  // is what a real foot does.
+  const foot = new BoxGeometry(REF.footWidth, REF.footHeight, REF.footLength)
+  foot.translate(
+    0,
+    -(REF.shinLength + REF.footHeight * 0.45),
+    REF.footLength * 0.5 - REF.shinBottom * 1.3,
+  )
+  return makeLimbGeometry(REF.shinTop, REF.shinBottom, REF.shinLength, foot)
+}
+
+/** Mundu, saree or kameez: an open cone hanging from the waist. */
+function makeSkirtGeometry(): BufferGeometry {
+  const skirt = new CylinderGeometry(0.5, 0.78, 1, 14, 1, true)
+  skirt.translate(0, -0.5, 0)
+  return skirt
+}
+
+/** Santa cap — red cone, white brim and bobble, baked as vertex colours. */
+function makeCapGeometry(): BufferGeometry {
+  const cone = new ConeGeometry(1, 1.55, 10)
+  cone.translate(0, 0.775, 0)
+  const brim = new CylinderGeometry(1.1, 1.1, 0.26, 12)
+  brim.translate(0, 0.07, 0)
+  const bobble = new SphereGeometry(0.26, 6, 4)
+  bobble.translate(0, 1.56, 0)
+  return mergeGeometries([paint(cone, '#c42a32'), paint(brim, '#f3f1ec'), paint(bobble, '#f3f1ec')])
+}
+
+/** A phone, a paper cone of snacks or a sparkler stick — dark body, lit face. */
+function makePropGeometry(): BufferGeometry {
+  const body = new BoxGeometry(1, 1, 0.8)
+  const face = new BoxGeometry(0.84, 0.86, 0.3)
+  face.translate(0, 0, 0.3)
+  return mergeGeometries([paint(body, '#17191d'), paint(face, '#cfe4ff')])
+}
+
+/** Flat disc under the feet. Cheaper and more legible than a real shadow map. */
+function makeShadowGeometry(): BufferGeometry {
+  const disc = new CircleGeometry(1, 12)
+  // Baked flat so the per-person offset needs no rotation.
+  disc.rotateX(-Math.PI / 2)
+  return disc
+}
+
+/* -------------------------------------------------------------------------- */
+/* Skeleton                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One reusable skeleton, posed and read for every person in turn. Using real
+ * Object3D nodes rather than hand-rolled matrix chains costs nothing (three's
+ * compose/multiply is the same code either way) and removes a whole class of
+ * forward-kinematics bugs.
+ *
+ * The person faces +z in their own frame, so with y up their LEFT side is +x.
+ * Index 0 is always the left side.
+ */
+const SIDE_SIGN = [1, -1] as const
+
+function makeSkeleton() {
+  const root = new Object3D()
+  const pelvis = new Object3D()
+  const torso = new Object3D()
+  const head = new Object3D()
+  const hip = [new Object3D(), new Object3D()]
+  const knee = [new Object3D(), new Object3D()]
+  const shoulder = [new Object3D(), new Object3D()]
+  const elbow = [new Object3D(), new Object3D()]
+
+  root.add(pelvis)
+  pelvis.add(torso)
+  torso.add(head)
+  for (let s = 0; s < 2; s++) {
+    pelvis.add(hip[s])
+    hip[s].add(knee[s])
+    torso.add(shoulder[s])
+    shoulder[s].add(elbow[s])
+  }
+
+  // Yaw-first for the spine so turning the head does not roll it; roll-first
+  // for the arms so abduction happens in the body's frame and the swing then
+  // rides on top of it.
+  root.rotation.order = 'YXZ'
+  pelvis.rotation.order = 'YXZ'
+  torso.rotation.order = 'YXZ'
+  head.rotation.order = 'YXZ'
+  for (let s = 0; s < 2; s++) shoulder[s].rotation.order = 'ZXY'
+
+  return { root, pelvis, torso, head, hip, knee, shoulder, elbow }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Per-person part offsets                                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Where each part sits relative to its skeleton joint, and how big it is.
+ * Baked once per person: the whole per-frame cost of a part is then one
+ * matrix multiply against its joint's world matrix.
+ */
+type Offsets = {
+  torso: Matrix4
+  hips: Matrix4
+  head: Matrix4
+  hair: Matrix4
+  upperArm: Matrix4
+  forearm: Matrix4
+  thigh: Matrix4
+  shin: Matrix4
+  shadow: Matrix4
+  skirt: Matrix4 | null
+  cap: Matrix4 | null
+  glasses: Matrix4 | null
+  prop: Matrix4 | null
+  spark: Matrix4 | null
+}
+
+function scaled(sx: number, sy: number, sz: number, ty = 0, tz = 0): Matrix4 {
+  const m = new Matrix4().makeScale(sx, sy, sz)
+  m.setPosition(0, ty, tz)
+  return m
+}
+
+function buildOffsets(body: PersonBody, look: PersonAppearance): Offsets {
+  const hh = body.headHeight
+  const g = body.girth
+  // The head node sits 3 cm below the chin, so the skull is offset up from it.
+  const headRise = 0.03 + hh * 0.5
+
+  // Hair: one ellipsoidal cap, varied by style. A bun pushes back, long hair
+  // drops down the back — enough to tell two women apart in a silhouette.
+  let hairSX = 0.37
+  let hairSY = 0.52
+  let hairSZ = 0.45
+  let hairZ = -0.01
+  let hairY = headRise + hh * 0.03
+  if (look.hairStyle === 'bun') {
+    hairSZ = 0.58
+    hairZ = -0.1
+  } else if (look.hairStyle === 'long') {
+    hairSY = 0.78
+    hairSZ = 0.5
+    hairZ = -0.07
+    hairY = headRise - hh * 0.14
+  }
+
+  const offsets: Offsets = {
+    // Divided by the bake ratios so that `shoulderWidth` and `chestDepth` stay
+    // the true body breadths once the narrower ribcage is scaled up to them.
+    torso: scaled(
+      body.shoulderWidth / TORSO_CHEST_RATIO,
+      body.chestLength,
+      body.chestDepth / TORSO_DEPTH_RATIO,
+    ),
+    // 5.5 cm of overlap below the hip joint, so pelvis and thighs meet.
+    hips: scaled(body.hipWidth, body.pelvisLength, body.hipDepth, -0.055),
+    head: scaled(hh * 0.34, hh * 0.5, hh * 0.42, headRise, hh * 0.015),
+    hair:
+      look.hairStyle === 'bald'
+        ? scaled(0, 0, 0)
+        : scaled(hh * hairSX, hh * hairSY, hh * hairSZ, hairY, hh * hairZ),
+    upperArm: scaled(g, body.upperArmScale, g),
+    forearm: scaled(g, body.forearmScale, g),
+    thigh: scaled(g, body.thighScale, g),
+    shin: scaled(g, body.shinScale, g),
+    shadow: scaled(0.3 * g, 1, 0.26 * g, 0.014),
+    skirt: null,
+    cap: null,
+    glasses: null,
+    prop: null,
+    spark: null,
+  }
+
+  if (look.skirt) {
+    offsets.skirt = scaled(
+      look.skirt.width,
+      look.skirt.length,
+      look.skirt.depth,
+      look.skirt.top,
+    )
+  }
+
+  if (look.hasCap) {
+    const cap = new Matrix4().makeScale(hh * 0.38, hh * 0.33, hh * 0.45)
+    // Worn tipped back, as caps actually are.
+    cap.premultiply(new Matrix4().makeRotationX(-0.2))
+    cap.setPosition(0, 0.03 + hh * 0.78, -hh * 0.05)
+    offsets.cap = cap
+  }
+
+  if (look.hasGlasses) {
+    offsets.glasses = scaled(hh * 0.78, hh * 0.17, 0.02, 0.03 + hh * 0.55, hh * 0.4)
+  }
+
+  // Props hang off the elbow node, a forearm's length down at the hand.
+  const hand = body.forearmLength + REF.handRadius * body.girth
+  if (look.prop === 'phone') {
+    const phone = new Matrix4().makeScale(0.07, 0.142, 0.012)
+    phone.premultiply(new Matrix4().makeRotationX(-0.45))
+    phone.setPosition(0, -(hand + 0.03), 0.035)
+    offsets.prop = phone
+    // The screen glow, which at night is often the only thing you can see of
+    // a person at the back of the crowd.
+    offsets.spark = scaled(0.03, 0.055, 0.004, -(hand + 0.035), 0.05)
+  } else if (look.prop === 'snack') {
+    offsets.prop = scaled(0.08, 0.1, 0.08, -(hand + 0.04), 0.02)
+  } else if (look.prop === 'sparkler') {
+    offsets.prop = scaled(0.01, 0.3, 0.01, -(hand + 0.17))
+    offsets.spark = scaled(0.05, 0.05, 0.05, -(hand + 0.33))
+  }
+
+  return offsets
+}
+
+/* -------------------------------------------------------------------------- */
+/* LOD                                                                         */
+/* -------------------------------------------------------------------------- */
+
+/** Full limb animation inside this radius. */
+const LOD_NEAR = 28
+/** Beyond this, poses refresh every third frame. */
+const LOD_MID = 65
+/** Beyond this, people are parked as zero-scale instances. */
+const LOD_CULL = 190
+/** Frames between pose refreshes, per band. */
+const LOD_STRIDE = [1, 3, 9] as const
+/** Hard cap on fully posed people per frame. See the budget note at the top. */
+const MAX_POSE_UPDATES = 150
+
+const ZERO = new Matrix4().makeScale(0, 0, 0)
+
+type PartKey =
+  | 'torso'
+  | 'hips'
+  | 'head'
+  | 'hair'
+  | 'upperArm'
+  | 'forearm'
+  | 'thigh'
+  | 'shin'
+  | 'skirt'
+  | 'cap'
+  | 'glasses'
+  | 'prop'
+  | 'spark'
+  | 'shadow'
+
+type CrowdInstancesProps = {
+  world: CrowdWorld
+  /** 0 = daylight, 1 = night. Only used to light props, never to drive time. */
+  night: number
+  density: number
+}
+
+export default function CrowdInstances({ world, night, density }: CrowdInstancesProps) {
+  const meshes = useRef<Partial<Record<PartKey, InstancedMesh>>>({})
+
+  const geometry = useMemo(
+    () => ({
+      torso: makeTorsoGeometry(),
+      hips: makeHipsGeometry(),
+      head: new SphereGeometry(1, 9, 6),
+      hair: new SphereGeometry(1, 9, 4, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      upperArm: makeLimbGeometry(REF.upperArmTop, REF.upperArmBottom, REF.upperArmLength, null),
+      forearm: makeForearmGeometry(),
+      thigh: makeLimbGeometry(REF.thighTop, REF.thighBottom, REF.thighLength, null),
+      shin: makeShinGeometry(),
+      skirt: makeSkirtGeometry(),
+      cap: makeCapGeometry(),
+      glasses: new BoxGeometry(1, 1, 1),
+      prop: makePropGeometry(),
+      spark: new IcosahedronGeometry(1, 0),
+      shadow: makeShadowGeometry(),
+    }),
+    [],
+  )
+
+  /**
+   * Instance slots. Body parts use a FIXED slot per person (index i, or 2i+side
+   * for the paired limbs), which means per-instance colours are written exactly
+   * once at mount instead of being churned as people cross LOD bands.
+   * Accessories are compacted, because only a fraction of the crowd wears one.
+   */
+  const layout = useMemo(() => {
+    const n = world.agents.length
+    const skirt = new Int32Array(n).fill(-1)
+    const cap = new Int32Array(n).fill(-1)
+    const glasses = new Int32Array(n).fill(-1)
+    const prop = new Int32Array(n).fill(-1)
+    const spark = new Int32Array(n).fill(-1)
+    const offsets: Offsets[] = []
+    let skirtCount = 0
+    let capCount = 0
+    let glassesCount = 0
+    let propCount = 0
+    let sparkCount = 0
+
+    for (let i = 0; i < n; i++) {
+      const { body, look } = world.agents[i].person
+      const off = buildOffsets(body, look)
+      offsets.push(off)
+      if (off.skirt) skirt[i] = skirtCount++
+      if (off.cap) cap[i] = capCount++
+      if (off.glasses) glasses[i] = glassesCount++
+      if (off.prop) prop[i] = propCount++
+      if (off.spark) spark[i] = sparkCount++
+    }
+
+    return {
+      n,
+      offsets,
+      slot: { skirt, cap, glasses, prop, spark },
+      counts: {
+        skirt: Math.max(1, skirtCount),
+        cap: Math.max(1, capCount),
+        glasses: Math.max(1, glassesCount),
+        prop: Math.max(1, propCount),
+        spark: Math.max(1, sparkCount),
+      },
+    }
+  }, [world])
+
+  // Scratch state, allocated once. Nothing in the frame loop allocates.
+  const scratch = useMemo(() => {
+    const input: PoseInput = {
+      phase: 0,
+      speed: 0,
+      behaviour: 'idle',
+      seed: 0,
+      time: 0,
+      seatHeight: 0,
+      lookYaw: 0,
+      lookPitch: 0,
+    }
+    return {
+      skeleton: makeSkeleton(),
+      pose: createPose(),
+      matrix: new Matrix4(),
+      input,
+      needsPose: new Uint8Array(layout.n).fill(1),
+      cursor: 0,
+    }
+  }, [layout])
+
+  /** Per-instance colours, written once — appearance never changes. */
+  useEffect(() => {
+    const m = meshes.current
+    for (let i = 0; i < layout.n; i++) {
+      const look = world.agents[i].person.look
+      m.torso?.setColorAt(i, look.shirt)
+      m.hips?.setColorAt(i, hipColor(look))
+      m.head?.setColorAt(i, look.skin)
+      m.hair?.setColorAt(i, look.hair)
+      for (let s = 0; s < 2; s++) {
+        m.upperArm?.setColorAt(i * 2 + s, upperArmColor(look))
+        m.forearm?.setColorAt(i * 2 + s, forearmColor(look))
+        m.thigh?.setColorAt(i * 2 + s, thighColor(look))
+        m.shin?.setColorAt(i * 2 + s, shinColor(look))
+      }
+      if (layout.slot.skirt[i] >= 0) m.skirt?.setColorAt(layout.slot.skirt[i], look.lower)
+      if (layout.slot.glasses[i] >= 0) m.glasses?.setColorAt(layout.slot.glasses[i], look.glasses)
+      if (layout.slot.prop[i] >= 0) m.prop?.setColorAt(layout.slot.prop[i], look.propColor)
+    }
+    for (const mesh of Object.values(m)) {
+      if (!mesh) continue
+      mesh.instanceMatrix.setUsage(DynamicDrawUsage)
+      // Instances are spread over 200 m of waterfront, far outside the base
+      // geometry's bounds, so per-object frustum culling would be wrong.
+      mesh.frustumCulled = false
+      // Start every instance collapsed. The per-frame budget means not everyone
+      // is posed on frame one, and an unposed instance would otherwise sit at
+      // identity — a heap of body parts at the world origin for a frame or two.
+      for (let s = 0; s < mesh.count; s++) mesh.setMatrixAt(s, ZERO)
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    }
+  }, [layout, world])
+
+  // Props glow by night and go dark by day; the scene owns the clock.
+  const sparkColor = useMemo(
+    () => new Color().setScalar(0.1 + 0.9 * night).multiply(new Color('#fff0cf')),
+    [night],
+  )
+
+  useFrame((state, rawDelta) => {
+    const m = meshes.current
+    const torso = m.torso
+    if (!torso) return
+
+    const delta = Math.min(rawDelta, 0.05)
+    world.night = night
+    world.density = density
+    stepCrowd(world, delta)
+
+    const { agents } = world
+    const { offsets, slot, n } = layout
+    const sk = scratch.skeleton
+    const pose = scratch.pose
+    const input = scratch.input
+    const mat = scratch.matrix
+    const needsPose = scratch.needsPose
+    const frame = world.frame
+
+    const camX = state.camera.position.x
+    const camY = state.camera.position.y
+    const camZ = state.camera.position.z
+
+    let budget = MAX_POSE_UPDATES
+    let stopped = -1
+
+    for (let k = 0; k < n; k++) {
+      const i = (scratch.cursor + k) % n
+      const agent = agents[i]
+      const { body, look, seed } = agent.person
+
+      const dx = agent.x - camX
+      const dz = agent.z - camZ
+      const dy = agent.groundY + body.height * 0.5 - camY
+      const distSq = dx * dx + dy * dy + dz * dz
+      const hide = !agent.visible || distSq > LOD_CULL * LOD_CULL
+
+      if (hide) {
+        if (!agent.parked) {
+          // Park as zero-scale instances. Degenerate triangles are discarded
+          // after the vertex stage, so a parked person costs no fill at all.
+          torso.setMatrixAt(i, ZERO)
+          m.hips?.setMatrixAt(i, ZERO)
+          m.head?.setMatrixAt(i, ZERO)
+          m.hair?.setMatrixAt(i, ZERO)
+          m.shadow?.setMatrixAt(i, ZERO)
+          for (let s = 0; s < 2; s++) {
+            m.upperArm?.setMatrixAt(i * 2 + s, ZERO)
+            m.forearm?.setMatrixAt(i * 2 + s, ZERO)
+            m.thigh?.setMatrixAt(i * 2 + s, ZERO)
+            m.shin?.setMatrixAt(i * 2 + s, ZERO)
+          }
+          if (slot.skirt[i] >= 0) m.skirt?.setMatrixAt(slot.skirt[i], ZERO)
+          if (slot.cap[i] >= 0) m.cap?.setMatrixAt(slot.cap[i], ZERO)
+          if (slot.glasses[i] >= 0) m.glasses?.setMatrixAt(slot.glasses[i], ZERO)
+          if (slot.prop[i] >= 0) m.prop?.setMatrixAt(slot.prop[i], ZERO)
+          if (slot.spark[i] >= 0) m.spark?.setMatrixAt(slot.spark[i], ZERO)
+          agent.parked = true
+          needsPose[i] = 1
+        }
+        continue
+      }
+
+      if (agent.parked) {
+        agent.parked = false
+        needsPose[i] = 1
+      }
+
+      // LOD band. Offsetting the stride test by the person's index spreads the
+      // mid and far bands evenly across frames instead of spiking every third.
+      const band = distSq < LOD_NEAR * LOD_NEAR ? 0 : distSq < LOD_MID * LOD_MID ? 1 : 2
+      if (needsPose[i] === 0 && (frame + i) % LOD_STRIDE[band] !== 0) continue
+
+      /* ---- pose -------------------------------------------------------- */
+      input.phase = agent.gaitPhase
+      input.speed = agent.speed
+      input.behaviour = effectiveBehaviour(agent)
+      input.seed = seed
+      input.time = world.time
+      input.seatHeight = agent.seatHeight
+      input.lookYaw = agent.lookYaw
+      input.lookPitch = agent.lookPitch
+      poseBody(pose, body, input)
+
+      /* ---- forward kinematics ------------------------------------------ */
+      sk.root.position.set(agent.x, agent.groundY, agent.z)
+      sk.root.rotation.y = agent.yaw
+
+      sk.pelvis.position.set(pose.pelvisX, pose.hipY, pose.pelvisZ)
+      sk.pelvis.rotation.set(pose.pelvisPitch, pose.pelvisYaw, pose.pelvisRoll)
+
+      sk.torso.position.set(0, body.waistY - body.hipJointY, 0)
+      sk.torso.rotation.set(pose.torsoPitch, pose.torsoYaw, pose.torsoRoll)
+
+      sk.head.position.set(0, body.chinY - body.waistY - 0.03, 0)
+      // Negated: the head's gaze is +z, so a positive pitch (looking up) is a
+      // negative rotation about x, unlike the torso which points +y.
+      sk.head.rotation.set(-pose.headPitch, pose.headYaw, pose.headRoll)
+
+      for (let s = 0; s < 2; s++) {
+        const sign = SIDE_SIGN[s]
+        // Limbs point down (-y), so swinging one forward (+z) is a NEGATIVE
+        // rotation about x; abduction pushes the left limb to +x.
+        sk.hip[s].position.set(sign * body.hipWidth * 0.27, 0, 0)
+        sk.hip[s].rotation.set(-pose.hipPitch[s], 0, sign * pose.hipAbduct[s])
+        sk.knee[s].position.set(0, -body.thighLength, 0)
+        // Knees bend backwards: positive x. Elbows bend forwards: negative x.
+        sk.knee[s].rotation.x = pose.knee[s]
+
+        sk.shoulder[s].position.set(
+          sign * body.shoulderWidth * 0.455,
+          body.shoulderY - body.waistY - 0.025,
+          0,
+        )
+        sk.shoulder[s].rotation.set(
+          -pose.armPitch[s],
+          pose.armYaw[s],
+          sign * pose.armAbduct[s],
+        )
+        sk.elbow[s].position.set(0, -body.upperArmLength, 0)
+        sk.elbow[s].rotation.x = -pose.elbow[s]
+      }
+
+      sk.root.updateMatrixWorld(true)
+
+      /* ---- write instance matrices -------------------------------------- */
+      const off = offsets[i]
+      mat.multiplyMatrices(sk.torso.matrixWorld, off.torso)
+      torso.setMatrixAt(i, mat)
+      if (m.hips) {
+        mat.multiplyMatrices(sk.pelvis.matrixWorld, off.hips)
+        m.hips.setMatrixAt(i, mat)
+      }
+      if (m.head) {
+        mat.multiplyMatrices(sk.head.matrixWorld, off.head)
+        m.head.setMatrixAt(i, mat)
+      }
+      if (m.hair) {
+        mat.multiplyMatrices(sk.head.matrixWorld, off.hair)
+        m.hair.setMatrixAt(i, mat)
+      }
+      if (m.shadow) {
+        mat.multiplyMatrices(sk.root.matrixWorld, off.shadow)
+        m.shadow.setMatrixAt(i, mat)
+      }
+      for (let s = 0; s < 2; s++) {
+        if (m.upperArm) {
+          mat.multiplyMatrices(sk.shoulder[s].matrixWorld, off.upperArm)
+          m.upperArm.setMatrixAt(i * 2 + s, mat)
+        }
+        if (m.forearm) {
+          mat.multiplyMatrices(sk.elbow[s].matrixWorld, off.forearm)
+          m.forearm.setMatrixAt(i * 2 + s, mat)
+        }
+        if (m.thigh) {
+          mat.multiplyMatrices(sk.hip[s].matrixWorld, off.thigh)
+          m.thigh.setMatrixAt(i * 2 + s, mat)
+        }
+        if (m.shin) {
+          mat.multiplyMatrices(sk.knee[s].matrixWorld, off.shin)
+          m.shin.setMatrixAt(i * 2 + s, mat)
+        }
+      }
+
+      if (off.skirt && m.skirt) {
+        mat.multiplyMatrices(sk.torso.matrixWorld, off.skirt)
+        m.skirt.setMatrixAt(slot.skirt[i], mat)
+      }
+      if (off.cap && m.cap) {
+        mat.multiplyMatrices(sk.head.matrixWorld, off.cap)
+        m.cap.setMatrixAt(slot.cap[i], mat)
+      }
+      if (off.glasses && m.glasses) {
+        mat.multiplyMatrices(sk.head.matrixWorld, off.glasses)
+        m.glasses.setMatrixAt(slot.glasses[i], mat)
+      }
+      const propElbow = sk.elbow[look.propSide].matrixWorld
+      if (off.prop && m.prop) {
+        mat.multiplyMatrices(propElbow, off.prop)
+        m.prop.setMatrixAt(slot.prop[i], mat)
+      }
+      if (off.spark && m.spark) {
+        mat.multiplyMatrices(propElbow, off.spark)
+        m.spark.setMatrixAt(slot.spark[i], mat)
+      }
+
+      needsPose[i] = 0
+      budget--
+      if (budget <= 0) {
+        // Out of budget: resume here next frame, so nobody is starved.
+        stopped = i
+        break
+      }
+    }
+
+    scratch.cursor = stopped >= 0 ? (stopped + 1) % n : 0
+
+    for (const mesh of Object.values(m)) {
+      if (mesh) mesh.instanceMatrix.needsUpdate = true
+    }
+  })
+
+  const n = layout.n
+  const bind = (key: PartKey) => (node: InstancedMesh | null) => {
+    if (node) meshes.current[key] = node
+  }
+
+  return (
+    <group>
+      {/* Bodies. One material per mesh; colour comes from instanceColor. */}
+      <instancedMesh ref={bind('torso')} args={[geometry.torso, undefined, n]}>
+        <meshStandardMaterial roughness={0.92} />
+      </instancedMesh>
+      <instancedMesh ref={bind('hips')} args={[geometry.hips, undefined, n]}>
+        <meshStandardMaterial roughness={0.9} />
+      </instancedMesh>
+      <instancedMesh ref={bind('head')} args={[geometry.head, undefined, n]}>
+        <meshStandardMaterial roughness={0.66} />
+      </instancedMesh>
+      <instancedMesh ref={bind('hair')} args={[geometry.hair, undefined, n]}>
+        <meshStandardMaterial roughness={0.95} />
+      </instancedMesh>
+      <instancedMesh ref={bind('upperArm')} args={[geometry.upperArm, undefined, n * 2]}>
+        <meshStandardMaterial roughness={0.85} />
+      </instancedMesh>
+      <instancedMesh ref={bind('forearm')} args={[geometry.forearm, undefined, n * 2]}>
+        <meshStandardMaterial roughness={0.8} />
+      </instancedMesh>
+      <instancedMesh ref={bind('thigh')} args={[geometry.thigh, undefined, n * 2]}>
+        <meshStandardMaterial roughness={0.9} />
+      </instancedMesh>
+      <instancedMesh ref={bind('shin')} args={[geometry.shin, undefined, n * 2]}>
+        <meshStandardMaterial roughness={0.88} />
+      </instancedMesh>
+
+      {/* Mundu, saree and kameez cones — open cylinders, so double sided. */}
+      <instancedMesh ref={bind('skirt')} args={[geometry.skirt, undefined, layout.counts.skirt]}>
+        <meshStandardMaterial roughness={0.95} side={2} />
+      </instancedMesh>
+
+      {/* Santa caps: two-tone from baked vertex colours, no instance colour. */}
+      <instancedMesh ref={bind('cap')} args={[geometry.cap, undefined, layout.counts.cap]}>
+        <meshStandardMaterial roughness={0.9} vertexColors />
+      </instancedMesh>
+
+      {/* LED party glasses — drawn unlit so they read at night. */}
+      <instancedMesh
+        ref={bind('glasses')}
+        args={[geometry.glasses, undefined, layout.counts.glasses]}
+      >
+        <meshBasicMaterial toneMapped={false} />
+      </instancedMesh>
+
+      <instancedMesh ref={bind('prop')} args={[geometry.prop, undefined, layout.counts.prop]}>
+        <meshStandardMaterial roughness={0.6} vertexColors />
+      </instancedMesh>
+
+      {/* Phone screens and sparkler tips. */}
+      <instancedMesh
+        ref={bind('spark')}
+        args={[geometry.spark, undefined, layout.counts.spark]}
+        visible={night > 0.1}
+      >
+        <meshBasicMaterial color={sparkColor} toneMapped={false} />
+      </instancedMesh>
+
+      {/* Contact shadows. Without these everyone appears to hover. */}
+      <instancedMesh ref={bind('shadow')} args={[geometry.shadow, undefined, n]}>
+        <meshBasicMaterial color="#000000" transparent opacity={0.26} depthWrite={false} />
+      </instancedMesh>
+    </group>
+  )
+}
