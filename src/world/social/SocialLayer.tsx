@@ -250,6 +250,17 @@ export default function SocialLayer({
   }, [])
 
   useEffect(() => {
+    /*
+     * React StrictMode runs this effect twice in development with a cleanup in
+     * between, but `core` comes from useMemo and is NOT rebuilt for the second
+     * pass — so the second pass inherits handles the first pass's cleanup
+     * disposed. three.js re-uploads a disposed geometry or material
+     * transparently the next time it is drawn; a texture has to be told. Doing
+     * it here, rather than suppressing the dispose, leaves the PRODUCTION
+     * unmount path disposing exactly once, which is the case that matters.
+     */
+    core.glyphTexture.needsUpdate = true
+    core.tagTexture.needsUpdate = true
     return () => {
       core.plumes.dispose()
       core.rings.dispose()
@@ -384,6 +395,21 @@ export default function SocialLayer({
     const emoteCount = registry.sample(now, s.emotes)
     core.emotingIds.clear()
     for (let i = 0; i < emoteCount; i++) core.emotingIds.add(s.emotes[i].id)
+
+    /*
+     * Anyone emoting inside the join window is IN the count.
+     *
+     * Enrolled here rather than in the inbound-emote subscription, for two
+     * reasons. The subscription does not know what phase it is — it would have
+     * to close over the timeline, which changes every frame, and so would be
+     * torn down and rebuilt sixty times a second. And doing it from the
+     * registry means the rule is the same for everyone: the local player, a
+     * remote player, and a player whose emote arrived late all enrol by the
+     * same evidence, which is that they are visibly cheering right now.
+     */
+    if (joinWindowOpen(phases)) {
+      for (let i = 0; i < emoteCount; i++) countIn.join(s.emotes[i].id)
+    }
 
     let plumeIndex = 0
     let ringIndex = 0

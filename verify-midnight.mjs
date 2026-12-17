@@ -135,7 +135,7 @@ ok('burn front never passes the hat by more than 2 m',
 
 console.log('\n=== 7. the engine, whole show, frame by frame ===')
 function runShow({ maxParticles, maxSmoke, dt, from, to, label, scanEvery = 20 }) {
-  const engine = new FireworksEngine({ maxParticles, maxSmoke, seed: 31122026, waterLevel: 0.06 })
+  const engine = new FireworksEngine({ maxParticles, maxSmoke, seed: 31122026, waterLevel: -2.4 })
   let peak = 0
   let peakSmoke = 0
   let peakFlash = 0
@@ -350,6 +350,63 @@ for (const start of [-70, -12, 0, 55, 300, 520]) {
   const s = seq.midnightStateAt(start)
   ok(`?seq=${start} lands in a real phase`, typeof s.phase === 'string' && num(s.cheer),
      `${s.phase}, burn=${s.burn.phase}, fireworks=${s.fireworkIntensity.toFixed(2)}`)
+}
+
+console.log('\n=== 15. the water moved down 2.4 m ===')
+const paving = await jiti.import('./src/world/marine/walkway/paving.ts')
+console.log('      SEA_WALL_DROP =', paving.SEA_WALL_DROP, 'so the water is at y =', -paving.SEA_WALL_DROP)
+{
+  const wl = -paving.SEA_WALL_DROP
+  const engine = new FireworksEngine({ maxParticles: 4000, maxSmoke: 128, seed: 31122026, waterLevel: wl })
+  let lowest = Infinity
+  let launchY = null
+  for (let t = -7; t < 6; t += 1 / 60) {
+    engine.advance(1 / 60, t, 1)
+    for (let i = 0; i < 4000; i++) {
+      if (engine.alpha[i] === 0) continue
+      const y = engine.position[i * 3 + 1]
+      if (y < lowest) lowest = y
+      if (launchY === null && y < wl + 2 && y > wl) launchY = y
+    }
+  }
+  ok('mortars fire from a raft on the water, not out of thin air',
+     launchY !== null && launchY > wl && launchY < wl + 2,
+     `first low particle at y = ${launchY === null ? 'none' : launchY.toFixed(2)}, water at ${wl}`)
+  ok('nothing is spawned below the water', lowest > wl - 30,
+     `lowest live particle y = ${lowest.toFixed(1)} (stars do fall in)`)
+}
+
+console.log('\n=== 16. a server-clock correction is not mistaken for an hourly replay ===')
+console.log('      REPLAY_JUMP_SECONDS =', seq.REPLAY_JUMP_SECONDS)
+ok('a 3 s backwards clock correction does NOT look like a replay',
+   3 < seq.REPLAY_JUMP_SECONDS)
+ok('a 20 s correction (a badly drifted handset) still does not',
+   20 < seq.REPLAY_JUMP_SECONDS)
+{
+  /*
+   * Walk real time across a whole hour after midnight and find every backwards
+   * jump the driver would see. There should be exactly one per hour — the
+   * moment the sequence window closes and folds to idle — and it should be
+   * enormous. Anything else in that hour would be a false replay.
+   */
+  let prev = seq.sequenceSeconds(0, true)
+  const jumps = []
+  for (let since = 1; since <= 7200; since += 0.25) {
+    const t = seq.sequenceSeconds(-since, true)
+    if (t < prev - 0.5) jumps.push({ since, from: prev, to: t })
+    prev = t
+  }
+  console.log('      backwards jumps in two hours after midnight:',
+    jumps.map((j) => `at +${j.since}s: ${j.from.toFixed(0)} -> ${j.to.toFixed(0)}`).join(', '))
+  ok('exactly one backwards jump per hour', jumps.length === 2, `${jumps.length} jumps`)
+  ok('and every one of them is far bigger than the threshold',
+     jumps.every((j) => j.from - j.to > seq.REPLAY_JUMP_SECONDS * 100))
+  // The run-up to the next replay is reached by going FORWARD out of idle, so
+  // no second reset fires just as the new countdown starts.
+  const idle = seq.sequenceSeconds(-2000, true)
+  const runUp = seq.sequenceSeconds(-3550, true)
+  ok('idle -> the next run-up is a forward step, not another replay',
+     idle <= seq.IDLE_T / 2 && runUp > idle, `${idle} -> ${runUp.toFixed(1)}`)
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECK(S) FAILED'}`)

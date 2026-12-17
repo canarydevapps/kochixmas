@@ -516,6 +516,12 @@ type Anchor = {
 
 let anchor: Anchor | null = null
 
+/**
+ * How far the sequence clock must jump BACKWARDS in one frame before it counts
+ * as an hourly replay rather than a server-clock correction. See the use site.
+ */
+export const REPLAY_JUMP_SECONDS = 30
+
 /** How many drivers are mounted. More than one means double-fired beats. */
 let driverCount = 0
 
@@ -630,8 +636,25 @@ export function useMidnightSequence(
       const previous = lastT.current
       lastT.current = t
 
-      // A jump backwards of more than a frame means a replay began.
-      if (t < previous - 1) {
+      /*
+       * A jump backwards means a replay began — but only a BIG one.
+       *
+       * The countdown now runs on the server clock (src/net/serverClock.ts),
+       * and that clock is allowed to step: a correction larger than 250 ms is
+       * applied as a jump rather than a slew, so the first successful sync on a
+       * drifted handset can move `secondsToMidnight` by seconds in one frame.
+       * At the old one-second threshold a backwards correction of 1.2 s during
+       * the countdown would have fired `replay`, and every listener would have
+       * reset: the fireworks engine would have wiped the sky, the beat counter
+       * would have restarted, and it would have happened to exactly the
+       * handsets whose clocks were worst — in the last minute before midnight.
+       *
+       * A real replay is the top of an hour arriving: `sequenceSeconds` folds
+       * t from +600 or more down to -60, a jump of at least 660 s. Nothing
+       * between 1 s and 30 s is ever a replay, so 30 s separates the two cases
+       * with two orders of magnitude of margin on each side.
+       */
+      if (t < previous - REPLAY_JUMP_SECONDS) {
         lastBeat.current = 0
         midnightBus.emit('replay', { t })
       }

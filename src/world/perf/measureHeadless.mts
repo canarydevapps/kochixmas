@@ -91,6 +91,12 @@ async function main(): Promise<void> {
    * returns.
    */
   const frames = Number(process.argv[4] ?? 30)
+  /*
+   * Pass 0 to skip the hide-and-diff attribution. It is by far the slowest
+   * part -- one phase per subtree -- and on a badly loaded machine it is the
+   * part that fails, taking the whole run with it. The frame totals, the
+   * per-system CPU table and the census are worth having on their own.
+   */
   const attributionFrames = Number(process.argv[5] ?? 10)
   const binary = findChrome()
   const port = 9800 + Math.floor(Math.random() * 180)
@@ -234,6 +240,7 @@ async function main(): Promise<void> {
          const report = await perf.runPerfProbe(window.__store, {
            frames: ${frames},
            attributionFrames: ${attributionFrames},
+           attribute: ${attributionFrames > 0},
          })
          window.__report = report
          return perf.formatReport(report)

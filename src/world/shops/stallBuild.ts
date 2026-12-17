@@ -454,8 +454,15 @@ export function buildStalls(sites: readonly StallSite[], seed = 3112): StallBuil
           phase: rng() * Math.PI * 2,
         })
       }
-      // The helium bottle, strapped to the back pole.
-      pole(-hw + 0.22, 0, -hd + 0.2, -hw + 0.22, 1.1, -hd + 0.2, 0.11, '#2f6fa8', 8)
+      /*
+       * The helium bottle, strapped to the back pole. Its base is set 20 mm
+       * INTO the ground rather than flush: the terrain fills now sit at exactly
+       * y = 0 with polygonOffset holding them apart, so a cap coplanar with
+       * that plane z-fights with it. Measured -- this cap and the van's four
+       * tyres were the only 168 vertices of the whole market within a
+       * millimetre of the plane, and the Node check now asserts there are none.
+       */
+      pole(-hw + 0.22, -0.02, -hd + 0.2, -hw + 0.22, 1.1, -hd + 0.2, 0.11, '#2f6fa8', 8)
     }
 
     /* ---- the festoon, with its wire ------------------------------------- */
@@ -944,8 +951,10 @@ function buildVan(kit: VanKit): void {
   // costs 12 triangles instead of 60.
   for (const along of [-1.7, 1.5]) {
     for (const out of [0.78, -1.1]) {
-      panel(along, 0.42, out, [0.09, 0.84, 0.84], 0, IRON)
-      disc(along, 0.42, out, 0.01, 0.01, IRON, 4)
+      // Centred at 0.40 against a 0.42 radius, so the tyre sinks 20 mm into the
+      // sand instead of sitting exactly on the terrain plane and z-fighting.
+      panel(along, 0.4, out, [0.09, 0.84, 0.84], 0, IRON)
+      disc(along, 0.4, out, 0.01, 0.01, IRON, 4)
     }
   }
   for (let n = 0; n < 9; n++) {

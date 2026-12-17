@@ -60,7 +60,8 @@ function Probe() {
         geometries: i.memory.geometries,
         textures: i.memory.textures,
         fps,
-        glError: gl.getContext().getError(),
+        // NOT gl.getContext().getError() per frame: that forces a synchronous
+        // flush of the GPU pipeline and brings the whole page to a halt.
         sceneChildren: scene.children.length,
         cameraY: (camera as { position: { y: number } }).position.y,
       }

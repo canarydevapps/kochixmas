@@ -34,7 +34,7 @@ import { Vector2 } from 'three'
 import type { Scene, WebGLRenderer } from 'three'
 import { Calibration, CALIBRATION_FRAGMENTS } from './calibration.ts'
 import { GpuTimer, type GpuSample } from './gpuTimer.ts'
-import { censusOf, type CensusNode } from './sceneCensus.ts'
+import { censusOf, hideDrawables, type CensusNode } from './sceneCensus.ts'
 import { SystemTimers, type SystemTiming } from './systemTimers.ts'
 import { round, summarise, type Summary } from './stats.ts'
 import { rendererName } from './attach.ts'
@@ -198,9 +198,9 @@ export async function runPerfProbe(
     const buffer = renderer.getDrawingBufferSize(new Vector2())
 
     const baselineBefore = await measureCalibration(timer, calibration, 24)
-    const frame = await measurePhase(timer, renderer, frames)
+    const frame = await measurePhase(timer, renderer, frames, systems)
     systems.reset()
-    const framed = await measurePhase(timer, renderer, frames)
+    const framed = await measurePhase(timer, renderer, frames, systems)
     const systemReport = systems.report()
 
     const census = censusOf(scene)
@@ -211,10 +211,14 @@ export async function runPerfProbe(
       const baselineTriangles = framed.draws.triangles
       for (const node of census) {
         if (node.triangles < minTriangles && node.drawables === 0) continue
-        const was = node.object.visible
-        node.object.visible = false
-        const without = await measurePhase(timer, renderer, attributionFrames)
-        node.object.visible = was
+        /*
+         * `hideDrawables`, not `visible = false` on the group: a group that
+         * contains a light must keep its light, or three recompiles every
+         * program in the scene and the phase times out. See sceneCensus.ts.
+         */
+        const without = await hideDrawables(node.object, () =>
+          measurePhase(timer, renderer, attributionFrames, systems),
+        )
         attribution.push({
           label: node.label,
           gpuMs: round(baselineGpu - summarise(without.gpu).median, 3),
@@ -224,7 +228,7 @@ export async function runPerfProbe(
         })
         // Give the scene a couple of frames to settle before the next one, so
         // the restored subtree's first draw is not inside the next sample.
-        await measurePhase(timer, renderer, 4)
+        await measurePhase(timer, renderer, 4, systems)
       }
     } else if (attribute) {
       warnings.push('Attribution skipped: it needs GPU timing to mean anything.')
@@ -257,6 +261,13 @@ export async function runPerfProbe(
         `${timer.droppedCount} GPU spans refused because the query backlog was full: ` +
           'results stopped coming back, which usually means a second timer is open on ' +
           'this context or the context was lost. Reload before trusting this run.',
+      )
+    }
+    if (systems.refreshCount > 0) {
+      warnings.push(
+        `React replaced a wrapped useFrame callback ${systems.refreshCount} times during ` +
+          'the run. That is the scene subtree re-rendering (the countdown is a prop on ' +
+          '<Scene>), and it is itself a CPU cost worth looking at.',
       )
     }
     if (timer && timer.skippedCount > frames / 4) {
@@ -335,6 +346,7 @@ function measurePhase(
   timer: GpuTimer | null,
   renderer: WebGLRenderer,
   frames: number,
+  systems?: SystemTimers | null,
 ): Promise<PhaseResult> {
   return new Promise((resolve, reject) => {
     const gpu: number[] = []
@@ -356,6 +368,10 @@ function measurePhase(
     let drawFrames = 0
 
     const stopBefore = addEffect(() => {
+      // React re-renders the scene once a second (the countdown is a prop), and
+      // every such render puts the original useFrame callbacks back. Without
+      // this the per-system table is all zeroes -- see systemTimers.ts.
+      systems?.refresh()
       cpuStart = performance.now()
       renderer.info.reset()
       timer?.begin()

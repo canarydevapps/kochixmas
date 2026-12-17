@@ -28,6 +28,12 @@ import {
   offsetObstacles,
 } from './camera/obstacles'
 import type { ObstacleSet } from './camera/obstacles'
+import {
+  createGroundSample,
+  createPlayerMove,
+  PLAYER_RADIUS,
+  type PlayerNav,
+} from '../navigation'
 import { TREE as PARK_TREE } from '../veli/park/site'
 import { TREE as SITE_TREE } from '../marine/composition'
 import {
@@ -166,6 +172,12 @@ export type ThirdPersonControllerProps = {
   groundHeightAt?: GroundHeightFn
   /** Keeps the player inside the playable area. */
   bounds?: WalkBounds
+  /**
+   * The solid world. When supplied it REPLACES groundHeightAt, bounds and the
+   * ad-hoc clamping below: it owns substepping, sliding, water, the bridge
+   * deck and the no-penetration guarantee, in about 1 microsecond a frame.
+   */
+  nav?: PlayerNav
   /** Plays while standing still; ignored as soon as the player moves. */
   emote?: AvatarEmote | null
   /** Freeze input (menu open, player has not entered yet). Default true. */
@@ -321,6 +333,7 @@ export default function ThirdPersonController({
   surfaceSpeedAt,
   groundHeightAt,
   bounds,
+  nav,
   emote = null,
   enabled = true,
   cameraConfig,
@@ -363,6 +376,11 @@ export default function ThirdPersonController({
   /** Body facing, as a critically damped spring rather than a lerp or a snap. */
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const heading = useMemo(() => createSpring(spawnHeading), [])
+  // Reused every frame: nav.move and nav.groundAt write into these and
+  // allocate nothing themselves.
+  const playerMove = useMemo(() => createPlayerMove(), [])
+  const groundSample = useMemo(() => createGroundSample(), [])
+  const snapRig = useRef(false)
   const speed = useRef(0)
   /** Seconds of sustained movement. Drives the walk -> jog -> run build-up. */
   const held = useRef(0)
@@ -638,18 +656,42 @@ export default function ThirdPersonController({
     if (speed.current < 0.02) speed.current = 0
 
     // Travel along the BODY's forward vector — never sideways.
-    if (speed.current > 0) {
-      const step = speed.current * dt
-      position.x += -Math.sin(heading.value) * step
-      position.z += -Math.cos(heading.value) * step
-
-      if (bounds) {
-        position.x = clamp(position.x, bounds.minX, bounds.maxX)
-        position.z = clamp(position.z, bounds.minZ, bounds.maxZ)
+    if (nav) {
+      // Surface speed comes from the ground you are standing ON, before the
+      // step: sand and grass slow you, paving and the bridge deck do not.
+      nav.groundAt(position.x, position.z, groundSample)
+      if (speed.current > 0) {
+        const step = speed.current * dt * groundSample.speedScale
+        nav.move(
+          position.x,
+          position.z,
+          -Math.sin(heading.value) * step,
+          -Math.cos(heading.value) * step,
+          PLAYER_RADIUS,
+          playerMove,
+        )
+        position.set(playerMove.x, playerMove.y, playerMove.z)
+        if (playerMove.recovered) {
+          // The body was pushed out of geometry it had no business inside.
+          // Snap the camera rather than letting it interpolate through a wall.
+          snapRig.current = true
+        }
+      } else {
+        position.y = groundSample.y
       }
-    }
+    } else {
+      if (speed.current > 0) {
+        const step = speed.current * dt
+        position.x += -Math.sin(heading.value) * step
+        position.z += -Math.cos(heading.value) * step
 
-    position.y = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1]
+        if (bounds) {
+          position.x = clamp(position.x, bounds.minX, bounds.maxX)
+          position.z = clamp(position.z, bounds.minZ, bounds.maxZ)
+        }
+      }
+      position.y = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1]
+    }
 
     /* ---------------- pose ---------------- */
 

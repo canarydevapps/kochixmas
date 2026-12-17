@@ -402,15 +402,12 @@ var TREE$1 = [-22, -91];
 * width, so a tight bend here would be a real defect, not a style choice.
 */
 var WALKWAY = [
-	[96, 430],
-	[88, 350],
-	[76, 272],
-	[66, 196],
+	[59.2, 130],
 	[58, 118],
 	[52, 40],
 	[48, -40],
 	[46, -118],
-	[46, -186]
+	[46, -158]
 ];
 /** Where the walkway crosses the water. On the path, by construction. */
 var BRIDGE = [46, -186];
@@ -9559,8 +9556,8 @@ var STEP = 1.875;
 * that same offset from the two modules' own constants rather than copying the
 * numbers: if the composition moves the tree, this moves with it.
 */
-var VELI_TO_WORLD = [TREE$1[0] - TREE.x, TREE$1[1] - TREE.z];
-var toWorld = (p) => [p[0] + VELI_TO_WORLD[0], p[1] + VELI_TO_WORLD[1]];
+var VELI_TO_WORLD$1 = [TREE$1[0] - TREE.x, TREE$1[1] - TREE.z];
+var toWorld = (p) => [p[0] + VELI_TO_WORLD$1[0], p[1] + VELI_TO_WORLD$1[1]];
 function hash2$1(ix, iz) {
 	let h = Math.imul(ix | 0, 374761393) ^ Math.imul(iz | 0, 668265263);
 	h = Math.imul(h ^ h >>> 13, 0x4bf19f61);
@@ -14564,10 +14561,10 @@ function insideBuilding(x, z, margin = .6) {
 	return false;
 }
 /** The composed water: the channel under the bridge and the open backwaters. */
-var WATER_RINGS = [CHANNEL, OPEN_WATER];
+var WATER_RINGS$1 = [CHANNEL, OPEN_WATER];
 /** Is this point in the backwaters, or within `margin` of the edge of them? */
 function insideWater(x, z, margin = .6) {
-	for (const ring of WATER_RINGS) {
+	for (const ring of WATER_RINGS$1) {
 		if (pointInRing(ring, x, z)) return true;
 		if (margin > 0 && distanceToRing(ring, x, z) <= margin) return true;
 	}
@@ -14798,11 +14795,22 @@ function relaxSpacing(xs, zs, n, minSep, iterations, clamp) {
 * the walkway module itself publishes — see ./promenade.ts, which also explains
 * why the promenade is the one thing here that does NOT move with `center`.
 *
+* THE PLAYER IS NOW IN HERE WITH THEM. Until this version the crowd was
+* something you flew over; it is now something you walk into, and a stream of
+* people that marches through your chest reads as a video playing on the ground
+* however good the bodies are. So people notice the player, give way to them,
+* turn their heads, break off a conversation, and — on the promenade — slow
+* down and edge round somebody standing in their lane. See `yieldToPlayer` and
+* the player block inside the promenade stream. All of it is gated on
+* `world.player.active`, which is false until somebody passes the `player` prop,
+* so a world nobody has walked into runs the code it ran before.
+*
 * Everything in this file moves scalars: the whole crowd steps every frame in a
-* measured 1.15 ms at 880 people, while the expensive matrix work is
-* rate-limited by distance in `CrowdInstances`. The one import that reaches
-* three.js is ./promenade.ts, and it reaches it once, at build time, for the
-* published corridor — nothing in the step loop touches it.
+* measured 0.83 ms at 880 people with nobody in the world and 0.94 ms with the
+* player standing in the middle of the dance floor, while the expensive matrix
+* work is rate-limited by distance in `CrowdInstances`. The one import that
+* reaches three.js is ./promenade.ts, and it reaches it once, at build time,
+* for the published corridor — nothing in the step loop touches it.
 */
 /**
 * The canonical centre: the rain tree's surveyed trunk. `center` is expressed
@@ -15469,6 +15477,18 @@ function addGroup(build, spec) {
 			if (agent.rideOf >= 0 || agent.carrying >= 0) continue;
 			agent.dashRadius = 2.4 + rng() * .8;
 			agent.dashRate = (.6 + rng() * .25) * (rng() < .5 ? 1 : -1);
+			const circuitAngle = agent.person.seed * 6.2831853;
+			const circuitX = Math.cos(circuitAngle) * agent.dashRadius;
+			const circuitZ = Math.sin(circuitAngle) * agent.dashRadius;
+			const facingCos = Math.cos(spec.facing);
+			const facingSin = Math.sin(spec.facing);
+			agent.slotX = circuitX;
+			agent.slotZ = circuitZ;
+			agent.baseSlotX = circuitX;
+			agent.baseSlotZ = circuitZ;
+			agent.x = spec.anchorX + circuitX * facingCos + circuitZ * facingSin;
+			agent.z = spec.anchorZ - circuitX * facingSin + circuitZ * facingCos;
+			agent.groundY = groundHeight(agent.x, agent.z);
 			agent.walkSpeed = Math.max(agent.walkSpeed, Math.abs(agent.dashRate) * agent.dashRadius + .5);
 			left--;
 		}
@@ -16483,12 +16503,17 @@ function repairAfterShove(world, agent, group) {
 * per person, and it runs at full rate regardless of what the renderer's LOD
 * skips, because it is the cheapest part of the frame.
 *
-* MEASURED, not estimated: 1.15 ms per frame for 880 agents in 182 groups with
-* everybody visible, which is 1.3 microseconds a person. The earlier note here
-* claimed "well under 0.2 ms" for 500 people; that was never measured and it
-* was wrong by about six times, so it is replaced with a measurement. The cost
-* is dominated by the per-agent steering block below — trigonometry per visible
-* person — which is why dancers and hidden agents skip it entirely.
+* MEASURED, not estimated. In node, 880 agents in 212 groups with 780 visible:
+* 0.83 ms a frame with no player in the world, 0.91 ms with one walking the
+* promenade and 0.94 ms with one standing in the dance crush — so the player
+* costs about 13% on top, worst case, and the crowd-wide cost of them being
+* there at all is one squared distance and a compare per agent. (The 1.15 ms
+* this note used to quote was measured in the browser on the same crowd before
+* the player existed; the same ratio puts the browser's worst case near
+* 1.3 ms.) The cost is dominated by the per-agent steering block below —
+* trigonometry per visible person — which is why dancers and hidden agents skip
+* it entirely, and why the dance floor only pays for the player when
+* `floorNear` says they are standing on it.
 */
 function stepCrowd(world, dt) {
 	world.time += dt;
@@ -16541,10 +16566,12 @@ function stepCrowd(world, dt) {
 				if (allowed < speed) speed = allowed > 0 ? allowed : 0;
 			}
 			let blockedNow = false;
+			let reacting = false;
 			if (playerS >= 0) {
 				let toPlayer = (playerS - group.laneT) * group.laneDir;
 				if (toPlayer < 0) toPlayer += window.span;
 				if (toPlayer < PLAYER_FLOW_LOOKAHEAD) {
+					reacting = true;
 					const side = group.flowU * group.laneDir - playerU;
 					if (Math.abs(side) < PLAYER_FLOW_LANE) {
 						const target = clamp$2(group.flowHome + (side >= 0 ? PLAYER_SIDESTEP : -1.1) * group.laneDir, group.flowLo, group.flowHi);
@@ -16567,10 +16594,8 @@ function stepCrowd(world, dt) {
 				}
 			}
 			if (blockedNow) group.flowBlock += dt;
-			else {
-				if (group.flowBlock > 0) group.flowBlock = Math.max(0, group.flowBlock - dt * .5);
-				if (group.flowU !== group.flowHome) group.flowU += (group.flowHome - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK);
-			}
+			else if (group.flowBlock > 0) group.flowBlock = Math.max(0, group.flowBlock - dt * .5);
+			if (!reacting && group.flowU !== group.flowHome) group.flowU += (group.flowHome - group.flowU) * Math.min(1, dt * SIDESTEP_TRACK);
 			group.laneT += speed * group.laneDir * dt;
 			if (group.laneT >= window.to) group.laneT -= window.span;
 			else if (group.laneT < window.from) group.laneT += window.span;
@@ -23722,7 +23747,7 @@ function useMidnightSequence(secondsToMidnight, options = {}) {
 			const t = liveSequenceSeconds();
 			const previous = lastT.current;
 			lastT.current = t;
-			if (t < previous - 1) {
+			if (t < previous - 30) {
 				lastBeat.current = 0;
 				midnightBus.emit("replay", { t });
 			}
@@ -24015,7 +24040,7 @@ function defaultParticleBudget() {
 * URL's `?rate=` otherwise. Read once at module load, like the rehearsal itself.
 */
 var SEQUENCE_RATE = REHEARSAL?.rate ?? 1;
-function Fireworks({ intensity = 1, origin = TREE$1, waterLevel = .06, seed = 31122026, maxParticles, maxSmoke }) {
+function Fireworks({ intensity = 1, origin = TREE$1, waterLevel = -SEA_WALL_DROP, seed = 31122026, maxParticles, maxSmoke }) {
 	const sparksRef = (0, import_react.useRef)(null);
 	const mirrorRef = (0, import_react.useRef)(null);
 	const smokeRef = (0, import_react.useRef)(null);
@@ -27315,6 +27340,3463 @@ function buildVeliCameraObstacles(clearance = .2) {
 		cylinders
 	};
 }
+// src/world/navigation/veliSite.ts
+/** The core anchor: the rain tree, which everything here is arranged around. */
+var VELI_CORE = {
+	x: TREE.x,
+	z: TREE.z,
+	/**
+	* Reaches the dance floor's front row (53 m west), the park's east fence
+	* (66 m east) and the southern lawn (80 m south) without spilling past the
+	* ground's boundary into the Dhobi Khana works.
+	*/
+	radius: 110
+};
+RIG_ORIGIN[0], RIG_ORIGIN[1];
+VELI_CORE.x, VELI_CORE.z, VELI_CORE.radius;
+/**
+* Segment lengths for a 1.70 m adult, measured from the floor. Roughly
+* anthropometric: shin 0.42, thigh 0.44, hip height 0.94, shoulder 1.42,
+* upper arm 0.30, forearm 0.27, eye line 1.60.
+*/
+var BODY = {
+	height: 1.7,
+	ankleY: .085,
+	shin: .42,
+	thigh: .44,
+	hipY: .93,
+	hipHalfWidth: .095,
+	abdomen: .24,
+	chest: .22,
+	shoulderY: 1.405,
+	shoulderHalfWidth: .195,
+	neck: .09,
+	headRadius: .105,
+	upperArm: .3,
+	forearm: .27,
+	handRadius: .052,
+	thighRadius: .082,
+	shinRadius: .058,
+	upperArmRadius: .05,
+	forearmRadius: .042,
+	neckRadius: .048,
+	abdomenRadius: .135,
+	chestRadius: .165,
+	bodyFlatten: .66
+};
+/** Skin tones and clothing you would actually see on a Kochi stage. */
+var SKIN_TONES = [
+	"#8d5a3b",
+	"#a9714a",
+	"#6f4529",
+	"#c08a5e",
+	"#7d4e30"
+];
+var SHIRT_COLORS = [
+	"#1c2742",
+	"#c2342f",
+	"#f2f2ef",
+	"#1f6b4d",
+	"#2b2b33",
+	"#e0b23c",
+	"#5b3a86"
+];
+var TROUSER_COLORS = [
+	"#20242e",
+	"#38414f",
+	"#15181f",
+	"#6b5b45"
+];
+function createPose() {
+	return {
+		pelvis: new Vector3(),
+		hipLeft: new Vector3(),
+		hipRight: new Vector3(),
+		kneeLeft: new Vector3(),
+		kneeRight: new Vector3(),
+		footLeft: new Vector3(),
+		footRight: new Vector3(),
+		chest: new Vector3(),
+		neck: new Vector3(),
+		head: new Vector3(),
+		shoulderLeft: new Vector3(),
+		shoulderRight: new Vector3(),
+		elbowLeft: new Vector3(),
+		elbowRight: new Vector3(),
+		handLeft: new Vector3(),
+		handRight: new Vector3(),
+		headYaw: 0,
+		headPitch: 0
+	};
+}
+var POLE_FORWARD = new Vector3(0, 0, 1);
+var ANKLE_LEFT = new Vector3();
+var ANKLE_RIGHT = new Vector3();
+var ikDelta = new Vector3();
+var ikAxis = new Vector3();
+var ikBend = new Vector3();
+/**
+* Two-bone IK. Places `out` (the elbow or knee) so that a bone of length
+* `lenA` from `root` and a bone of length `lenB` to `target` meet there, with
+* the joint pushed toward `pole`.
+*
+* This is the whole reason the figures read as people: you animate the *hand*
+* — on the snare, on the fader, on the mic — and the arm follows.
+*/
+function solveTwoBone(root, target, lenA, lenB, pole, out) {
+	ikDelta.subVectors(target, root);
+	const reach = lenA + lenB;
+	let distance = ikDelta.length();
+	if (distance < 1e-5) {
+		out.copy(root).addScaledVector(pole, lenA);
+		return;
+	}
+	distance = Math.min(distance, reach * .995);
+	ikAxis.copy(ikDelta).divideScalar(ikDelta.length());
+	const along = (lenA * lenA - lenB * lenB + distance * distance) / (2 * distance);
+	const offset = Math.sqrt(Math.max(lenA * lenA - along * along, 0));
+	ikBend.copy(pole).addScaledVector(ikAxis, -pole.dot(ikAxis));
+	if (ikBend.lengthSq() < 1e-6) {
+		ikBend.set(ikAxis.z, 0, -ikAxis.x);
+		if (ikBend.lengthSq() < 1e-6) ikBend.set(1, 0, 0);
+	}
+	ikBend.normalize();
+	out.copy(root).addScaledVector(ikAxis, along).addScaledVector(ikBend, offset);
+}
+/**
+* Fill the legs and spine of a standing figure from a pelvis position and
+* planted feet. Hands are left for the caller — that is the interesting part.
+*/
+function poseStanding(pose, options) {
+	const lean = options.lean ?? 0;
+	const twist = options.twist ?? 0;
+	const sway = options.sway ?? 0;
+	pose.pelvis.set(options.pelvisX ?? 0, options.pelvisY, options.pelvisZ ?? 0);
+	pose.footLeft.copy(options.footLeft);
+	pose.footRight.copy(options.footRight);
+	pose.hipLeft.set(pose.pelvis.x + BODY.hipHalfWidth, pose.pelvis.y, pose.pelvis.z);
+	pose.hipRight.set(pose.pelvis.x - BODY.hipHalfWidth, pose.pelvis.y, pose.pelvis.z);
+	if (options.kneePole) POLE_FORWARD.copy(options.kneePole);
+	else POLE_FORWARD.set(0, 0, 1);
+	const ankleLeft = ANKLE_LEFT.set(pose.footLeft.x, pose.footLeft.y + BODY.ankleY, pose.footLeft.z);
+	solveTwoBone(pose.hipLeft, ankleLeft, BODY.thigh, BODY.shin, POLE_FORWARD, pose.kneeLeft);
+	const ankleRight = ANKLE_RIGHT.set(pose.footRight.x, pose.footRight.y + BODY.ankleY, pose.footRight.z);
+	solveTwoBone(pose.hipRight, ankleRight, BODY.thigh, BODY.shin, POLE_FORWARD, pose.kneeRight);
+	const spineLength = BODY.abdomen + BODY.chest;
+	pose.chest.set(pose.pelvis.x - Math.sin(sway) * spineLength, pose.pelvis.y + Math.cos(lean) * Math.cos(sway) * spineLength, pose.pelvis.z + Math.sin(lean) * spineLength);
+	pose.neck.set(pose.chest.x, pose.chest.y + BODY.neck * Math.cos(lean), pose.chest.z + BODY.neck * Math.sin(lean) * .5);
+	pose.head.set(pose.neck.x, pose.neck.y + BODY.headRadius * 1.05, pose.neck.z + Math.sin(lean) * .03);
+	const cos = Math.cos(twist);
+	const sin = Math.sin(twist);
+	const half = BODY.shoulderHalfWidth;
+	pose.shoulderLeft.set(pose.chest.x + half * cos, pose.chest.y + BODY.neck * .35, pose.chest.z - half * sin);
+	pose.shoulderRight.set(pose.chest.x - half * cos, pose.chest.y + BODY.neck * .35, pose.chest.z + half * sin);
+}
+/** Scratch poles for arm IK, so callers do not allocate. */
+var ARM_POLE_LEFT = new Vector3();
+var ARM_POLE_RIGHT = new Vector3();
+var ARM_REACH = (BODY.upperArm + BODY.forearm) * .985;
+var reachDelta = new Vector3();
+/**
+* Pull a hand target back to within arm's reach of its shoulder. Without this
+* an over-ambitious gesture silently stretches the forearm, because two-bone
+* IK keeps the end effector where it was told and lengthens the last bone.
+* Clamping the target instead keeps every figure's proportions honest.
+*/
+function clampToReach(shoulder, hand) {
+	reachDelta.subVectors(hand, shoulder);
+	const distance = reachDelta.length();
+	if (distance <= ARM_REACH || distance < 1e-5) return;
+	hand.copy(shoulder).addScaledVector(reachDelta, ARM_REACH / distance);
+}
+/**
+* Resolve both arms from hand targets. The pole hints point back and out from
+* the body, which is where a human's elbows actually sit.
+*/
+function poseArms(pose, elbowOut = .75, elbowBack = .6) {
+	clampToReach(pose.shoulderLeft, pose.handLeft);
+	clampToReach(pose.shoulderRight, pose.handRight);
+	ARM_POLE_LEFT.set(elbowOut, -.35, -elbowBack).normalize();
+	ARM_POLE_RIGHT.set(-elbowOut, -.35, -elbowBack).normalize();
+	solveTwoBone(pose.shoulderLeft, pose.handLeft, BODY.upperArm, BODY.forearm, ARM_POLE_LEFT, pose.elbowLeft);
+	solveTwoBone(pose.shoulderRight, pose.handRight, BODY.upperArm, BODY.forearm, ARM_POLE_RIGHT, pose.elbowRight);
+}
+/**
+* Allocate the three instanced meshes for `figures` figures' worth of parts.
+* `extraCylinders` / `extraBoxes` leave room for instruments drawn by the
+* caller through the same sink (a guitar neck, a drum stick, a cash box).
+*/
+function createFigureParts(figures, extra = {}) {
+	const cylinderCapacity = figures * 11 + (extra.cylinders ?? 0);
+	const sphereCapacity = figures * 10 + (extra.spheres ?? 0);
+	const boxCapacity = figures * 3 + (extra.boxes ?? 0);
+	const cylinderGeometry = new CylinderGeometry(1, 1, 1, 8, 1);
+	const sphereGeometry = new SphereGeometry(1, 10, 7);
+	const boxGeometry = new BoxGeometry(1, 1, 1);
+	const makeMaterial = () => new MeshStandardMaterial({
+		roughness: .82,
+		metalness: .02
+	});
+	const cylinders = new InstancedMesh(cylinderGeometry, makeMaterial(), cylinderCapacity);
+	const spheres = new InstancedMesh(sphereGeometry, makeMaterial(), sphereCapacity);
+	const boxes = new InstancedMesh(boxGeometry, makeMaterial(), boxCapacity);
+	for (const mesh of [
+		cylinders,
+		spheres,
+		boxes
+	]) {
+		mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(mesh.count * 3).fill(1), 3);
+		mesh.castShadow = true;
+		mesh.frustumCulled = false;
+	}
+	const group = new Group();
+	group.name = "figures";
+	group.add(cylinders, spheres, boxes);
+	let cylinderCursor = 0;
+	let sphereCursor = 0;
+	let boxCursor = 0;
+	const placement = new Matrix4();
+	const matrix = new Matrix4();
+	const quaternion = new Quaternion();
+	const scale = new Vector3();
+	const from = new Vector3();
+	const to = new Vector3();
+	const mid = new Vector3();
+	const direction = new Vector3();
+	const up = new Vector3(0, 1, 0);
+	const point = new Vector3();
+	return {
+		group,
+		sink: {
+			setPlacement(x, y, z, yaw) {
+				placement.makeRotationY(yaw);
+				placement.setPosition(x, y, z);
+			},
+			bone(a, b, radius, color, flatten = 1) {
+				if (cylinderCursor >= cylinderCapacity) return;
+				from.copy(a);
+				to.copy(b);
+				direction.subVectors(to, from);
+				const length = direction.length();
+				if (length < 1e-5) return;
+				direction.divideScalar(length);
+				quaternion.setFromUnitVectors(up, direction);
+				mid.addVectors(from, to).multiplyScalar(.5);
+				scale.set(radius, length, radius * flatten);
+				matrix.compose(mid, quaternion, scale);
+				matrix.premultiply(placement);
+				cylinders.setMatrixAt(cylinderCursor, matrix);
+				cylinders.setColorAt(cylinderCursor, color);
+				cylinderCursor++;
+			},
+			ball(at, radius, color, flattenZ = 1) {
+				if (sphereCursor >= sphereCapacity) return;
+				point.copy(at);
+				quaternion.identity();
+				scale.set(radius, radius, radius * flattenZ);
+				matrix.compose(point, quaternion, scale);
+				matrix.premultiply(placement);
+				spheres.setMatrixAt(sphereCursor, matrix);
+				spheres.setColorAt(sphereCursor, color);
+				sphereCursor++;
+			},
+			block(at, yaw, sizeX, sizeY, sizeZ, color) {
+				if (boxCursor >= boxCapacity) return;
+				point.copy(at);
+				quaternion.setFromAxisAngle(up, yaw);
+				scale.set(sizeX, sizeY, sizeZ);
+				matrix.compose(point, quaternion, scale);
+				matrix.premultiply(placement);
+				boxes.setMatrixAt(boxCursor, matrix);
+				boxes.setColorAt(boxCursor, color);
+				boxCursor++;
+			}
+		},
+		begin() {
+			cylinderCursor = 0;
+			sphereCursor = 0;
+			boxCursor = 0;
+		},
+		end() {
+			cylinders.count = cylinderCursor;
+			spheres.count = sphereCursor;
+			boxes.count = boxCursor;
+			cylinders.instanceMatrix.needsUpdate = true;
+			spheres.instanceMatrix.needsUpdate = true;
+			boxes.instanceMatrix.needsUpdate = true;
+			if (cylinders.instanceColor) cylinders.instanceColor.needsUpdate = true;
+			if (spheres.instanceColor) spheres.instanceColor.needsUpdate = true;
+			if (boxes.instanceColor) boxes.instanceColor.needsUpdate = true;
+		},
+		dispose() {
+			cylinderGeometry.dispose();
+			sphereGeometry.dispose();
+			boxGeometry.dispose();
+			cylinders.material.dispose();
+			spheres.material.dispose();
+			boxes.material.dispose();
+		}
+	};
+}
+/** Reusable scratch so writing a figure allocates nothing. */
+var ankle = new Vector3();
+var spineMid = new Vector3();
+var hairAt = new Vector3();
+var skinColor = new Color();
+var shirtColor = new Color();
+var trouserColor = new Color();
+var hairColor = new Color();
+var shoeColor = new Color();
+/**
+* Emit one posed figure into the sink: 11 bone cylinders, 10 joint spheres,
+* 3 boxes. Call `sink.setPlacement` first.
+*/
+function writeFigure(sink, pose, palette) {
+	skinColor.set(palette.skin);
+	shirtColor.set(palette.shirt);
+	trouserColor.set(palette.trousers);
+	hairColor.set(palette.hair);
+	shoeColor.set(palette.shoe);
+	sink.bone(pose.hipLeft, pose.kneeLeft, BODY.thighRadius, trouserColor);
+	sink.bone(pose.hipRight, pose.kneeRight, BODY.thighRadius, trouserColor);
+	ankle.set(pose.footLeft.x, pose.footLeft.y + BODY.ankleY, pose.footLeft.z);
+	sink.bone(pose.kneeLeft, ankle, BODY.shinRadius, trouserColor);
+	ankle.set(pose.footRight.x, pose.footRight.y + BODY.ankleY, pose.footRight.z);
+	sink.bone(pose.kneeRight, ankle, BODY.shinRadius, trouserColor);
+	spineMid.lerpVectors(pose.pelvis, pose.chest, .52);
+	sink.bone(pose.pelvis, spineMid, BODY.abdomenRadius, shirtColor, BODY.bodyFlatten);
+	sink.bone(spineMid, pose.chest, BODY.chestRadius, shirtColor, BODY.bodyFlatten);
+	sink.bone(pose.chest, pose.neck, BODY.neckRadius, skinColor);
+	sink.bone(pose.shoulderLeft, pose.elbowLeft, BODY.upperArmRadius, shirtColor);
+	sink.bone(pose.elbowLeft, pose.handLeft, BODY.forearmRadius, skinColor);
+	sink.bone(pose.shoulderRight, pose.elbowRight, BODY.upperArmRadius, shirtColor);
+	sink.bone(pose.elbowRight, pose.handRight, BODY.forearmRadius, skinColor);
+	sink.ball(pose.shoulderLeft, BODY.upperArmRadius * 1.45, shirtColor);
+	sink.ball(pose.shoulderRight, BODY.upperArmRadius * 1.45, shirtColor);
+	sink.ball(pose.elbowLeft, BODY.upperArmRadius * 1.05, skinColor);
+	sink.ball(pose.elbowRight, BODY.upperArmRadius * 1.05, skinColor);
+	sink.ball(pose.handLeft, BODY.handRadius, skinColor, .75);
+	sink.ball(pose.handRight, BODY.handRadius, skinColor, .75);
+	sink.ball(pose.kneeLeft, BODY.shinRadius * 1.15, trouserColor);
+	sink.ball(pose.kneeRight, BODY.shinRadius * 1.15, trouserColor);
+	sink.ball(pose.pelvis, BODY.abdomenRadius * .95, trouserColor, BODY.bodyFlatten);
+	sink.ball(pose.head, BODY.headRadius, skinColor, .92);
+	hairAt.set(pose.head.x, pose.head.y + BODY.headRadius * .38, pose.head.z - .012);
+	sink.block(hairAt, pose.headYaw, .185, .085, .19, hairColor);
+	hairAt.set(pose.footLeft.x, pose.footLeft.y + .0275, pose.footLeft.z + .02);
+	sink.block(hairAt, pose.headYaw * .2, .085, .055, .21, shoeColor);
+	hairAt.set(pose.footRight.x, pose.footRight.y + .0275, pose.footRight.z + .02);
+	sink.block(hairAt, pose.headYaw * .2, .085, .055, .21, shoeColor);
+}
+/** Deterministic palette for a figure index. */
+function paletteFor(rng) {
+	return {
+		skin: SKIN_TONES[Math.floor(rng() * SKIN_TONES.length)],
+		shirt: SHIRT_COLORS[Math.floor(rng() * SHIRT_COLORS.length)],
+		trousers: TROUSER_COLORS[Math.floor(rng() * TROUSER_COLORS.length)],
+		hair: rng() > .88 ? "#3b3b40" : "#17171c",
+		shoe: rng() > .5 ? "#1a1a1e" : "#43372c"
+	};
+}
+// src/world/shops/signAtlas.ts
+/**
+* Hand-painted shop boards, all of them in one texture.
+*
+* Fort Kochi's streets are lined with painted signboards — enamel-on-ply, a
+* flat colour field with the trade in Malayalam and the name in English (or
+* the other way round). This builds every board a scene needs into a single
+* atlas canvas and hands back the UV rect for each one, so a hundred signs are
+* one texture, one material and one instanced draw call.
+*
+* Only plain lettering is ever drawn. No logo, mark, wordmark or brand styling
+* is reproduced — a real shop's name appears as text on a painted board and
+* nothing more, the same way a street photograph would record it.
+*/
+/**
+* The shopfront atlas: 96 cells on a 2048 canvas, which is what 63 painted
+* frontages at their real surveyed positions need.
+*/
+var SHOPFRONT_LAYOUT = {
+	width: 2048,
+	height: 2048,
+	columns: 4,
+	rows: 24
+};
+SHOPFRONT_LAYOUT.columns * SHOPFRONT_LAYOUT.rows;
+/**
+* The stall atlas, which is a DIFFERENT shape and a different size on purpose.
+*
+* A stall board is a 2.3 m x 0.46 m strip over the counter, so its cells want an
+* aspect near 5, not the frontage atlas's 6. And the market needs ten boards,
+* not ninety-six: on the 2048 canvas that was 16 MB of texture memory to paint
+* ten strips, which a mid-range Android pays for in the worst possible place --
+* first load, over festival wifi. 1024 x 512 is 2 MB and the boards are still
+* 512 texels wide, which at 3 m is about one screen pixel per texel.
+*/
+var STALL_SIGN_LAYOUT = {
+	width: 1024,
+	height: 512,
+	columns: 2,
+	rows: 5
+};
+/**
+* Malayalam first in the stack. Devices that ship the script (every Android
+* and Windows machine in the region) render it; the rest fall back to Latin
+* and still read as a painted board rather than as broken glyphs, because the
+* English line carries the name either way.
+*/
+var FONT_STACK = "\"Noto Sans Malayalam\", \"Manjari\", \"Nirmala UI\", \"Segoe UI\", sans-serif";
+function fitText(context, text, maxWidth, startSize, weight) {
+	let size = startSize;
+	for (let i = 0; i < 6; i++) {
+		context.font = `${weight} ${size}px ${FONT_STACK}`;
+		const width = context.measureText(text).width;
+		if (width <= maxWidth) break;
+		size *= Math.max(maxWidth / width, .6);
+	}
+	return size;
+}
+function buildSignAtlas(signs, layout = SHOPFRONT_LAYOUT) {
+	const CELL_WIDTH = layout.width / layout.columns;
+	const CELL_HEIGHT = layout.height / layout.rows;
+	const canvas = document.createElement("canvas");
+	canvas.width = layout.width;
+	canvas.height = layout.height;
+	const context = canvas.getContext("2d");
+	const rects = [];
+	const count = Math.min(signs.length, layout.columns * layout.rows);
+	for (let i = 0; i < count; i++) {
+		const sign = signs[i];
+		const column = i % layout.columns;
+		const row = Math.floor(i / layout.columns);
+		const x = column * CELL_WIDTH;
+		const y = row * CELL_HEIGHT;
+		if (context) {
+			context.save();
+			context.beginPath();
+			context.rect(x + 2, y + 2, CELL_WIDTH - 4, CELL_HEIGHT - 4);
+			context.clip();
+			context.fillStyle = sign.board;
+			context.fillRect(x + 2, y + 2, CELL_WIDTH - 4, CELL_HEIGHT - 4);
+			context.strokeStyle = sign.ink;
+			context.globalAlpha = .35;
+			context.lineWidth = 4;
+			context.strokeRect(x + 10, y + 8, CELL_WIDTH - 20, CELL_HEIGHT - 16);
+			context.globalAlpha = 1;
+			context.fillStyle = sign.ink;
+			context.textAlign = "center";
+			context.textBaseline = "middle";
+			const centre = x + CELL_WIDTH / 2;
+			const inner = CELL_WIDTH - 44;
+			if (sign.line2) {
+				context.font = `700 ${fitText(context, sign.line1, inner, CELL_HEIGHT * .46, 700)}px ${FONT_STACK}`;
+				context.fillText(sign.line1, centre, y + CELL_HEIGHT * .38);
+				context.font = `400 ${fitText(context, sign.line2, inner, CELL_HEIGHT * .3, 400)}px ${FONT_STACK}`;
+				context.globalAlpha = .85;
+				context.fillText(sign.line2, centre, y + CELL_HEIGHT * .72);
+				context.globalAlpha = 1;
+			} else {
+				context.font = `700 ${fitText(context, sign.line1, inner, CELL_HEIGHT * .58, 700)}px ${FONT_STACK}`;
+				context.fillText(sign.line1, centre, y + CELL_HEIGHT * .52);
+			}
+			context.restore();
+		}
+		rects.push(new Vector4(x / layout.width, 1 - (y + CELL_HEIGHT) / layout.height, CELL_WIDTH / layout.width, CELL_HEIGHT / layout.height));
+	}
+	const texture = new CanvasTexture(canvas);
+	texture.colorSpace = SRGBColorSpace;
+	texture.anisotropy = 4;
+	return {
+		texture,
+		rects,
+		aspect: CELL_WIDTH / CELL_HEIGHT,
+		dispose() {
+			texture.dispose();
+		}
+	};
+}
+var signVertexShader = `
+  attribute vec4 aUvRect;
+  attribute float aGlow;
+
+  varying vec2 vUv;
+  varying float vGlow;
+
+  void main() {
+    vUv = uv * aUvRect.zw + aUvRect.xy;
+    vGlow = aGlow;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+var signFragmentShader = `
+  uniform sampler2D uMap;
+  uniform float uNight;
+  uniform float uTime;
+
+  varying vec2 vUv;
+  varying float vGlow;
+
+  void main() {
+    vec4 board = texture2D(uMap, vUv);
+
+    // By day the sun reads the board; at night a tube light over it does, and
+    // half the tubes in Fort Kochi hum and flicker.
+    float flicker = 0.94 + 0.06 * sin(uTime * 37.0 + vGlow * 91.0);
+    float lit = mix(1.0, (0.55 + 0.75 * vGlow) * flicker, uNight);
+
+    gl_FragColor = vec4(board.rgb * lit, 1.0);
+  }
+`;
+/**
+* One instanced mesh carrying every board in a scene. The per-instance
+* `aUvRect` picks the board out of the atlas, so all of them share a single
+* material and a single draw call.
+*/
+function createSignMesh(atlas, boards) {
+	const geometry = new PlaneGeometry(1, 1);
+	const rects = new Float32Array(boards.length * 4);
+	const glows = new Float32Array(boards.length);
+	boards.forEach((board, i) => {
+		const rect = atlas.rects[board.sign % Math.max(atlas.rects.length, 1)];
+		if (rect) {
+			rects[i * 4] = rect.x;
+			rects[i * 4 + 1] = rect.y;
+			rects[i * 4 + 2] = rect.z;
+			rects[i * 4 + 3] = rect.w;
+		}
+		glows[i] = board.glow;
+	});
+	geometry.setAttribute("aUvRect", new InstancedBufferAttribute(rects, 4));
+	geometry.setAttribute("aGlow", new InstancedBufferAttribute(glows, 1));
+	const material = new ShaderMaterial({
+		vertexShader: signVertexShader,
+		fragmentShader: signFragmentShader,
+		side: 2,
+		uniforms: {
+			uMap: { value: atlas.texture },
+			uNight: { value: 1 },
+			uTime: { value: 0 }
+		}
+	});
+	const mesh = new InstancedMesh(geometry, material, Math.max(boards.length, 1));
+	mesh.frustumCulled = false;
+	const placement = new Object3D();
+	boards.forEach((board, i) => {
+		placement.position.set(board.position[0], board.position[1], board.position[2]);
+		placement.rotation.set(0, board.yaw, 0);
+		placement.scale.set(board.width, board.width / atlas.aspect, 1);
+		placement.updateMatrix();
+		mesh.setMatrixAt(i, placement.matrix);
+	});
+	mesh.instanceMatrix.needsUpdate = true;
+	return {
+		mesh,
+		update(night, time) {
+			material.uniforms.uNight.value = night;
+			material.uniforms.uTime.value = time;
+		},
+		dispose() {
+			geometry.dispose();
+			material.dispose();
+		}
+	};
+}
+// src/world/shops/stallShaders.ts
+/**
+* The two shaders the market needs, kept in a file of their own for ONE reason:
+* GLSL cannot be compiled in Node, so the only way to know a shader is sound is
+* to hand it to a real WebGL context. Exporting the sources lets `shopcheck.html`
+* compile EXACTLY what ships rather than a copy that can drift.
+*
+* Two shader bugs have already cost this project dearly, and both are guarded
+* against here:
+*
+*   - A duplicate `#include <tonemapping_pars_fragment>` made the water render
+*     as nothing while typecheck and build stayed green. three.js injects that
+*     chunk itself. NEITHER SHADER BELOW INCLUDES IT, and neither should.
+*   - A backtick inside a GLSL template literal silently ended the literal and
+*     broke the whole page. There is no backtick in either source below; the
+*     check asserts that too.
+*/
+var lightVertexShader = `
+  uniform float uTime;
+  uniform float uNight;
+  uniform float uPixelScale;
+
+  attribute float aSeed;
+  attribute float aSize;
+  attribute vec3 aTint;
+  attribute float aKind;
+
+  varying vec3 vColor;
+  varying float vSoft;
+
+  void main() {
+    vec3 displaced = position;
+    float brightness = 1.0;
+    float size = aSize;
+    float soft = 0.0;
+
+    if (aKind < 0.5) {
+      // Mains bulb: the festoon sways, the supply hums, some bulbs are dead.
+      displaced.y += sin(uTime * 1.3 + aSeed * 23.0) * 0.02;
+      displaced.x += cos(uTime * 0.9 + aSeed * 31.0) * 0.015;
+      float mains = 0.86 + 0.14 * sin(uTime * 2.1 + aSeed * 17.0);
+      float dud = step(0.02, fract(aSeed * 97.0));
+      brightness = mains * dud * uNight;
+      size *= 1.0 + 0.16 * mains;
+    } else if (aKind < 1.5) {
+      // A gas ring: fast, irregular, and lit whatever the hour is.
+      float lick = 0.62 + 0.38 * sin(uTime * 17.0 + aSeed * 53.0)
+                 + 0.18 * sin(uTime * 29.0 + aSeed * 11.0);
+      displaced.y += max(lick, 0.0) * 0.035;
+      brightness = clamp(lick, 0.25, 1.4);
+      size *= 0.8 + 0.5 * clamp(lick, 0.0, 1.0);
+    } else if (aKind < 2.5) {
+      // Charcoal: a slow breath as the air moves across it.
+      float breath = 0.55 + 0.45 * sin(uTime * 1.7 + aSeed * 41.0);
+      brightness = breath;
+      size *= 0.85 + 0.3 * breath;
+    } else {
+      // Steam and smoke: rises, swells, fades. Lit by the stall, not emissive,
+      // so it keeps a floor by day as well as at night.
+      float rise = fract(uTime * 0.26 + aSeed);
+      displaced.y += rise * 0.95;
+      displaced.x += sin(uTime * 0.7 + aSeed * 19.0) * rise * 0.18;
+      size *= 0.45 + rise * 2.2;
+      brightness = (1.0 - rise) * (1.0 - rise) * (0.30 + 0.45 * uNight);
+      soft = 1.0;
+    }
+
+    vColor = aTint * brightness;
+    vSoft = soft;
+
+    vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+
+    // SIZE IN METRES, not in arbitrary pixels. uPixelScale is the drawing
+    // buffer height over tan(half the vertical field), fed from the live
+    // camera, so aSize is a real sprite radius: a 85 mm bulb is 85 mm at 2 m
+    // and at 40 m, instead of the half-metre blob the old formula drew at
+    // walking distance.
+    gl_PointSize = clamp(size * uPixelScale / max(-mvPosition.z, 0.05), 1.0, 170.0);
+  }
+`;
+var lightFragmentShader = `
+  varying vec3 vColor;
+  varying float vSoft;
+
+  void main() {
+    vec2 offset = gl_PointCoord - vec2(0.5);
+    float dist = length(offset);
+    if (dist > 0.5) discard;
+    float falloff = smoothstep(0.5, 0.0, dist);
+    // A bulb is a hot filament inside a halo. Steam has no core at all.
+    float core = pow(falloff, 4.0) * (1.0 - vSoft);
+    float body = mix(falloff + core * 2.2, falloff * falloff * 0.9, vSoft);
+    gl_FragColor = vec4(vColor * body, falloff);
+  }
+`;
+var glowVertexShader = `
+  attribute vec3 aTint;
+  attribute float aStrength;
+
+  varying vec2 vUv;
+  varying vec3 vTint;
+  varying float vStrength;
+
+  void main() {
+    vUv = uv;
+    vTint = aTint;
+    vStrength = aStrength;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+var glowFragmentShader = `
+  uniform float uNight;
+
+  varying vec2 vUv;
+  varying vec3 vTint;
+  varying float vStrength;
+
+  void main() {
+    vec2 d = (vUv - 0.5) * 2.0;
+    float r = length(d);
+    if (r > 1.0) discard;
+    float falloff = 1.0 - smoothstep(0.0, 1.0, r);
+    falloff *= falloff;
+    gl_FragColor = vec4(vTint, falloff * vStrength * uNight);
+  }
+`;
+// src/world/shops/meshBake.ts
+/**
+* Bakes boxes and cylinders into ONE vertex-coloured mesh.
+*
+* WHY BAKE RATHER THAN INSTANCE, which is the opposite of what this module used
+* to do. The stalls were three instanced meshes — a merged pole frame, a unit
+* box for every flat panel, a disc for every wheel — which is the right trade
+* when there are thousands of copies of a few shapes and memory is the scarce
+* thing. Here there are about two dozen stalls and the whole static set is
+* roughly 16,000 triangles: 0.9 MB of vertex data, once, at build time. Paying
+* three draw calls a frame, for ever, to save 0.9 MB is a bad trade on a phone,
+* and instancing also forced every part to share one material and one box
+* aspect, which is why the stalls had no round pans, no gas rings and no pipes.
+*
+* So: one geometry, one material, one draw call, real bounds for the frustum
+* cull, and per-part colour carried in the vertices. The park agent made the
+* same call for the same reason.
+*
+* Nothing here touches the DOM, so the whole bake runs in Node and the numbers
+* it produces are what the checks assert.
+*/
+function toUnit(geometry) {
+	const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+	const position = flat.getAttribute("position").array;
+	const normal = flat.getAttribute("normal").array;
+	const unit = {
+		position: Float32Array.from(position),
+		normal: Float32Array.from(normal),
+		vertices: position.length / 3
+	};
+	if (flat !== geometry) flat.dispose();
+	geometry.dispose();
+	return unit;
+}
+/** Shapes the stalls are made of, built once and reused by every baker. */
+var unitBox = null;
+var unitCylinders = /* @__PURE__ */ new Map();
+function unitBoxPart() {
+	if (!unitBox) unitBox = toUnit(new BoxGeometry(1, 1, 1));
+	return unitBox;
+}
+/** A capped cylinder of unit radius and unit height, centred on the origin. */
+function unitCylinderPart(segments) {
+	const existing = unitCylinders.get(segments);
+	if (existing) return existing;
+	const made = toUnit(new CylinderGeometry(1, 1, 1, segments, 1, false));
+	unitCylinders.set(segments, made);
+	return made;
+}
+var scratchMatrix$1 = new Matrix4();
+var scratchNormal = new Matrix3();
+var scratchQuaternion = new Quaternion();
+var scratchPosition = new Vector3();
+var scratchScale$1 = new Vector3();
+var scratchDirection = new Vector3();
+var scratchMid$1 = new Vector3();
+var scratchTilt = new Quaternion();
+var UP$2 = new Vector3(0, 1, 0);
+var RIGHT = new Vector3(1, 0, 0);
+function createBaker(expectedVertices = 4096) {
+	let positions = new Float32Array(expectedVertices * 3);
+	let normals = new Float32Array(expectedVertices * 3);
+	let colors = new Float32Array(expectedVertices * 3);
+	let cursor = 0;
+	const grow = (needed) => {
+		if ((cursor + needed) * 3 <= positions.length) return;
+		let size = positions.length / 3;
+		while (size < cursor + needed) size *= 2;
+		const nextPositions = new Float32Array(size * 3);
+		nextPositions.set(positions);
+		positions = nextPositions;
+		const nextNormals = new Float32Array(size * 3);
+		nextNormals.set(normals);
+		normals = nextNormals;
+		const nextColors = new Float32Array(size * 3);
+		nextColors.set(colors);
+		colors = nextColors;
+	};
+	const emit = (unit, matrix, color) => {
+		grow(unit.vertices);
+		scratchNormal.getNormalMatrix(matrix);
+		const m = matrix.elements;
+		const n = scratchNormal.elements;
+		for (let i = 0; i < unit.vertices; i++) {
+			const px = unit.position[i * 3];
+			const py = unit.position[i * 3 + 1];
+			const pz = unit.position[i * 3 + 2];
+			const o = (cursor + i) * 3;
+			positions[o] = m[0] * px + m[4] * py + m[8] * pz + m[12];
+			positions[o + 1] = m[1] * px + m[5] * py + m[9] * pz + m[13];
+			positions[o + 2] = m[2] * px + m[6] * py + m[10] * pz + m[14];
+			const nx = unit.normal[i * 3];
+			const ny = unit.normal[i * 3 + 1];
+			const nz = unit.normal[i * 3 + 2];
+			let tx = n[0] * nx + n[3] * ny + n[6] * nz;
+			let ty = n[1] * nx + n[4] * ny + n[7] * nz;
+			let tz = n[2] * nx + n[5] * ny + n[8] * nz;
+			const length = Math.hypot(tx, ty, tz);
+			if (length > 1e-8) {
+				tx /= length;
+				ty /= length;
+				tz /= length;
+			} else {
+				tx = 0;
+				ty = 1;
+				tz = 0;
+			}
+			normals[o] = tx;
+			normals[o + 1] = ty;
+			normals[o + 2] = tz;
+			colors[o] = color.r;
+			colors[o + 1] = color.g;
+			colors[o + 2] = color.b;
+		}
+		cursor += unit.vertices;
+	};
+	return {
+		box(at, yaw, pitch, size, color) {
+			scratchQuaternion.setFromAxisAngle(UP$2, yaw);
+			if (pitch !== 0) {
+				scratchTilt.setFromAxisAngle(RIGHT, pitch);
+				scratchQuaternion.multiply(scratchTilt);
+			}
+			scratchMatrix$1.compose(scratchPosition.set(at[0], at[1], at[2]), scratchQuaternion, scratchScale$1.set(size[0], size[1], size[2]));
+			emit(unitBoxPart(), scratchMatrix$1, color);
+		},
+		tube(from, to, radius, color, segments = 6, flatten = 1) {
+			scratchDirection.subVectors(to, from);
+			const length = scratchDirection.length();
+			if (length < 1e-5) return;
+			scratchDirection.divideScalar(length);
+			scratchQuaternion.setFromUnitVectors(UP$2, scratchDirection);
+			scratchMid$1.addVectors(from, to).multiplyScalar(.5);
+			scratchMatrix$1.compose(scratchMid$1, scratchQuaternion, scratchScale$1.set(radius, length, radius * flatten));
+			emit(unitCylinderPart(segments), scratchMatrix$1, color);
+		},
+		disc(at, radius, thickness, color, segments = 10) {
+			scratchQuaternion.identity();
+			scratchMatrix$1.compose(scratchPosition.set(at[0], at[1], at[2]), scratchQuaternion, scratchScale$1.set(radius, thickness, radius));
+			emit(unitCylinderPart(segments), scratchMatrix$1, color);
+		},
+		get triangles() {
+			return cursor / 3;
+		},
+		get vertices() {
+			return cursor;
+		},
+		finish() {
+			const geometry = new BufferGeometry();
+			geometry.setAttribute("position", new BufferAttribute(positions.subarray(0, cursor * 3), 3));
+			geometry.setAttribute("normal", new BufferAttribute(normals.subarray(0, cursor * 3), 3));
+			geometry.setAttribute("color", new BufferAttribute(colors.subarray(0, cursor * 3), 3));
+			geometry.computeBoundingBox();
+			geometry.computeBoundingSphere();
+			if (!geometry.boundingSphere) geometry.boundingSphere = new Sphere(new Vector3(), 1);
+			return geometry;
+		}
+	};
+}
+// src/world/stage/audienceZones.ts
+/**
+* The real Parade Ground, 4.42 acres (17,906 m²), centroid (-2.9, -5.8).
+* Listed clockwise as seen from above with x east and z south, starting at the
+* north-east corner. The closing repeat of the first point is dropped.
+*/
+var PARADE_GROUND_OUTLINE = [
+	{
+		x: 84.1,
+		z: -69.7
+	},
+	{
+		x: 16.5,
+		z: 83.4
+	},
+	{
+		x: 7.7,
+		z: 82.2
+	},
+	{
+		x: -100,
+		z: 40.1
+	},
+	{
+		x: -104.1,
+		z: 33.7
+	},
+	{
+		x: 11.8,
+		z: -100
+	}
+];
+/**
+* Named edges of the real outline, by index into `PARADE_GROUND_OUTLINE`
+* (the edge runs from vertex `i` to vertex `i + 1`).
+*
+* - 0: the 167 m south-east frontage along Parade Road. 22 of the real POIs
+*   sit within 70 m of it, so this is the commercial side — shops and stalls.
+* - 2: the 116 m south-west end toward Napier Street.
+* - 4: the 177 m north-west flank toward Church Road and the Dutch Cemetery.
+* - 5: the 78 m north-east end. Shortest edge, fewest neighbours (5 POIs
+*   within 70 m), and the one the service road reaches — so this is where a
+*   real production would put the stage and its trucks.
+*/
+var GROUND_EDGE = {
+	parade_road: 0,
+	napier_end: 2,
+	church_road: 4,
+	stage_end: 5
+};
+var STAGE_EDGE = GROUND_EDGE.stage_end;
+function edgeFrame(index) {
+	const a = PARADE_GROUND_OUTLINE[index];
+	const b = PARADE_GROUND_OUTLINE[(index + 1) % PARADE_GROUND_OUTLINE.length];
+	const dx = b.x - a.x;
+	const dz = b.z - a.z;
+	const length = Math.hypot(dx, dz);
+	const tangent = {
+		x: dx / length,
+		z: dz / length
+	};
+	const outward = {
+		x: tangent.z,
+		z: -tangent.x
+	};
+	return {
+		a,
+		b,
+		length,
+		tangent,
+		outward,
+		inward: {
+			x: -outward.x,
+			z: -outward.z
+		},
+		mid: {
+			x: (a.x + b.x) / 2,
+			z: (a.z + b.z) / 2
+		}
+	};
+}
+/** Frames for every edge, so stalls and shopfronts can walk the real boundary. */
+var GROUND_EDGES = PARADE_GROUND_OUTLINE.map((_, i) => edgeFrame(i));
+var STAGE_DECK_HEIGHT = 1.4;
+/**
+* How far inside the north-east boundary the deck centre sits. Ten metres
+* leaves ~7 m of back-of-house between the LED wall and the edge of the ground
+* for cases, the generator and the band's van, and still keeps 33 m of clear
+* ground either side of the towers.
+*/
+var STAGE_SETBACK = 10;
+var stageEdge = edgeFrame(STAGE_EDGE);
+/** Centre of the deck, on the ground plane. */
+var STAGE_POSITION = {
+	x: stageEdge.mid.x + stageEdge.inward.x * STAGE_SETBACK,
+	z: stageEdge.mid.z + stageEdge.inward.z * STAGE_SETBACK
+};
+/** Unit vector from the stage toward the audience (and the Pappanji). */
+var STAGE_FORWARD = { ...stageEdge.inward };
+/** Unit vector along the stage front, stage-left to stage-right as seen by the crowd. */
+var STAGE_RIGHT = { ...stageEdge.tangent };
+Math.atan2(STAGE_FORWARD.x, STAGE_FORWARD.z);
+/** Centre of the downstage edge — the origin of the audience frame. */
+var STAGE_FRONT = {
+	x: STAGE_POSITION.x + STAGE_FORWARD.x * 3,
+	z: STAGE_POSITION.z + STAGE_FORWARD.z * 3
+};
+/** The Pappanji effigy stands at the centre of the ground; another agent owns it. */
+var PAPPANJI_POSITION$1 = {
+	x: 0,
+	z: 0
+};
+Math.hypot(PAPPANJI_POSITION$1.x - STAGE_FRONT.x, PAPPANJI_POSITION$1.z - STAGE_FRONT.z);
+/**
+* Convert stage-frame metres to world metres.
+* @param forward metres out from the downstage edge
+* @param lateral metres to the crowd's right of the centre line
+*/
+function stageFrameToWorld(forward, lateral) {
+	return {
+		x: STAGE_FRONT.x + STAGE_FORWARD.x * forward + STAGE_RIGHT.x * lateral,
+		z: STAGE_FRONT.z + STAGE_FORWARD.z * forward + STAGE_RIGHT.z * lateral
+	};
+}
+function polygonArea(polygon) {
+	let total = 0;
+	for (let i = 0; i < polygon.length; i++) {
+		const a = polygon[i];
+		const b = polygon[(i + 1) % polygon.length];
+		total += a.x * b.z - b.x * a.z;
+	}
+	return Math.abs(total) / 2;
+}
+/** Rectangle in the stage frame, returned as a world polygon. */
+function stageRect(forwardNear, forwardFar, lateralLeft, lateralRight) {
+	return [
+		stageFrameToWorld(forwardNear, lateralLeft),
+		stageFrameToWorld(forwardNear, lateralRight),
+		stageFrameToWorld(forwardFar, lateralRight),
+		stageFrameToWorld(forwardFar, lateralLeft)
+	];
+}
+/**
+* Trapezoid in the stage frame. Needed on the west side, where the real
+* boundary runs away from the stage axis at about 10°, so a rectangle would
+* either waste ground or hang over the wall.
+*/
+function stageQuad(forwardNear, nearLeft, nearRight, forwardFar, farLeft, farRight) {
+	return [
+		stageFrameToWorld(forwardNear, nearLeft),
+		stageFrameToWorld(forwardNear, nearRight),
+		stageFrameToWorld(forwardFar, farRight),
+		stageFrameToWorld(forwardFar, farLeft)
+	];
+}
+/** Everyone in front of the stage looks back at it. */
+var TOWARD_STAGE = {
+	x: -STAGE_FORWARD.x,
+	z: -STAGE_FORWARD.z
+};
+function zone(id, kind, polygon, peakDensity, energy, fillOrder, facing = TOWARD_STAGE) {
+	return {
+		id,
+		kind,
+		polygon,
+		areaSqM: polygonArea(polygon),
+		peakDensity,
+		facing,
+		energy,
+		fillOrder
+	};
+}
+zone("pit", "pit", stageRect(2.6, 14, -14, 14), 2.1, 1, .95), zone("dancefloor", "dance", stageRect(14, 34, -24, 24), 1.15, .9, .8), zone("standing-mid", "standing", stageRect(34, 56, -32, 28), .62, .55, .55), zone("standing-rear", "standing", stageRect(56, 70, -40, 28), .38, .3, .3), zone("wing-left", "wing", stageRect(3, 26, -36, -20), .55, .5, .45), zone("wing-right", "wing", stageRect(3, 26, 20, 34), .55, .5, .45), zone("far-field", "standing", stageQuad(70, -46, 28, 100, -58, 28), .22, .2, .15), zone("promenade-east", "promenade", stageRect(4, 98, 29, 34.5), .2, .15, .25, {
+	x: STAGE_FORWARD.x,
+	z: STAGE_FORWARD.z
+}), zone("promenade-west", "promenade", stageQuad(18, -44, -38, 96, -70, -62), .18, .15, .2, {
+	x: -STAGE_FORWARD.x,
+	z: -STAGE_FORWARD.z
+});
+/** Structures the crowd simulation must route around. */
+var CROWD_KEEP_OUT = [
+	{
+		shape: "polygon",
+		id: "stage-and-backstage",
+		polygon: stageRect(-13, 2.4, -11, 11)
+	},
+	{
+		shape: "polygon",
+		id: "pa-stack-left",
+		polygon: stageRect(-1.5, 2.5, -11.2, -7.6)
+	},
+	{
+		shape: "polygon",
+		id: "pa-stack-right",
+		polygon: stageRect(-1.5, 2.5, 7.6, 11.2)
+	},
+	{
+		shape: "circle",
+		id: "foh-tower",
+		centre: stageFrameToWorld(40, 0),
+		radius: 3.6
+	},
+	{
+		shape: "circle",
+		id: "pappanji",
+		centre: PAPPANJI_POSITION$1,
+		radius: 14
+	}
+];
+function pointInPolygon(point, polygon) {
+	let inside = false;
+	for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+		const a = polygon[i];
+		const b = polygon[j];
+		if (a.z > point.z !== b.z > point.z && point.x < (b.x - a.x) * (point.z - a.z) / (b.z - a.z) + a.x) inside = !inside;
+	}
+	return inside;
+}
+/** True when a point is inside the real ground outline. */
+function isOnParadeGround(point) {
+	return pointInPolygon(point, PARADE_GROUND_OUTLINE);
+}
+/** True when a point falls inside any structure the crowd must avoid. */
+function isBlocked(point) {
+	for (const block of CROWD_KEEP_OUT) if (block.shape === "circle") {
+		if (Math.hypot(point.x - block.centre.x, point.z - block.centre.z) < block.radius) return true;
+	} else if (pointInPolygon(point, block.polygon)) return true;
+	return false;
+}
+// src/world/shops/stallLayout.ts
+/**
+* WHERE THE STALLS STAND, and where the people at them stand.
+*
+* Pure arithmetic: no three.js objects, no DOM, no React. That is deliberate —
+* every claim this module makes (nothing intersects, nothing is below the
+* ground, a vendor's hands reach the pan they are stirring) is checked
+* numerically in Node against THIS file, not against a screenshot.
+*
+* THE CHANGE THAT MATTERS AT 1.7 m. The old ring put eleven stalls round the
+* tree at 19 m on a 284-degree arc: 8.6 m of empty ground between neighbours.
+* From the air that reads as a ring of stalls. From standing height it reads as
+* eleven lonely huts, because you can only ever see one at a time and there is
+* nothing between them. A real festival bazaar is shoulder to shoulder — the
+* tarpaulins touch — with deliberate GAPS you walk through.
+*
+* So the stalls are now packed into RUNS at a 3.2 m pitch (2.6 m stall plus a
+* 0.6 m pole gap, so the 3.1 m tarpaulin sheets just miss each other), with
+* three wide aisles left in the ring, plus one double-sided LANE you can walk
+* down with stalls on both hands and a van parked at the far end.
+*/
+var STALL_WIDTH = 2.6;
+var STALL_DEPTH = 1.8;
+/** Pole height at the eaves. */
+var STALL_HEIGHT = 2.5;
+/** Tarpaulin ridge. */
+var TARP_APEX = 3.1;
+/**
+* Centre-to-centre along a run. 2.6 m of stall leaves a 0.6 m gap between
+* frames, and the 3.1 m tarpaulin sheets clear each other by 0.1 m — which is
+* what a row of real pitches looks like, and is checked in Node.
+*/
+var RUN_PITCH = 3.2;
+/**
+* How far the corner poles are driven into the sand. The poles LEAN, so their
+* base caps are tilted; cut flush at y = 0 the downhill edge floats 1.2 mm over
+* the ground and the uphill edge sinks 1.2 mm under it, which at 1.7 m reads as
+* a stall standing on tiptoe. Sinking them makes the joint unambiguous, and it
+* is also what a pitch erected on a playing field actually looks like.
+*/
+var POLE_EMBED = .04;
+/** The rain tree at Veli Ground, on the surveyed coordinates. */
+var VELI_TREE_CENTRE = {
+	x: 294.9,
+	z: 1576.8
+};
+/**
+* 17.5 m from the trunk, down from 19. Pulling the ring IN only increases every
+* clearance the old comment vouched for: the park's compound wall is 23.1 m
+* east of the trunk and the dance floor's near edge is at x = 268, so the
+* nearest stall on this ring is now 9.3 m clear of the floor rather than 7.9.
+* It also puts the stalls deeper under the crown, where the warm light is.
+*/
+var VELI_RING_RADIUS = 17.5;
+/** The arc the ring does NOT cover: +-38 degrees about due east, the park gate. */
+var VELI_ARC_START = 38 * Math.PI / 180;
+var VELI_ARC_SWEEP = 284 * Math.PI / 180;
+/** Trade per stall. Cycled, never sampled: a random pick clumps. */
+var RING_KINDS = [
+	"tea",
+	"snacks",
+	"corn",
+	"balloons",
+	"icecream",
+	"toys",
+	"cottoncandy",
+	"santa-caps"
+];
+var CRAFT_OF = {
+	tea: "pour",
+	snacks: "fry",
+	corn: "turn",
+	icecream: "scoop",
+	cottoncandy: "spin",
+	balloons: "wrap",
+	toys: "wrap",
+	"santa-caps": "wrap"
+};
+/**
+* The runs in the ring, as (start fraction of the arc, number of stalls). The
+* gaps between them are the aisles: 14.6 m, 11.8 m and the whole 29.7 m of the
+* excluded east arc, so you are never walled in.
+*/
+var RING_RUNS = [
+	[.03, 6],
+	[.42, 5],
+	[.74, 5]
+];
+/**
+* The bazaar lane: a double-sided spur running out from the ring on a 120-degree
+* bearing (south-south-west of the trunk), four pitches a side, counters facing
+* each other across a 4.8 m aisle. This is the one place you can stand with a
+* stall on each hand, which is what a festival night actually feels like.
+*
+* The bearing is chosen, not arbitrary: at 120 degrees the outermost stall sits
+* at x = 275.7, which is 7.7 m clear of the dance floor's near edge at x = 268.
+* Swinging it round to the 133-degree gap centre would cut that to 2.1 m.
+*/
+var LANE_BEARING = 120 * Math.PI / 180;
+var LANE_INNER_RADIUS = 21.5;
+var LANE_PER_SIDE = 4;
+/** Half the walkable aisle, measured to the stall centres, not the counters. */
+var LANE_HALF = 3.1999999999999997;
+var LANE_KINDS = [
+	"snacks",
+	"tea",
+	"corn",
+	"icecream",
+	"toys",
+	"snacks",
+	"cottoncandy",
+	"tea"
+];
+function siteAt(kind, x, z, yaw, ring, runId, runIndex, runLength, cartSide = 0, van = false) {
+	return {
+		kind,
+		craft: CRAFT_OF[kind],
+		position: {
+			x,
+			z
+		},
+		yaw,
+		ring,
+		van,
+		cartSide,
+		runId,
+		runIndex,
+		runLength
+	};
+}
+/** The packed ring under the rain tree. */
+function veliRingSites(rng, runIdFrom) {
+	const sites = [];
+	const step = RUN_PITCH / VELI_RING_RADIUS;
+	let kindCursor = 0;
+	RING_RUNS.forEach(([startFraction, length], run) => {
+		const start = VELI_ARC_START + startFraction * VELI_ARC_SWEEP;
+		for (let i = 0; i < length; i++) {
+			const angle = start + i * step;
+			const radius = VELI_RING_RADIUS + (rng() - .5) * .24;
+			const x = VELI_TREE_CENTRE.x + Math.cos(angle) * radius;
+			const z = VELI_TREE_CENTRE.z + Math.sin(angle) * radius;
+			const yaw = Math.atan2(-Math.cos(angle), -Math.sin(angle)) + (rng() - .5) * .03;
+			const cartSide = i === 0 ? -1 : i === length - 1 ? 1 : 0;
+			sites.push(siteAt(RING_KINDS[kindCursor % RING_KINDS.length], x, z, yaw, "veli-rain-tree", runIdFrom + run, i, length, cartSide));
+			kindCursor += 3;
+		}
+	});
+	return sites;
+}
+/** The double-sided lane, plus the van parked across its far end. */
+function veliLaneSites(rng, runIdFrom) {
+	const sites = [];
+	const dirX = Math.cos(LANE_BEARING);
+	const dirZ = Math.sin(LANE_BEARING);
+	const perpX = -dirZ;
+	const perpZ = dirX;
+	for (let side = 0; side < 2; side++) {
+		const sign = side === 0 ? 1 : -1;
+		for (let i = 0; i < LANE_PER_SIDE; i++) {
+			const along = LANE_INNER_RADIUS + i * RUN_PITCH;
+			const jitter = (rng() - .5) * .16;
+			const x = VELI_TREE_CENTRE.x + dirX * along + perpX * (LANE_HALF + jitter) * sign;
+			const z = VELI_TREE_CENTRE.z + dirZ * along + perpZ * (LANE_HALF + jitter) * sign;
+			const inX = -perpX * sign;
+			const inZ = -perpZ * sign;
+			const yaw = Math.atan2(inX, inZ) + (rng() - .5) * .03;
+			const cartSide = i === 0 ? -1 : i === 3 ? 1 : 0;
+			sites.push(siteAt(LANE_KINDS[(side * LANE_PER_SIDE + i) % LANE_KINDS.length], x, z, yaw, "veli-lane", runIdFrom + side, i, LANE_PER_SIDE, cartSide));
+		}
+	}
+	const along = 34.3 + 2.9;
+	sites.push(siteAt("icecream", VELI_TREE_CENTRE.x + dirX * along, VELI_TREE_CENTRE.z + dirZ * along, Math.atan2(-dirX, -dirZ), "veli-van", runIdFrom + 2, 0, 1, 0, true));
+	return sites;
+}
+/** Stalls along the real Parade Ground boundary, every edge but the stage end. */
+function paradeGroundSites(rng, runIdFrom) {
+	const sites = [];
+	const edges = [
+		GROUND_EDGE.parade_road,
+		GROUND_EDGE.napier_end,
+		GROUND_EDGE.church_road
+	];
+	let runId = runIdFrom;
+	for (const index of edges) {
+		const edge = GROUND_EDGES[index];
+		const runs = Math.max(1, Math.floor((edge.length - 18) / 25));
+		for (let r = 0; r < runs; r++) {
+			const base = 9 + r * 25;
+			for (let i = 0; i < 5; i++) {
+				const along = base + i * RUN_PITCH;
+				if (along > edge.length - 6) continue;
+				const inset = 5 + rng() * .4;
+				const position = {
+					x: edge.a.x + edge.tangent.x * along + edge.inward.x * inset,
+					z: edge.a.z + edge.tangent.z * along + edge.inward.z * inset
+				};
+				if (!isOnParadeGround(position) || isBlocked(position)) continue;
+				sites.push(siteAt(RING_KINDS[(i * 3 + index) % RING_KINDS.length], position.x, position.z, Math.atan2(edge.inward.x, edge.inward.z) + (rng() - .5) * .04, `parade-edge-${index}`, runId, i, 5, i === 0 ? -1 : i === 4 ? 1 : 0));
+			}
+			runId++;
+		}
+	}
+	return sites;
+}
+/**
+* Where every stall stands. Deterministic for a seed: same seed, same metres,
+* to the last decimal, which is asserted in Node.
+*/
+function stallSites(rings = ["veli"], seed = 3112) {
+	const rng = createRng(seed);
+	const sites = [];
+	if (rings.includes("parade")) sites.push(...paradeGroundSites(rng, 100));
+	if (rings.includes("veli")) {
+		sites.push(...veliRingSites(rng, 0));
+		sites.push(...veliLaneSites(rng, 10));
+	}
+	return sites;
+}
+/** The unit vectors of a stall: `forward` is where the counter faces. */
+function stallBasis(yaw) {
+	const forwardX = Math.sin(yaw);
+	const forwardZ = Math.cos(yaw);
+	return {
+		forwardX,
+		forwardZ,
+		rightX: forwardZ,
+		rightZ: -forwardX
+	};
+}
+var STALL_STATIONS = [
+	{
+		along: -.15,
+		out: 1.25,
+		role: "served"
+	},
+	{
+		along: .62,
+		out: 1.52,
+		role: "waiting"
+	},
+	{
+		along: -.72,
+		out: 1.62,
+		role: "waiting"
+	}
+];
+/** Where the vendor stands, in the stall's own frame. Behind the worktop. */
+var VENDOR_STAND_OUT = .15;
+/**
+* Prop anchors in the VENDOR's own frame: origin between their feet, +Z the way
+* they face (towards the counter and the customer), +X their left.
+*
+* The vendor stands VENDOR_STAND_OUT in front of the stall centre, so the
+* worktop — which is 0.50 m out from that centre — is at z = +0.35 here, and its
+* top face is at y = 0.96. Everything below sits ON that, within arm's reach of
+* a 1.70 m body whose shoulder is 1.405 m up and whose arm is 0.57 m long.
+*/
+var PROP = {
+	/** Centre of the kadai / brazier / freezer lid: what the hands work in. */
+	work: {
+		x: 0,
+		y: 1.1,
+		z: .3
+	},
+	/** The tea urn, off to the vendor's left on the worktop. */
+	urn: {
+		x: .52,
+		y: 1.24,
+		z: .26
+	},
+	/**
+	* The cash tin, on the vendor's right. Deliberately NOT on the same side as
+	* the urn: both hands have to be able to work at once, one over the counter
+	* for the note and one in the tin, and a tin at +0.52 would be under the urn.
+	*
+	* -0.50 and not -0.55, which is where it was: the vendor's weight shifts from
+	* foot to foot, and at the far end of that shift the shoulder travels to
+	* x = -0.167, which put the tin 0.5669 m away against the rig's 0.5615 m
+	* reach. Five millimetres over is still a hand that does not arrive. Measured,
+	* not estimated -- the pre-clamp reach is instrumented in `VendorFrame`.
+	*/
+	cash: {
+		x: -.5,
+		y: 1.03,
+		z: .26
+	},
+	/** Over the counter edge, where the goods and the money change hands. */
+	handover: {
+		x: 0,
+		y: 1.14,
+		z: .48
+	},
+	/** Front face of the counter, in the vendor's frame; the customer's side. */
+	counterFrontZ: .67,
+	/** Top of the worktop. */
+	worktopY: .96
+};
+// src/world/shops/stallBuild.ts
+/**
+* Builds a night market out of a list of pitches.
+*
+* Everything static — poles, tarpaulins, counters, worktops, the stock, the gas
+* rings, the kadais, the brazier, the urns, the glass racks, the freezer
+* chests, the push carts, the van, the festoon wire — is baked into ONE
+* vertex-coloured geometry. Everything that glows — bulbs, gas flames, charcoal
+* embers, steam — is one point cloud with a kind per point. Everything that
+* moves — balloons, people — is handled by the component.
+*
+* NOT ONE THREE.JS LIGHT. The scene already carries an ambient, a hemisphere
+* and a shadow-casting directional, and sixty point lights round a field is not
+* something a mid-range Android will render. The warmth is faked three ways,
+* all of them measured rather than guessed:
+*
+*   1. emissive point sprites for every bulb, flame and ember;
+*   2. an additive ground quad under each pitch — the pool of light a bulb
+*      string actually throws on dust;
+*   3. an additive card across the stall mouth, which is the glow you read as
+*      "that stall is lit" from thirty metres.
+*
+* There is no DOM in this file, so the whole bake runs under Node and the
+* triangle counts, bounds and clearances below are asserted there rather than
+* eyeballed.
+*/
+var TARP_COLORS = [
+	"#2f6fa8",
+	"#d2691e",
+	"#2f8a5a",
+	"#c7c2b4",
+	"#8d3a3a"
+];
+var COUNTER_COLORS = [
+	"#7a5a35",
+	"#6b4a2a",
+	"#8a6a44"
+];
+var WARM_BULB = "#ffcf8a";
+var COLOUR_BULBS = [
+	"#ff5a3c",
+	"#3cff9a",
+	"#3c9aff",
+	"#ff3cc8"
+];
+var STEEL$1 = "#9aa0a6";
+var BRASS$1 = "#b58a3c";
+/** Cast iron, burners, tyres. 8.2% at night. */
+var IRON = "#45454c";
+/** Festoon flex: dusty PVC, not black rubber. 8.7%. */
+var DARK_WIRE = "#4a463c";
+/** Van glazing and the hatch surround. 8.4%. */
+var GLAZING = "#3f4856";
+/** The toy stall's pegboard. 10.6%. */
+var PEGBOARD = "#474e62";
+var FLAME_BLUE = "#5ab4ff";
+var EMBER = "#ff6a1c";
+var STEAM_WHITE = "#e8ecf2";
+var SMOKE_GREY = "#8d8d92";
+/** Goods colours by trade — snack packets, cups, cones, caps, cobs. */
+var GOODS_COLORS = {
+	tea: [
+		"#d9d2c4",
+		"#8a6a44",
+		"#b5342a"
+	],
+	snacks: [
+		"#e8b23c",
+		"#d2541f",
+		"#f2e4c0",
+		"#8c3b1f"
+	],
+	icecream: [
+		"#f6f1e3",
+		"#f4a6c0",
+		"#8a5a3a"
+	],
+	balloons: [
+		"#ff3d5f",
+		"#ffd23c",
+		"#2fa8d6",
+		"#36c26b",
+		"#b45bd6"
+	],
+	toys: [
+		"#ff2f5f",
+		"#2fd6ff",
+		"#ffd23c",
+		"#7a3dff"
+	],
+	"santa-caps": ["#c7211f", "#f4f1e6"],
+	cottoncandy: ["#ff9ec4", "#f4f1e6"],
+	corn: ["#e8c23c", "#5a7a35"]
+};
+/** Point-cloud kinds. The shader branches on these. */
+var LIGHT = {
+	/** A bare mains bulb on a festoon: hums at twice mains, some are duds. */
+	bulb: 0,
+	/** A gas ring: fast blue flicker, no dud, never off. */
+	flame: 1,
+	/** Charcoal: a slow breath, hot core. */
+	ember: 2,
+	/** Steam or smoke: rises, swells and fades. Not emissive so much as lit. */
+	steam: 3
+};
+/**
+* SPRITE RADIUS IN METRES, and this is the single biggest change at eye level.
+*
+* The old festoon sized its sprites as `size * 300 / distance`, which is not a
+* size at all — it is pixels at an arbitrary scale. At 3 m from a counter that
+* put a 150 px blob on screen for a 40 mm bulb: measured through a 75-degree
+* field on a 1080-line display, a 480 mm bulb. Looked fine from a helicopter,
+* absurd from the pavement, and it is exactly the "built to be seen from the
+* air" problem.
+*
+* These are now real radii in metres and the shader divides by view depth
+* against a pixel scale the component feeds it from the live camera, so a bulb
+* is a bulb at 2 m and still a visible speck at 40 m.
+*/
+var SIZE = {
+	bulb: .085,
+	bulbBig: .1,
+	toyLed: .055,
+	flame: .05,
+	ember: .035,
+	steam: .16
+};
+/**
+* The boards, as they are actually painted in Kerala: the trade in Malayalam
+* over the English, enamel on ply, a border a shade of the lettering.
+*
+* Plain lettering only. No logo, mark or brand styling is reproduced.
+*/
+var BOARDS = [
+	{
+		line1: "ചായ",
+		line2: "CHAYA  ·  SULAIMANI",
+		board: "#0f5a3c",
+		ink: "#f6ecc8",
+		kinds: ["tea"]
+	},
+	{
+		line1: "പഴം പൊരി",
+		line2: "BANANA FRITTER  ·  HOT",
+		board: "#b53a22",
+		ink: "#f8eedb",
+		kinds: ["snacks"]
+	},
+	{
+		line1: "കപ്പ & മീൻ കറി",
+		line2: "KAPPA  ·  FISH CURRY",
+		board: "#1d4b7a",
+		ink: "#f3eddc",
+		kinds: ["snacks"]
+	},
+	{
+		line1: "ചുട്ട ചോളം",
+		line2: "GRILLED CORN",
+		board: "#6a4a16",
+		ink: "#ffe9a8",
+		kinds: ["corn"]
+	},
+	{
+		line1: "ഐസ് ക്രീം",
+		line2: "ICE CREAM  ·  CONES",
+		board: "#f0e4cf",
+		ink: "#b5342a",
+		kinds: ["icecream"]
+	},
+	{
+		line1: "ബലൂൺ",
+		line2: "BALLOONS",
+		board: "#c2286a",
+		ink: "#fff0d8",
+		kinds: ["balloons"]
+	},
+	{
+		line1: "കളിപ്പാട്ടം",
+		line2: "LIGHT TOYS",
+		board: "#2d2a6b",
+		ink: "#9ff0ff",
+		kinds: ["toys"]
+	},
+	{
+		line1: "പഞ്ഞി മിഠായി",
+		line2: "COTTON CANDY",
+		board: "#e0a0bc",
+		ink: "#5a1f36",
+		kinds: ["cottoncandy"]
+	},
+	{
+		line1: "ക്രിസ്മസ് തൊപ്പി",
+		line2: "SANTA CAPS",
+		board: "#9a1f1b",
+		ink: "#f8f4e8",
+		kinds: ["santa-caps"]
+	},
+	{
+		line1: "ഹാപ്പി ന്യൂ ഇയർ",
+		line2: "HAPPY NEW YEAR  2026",
+		board: "#1b1f3a",
+		ink: "#ffd98a",
+		kinds: []
+	}
+];
+/** Every board the market needs, once, for one atlas. */
+var STALL_SIGN_REQUESTS = BOARDS.map(({ line1, line2, board, ink }) => ({
+	line1,
+	line2,
+	board,
+	ink
+}));
+/** The festive board, used on the end pitch of every run. */
+var NEW_YEAR_BOARD = BOARDS.length - 1;
+function boardFor(kind, variant) {
+	const matches = [];
+	BOARDS.forEach((board, i) => {
+		if (board.kinds.includes(kind)) matches.push(i);
+	});
+	if (matches.length === 0) return NEW_YEAR_BOARD;
+	return matches[variant % matches.length];
+}
+var from = new Vector3();
+var to = new Vector3();
+function buildStalls(sites, seed = 3112) {
+	const rng = createRng((seed ^ 0x5bf03635) >>> 0);
+	const baker = createBaker(24e3);
+	const colour = new Color();
+	const hw = STALL_WIDTH / 2;
+	const hd = STALL_DEPTH / 2;
+	const balloons = [];
+	const glows = [];
+	const boards = [];
+	const vendors = [];
+	const customers = [];
+	const keepOut = [];
+	const capacity = sites.length * 64 + 64;
+	const positions = new Float32Array(capacity * 3);
+	const seeds = new Float32Array(capacity);
+	const sizes = new Float32Array(capacity);
+	const tints = new Float32Array(capacity * 3);
+	const kinds = new Float32Array(capacity);
+	let lightCursor = 0;
+	let minX = 1e400;
+	let maxX = -1e400;
+	let minY = 1e400;
+	let maxY = -1e400;
+	let minZ = 1e400;
+	let maxZ = -1e400;
+	const addLight = (x, y, z, size, hex, kind) => {
+		if (lightCursor >= capacity) return;
+		positions[lightCursor * 3] = x;
+		positions[lightCursor * 3 + 1] = y;
+		positions[lightCursor * 3 + 2] = z;
+		seeds[lightCursor] = rng();
+		sizes[lightCursor] = size;
+		colour.set(hex);
+		tints[lightCursor * 3] = colour.r;
+		tints[lightCursor * 3 + 1] = colour.g;
+		tints[lightCursor * 3 + 2] = colour.b;
+		kinds[lightCursor] = kind;
+		lightCursor++;
+		if (x < minX) minX = x;
+		if (x > maxX) maxX = x;
+		if (y < minY) minY = y;
+		if (y > maxY) maxY = y;
+		if (z < minZ) minZ = z;
+		if (z > maxZ) maxZ = z;
+	};
+	sites.forEach((site, index) => {
+		const b = stallBasis(site.yaw);
+		keepOut.push({
+			x: site.position.x,
+			z: site.position.z,
+			radius: site.van ? Math.hypot(2.4, 1.1) : Math.hypot(hw, hd)
+		});
+		/** A point in this stall's frame, as world metres. */
+		const at = (along, up, out) => [
+			site.position.x + b.rightX * along + b.forwardX * out,
+			up,
+			site.position.z + b.rightZ * along + b.forwardZ * out
+		];
+		const vec = (along, up, out, target) => {
+			const p = at(along, up, out);
+			return target.set(p[0], p[1], p[2]);
+		};
+		const panel = (along, up, out, size, pitch, hex) => {
+			baker.box(at(along, up, out), site.yaw, pitch, size, colour.set(hex));
+		};
+		const disc = (along, up, out, radius, thickness, hex, segments = 10) => {
+			baker.disc(at(along, up, out), radius, thickness, colour.set(hex), segments);
+		};
+		const pole = (along0, up0, out0, along1, up1, out1, radius, hex, segments = 5) => {
+			baker.tube(vec(along0, up0, out0, from), vec(along1, up1, out1, to), radius, colour.set(hex), segments);
+		};
+		if (site.van) {
+			buildVan({
+				site,
+				index,
+				at,
+				panel,
+				disc,
+				addLight,
+				glows,
+				boards,
+				vendors,
+				customers,
+				rng
+			});
+			return;
+		}
+		const poleHex = `#${colour.setHSL(.1, .22, .42 + rng() * .12).getHexString()}`;
+		const lean = [
+			[
+				-hw,
+				-hd,
+				.05
+			],
+			[
+				hw,
+				-hd,
+				-.04
+			],
+			[
+				-hw,
+				hd,
+				-.03
+			],
+			[
+				hw,
+				hd,
+				.06
+			]
+		];
+		for (const [along, out, tilt] of lean) pole(along, -POLE_EMBED, out, along + tilt, STALL_HEIGHT, out - tilt * .5, .045, poleHex);
+		pole(-hw, STALL_HEIGHT, -hd, hw, STALL_HEIGHT, -hd, .036, poleHex);
+		pole(-hw, STALL_HEIGHT, hd, hw, STALL_HEIGHT, hd, .036, poleHex);
+		pole(-hw, STALL_HEIGHT, -hd, -hw, STALL_HEIGHT, hd, .036, poleHex);
+		pole(hw, STALL_HEIGHT, -hd, hw, STALL_HEIGHT, hd, .036, poleHex);
+		pole(-hw, TARP_APEX, 0, hw, TARP_APEX, 0, .032, poleHex);
+		pole(-hw, STALL_HEIGHT, -hd, -hw, TARP_APEX, 0, .027, poleHex);
+		pole(hw, STALL_HEIGHT, -hd, hw, TARP_APEX, 0, .027, poleHex);
+		pole(-hw, .45, hd - .1, hw, .45, hd - .1, .03, poleHex);
+		const slope = Math.atan2(TARP_APEX - STALL_HEIGHT, hd);
+		const tarpHex = TARP_COLORS[Math.floor(rng() * TARP_COLORS.length)];
+		const sheet = [
+			STALL_WIDTH + .2,
+			.045,
+			hd / Math.cos(slope) + .3
+		];
+		panel(0, (TARP_APEX + STALL_HEIGHT) / 2, hd / 2, sheet, slope, tarpHex);
+		panel(0, (TARP_APEX + STALL_HEIGHT) / 2, -hd / 2, sheet, -slope, tarpHex);
+		const counterHex = COUNTER_COLORS[Math.floor(rng() * COUNTER_COLORS.length)];
+		panel(0, .47, hd - .08, [
+			STALL_WIDTH,
+			.9,
+			.05
+		], 0, counterHex);
+		panel(0, .93, hd - .4, [
+			STALL_WIDTH,
+			.06,
+			.66
+		], 0, counterHex);
+		panel(0, 1.44, -hd + .14, [
+			STALL_WIDTH,
+			.05,
+			.4
+		], 0, counterHex);
+		const palette = GOODS_COLORS[site.kind];
+		const items = 5 + Math.floor(rng() * 4);
+		for (let g = 0; g < items; g++) {
+			const onShelf = rng() > .55;
+			const size = .11 + rng() * .14;
+			panel((rng() - .5) * (STALL_WIDTH - .5), (onShelf ? 1.49 : .96) + size / 2, onShelf ? -hd + .16 : hd - .62 + (rng() - .5) * .2, [
+				size * (1.1 + rng() * .6),
+				size * (site.kind === "santa-caps" ? .7 : 1.3),
+				size
+			], 0, palette[Math.floor(rng() * palette.length)]);
+		}
+		buildTradeKit(site, panel, pole, addLight, at, rng);
+		if (site.cartSide !== 0 && (site.kind === "icecream" || site.kind === "cottoncandy")) {
+			const along = site.cartSide * (RUN_PITCH / 2 + .95);
+			panel(along, .72, .55, [
+				1.15,
+				.62,
+				.72
+			], 0, site.kind === "icecream" ? "#e8e2d4" : "#f0a8c4");
+			panel(along, 1.06, .55, [
+				1.2,
+				.06,
+				.78
+			], 0, "#8a5a3a");
+			pole(along, 1.06, .55, along, 1.84, .55, .022, STEEL$1);
+			panel(along, 1.88, .55, [
+				1.42,
+				.05,
+				1.42
+			], 0, "#c7211f");
+			disc(along - .44, .3, .55, .3, .07, IRON);
+			disc(along + .44, .3, .55, .3, .07, IRON);
+			for (let g = 0; g < 4; g++) addLight(...at(along - .5 + g * .33, 1.82, .55), SIZE.bulb, WARM_BULB, LIGHT.bulb);
+		}
+		if (site.kind === "balloons") {
+			const anchorPoint = at(hw - .1, STALL_HEIGHT, hd - .1);
+			const anchor = new Vector3(anchorPoint[0], anchorPoint[1], anchorPoint[2]);
+			for (let n = 0; n < 14; n++) {
+				const a = rng() * Math.PI * 2;
+				const r = .12 + rng() * .4;
+				balloons.push({
+					anchor,
+					radius: .15 + rng() * .06,
+					offset: new Vector3(Math.cos(a) * r, .55 + rng() * .45, Math.sin(a) * r),
+					phase: rng() * Math.PI * 2
+				});
+			}
+			pole(-hw + .22, -.02, -hd + .2, -hw + .22, 1.1, -hd + .2, .11, "#2f6fa8", 8);
+		}
+		buildFestoon(at, pole, addLight, rng);
+		boards.push({
+			sign: site.runIndex === site.runLength - 1 ? NEW_YEAR_BOARD : boardFor(site.kind, index),
+			position: at(0, 2.1, hd + .03),
+			yaw: site.yaw,
+			width: 2.3,
+			glow: site.runIndex === site.runLength - 1 ? 1 : .68 + rng() * .22
+		});
+		addLight(...at(-.8, 2.36, hd + .08), SIZE.bulb, WARM_BULB, LIGHT.bulb);
+		addLight(...at(.8, 2.36, hd + .08), SIZE.bulb, WARM_BULB, LIGHT.bulb);
+		pushGlow(glows, site, at);
+		vendors.push({
+			stall: index,
+			x: site.position.x + b.forwardX * VENDOR_STAND_OUT,
+			z: site.position.z + b.forwardZ * VENDOR_STAND_OUT,
+			yaw: site.yaw,
+			phase: rng() * Math.PI * 2,
+			palette: Math.floor(rng() * 1024),
+			station: -1
+		});
+		const queue = rng() > .26 ? 3 : 2;
+		for (let s = 0; s < queue; s++) {
+			const station = STALL_STATIONS[s];
+			const wobble = (rng() - .5) * .18;
+			customers.push({
+				stall: index,
+				x: site.position.x + b.rightX * (station.along + wobble) + b.forwardX * station.out,
+				z: site.position.z + b.rightZ * (station.along + wobble) + b.forwardZ * station.out,
+				yaw: site.yaw + Math.PI + (rng() - .5) * .3,
+				phase: rng() * Math.PI * 2,
+				palette: Math.floor(rng() * 1024),
+				station: s
+			});
+		}
+	});
+	buildRunStrings(sites, addLight);
+	const centre = [
+		(minX + maxX) / 2,
+		(minY + maxY) / 2,
+		(minZ + maxZ) / 2
+	];
+	const radius = lightCursor === 0 ? 1 : Math.hypot(maxX - centre[0], maxY - centre[1], maxZ - centre[2]) + 1;
+	return {
+		geometry: baker.finish(),
+		triangles: baker.triangles,
+		lights: {
+			positions: positions.subarray(0, lightCursor * 3),
+			seeds: seeds.subarray(0, lightCursor),
+			sizes: sizes.subarray(0, lightCursor),
+			tints: tints.subarray(0, lightCursor * 3),
+			kinds: kinds.subarray(0, lightCursor),
+			count: lightCursor,
+			centre,
+			radius
+		},
+		balloons,
+		glows,
+		boards,
+		signRequests: STALL_SIGN_REQUESTS,
+		vendors,
+		customers,
+		keepOut
+	};
+}
+/** Half the rail the candy sticks hang from, inside the stall width. */
+var CANDY_RAIL = STALL_WIDTH / 2 - .2;
+/**
+* The kit each trade actually works with, placed so the vendor's hands land on
+* it. Everything here sits on the worktop, whose top face is at y = 0.96 and
+* which runs from out = 0.17 to out = 0.83 in the stall's frame.
+*
+* `PROP.work` in `stallLayout` is the matching anchor in the VENDOR's frame —
+* the vendor stands 0.15 m forward of the stall centre, so stall out = 0.45 is
+* vendor z = 0.30, which is where the pan below goes and where the stirring
+* hand is told to be. The two are checked against each other in Node.
+*/
+function buildTradeKit(site, panel, pole, addLight, at, rng) {
+	const workOut = PROP.work.z + VENDOR_STAND_OUT;
+	const workAlong = PROP.work.x;
+	switch (site.craft) {
+		case "pour": {
+			const urnAlong = PROP.urn.x;
+			const urnOut = PROP.urn.z + VENDOR_STAND_OUT;
+			panel(urnAlong, .985, urnOut, [
+				.36,
+				.05,
+				.36
+			], 0, IRON);
+			for (let f = 0; f < 8; f++) {
+				const a = f / 8 * Math.PI * 2;
+				addLight(...at(urnAlong + Math.cos(a) * .12, 1.025, urnOut + Math.sin(a) * .12), SIZE.flame, FLAME_BLUE, LIGHT.flame);
+			}
+			pole(urnAlong, 1.05, urnOut, urnAlong, 1.44, urnOut, .15, BRASS$1, 10);
+			panel(urnAlong, 1.46, urnOut, [
+				.3,
+				.04,
+				.3
+			], 0, BRASS$1);
+			for (let s = 0; s < 4; s++) addLight(...at(urnAlong + (rng() - .5) * .12, 1.52, urnOut + (rng() - .5) * .12), SIZE.steam, STEAM_WHITE, LIGHT.steam);
+			for (let g = 0; g < 7; g++) pole(-.3 + g * .1, .96, workOut - .04, -.3 + g * .1, 1.06, workOut - .04, .031, "#d8d2c2", 6);
+			break;
+		}
+		case "fry":
+			panel(workAlong, .985, workOut, [
+				.44,
+				.05,
+				.44
+			], 0, IRON);
+			for (let f = 0; f < 8; f++) {
+				const a = f / 8 * Math.PI * 2;
+				addLight(...at(workAlong + Math.cos(a) * .16, 1.03, workOut + Math.sin(a) * .16), SIZE.flame, FLAME_BLUE, LIGHT.flame);
+			}
+			panel(workAlong, 1.055, workOut, [
+				.52,
+				.09,
+				.52
+			], 0, IRON);
+			panel(workAlong, 1.105, workOut, [
+				.44,
+				.015,
+				.44
+			], 0, "#c98a2a");
+			for (let g = 0; g < 4; g++) {
+				const a = rng() * Math.PI * 2;
+				const r = rng() * .14;
+				panel(workAlong + Math.cos(a) * r, 1.125, workOut + Math.sin(a) * r, [
+					.11,
+					.03,
+					.07
+				], 0, "#c96a22");
+			}
+			for (let s = 0; s < 4; s++) addLight(...at(workAlong + (rng() - .5) * .2, 1.2, workOut + (rng() - .5) * .2), SIZE.steam, STEAM_WHITE, LIGHT.steam);
+			panel(.78, 1, workOut - .06, [
+				.4,
+				.02,
+				.3
+			], 0, STEEL$1);
+			for (let g = 0; g < 5; g++) panel(.64 + g % 3 * .1, 1.04, workOut - .14 + Math.floor(g / 3) * .14, [
+				.1,
+				.045,
+				.07
+			], 0, "#d8862a");
+			pole(-.82, .96, workOut - .02, -.82, 1.22, workOut - .02, .17, STEEL$1, 10);
+			panel(-.82, 1.24, workOut - .02, [
+				.36,
+				.03,
+				.36
+			], 0, STEEL$1);
+			for (let s = 0; s < 3; s++) addLight(...at(-.82 + (rng() - .5) * .14, 1.3, workOut - .02 + (rng() - .5) * .14), SIZE.steam, STEAM_WHITE, LIGHT.steam);
+			break;
+		case "turn":
+			panel(workAlong, .98, workOut, [
+				.68,
+				.16,
+				.42
+			], 0, IRON);
+			for (let e = 0; e < 12; e++) addLight(...at(workAlong + (rng() - .5) * .56, 1.045, workOut + (rng() - .5) * .3), SIZE.ember, EMBER, LIGHT.ember);
+			for (let bar = 0; bar < 5; bar++) pole(-.3 + bar * .15, 1.09, workOut - .19, -.3 + bar * .15, 1.09, workOut + .19, .008, STEEL$1, 4);
+			for (let cob = 0; cob < 4; cob++) panel(-.26 + cob * .17, 1.12, workOut - .1 + cob % 2 * .16, [
+				.055,
+				.055,
+				.21
+			], 0, "#e8c23c");
+			for (let s = 0; s < 3; s++) addLight(...at(workAlong + (rng() - .5) * .4, 1.2, workOut + (rng() - .5) * .2), SIZE.steam, SMOKE_GREY, LIGHT.steam);
+			panel(.95, 1.2, -STALL_DEPTH / 2 + .2, [
+				.22,
+				.26,
+				.02
+			], 0, "#8a6a44");
+			break;
+		case "scoop":
+			panel(workAlong + .12, .72, workOut + .04, [
+				.82,
+				.56,
+				.56
+			], 0, "#eceadf");
+			panel(workAlong + .12, 1.01, workOut + .04, [
+				.84,
+				.04,
+				.58
+			], 0, "#c7cdd2");
+			panel(workAlong + .12, 1.22, workOut - .26, [
+				.82,
+				.04,
+				.5
+			], -1.15, "#dfe3e6");
+			for (let t = 0; t < 3; t++) panel(workAlong - .12 + t * .24, 1, workOut + .08, [
+				.2,
+				.05,
+				.22
+			], 0, GOODS_COLORS.icecream[t % 3]);
+			pole(.78, .96, workOut, .78, 1.26, workOut, .07, "#d8b57a", 8);
+			break;
+		case "spin":
+			panel(workAlong, .985, workOut, [
+				.56,
+				.05,
+				.56
+			], 0, IRON);
+			pole(workAlong, 1, workOut, workAlong, 1.2, workOut, .29, STEEL$1, 12);
+			panel(workAlong, 1.22, workOut, [
+				.6,
+				.03,
+				.6
+			], 0, "#c7cdd2");
+			pole(-CANDY_RAIL, 1.6, workOut, CANDY_RAIL, 1.6, workOut, .012, STEEL$1, 4);
+			for (let s = 0; s < 5; s++) {
+				pole(-.7 + s * .35, 1.42, workOut, -.7 + s * .35, 1.6, workOut, .007, "#d8c8a8", 4);
+				panel(-.7 + s * .35, 1.33, workOut, [
+					.17,
+					.17,
+					.17
+				], 0, "#ff9ec4");
+			}
+			break;
+		default:
+			pole(.82, .96, workOut - .1, .82, 1.08, workOut - .1, .09, "#d8c8a8", 8);
+			panel(-.78, 1.02, workOut - .06, [
+				.24,
+				.12,
+				.2
+			], 0, STEEL$1);
+			if (site.kind === "toys") {
+				panel(0, 1.86, -STALL_DEPTH / 2 + .22, [
+					2.3,
+					1.1,
+					.03
+				], 0, PEGBOARD);
+				for (let t = 0; t < 10; t++) addLight(...at(-1 + t % 5 * .5, 1.56 + Math.floor(t / 5) * .5, -STALL_DEPTH / 2 + .26), SIZE.toyLed, COLOUR_BULBS[t % COLOUR_BULBS.length], LIGHT.bulb);
+			}
+	}
+	panel(PROP.cash.x, .985, PROP.cash.z + VENDOR_STAND_OUT, [
+		.24,
+		.1,
+		.18
+	], 0, "#5a4a32");
+}
+/** The bulbs strung over one pitch, and the flex they hang from. */
+function buildFestoon(at, pole, addLight, rng) {
+	const hd = STALL_DEPTH / 2;
+	const hw = STALL_WIDTH / 2;
+	const strung = 9;
+	for (let seg = 0; seg < 4; seg++) {
+		const t0 = seg / 4;
+		const t1 = (seg + 1) / 4;
+		pole((t0 - .5) * STALL_WIDTH, STALL_HEIGHT - .06 - Math.sin(t0 * Math.PI) * .18, hd - .03, (t1 - .5) * STALL_WIDTH, STALL_HEIGHT - .06 - Math.sin(t1 * Math.PI) * .18, hd - .03, .006, DARK_WIRE, 4);
+	}
+	for (let n = 0; n < strung; n++) {
+		const t = n / 8;
+		const along = (t - .5) * STALL_WIDTH;
+		const sag = Math.sin(t * Math.PI) * .18;
+		addLight(...at(along, STALL_HEIGHT - .14 - sag, hd - .03), n % 2 === 0 ? SIZE.bulbBig : SIZE.bulb, rng() > .84 ? COLOUR_BULBS[n % COLOUR_BULBS.length] : WARM_BULB, LIGHT.bulb);
+	}
+	for (let n = 0; n < 4; n++) addLight(...at(-.9 + n * .6, TARP_APEX - .22, -.1), SIZE.bulb, WARM_BULB, LIGHT.bulb);
+	addLight(...at(-hw + .1, 1.9, -STALL_DEPTH / 2 + .1), SIZE.bulb, WARM_BULB, LIGHT.bulb);
+}
+/**
+* Bulbs strung from one pitch to the next, so a run reads as a single lit
+* frontage rather than as separate huts. This is the thing you see first at a
+* real festival: not the stalls, the line of lights over them.
+*/
+function buildRunStrings(sites, addLight) {
+	const hd = STALL_DEPTH / 2;
+	for (let i = 0; i < sites.length; i++) {
+		const a = sites[i];
+		const next = sites[i + 1];
+		if (!next || a.van || next.van) continue;
+		if (next.runId !== a.runId || next.runIndex !== a.runIndex + 1) continue;
+		const ba = stallBasis(a.yaw);
+		const bb = stallBasis(next.yaw);
+		const ax = a.position.x + ba.rightX * (STALL_WIDTH / 2) + ba.forwardX * (hd - .03);
+		const az = a.position.z + ba.rightZ * (STALL_WIDTH / 2) + ba.forwardZ * (hd - .03);
+		const bx = next.position.x - bb.rightX * (STALL_WIDTH / 2) + bb.forwardX * (hd - .03);
+		const bz = next.position.z - bb.rightZ * (STALL_WIDTH / 2) + bb.forwardZ * (hd - .03);
+		for (let n = 1; n < 3; n++) {
+			const t = n / 3;
+			addLight(ax + (bx - ax) * t, STALL_HEIGHT - .1 - Math.sin(t * Math.PI) * .1, az + (bz - az) * t, SIZE.bulb, WARM_BULB, LIGHT.bulb);
+		}
+	}
+}
+/** The warm tint each trade throws. Corn is redder; toys are cooler. */
+var GLOW_TINT = {
+	tea: [
+		1,
+		.68,
+		.38
+	],
+	snacks: [
+		1,
+		.64,
+		.32
+	],
+	corn: [
+		1,
+		.52,
+		.24
+	],
+	icecream: [
+		1,
+		.78,
+		.56
+	],
+	balloons: [
+		1,
+		.7,
+		.46
+	],
+	toys: [
+		.72,
+		.8,
+		1
+	],
+	"santa-caps": [
+		1,
+		.66,
+		.42
+	],
+	cottoncandy: [
+		1,
+		.72,
+		.8
+	]
+};
+function pushGlow(glows, site, at) {
+	const hd = STALL_DEPTH / 2;
+	const tint = GLOW_TINT[site.kind];
+	glows.push({
+		position: at(0, .045, hd + 1.5),
+		yaw: site.yaw,
+		flat: true,
+		width: 6.2,
+		height: 5.4,
+		tint,
+		strength: .46
+	});
+	glows.push({
+		position: at(0, 1.62, hd - .02),
+		yaw: site.yaw,
+		flat: false,
+		width: 2.9,
+		height: 2,
+		tint,
+		strength: .24
+	});
+}
+function buildVan(kit) {
+	const { site, index, at, panel, disc, addLight, glows, boards, vendors, customers, rng } = kit;
+	const b = stallBasis(site.yaw);
+	panel(.4, 1.3, -.2, [
+		3.4,
+		1.74,
+		2
+	], 0, "#f2ece0");
+	panel(-1.9, 1.05, -.2, [
+		1.2,
+		1.24,
+		1.9
+	], 0, "#f2ece0");
+	panel(-1.9, 1.5, .78, [
+		1.1,
+		.55,
+		.08
+	], 0, GLAZING);
+	panel(.4, .84, .82, [
+		3.3,
+		.22,
+		.06
+	], 0, "#c7211f");
+	panel(.6, 2.16, 1.12, [
+		2.6,
+		.05,
+		1.1
+	], .3, "#2f6fa8");
+	panel(.6, 1.56, 1, [
+		2,
+		.88,
+		.06
+	], 0, GLAZING);
+	panel(.6, 1.1, 1.06, [
+		2.1,
+		.06,
+		.34
+	], 0, "#d8c8a8");
+	panel(1.7, 2.66, -.2, [
+		.3,
+		.9,
+		.3
+	], 0, "#f4a6c0");
+	for (const along of [-1.7, 1.5]) for (const out of [.78, -1.1]) {
+		panel(along, .4, out, [
+			.09,
+			.84,
+			.84
+		], 0, IRON);
+		disc(along, .4, out, .01, .01, IRON, 4);
+	}
+	for (let n = 0; n < 9; n++) addLight(...at(-1 + n * .3, 2.06, 1.3), n % 3 === 0 ? SIZE.bulbBig : SIZE.bulb, n % 3 === 0 ? COLOUR_BULBS[n % COLOUR_BULBS.length] : WARM_BULB, LIGHT.bulb);
+	boards.push({
+		sign: boardFor("icecream", 0),
+		position: at(.6, 1.98, 1.09),
+		yaw: site.yaw,
+		width: 2.2,
+		glow: 1
+	});
+	glows.push({
+		position: at(.6, .045, 2.6),
+		yaw: site.yaw,
+		flat: true,
+		width: 6.6,
+		height: 5.6,
+		tint: GLOW_TINT.icecream,
+		strength: .5
+	});
+	glows.push({
+		position: at(.6, 1.6, 1.02),
+		yaw: site.yaw,
+		flat: false,
+		width: 2.4,
+		height: 1.3,
+		tint: GLOW_TINT.icecream,
+		strength: .3
+	});
+	vendors.push({
+		stall: index,
+		x: site.position.x + b.forwardX * .45,
+		z: site.position.z + b.forwardZ * .45,
+		yaw: site.yaw,
+		phase: rng() * Math.PI * 2,
+		palette: Math.floor(rng() * 1024),
+		station: -1
+	});
+	for (let s = 0; s < 3; s++) {
+		const station = STALL_STATIONS[s];
+		customers.push({
+			stall: index,
+			x: site.position.x + b.rightX * (station.along + .6) + b.forwardX * (station.out + .75),
+			z: site.position.z + b.rightZ * (station.along + .6) + b.forwardZ * (station.out + .75),
+			yaw: site.yaw + Math.PI + (rng() - .5) * .3,
+			phase: rng() * Math.PI * 2,
+			palette: Math.floor(rng() * 1024),
+			station: s
+		});
+	}
+}
+// src/world/shops/vendorWork.ts
+/**
+* What the people at a stall are DOING.
+*
+* Two rules shaped this file.
+*
+* 1. NO SECOND BODY SYSTEM. `src/world/stage/humanRig.ts` already has a jointed
+*    figure with real two-bone IK — you animate the HAND and the elbow works out
+*    where it has to go — and it is already shared between the stage band and
+*    these vendors. Everything here is hand targets for that rig. Nothing here
+*    builds a limb.
+*
+* 2. THE HANDS MUST ACTUALLY REACH. A vendor miming a stir 200 mm above the pan
+*    is worse than a statue, because it reads as broken rather than as still. So
+*    every target below is a point on a real piece of kit in `PROP`, and the
+*    Node check sweeps the whole cycle asserting that each working hand lands on
+*    its prop AND that the shoulder-to-hand distance never exceeds the rig's own
+*    0.5615 m reach — past which `clampToReach` silently pulls the hand short
+*    and the vendor mimes.
+*/
+function createVendorFrame() {
+	return {
+		activity: "work",
+		prop: new Vector3(),
+		hand: "left",
+		reach: 0
+	};
+}
+/** Distance from each hand to its own shoulder, before any clamping. */
+function rawReach(pose) {
+	return Math.max(pose.handLeft.distanceTo(pose.shoulderLeft), pose.handRight.distanceTo(pose.shoulderRight));
+}
+/**
+* Seconds of work before the vendor breaks off to take money, and seconds of
+* taking money before they go back to it. A vendor who only ever stirs is a
+* machine; one who only ever takes money never cooked anything.
+*/
+var WORK_SECONDS = 7.5;
+var MONEY_SECONDS = 3.2;
+var CYCLE = 10.7;
+var LEAN_WORK = .3;
+var LEAN_MONEY = .22;
+var stanceLeft = new Vector3(.14, 0, .02);
+var stanceRight = new Vector3(-.14, 0, -.02);
+/**
+* Pose a vendor for this instant. Fills `pose` and reports, in `out`, what they
+* are doing and where their working hand is — which is what makes the claim
+* "their hands reach the thing they are using" checkable rather than rhetorical.
+*/
+function poseVendor(pose, craft, time, phase, out) {
+	const clock = (time + phase * (CYCLE / (Math.PI * 2))) % CYCLE;
+	const money = clock >= WORK_SECONDS;
+	out.activity = money ? "money" : "work";
+	const sway = Math.sin(time * .7 + phase) * .06;
+	pose.footLeft.copy(stanceLeft);
+	pose.footRight.copy(stanceRight);
+	poseStanding(pose, {
+		pelvisY: BODY.hipY - .012 + Math.sin(time * 1.1 + phase) * .012,
+		footLeft: pose.footLeft,
+		footRight: pose.footRight,
+		lean: money ? LEAN_MONEY : LEAN_WORK,
+		twist: sway * 1.6,
+		sway
+	});
+	if (money) {
+		const give = (clock - WORK_SECONDS) / MONEY_SECONDS;
+		const reach = Math.sin(Math.min(give, 1) * Math.PI);
+		pose.handLeft.set(PROP.handover.x, PROP.handover.y + reach * .03, PROP.handover.z - .06 + reach * .06);
+		pose.handRight.set(PROP.cash.x, PROP.cash.y + reach * .07, PROP.cash.z);
+		out.prop.copy(pose.handLeft);
+		out.hand = "left";
+	} else poseCraft(pose, craft, time, phase, out);
+	out.reach = rawReach(pose);
+	poseArms(pose, .8, .4);
+	pose.headYaw = Math.sin(time * .4 + phase) * .3;
+	pose.headPitch = money ? .06 : .26;
+}
+function poseCraft(pose, craft, time, phase, out) {
+	switch (craft) {
+		case "pour": {
+			const beat = (time * .42 + phase) % 3;
+			if (beat < 1) {
+				pose.handLeft.set(PROP.urn.x, PROP.urn.y - .08, PROP.urn.z + .04);
+				pose.handRight.set(-.16, 1, .34);
+				out.prop.set(PROP.urn.x, PROP.urn.y - .08, PROP.urn.z + .04);
+				out.hand = "left";
+			} else {
+				const swing = beat < 2 ? beat - 1 : 3 - beat;
+				const high = 1.5 + Math.sin(Math.min(swing, 1) * Math.PI) * .12;
+				if (beat < 2) {
+					pose.handLeft.set(.26, high, .26);
+					pose.handRight.set(-.18, 1, .34);
+				} else {
+					pose.handLeft.set(.22, 1, .3);
+					pose.handRight.set(-.2, high, .24);
+				}
+				out.prop.copy(beat < 2 ? pose.handLeft : pose.handRight);
+				out.hand = beat < 2 ? "left" : "right";
+			}
+			break;
+		}
+		case "fry": {
+			const turn = time * 1.6 + phase;
+			pose.handLeft.set(PROP.work.x + Math.cos(turn) * .09, PROP.work.y + .14 + Math.sin(turn * 2) * .02, PROP.work.z + Math.sin(turn) * .07);
+			pose.handRight.set(-.42, 1, .3);
+			out.prop.copy(pose.handLeft);
+			out.hand = "left";
+			break;
+		}
+		case "turn": {
+			const roll = time * 1.1 + phase;
+			const slide = Math.sin(roll * .4) * .2;
+			pose.handLeft.set(PROP.work.x + slide + .17, PROP.work.y + .09, PROP.work.z + .03);
+			pose.handRight.set(PROP.work.x + slide - .17, PROP.work.y + .09, PROP.work.z + .03);
+			out.prop.set(PROP.work.x + slide, PROP.work.y + .09, PROP.work.z + .03);
+			out.hand = "both";
+			break;
+		}
+		case "scoop": {
+			const dig = (time * .5 + phase) % 1;
+			const lift = Math.sin(dig * Math.PI);
+			pose.handRight.set(PROP.work.x - .18 + Math.cos(dig * Math.PI * 2) * .07, PROP.work.y - .07 + lift * .3, PROP.work.z + .02 + lift * .1);
+			pose.handLeft.set(.3, 1.1 + lift * .06, .34);
+			out.prop.copy(pose.handRight);
+			out.hand = "right";
+			break;
+		}
+		case "spin": {
+			const turn = time * 2.3 + phase;
+			pose.handRight.set(PROP.work.x + Math.cos(turn) * .2, PROP.work.y + .16, PROP.work.z + Math.sin(turn) * .14);
+			pose.handLeft.set(.34, 1.02, .3);
+			out.prop.copy(pose.handRight);
+			out.hand = "right";
+			break;
+		}
+		default: {
+			const fold = time * 1.3 + phase;
+			pose.handLeft.set(.13, 1.08 + Math.sin(fold) * .03, .4 + Math.cos(fold) * .02);
+			pose.handRight.set(-.13, 1.08 + Math.sin(fold + 1.7) * .03, .4);
+			out.prop.copy(pose.handLeft).add(pose.handRight).multiplyScalar(.5);
+			out.hand = "both";
+			break;
+		}
+	}
+}
+/**
+* Pose a customer. `served` leans on the counter with a hand out over it;
+* `waiting` shifts weight, reads the board and checks a phone; `leaving` walks
+* away with what they bought, which is the detail that makes a queue read as a
+* queue rather than as a row of statues facing a hut.
+*/
+function poseCustomer(pose, role, time, phase, walk, carries) {
+	const sway = Math.sin(time * .6 + phase) * .05;
+	if (role === "leaving") {
+		const step = walk * Math.PI * 2;
+		const swing = Math.sin(step);
+		pose.footLeft.set(.12, Math.max(0, swing) * .09, swing * .3);
+		pose.footRight.set(-.12, Math.max(0, -swing) * .09, -swing * .3);
+		poseStanding(pose, {
+			pelvisY: BODY.hipY - .02 - Math.abs(Math.cos(step)) * .018,
+			footLeft: pose.footLeft,
+			footRight: pose.footRight,
+			lean: .1,
+			twist: -swing * .14,
+			sway: sway * .5
+		});
+		pose.handLeft.set(.24, 1.08, .26);
+		pose.handRight.set(-.2, .96 - swing * .06, -swing * .22);
+		const reach = rawReach(pose);
+		poseArms(pose, .75, .5);
+		pose.headYaw = Math.sin(time * .5 + phase) * .28;
+		pose.headPitch = carries ? .18 : .04;
+		return reach;
+	}
+	pose.footLeft.set(.13, 0, .03 + sway * .2);
+	pose.footRight.set(-.13, 0, -.03 - sway * .2);
+	if (role === "served") {
+		const take = (time * .42 + phase) % 1;
+		const stretch = Math.sin(Math.min(take * 1.4, 1) * Math.PI);
+		poseStanding(pose, {
+			pelvisY: BODY.hipY - .03,
+			footLeft: pose.footLeft,
+			footRight: pose.footRight,
+			lean: .4,
+			twist: sway,
+			sway
+		});
+		pose.handLeft.set(-.02, 1.1 + stretch * .04, .46 + stretch * .05);
+		pose.handRight.set(0, .95, .4);
+		const reach = rawReach(pose);
+		poseArms(pose, .7, .45);
+		pose.headYaw = sway * 2;
+		pose.headPitch = .2;
+		return reach;
+	}
+	const bored = (time * .25 + phase) % 2;
+	poseStanding(pose, {
+		pelvisY: BODY.hipY - .01 + Math.sin(time * .9 + phase) * .01,
+		footLeft: pose.footLeft,
+		footRight: pose.footRight,
+		lean: .06,
+		twist: sway * 1.2,
+		sway: sway * 1.6
+	});
+	if (bored < 1) {
+		pose.handLeft.set(.1, 1.2, .3);
+		pose.handRight.set(-.1, 1.18, .28);
+		pose.headPitch = -.3;
+	} else if (carries) {
+		pose.handLeft.set(.2, 1.06, .24);
+		pose.handRight.set(-.2, .92, .04);
+		pose.headPitch = .16;
+	} else {
+		pose.handLeft.set(.21, .95, .06);
+		pose.handRight.set(-.21, .95, .06);
+		pose.headPitch = -.34;
+	}
+	const reach = rawReach(pose);
+	poseArms(pose, .8, .5);
+	pose.headYaw = Math.sin(time * .35 + phase * 1.6) * .4;
+	return reach;
+}
+/** True when a waiting customer has their phone out this instant. */
+function phoneIsOut(role, time, phase) {
+	if (role !== "waiting") return false;
+	return (time * .25 + phase) % 2 < 1;
+}
+/**
+* CLOTHES THAT ARE NOT HOLES IN THE FRAME.
+*
+* `stage/humanRig.ts` ships its own palette and this module used it. Measured
+* through daylight.ts's night keyframe, ACES filmic and the night grade, in the
+* shade under a tarpaulin, those colours resolve to:
+*
+*   navy shirt  #1c2742  ->  0.1% display luminance
+*   black shirt #2b2b33  ->  1.3%
+*   trousers    #15181f  ->  0.0%
+*   trousers    #20242e  ->  0.3%
+*   hair        #17171c  ->  0.0%
+*   shoes       #1a1a1e  ->  0.0%
+*
+* On a stage that is fine: the stage has its own rig throwing hundreds of lux
+* at the band. A vendor stands under a tarpaulin lit by nine bare bulbs, and at
+* those numbers their legs are a void with a shirt floating over them. Every
+* value below clears 4.9%, and the ones in the comments are what the Node check
+* prints. The band's palette is deliberately left alone.
+*
+* Skin is unchanged: the darkest of the rig's five tones measures 10.4%.
+*/
+var STALL_SKIN = [
+	"#8d5a3b",
+	"#a9714a",
+	"#6f4529",
+	"#c08a5e",
+	"#7d4e30"
+];
+var STALL_SHIRT = [
+	"#36425e",
+	"#c2342f",
+	"#f2f2ef",
+	"#1f6b4d",
+	"#45454c",
+	"#e0b23c",
+	"#6a4a96"
+];
+var STALL_TROUSERS = [
+	"#3a404e",
+	"#4a5260",
+	"#38414f",
+	"#6b5b45"
+];
+/** A palette for somebody who works or queues at a stall, at night, outdoors. */
+function stallPalette(rng) {
+	return {
+		skin: STALL_SKIN[Math.floor(rng() * STALL_SKIN.length)],
+		shirt: STALL_SHIRT[Math.floor(rng() * STALL_SHIRT.length)],
+		trousers: STALL_TROUSERS[Math.floor(rng() * STALL_TROUSERS.length)],
+		hair: rng() > .7 ? "#4a4036" : "#44392f",
+		shoe: rng() > .5 ? "#43372c" : "#4a4036"
+	};
+}
+var GLASS = new Color("#d8d2c2");
+var CHAI = new Color("#b07a3c");
+var LADLE = new Color("#8c8f94");
+var COB = new Color("#e8c23c");
+var CONE = new Color("#e2d6b8");
+var SCOOP = new Color("#f2ece0");
+var FLOSS = new Color("#ff9ec4");
+var NOTE = new Color("#b9c9a8");
+var PHONE = new Color("#12141a");
+var propA = new Vector3();
+var propB = new Vector3();
+/** Draw whatever is in the vendor's hands. At most three extra parts. */
+function drawVendorProps(sink, pose, craft, frame) {
+	if (frame.activity === "money") {
+		propA.set(pose.handLeft.x, pose.handLeft.y + .01, pose.handLeft.z + .03);
+		sink.block(propA, 0, .07, .002, .14, NOTE);
+		return;
+	}
+	switch (craft) {
+		case "pour": {
+			for (const hand of [pose.handLeft, pose.handRight]) {
+				propA.set(hand.x, hand.y - .05, hand.z);
+				propB.set(hand.x, hand.y + .07, hand.z);
+				sink.bone(propA, propB, .035, GLASS);
+			}
+			const high = pose.handLeft.y > pose.handRight.y ? pose.handLeft : pose.handRight;
+			const low = pose.handLeft.y > pose.handRight.y ? pose.handRight : pose.handLeft;
+			if (high.y - low.y > .2) {
+				propA.set(high.x, high.y - .02, high.z);
+				propB.set(low.x, low.y + .08, low.z);
+				sink.bone(propA, propB, .006, CHAI);
+			}
+			break;
+		}
+		case "fry":
+			propA.copy(pose.handLeft);
+			propB.set(PROP.work.x, PROP.work.y + .02, PROP.work.z);
+			sink.bone(propA, propB, .009, LADLE);
+			sink.ball(propB, .05, LADLE, .5);
+			break;
+		case "turn":
+			sink.bone(pose.handLeft, pose.handRight, .03, COB);
+			break;
+		case "scoop":
+			propA.copy(pose.handRight);
+			propB.set(pose.handRight.x, pose.handRight.y - .14, pose.handRight.z + .03);
+			sink.bone(propA, propB, .008, LADLE);
+			sink.ball(propB, .035, SCOOP);
+			propA.copy(pose.handLeft);
+			propB.set(pose.handLeft.x, pose.handLeft.y + .1, pose.handLeft.z);
+			sink.bone(propA, propB, .027, CONE);
+			break;
+		case "spin":
+			propA.copy(pose.handRight);
+			propB.set(pose.handRight.x, pose.handRight.y - .16, pose.handRight.z + .04);
+			sink.bone(propA, propB, .007, CONE);
+			sink.ball(propB, .08, FLOSS);
+			break;
+		default:
+			propA.set((pose.handLeft.x + pose.handRight.x) / 2, (pose.handLeft.y + pose.handRight.y) / 2 - .04, (pose.handLeft.z + pose.handRight.z) / 2);
+			propB.set(propA.x, propA.y + .13, propA.z);
+			sink.bone(propA, propB, .04, CONE);
+	}
+}
+/** Draw what a customer is holding: a glass, a cone, or a phone. */
+function drawCustomerProps(sink, pose, role, carries, phoneOut) {
+	if (phoneOut) {
+		propA.set((pose.handLeft.x + pose.handRight.x) / 2, (pose.handLeft.y + pose.handRight.y) / 2 + .02, (pose.handLeft.z + pose.handRight.z) / 2 + .02);
+		sink.block(propA, 0, .075, .15, .008, PHONE);
+		return;
+	}
+	if (!carries) return;
+	propA.copy(pose.handLeft);
+	propB.set(pose.handLeft.x, pose.handLeft.y + (role === "leaving" ? .12 : .09), pose.handLeft.z);
+	sink.bone(propA, propB, role === "leaving" ? .038 : .032, role === "leaving" ? CONE : GLASS);
+}
+// src/world/shops/Stalls.tsx
+/**
+* How far away a stall still gets its vendor posed with full IK, and how many
+* stalls at a time. Posing is 24 matrix composes a figure, so this is the knob.
+*
+* Nine is chosen against the bazaar's own geometry rather than plucked: standing
+* in the lane you can see the four pitches on each side of you plus the van at
+* the end, and standing at the ring you can see about five of a six-pitch run.
+* Nine therefore covers everything a person can actually look at, and the
+* remaining pitches cost nothing until you walk to them.
+*/
+var VENDOR_STALLS = 9;
+/**
+* Customers are three bodies a pitch, so they are capped harder. Five pitches
+* of queue is still fifteen people, which at a counter is a crowd.
+*/
+var CUSTOMER_STALLS = 5;
+/** Figures the rig has to have room for, worst case. */
+var FIGURE_BUDGET = VENDOR_STALLS + CUSTOMER_STALLS * STALL_STATIONS.length;
+/**
+* Every third pitch has somebody walking away from it with what they bought,
+* on a slow circuit in front of the counter. A queue where nobody ever leaves
+* is a waxwork; this is the cheapest possible fix for it.
+*/
+var LEAVER_EVERY = 3;
+var LEAVER_PERIOD = 9.4;
+var LEAVER_CENTRE_OUT = 3.6;
+var LEAVER_RADIUS_ALONG = 2;
+var LEAVER_RADIUS_OUT = 1.3;
+function Stalls({ night, rings = ["veli"], seed = 3112 }) {
+	const build = (0, import_react.useMemo)(() => {
+		const sites = stallSites(rings, seed);
+		const market = buildStalls(sites, seed);
+		const marketMaterial = new MeshStandardMaterial({
+			vertexColors: true,
+			roughness: .9,
+			metalness: .04
+		});
+		const atlas = buildSignAtlas(market.signRequests, STALL_SIGN_LAYOUT);
+		const signs = createSignMesh(atlas, market.boards);
+		signs.mesh.castShadow = false;
+		signs.mesh.receiveShadow = false;
+		const lightGeometry = new BufferGeometry();
+		lightGeometry.setAttribute("position", new BufferAttribute(market.lights.positions, 3));
+		lightGeometry.setAttribute("aSeed", new BufferAttribute(market.lights.seeds, 1));
+		lightGeometry.setAttribute("aSize", new BufferAttribute(market.lights.sizes, 1));
+		lightGeometry.setAttribute("aTint", new BufferAttribute(market.lights.tints, 3));
+		lightGeometry.setAttribute("aKind", new BufferAttribute(market.lights.kinds, 1));
+		lightGeometry.boundingSphere = new Sphere(new Vector3(...market.lights.centre), market.lights.radius + 1.2);
+		const glowGeometry = new PlaneGeometry(1, 1);
+		const glowCount = Math.max(market.glows.length, 1);
+		const glowTints = new Float32Array(glowCount * 3);
+		const glowStrengths = new Float32Array(glowCount);
+		market.glows.forEach((glow, i) => {
+			glowTints[i * 3] = glow.tint[0];
+			glowTints[i * 3 + 1] = glow.tint[1];
+			glowTints[i * 3 + 2] = glow.tint[2];
+			glowStrengths[i] = glow.strength;
+		});
+		glowGeometry.setAttribute("aTint", new InstancedBufferAttribute(glowTints, 3));
+		glowGeometry.setAttribute("aStrength", new InstancedBufferAttribute(glowStrengths, 1));
+		const balloonGeometry = new SphereGeometry(1, 6, 4);
+		const balloons = new InstancedMesh(balloonGeometry, new MeshStandardMaterial({
+			roughness: .3,
+			metalness: .05
+		}), Math.max(market.balloons.length, 1));
+		balloons.instanceColor = new InstancedBufferAttribute(new Float32Array(balloons.count * 3).fill(1), 3);
+		balloons.castShadow = true;
+		balloons.frustumCulled = false;
+		balloons.count = market.balloons.length;
+		const balloonColour = new Color();
+		const BALLOON_COLORS = [
+			"#ff3d5f",
+			"#ffd23c",
+			"#2fa8d6",
+			"#36c26b",
+			"#b45bd6"
+		];
+		market.balloons.forEach((_unused, i) => {
+			balloonColour.set(BALLOON_COLORS[i % BALLOON_COLORS.length]);
+			balloons.setColorAt(i, balloonColour);
+		});
+		if (balloons.instanceColor) balloons.instanceColor.needsUpdate = true;
+		const figureParts = createFigureParts(FIGURE_BUDGET, {
+			cylinders: FIGURE_BUDGET * 3,
+			spheres: FIGURE_BUDGET * 2,
+			boxes: FIGURE_BUDGET * 1
+		});
+		const paletteRng = createRng(seed * 7919 + 13 >>> 0);
+		const palettes = [];
+		for (let i = 0; i < 64; i++) palettes.push(stallPalette(paletteRng));
+		const vendorRuntime = market.vendors.map((vendor) => ({
+			pose: createPose(),
+			palette: palettes[vendor.palette % palettes.length]
+		}));
+		const customerRuntime = market.customers.map((customer) => ({
+			pose: createPose(),
+			palette: palettes[customer.palette % palettes.length]
+		}));
+		const customersByStall = /* @__PURE__ */ new Map();
+		market.customers.forEach((customer, i) => {
+			const list = customersByStall.get(customer.stall);
+			if (list) list.push(i);
+			else customersByStall.set(customer.stall, [i]);
+		});
+		const vendorByStall = [];
+		market.vendors.forEach((vendor, i) => {
+			vendorByStall[vendor.stall] = i;
+		});
+		return {
+			sites,
+			market,
+			marketMaterial,
+			atlas,
+			signs,
+			lightGeometry,
+			glowGeometry,
+			balloonGeometry,
+			balloons,
+			figureParts,
+			vendorRuntime,
+			customerRuntime,
+			customersByStall,
+			vendorByStall,
+			order: sites.map((_unused, i) => i),
+			distances: new Float64Array(sites.length),
+			glowCount: market.glows.length
+		};
+	}, [rings, seed]);
+	(0, import_react.useEffect)(() => {
+		const current = build;
+		return () => {
+			current.market.geometry.dispose();
+			current.marketMaterial.dispose();
+			current.signs.dispose();
+			current.atlas.dispose();
+			current.lightGeometry.dispose();
+			current.glowGeometry.dispose();
+			current.balloonGeometry.dispose();
+			current.balloons.material.dispose();
+			current.figureParts.dispose();
+		};
+	}, [build]);
+	const lightUniforms = (0, import_react.useMemo)(() => ({
+		uTime: { value: 0 },
+		uNight: { value: 1 },
+		uPixelScale: { value: 1200 }
+	}), []);
+	const glowUniforms = (0, import_react.useMemo)(() => ({ uNight: { value: 1 } }), []);
+	const lightMaterial = (0, import_react.useRef)(null);
+	const glowMaterial = (0, import_react.useRef)(null);
+	const glowMesh = (0, import_react.useRef)(null);
+	const dummy = (0, import_react.useMemo)(() => new Object3D(), []);
+	const vendorFrame = (0, import_react.useMemo)(() => createVendorFrame(), []);
+	const glowsWritten = (0, import_react.useRef)(false);
+	useFrame((state) => {
+		const time = state.clock.elapsedTime;
+		const lit = .1 + .9 * night;
+		const { market } = build;
+		if (lightMaterial.current) {
+			const uniforms = lightMaterial.current.uniforms;
+			uniforms.uTime.value = time;
+			uniforms.uNight.value = lit;
+			const camera = state.camera;
+			const fov = typeof camera.fov === "number" ? camera.fov : 75;
+			const height = state.gl.domElement.height || 1080;
+			uniforms.uPixelScale.value = height / Math.tan(fov * Math.PI / 360);
+		}
+		if (glowMaterial.current) glowMaterial.current.uniforms.uNight.value = lit;
+		build.signs.update(lit, time);
+		if (!glowsWritten.current && glowMesh.current) {
+			const mesh = glowMesh.current;
+			market.glows.forEach((glow, i) => {
+				dummy.position.set(glow.position[0], glow.position[1], glow.position[2]);
+				dummy.rotation.set(glow.flat ? -Math.PI / 2 : 0, glow.yaw, 0, "YXZ");
+				dummy.scale.set(glow.width, glow.height, 1);
+				dummy.updateMatrix();
+				mesh.setMatrixAt(i, dummy.matrix);
+			});
+			mesh.instanceMatrix.needsUpdate = true;
+			glowsWritten.current = true;
+		}
+		const { balloons } = build;
+		market.balloons.forEach((balloon, i) => {
+			const bobX = Math.sin(time * .9 + balloon.phase) * .07;
+			const bobZ = Math.cos(time * .73 + balloon.phase * 1.7) * .06;
+			dummy.position.set(balloon.anchor.x + balloon.offset.x + bobX, balloon.anchor.y + balloon.offset.y + Math.sin(time * 1.4 + balloon.phase) * .03, balloon.anchor.z + balloon.offset.z + bobZ);
+			dummy.rotation.set(bobZ * .5, 0, -bobX * .5);
+			dummy.scale.set(balloon.radius, balloon.radius * 1.22, balloon.radius);
+			dummy.updateMatrix();
+			balloons.setMatrixAt(i, dummy.matrix);
+		});
+		if (market.balloons.length > 0) balloons.instanceMatrix.needsUpdate = true;
+		const { sites, order, distances, figureParts } = build;
+		const camera = state.camera.position;
+		for (let i = 0; i < sites.length; i++) {
+			const dx = sites[i].position.x - camera.x;
+			const dz = sites[i].position.z - camera.z;
+			distances[i] = dx * dx + dz * dz;
+		}
+		order.sort((a, b) => distances[a] - distances[b]);
+		figureParts.begin();
+		const cut = 2704;
+		const vendorLimit = Math.min(VENDOR_STALLS, order.length);
+		for (let rank = 0; rank < vendorLimit; rank++) {
+			const stall = order[rank];
+			if (distances[stall] > cut) break;
+			poseStallVendor(build, stall, time, vendorFrame);
+			if (rank < CUSTOMER_STALLS) poseStallQueue(build, stall, time);
+		}
+		figureParts.end();
+	});
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("group", {
+		name: "stalls",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("mesh", {
+				geometry: build.market.geometry,
+				material: build.marketMaterial,
+				castShadow: true,
+				receiveShadow: true
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("primitive", { object: build.signs.mesh }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("instancedMesh", {
+				ref: glowMesh,
+				args: [
+					build.glowGeometry,
+					void 0,
+					Math.max(build.glowCount, 1)
+				],
+				count: build.glowCount,
+				frustumCulled: false,
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("shaderMaterial", {
+					ref: glowMaterial,
+					vertexShader: glowVertexShader,
+					fragmentShader: glowFragmentShader,
+					uniforms: glowUniforms,
+					transparent: true,
+					depthWrite: false,
+					side: 2,
+					blending: 2
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("primitive", { object: build.balloons }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("primitive", { object: build.figureParts.group }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("points", {
+				geometry: build.lightGeometry,
+				frustumCulled: false,
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("shaderMaterial", {
+					ref: lightMaterial,
+					vertexShader: lightVertexShader,
+					fragmentShader: lightFragmentShader,
+					uniforms: lightUniforms,
+					transparent: true,
+					depthWrite: false,
+					blending: 2
+				})
+			})
+		]
+	});
+}
+/** Pose and draw the vendor behind one counter. */
+function poseStallVendor(build, stall, time, frame) {
+	const which = build.vendorByStall[stall];
+	if (which === void 0) return;
+	const vendor = build.market.vendors[which];
+	const runtime = build.vendorRuntime[which];
+	const site = build.sites[vendor.stall];
+	build.figureParts.sink.setPlacement(vendor.x, 0, vendor.z, vendor.yaw);
+	poseVendor(runtime.pose, site.craft, time, vendor.phase, frame);
+	writeFigure(build.figureParts.sink, runtime.pose, runtime.palette);
+	drawVendorProps(build.figureParts.sink, runtime.pose, site.craft, frame);
+}
+/** Pose and draw everybody queueing at one counter. */
+function poseStallQueue(build, stall, time) {
+	const indices = build.customersByStall.get(stall);
+	if (!indices) return;
+	const site = build.sites[stall];
+	const forwardX = Math.sin(site.yaw);
+	const forwardZ = Math.cos(site.yaw);
+	const rightX = forwardZ;
+	const rightZ = -forwardX;
+	for (const index of indices) {
+		const customer = build.market.customers[index];
+		const runtime = build.customerRuntime[index];
+		let role = STALL_STATIONS[customer.station].role;
+		const leaves = customer.station === 2 && stall % LEAVER_EVERY === 0;
+		let x = customer.x;
+		let z = customer.z;
+		let yaw = customer.yaw;
+		let walk = 0;
+		if (leaves) {
+			role = "leaving";
+			const angle = (time + customer.phase * (LEAVER_PERIOD / (Math.PI * 2))) % LEAVER_PERIOD / LEAVER_PERIOD * Math.PI * 2;
+			const along = Math.sin(angle) * LEAVER_RADIUS_ALONG;
+			const out = LEAVER_CENTRE_OUT - Math.cos(angle) * LEAVER_RADIUS_OUT;
+			x = site.position.x + rightX * along + forwardX * out;
+			z = site.position.z + rightZ * along + forwardZ * out;
+			const dAlong = Math.cos(angle) * LEAVER_RADIUS_ALONG;
+			const dOut = Math.sin(angle) * LEAVER_RADIUS_OUT;
+			yaw = Math.atan2(rightX * dAlong + forwardX * dOut, rightZ * dAlong + forwardZ * dOut);
+			walk = (time * .95 + customer.phase) % 1;
+		}
+		const carries = role === "leaving" || customer.station === 0;
+		const phone = phoneIsOut(role, time, customer.phase);
+		build.figureParts.sink.setPlacement(x, 0, z, yaw);
+		poseCustomer(runtime.pose, role, time, customer.phase, walk, carries);
+		writeFigure(build.figureParts.sink, runtime.pose, runtime.palette);
+		drawCustomerProps(build.figureParts.sink, runtime.pose, role, carries, phone);
+	}
+}
+[
+	[
+		"The Spencer Home",
+		"tourism:guest_house",
+		-32,
+		76.8,
+		2.802
+	],
+	[
+		"YWCA",
+		"tourism:guest_house",
+		47.4,
+		43.5,
+		-1.987
+	],
+	[
+		"Lila",
+		"amenity:cafe",
+		86.5,
+		-44.7,
+		-1.969
+	],
+	[
+		"Bernard Bungalow",
+		"tourism:hotel",
+		-72.7,
+		65.5,
+		2.811
+	],
+	[
+		"Delight Home Stay",
+		"tourism:guest_house",
+		37.3,
+		71,
+		-1.987
+	],
+	[
+		"Farmer's Café",
+		"amenity:cafe",
+		98.2,
+		-65.6,
+		-1.965
+	],
+	[
+		"Anokhi",
+		"shop:clothes",
+		-59.5,
+		80.4,
+		1.217
+	],
+	[
+		"Cinnamon",
+		"amenity:restaurant",
+		69.1,
+		28.8,
+		-1.987
+	],
+	[
+		"The Malabar Junction",
+		"amenity:restaurant",
+		-116.5,
+		61.3,
+		-1.977
+	],
+	[
+		"Divine",
+		"amenity:bar",
+		-103.1,
+		68.7,
+		2.811
+	],
+	[
+		"Chiramel Residency",
+		"tourism:hotel",
+		-66,
+		86.2,
+		1.217
+	],
+	[
+		"The Lilly's Stories",
+		"amenity:cafe",
+		-65.1,
+		92.2,
+		1.217
+	],
+	[
+		"David Hall",
+		"tourism:gallery",
+		-104.7,
+		-23.7,
+		.821
+	],
+	[
+		"Tribes India",
+		"shop:yes",
+		112.3,
+		-98.2,
+		-.246
+	],
+	[
+		"Lillys Inn",
+		"tourism:guest_house",
+		-70.8,
+		99,
+		1.217
+	],
+	[
+		"Vasco Homestay",
+		"tourism:guest_house",
+		110,
+		-106.4,
+		-1.955
+	],
+	[
+		"Idiom Booksellers",
+		"shop:books",
+		120.7,
+		-95.9,
+		-.246
+	],
+	[
+		"Pandhal Cafe & Deli",
+		"amenity:cafe",
+		-113.8,
+		-34.3,
+		2.696
+	],
+	[
+		"Tradition",
+		"shop:clothes",
+		-144.3,
+		67.8,
+		1.165
+	],
+	[
+		"Fort Paragon",
+		"amenity:restaurant",
+		-88.9,
+		-67.8,
+		-.446
+	],
+	[
+		"Rasoi",
+		"amenity:restaurant",
+		114,
+		-118,
+		-1.955
+	],
+	[
+		"Berlin Waffle",
+		"shop:pastry",
+		140.9,
+		-59.3,
+		-1.86
+	],
+	[
+		"Leelu Cooking & Home Stay",
+		"tourism:guest_house",
+		112.6,
+		10.8,
+		-1.902
+	],
+	[
+		"Be Beautiful",
+		"shop:beauty",
+		133.3,
+		-32.9,
+		-1.86
+	],
+	[
+		"Francis",
+		"amenity:bar",
+		141.2,
+		-50.9,
+		-1.86
+	],
+	[
+		"Flavour Cooking Class",
+		"amenity:restaurant",
+		131.5,
+		-28.1,
+		-1.86
+	],
+	[
+		"Tharavadu Guest House",
+		"tourism:guest_house",
+		144,
+		-55.4,
+		-1.86
+	],
+	[
+		"Shalom Fashion",
+		"shop:clothes",
+		143.8,
+		-88.8,
+		.014
+	],
+	[
+		"East Indies",
+		"amenity:restaurant",
+		-167.2,
+		30.7,
+		2.705
+	],
+	[
+		"Hotel Arches",
+		"tourism:hotel",
+		117.1,
+		-124.9,
+		-1.955
+	],
+	[
+		"via Kochi design shop",
+		"shop:clothes",
+		-73.7,
+		120,
+		1.217
+	],
+	[
+		"Niyati",
+		"tourism:hotel",
+		142.3,
+		-39.7,
+		-1.86
+	],
+	[
+		"Sithara Homestay",
+		"tourism:guest_house",
+		-39.9,
+		133.8,
+		-.336
+	],
+	[
+		"Ayurveda Massage",
+		"shop:massage",
+		89.7,
+		80.2,
+		-1.875
+	],
+	[
+		"Coriander Veg Restaurant",
+		"amenity:restaurant",
+		-152.5,
+		80.1,
+		1.165
+	],
+	[
+		"Taj Antiques & Handicrafts",
+		"shop:gift",
+		149.4,
+		-79.9,
+		-3.127
+	],
+	[
+		"Eighth Bastion",
+		"tourism:hotel",
+		-170.5,
+		44.5,
+		-1.912
+	],
+	[
+		"Bhat Arts And Craft",
+		"shop:clothes",
+		148.7,
+		-89,
+		.014
+	],
+	[
+		"Via Kochi",
+		"shop:clothes",
+		152.6,
+		-79.5,
+		-3.127
+	],
+	[
+		"Fabindia",
+		"shop:clothes",
+		135.6,
+		-11.4,
+		1.182
+	],
+	[
+		"Fort Kochi Beach Inn",
+		"tourism:hotel",
+		-157.5,
+		83.7,
+		1.165
+	],
+	[
+		"Eden",
+		"shop:clothes",
+		156.1,
+		-79,
+		-3.127
+	],
+	[
+		"House Of Yesudas",
+		"tourism:guest_house",
+		156.1,
+		-89.2,
+		.014
+	],
+	[
+		"L'Atelier des Souvenirs",
+		"shop:gift",
+		158.5,
+		-79.1,
+		-3.127
+	],
+	[
+		"Indian Musical Instrument",
+		"shop:musical_instrument",
+		160.7,
+		-79,
+		-3.127
+	],
+	[
+		"Ray Ethnic",
+		"shop:clothes",
+		162.4,
+		-78.8,
+		-3.127
+	],
+	[
+		"Bunk House Rooms & Dorm",
+		"tourism:hostel",
+		138.4,
+		4.6,
+		1.182
+	],
+	[
+		"Chez Teapot",
+		"amenity:cafe",
+		157.6,
+		-38.8,
+		1.182
+	],
+	[
+		"Idha",
+		"tourism:gallery",
+		155.7,
+		-31.2,
+		1.182
+	],
+	[
+		"Port Rosa",
+		"amenity:restaurant",
+		147.4,
+		-11,
+		1.182
+	],
+	[
+		"Beechboro",
+		"tourism:guest_house",
+		-142.1,
+		110.1,
+		-1.859
+	],
+	[
+		"Rina's Hair & Beauty Saloon",
+		"shop:hairdresser",
+		135.5,
+		17.4,
+		1.182
+	],
+	[
+		"Park Avenue",
+		"tourism:hotel",
+		166.8,
+		-74.1,
+		1.285
+	],
+	[
+		"Ayur Sana",
+		"shop:massage",
+		167,
+		-77.9,
+		-3.127
+	],
+	[
+		"Le Té",
+		"amenity:cafe",
+		169.7,
+		-64.6,
+		1.285
+	],
+	[
+		"Kerala Cafe",
+		"amenity:cafe",
+		126.2,
+		-144.9,
+		-1.955
+	],
+	[
+		"The Zen Garden",
+		"amenity:restaurant",
+		-183.6,
+		-1.3,
+		1.354
+	],
+	[
+		"Kochi Kapital Kafe",
+		"amenity:cafe",
+		171.2,
+		-72.1,
+		1.285
+	],
+	[
+		"Raintree Lodge",
+		"tourism:hotel",
+		119.7,
+		66.1,
+		1.282
+	],
+	[
+		"Tourist Information Center",
+		"shop:travel_agency",
+		169.1,
+		-93.2,
+		.014
+	],
+	[
+		"Destination Tours",
+		"shop:travel_agency",
+		172.4,
+		-77.8,
+		1.285
+	],
+	[
+		"Loafers Corner Cafe",
+		"amenity:cafe",
+		174.2,
+		-95.1,
+		1.126
+	],
+	[
+		"The Shop",
+		"shop:clothes",
+		-145.9,
+		122.8,
+		-1.859
+	]
+].map(([name, kind, x, z, yaw]) => ({
+	name,
+	kind,
+	x,
+	z,
+	yaw
+}));
+TREE$1[0] - TREE.x, TREE$1[1] - TREE.z;
+({
+	minX: TREE$1[0] - 230,
+	maxX: TREE$1[0] + 230,
+	minZ: TREE$1[1] - 230,
+	maxZ: TREE$1[1] + 230
+}).maxZ - 8;
+/**
+* The bridge, as navigation sees it: a raised corridor with a ramp at each end.
+*
+* The deck is FLAT and 2.4 m up. `bridgeGeometry` pins its height to the
+* walkway's `SEA_WALL_DROP` so that a promenade whose walking surface is one
+* sea wall ABOVE the water meets it flush — but this composition puts the
+* water at the same level as the ground, so the deck stands a full 2.4 m over
+* the promenade with nothing between them. A player cannot step up 2.4 m, and
+* a 2.4 m drop off the end of a footbridge is not something to let them fall.
+*
+* So navigation publishes a RAMP at each end, and this is the authoritative
+* spec for it: 12 m long (1 : 5, which is a steep but ordinary festival ramp
+* and reads as "the approach" rather than "a hill"), the same clear width as
+* the deck, and continuous with both the deck at the top and the ground at the
+* foot. The bridge module should build matching wedge geometry from these
+* numbers — see the report. Until it does, the player walks up an invisible
+* slope, which is wrong in the picture but right under the feet.
+*/
+var BRIDGE_NAV = {
+	/** Deck centre in world metres — `composition.BRIDGE`, on the walkway path. */
+	x: BRIDGE[0],
+	z: BRIDGE[1],
+	/** Walking surface, world y. Flat along the whole span. */
+	deckY: DEFAULT_DECK_HEIGHT,
+	/**
+	* Half the clear width between the handrails, along world x.
+	*
+	* The scene turns the bridge a quarter turn about Y so its local +x deck
+	* axis runs along world -z. Local +z — the deck's width — therefore runs
+	* along world +x. That rotation is why this is a half-width in x and a
+	* half-length in z and not the other way round.
+	*/
+	halfWidth: walkableWidth(DEFAULT_DECK_WIDTH) / 2,
+	/** Half the deck plate's length, along world z. Span plus both bank seats. */
+	halfLength: deckLength(DEFAULT_SPAN) / 2,
+	/** Length of each approach ramp, metres, measured from the deck end. */
+	rampLength: 12
+};
+BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength, BRIDGE_NAV.z - BRIDGE_NAV.halfLength - BRIDGE_NAV.rampLength;
+[OPEN_WATER.map((p) => [p[0], p[1]]), CHANNEL.map((p) => [p[0], p[1]])].map((ring) => {
+	let minX = 1e400;
+	let maxX = -1e400;
+	let minZ = 1e400;
+	let maxZ = -1e400;
+	for (const p of ring) {
+		if (p[0] < minX) minX = p[0];
+		if (p[0] > maxX) maxX = p[0];
+		if (p[1] < minZ) minZ = p[1];
+		if (p[1] > maxZ) maxZ = p[1];
+	}
+	return {
+		minX,
+		maxX,
+		minZ,
+		maxZ
+	};
+});
+// src/world/navigation/playerNav.ts
+/** Plan radius of the player's body, metres. Shoulders, not a point. */
+var PLAYER_RADIUS = .35;
+/** Footstep speed multipliers, the same curve `walkable.ts` publishes. */
+var SURFACE_SPEED = {
+	tar: 1,
+	paving: 1,
+	grass: .95,
+	sand: .82
+};
+Float64Array.from([
+	"tar",
+	"sand",
+	"grass",
+	"paving"
+], (s) => SURFACE_SPEED[s]);
+function createGroundSample() {
+	return {
+		y: 0,
+		standable: true,
+		surface: "grass",
+		speedScale: .95,
+		onBridge: false
+	};
+}
+function createPlayerMove() {
+	return {
+		x: 0,
+		y: 0,
+		z: 0,
+		hit: false,
+		nx: 0,
+		nz: 0,
+		tag: null,
+		travelled: 1,
+		blocked: false,
+		recovered: false,
+		surface: "grass",
+		speedScale: .95,
+		onBridge: false
+	};
+}
 // src/world/avatar/ThirdPersonController.tsx
 /** Defaults, matched to the GTA V framing reference. */
 var GTA_CAMERA = {
@@ -27447,7 +30929,7 @@ function ThirdPersonController({ appearance, spawn = [
 	0,
 	0,
 	0
-], spawnHeading = 0, walkSpeed = WALK_SPEED, jogSpeed = JOG_SPEED, surfaceSpeedAt, groundHeightAt, bounds, emote = null, enabled = true, cameraConfig, cameraObstacles = true, cameraCollision = true, collideWith, positionRef, onMove, reportInterval = .1, showAvatar = true, children, ref }) {
+], spawnHeading = 0, walkSpeed = WALK_SPEED, jogSpeed = JOG_SPEED, surfaceSpeedAt, groundHeightAt, bounds, nav, emote = null, enabled = true, cameraConfig, cameraObstacles = true, cameraCollision = true, collideWith, positionRef, onMove, reportInterval = .1, showAvatar = true, children, ref }) {
 	const { camera, gl, scene } = useThree();
 	const input = useAvatarInput();
 	const rig = (0, import_react.useRef)(null);
@@ -27468,6 +30950,9 @@ function ThirdPersonController({ appearance, spawn = [
 	const position = (0, import_react.useMemo)(() => new Vector3(spawn[0], spawn[1], spawn[2]), []);
 	/** Body facing, as a critically damped spring rather than a lerp or a snap. */
 	const heading = (0, import_react.useMemo)(() => createSpring(spawnHeading), []);
+	const playerMove = (0, import_react.useMemo)(() => createPlayerMove(), []);
+	const groundSample = (0, import_react.useMemo)(() => createGroundSample(), []);
+	const snapRig = (0, import_react.useRef)(false);
 	const speed = (0, import_react.useRef)(0);
 	/** Seconds of sustained movement. Drives the walk -> jog -> run build-up. */
 	const held = (0, import_react.useRef)(0);
@@ -27641,18 +31126,28 @@ function ThirdPersonController({ appearance, spawn = [
 		const rate = targetSpeed > speed.current ? AVATAR_MOTION.accelDamping : AVATAR_MOTION.decelDamping;
 		speed.current += (targetSpeed - speed.current) * damp(rate, dt);
 		if (speed.current < .02) speed.current = 0;
-		if (speed.current > 0) {
-			const step = speed.current * dt;
-			position.x += -Math.sin(heading.value) * step;
-			position.z += -Math.cos(heading.value) * step;
-			if (bounds) {
-				position.x = clamp(position.x, bounds.minX, bounds.maxX);
-				position.z = clamp(position.z, bounds.minZ, bounds.maxZ);
+		if (nav) {
+			nav.groundAt(position.x, position.z, groundSample);
+			if (speed.current > 0) {
+				const step = speed.current * dt * groundSample.speedScale;
+				nav.move(position.x, position.z, -Math.sin(heading.value) * step, -Math.cos(heading.value) * step, PLAYER_RADIUS, playerMove);
+				position.set(playerMove.x, playerMove.y, playerMove.z);
+				if (playerMove.recovered) snapRig.current = true;
+			} else position.y = groundSample.y;
+		} else {
+			if (speed.current > 0) {
+				const step = speed.current * dt;
+				position.x += -Math.sin(heading.value) * step;
+				position.z += -Math.cos(heading.value) * step;
+				if (bounds) {
+					position.x = clamp(position.x, bounds.minX, bounds.maxX);
+					position.z = clamp(position.z, bounds.minZ, bounds.maxZ);
+				}
 			}
+			position.y = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1];
 		}
-		position.y = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1];
 		const nextState = speed.current > AVATAR_MOTION.movingThreshold || !emote ? movementStateFor(speed.current, input.running) : emote;
-		const pose = updateAnimator(animator, nextState, speed.current / rigScale, dt, time, void 0, heading.current);
+		const pose = updateAnimator(animator, nextState, speed.current / rigScale, dt, time, void 0, heading.value);
 		const rigHandle = rig.current;
 		if (rigHandle) {
 			rigHandle.applyPose(pose);
@@ -29104,7 +32599,7 @@ function Smoke({ wind = INLAND_WIND, burnSeconds = IDLE_T }) {
 * and the stage 68 m away facing it. See stage/site.ts for why, and for the one
 * line to change if the Scene's mount moves.
 */
-var PAPPANJI_POSITION$1 = [
+var PAPPANJI_POSITION = [
 	PAPPANJI_SITE[0],
 	0,
 	PAPPANJI_SITE[1]
@@ -30038,7 +33533,7 @@ function PappanjiEffigy({ burnSeconds, baseY = 0, seed = 20261231 }) {
 * once and everything else in the app subscribes to `midnightBus`. Mount it
 * exactly once.
 */
-function Pappanji({ night, secondsToMidnight, clubs = true, replayHourly = true, position = PAPPANJI_POSITION$1, seed = 20261231 }) {
+function Pappanji({ night, secondsToMidnight, clubs = true, replayHourly = true, position = PAPPANJI_POSITION, seed = 20261231 }) {
 	const sequence = useMidnightSequence(secondsToMidnight, { replayHourly });
 	const lightRef = (0, import_react.useRef)(null);
 	useFrame((state) => {
@@ -30090,2894 +33585,6 @@ function Pappanji({ night, secondsToMidnight, clubs = true, replayHourly = true,
 		night,
 		seed
 	})] });
-}
-/**
-* Segment lengths for a 1.70 m adult, measured from the floor. Roughly
-* anthropometric: shin 0.42, thigh 0.44, hip height 0.94, shoulder 1.42,
-* upper arm 0.30, forearm 0.27, eye line 1.60.
-*/
-var BODY = {
-	height: 1.7,
-	ankleY: .085,
-	shin: .42,
-	thigh: .44,
-	hipY: .93,
-	hipHalfWidth: .095,
-	abdomen: .24,
-	chest: .22,
-	shoulderY: 1.405,
-	shoulderHalfWidth: .195,
-	neck: .09,
-	headRadius: .105,
-	upperArm: .3,
-	forearm: .27,
-	handRadius: .052,
-	thighRadius: .082,
-	shinRadius: .058,
-	upperArmRadius: .05,
-	forearmRadius: .042,
-	neckRadius: .048,
-	abdomenRadius: .135,
-	chestRadius: .165,
-	bodyFlatten: .66
-};
-/** Skin tones and clothing you would actually see on a Kochi stage. */
-var SKIN_TONES = [
-	"#8d5a3b",
-	"#a9714a",
-	"#6f4529",
-	"#c08a5e",
-	"#7d4e30"
-];
-var SHIRT_COLORS = [
-	"#1c2742",
-	"#c2342f",
-	"#f2f2ef",
-	"#1f6b4d",
-	"#2b2b33",
-	"#e0b23c",
-	"#5b3a86"
-];
-var TROUSER_COLORS = [
-	"#20242e",
-	"#38414f",
-	"#15181f",
-	"#6b5b45"
-];
-function createPose() {
-	return {
-		pelvis: new Vector3(),
-		hipLeft: new Vector3(),
-		hipRight: new Vector3(),
-		kneeLeft: new Vector3(),
-		kneeRight: new Vector3(),
-		footLeft: new Vector3(),
-		footRight: new Vector3(),
-		chest: new Vector3(),
-		neck: new Vector3(),
-		head: new Vector3(),
-		shoulderLeft: new Vector3(),
-		shoulderRight: new Vector3(),
-		elbowLeft: new Vector3(),
-		elbowRight: new Vector3(),
-		handLeft: new Vector3(),
-		handRight: new Vector3(),
-		headYaw: 0,
-		headPitch: 0
-	};
-}
-var POLE_FORWARD = new Vector3(0, 0, 1);
-var ANKLE_LEFT = new Vector3();
-var ANKLE_RIGHT = new Vector3();
-var ikDelta = new Vector3();
-var ikAxis = new Vector3();
-var ikBend = new Vector3();
-/**
-* Two-bone IK. Places `out` (the elbow or knee) so that a bone of length
-* `lenA` from `root` and a bone of length `lenB` to `target` meet there, with
-* the joint pushed toward `pole`.
-*
-* This is the whole reason the figures read as people: you animate the *hand*
-* — on the snare, on the fader, on the mic — and the arm follows.
-*/
-function solveTwoBone(root, target, lenA, lenB, pole, out) {
-	ikDelta.subVectors(target, root);
-	const reach = lenA + lenB;
-	let distance = ikDelta.length();
-	if (distance < 1e-5) {
-		out.copy(root).addScaledVector(pole, lenA);
-		return;
-	}
-	distance = Math.min(distance, reach * .995);
-	ikAxis.copy(ikDelta).divideScalar(ikDelta.length());
-	const along = (lenA * lenA - lenB * lenB + distance * distance) / (2 * distance);
-	const offset = Math.sqrt(Math.max(lenA * lenA - along * along, 0));
-	ikBend.copy(pole).addScaledVector(ikAxis, -pole.dot(ikAxis));
-	if (ikBend.lengthSq() < 1e-6) {
-		ikBend.set(ikAxis.z, 0, -ikAxis.x);
-		if (ikBend.lengthSq() < 1e-6) ikBend.set(1, 0, 0);
-	}
-	ikBend.normalize();
-	out.copy(root).addScaledVector(ikAxis, along).addScaledVector(ikBend, offset);
-}
-/**
-* Fill the legs and spine of a standing figure from a pelvis position and
-* planted feet. Hands are left for the caller — that is the interesting part.
-*/
-function poseStanding(pose, options) {
-	const lean = options.lean ?? 0;
-	const twist = options.twist ?? 0;
-	const sway = options.sway ?? 0;
-	pose.pelvis.set(options.pelvisX ?? 0, options.pelvisY, options.pelvisZ ?? 0);
-	pose.footLeft.copy(options.footLeft);
-	pose.footRight.copy(options.footRight);
-	pose.hipLeft.set(pose.pelvis.x + BODY.hipHalfWidth, pose.pelvis.y, pose.pelvis.z);
-	pose.hipRight.set(pose.pelvis.x - BODY.hipHalfWidth, pose.pelvis.y, pose.pelvis.z);
-	if (options.kneePole) POLE_FORWARD.copy(options.kneePole);
-	else POLE_FORWARD.set(0, 0, 1);
-	const ankleLeft = ANKLE_LEFT.set(pose.footLeft.x, pose.footLeft.y + BODY.ankleY, pose.footLeft.z);
-	solveTwoBone(pose.hipLeft, ankleLeft, BODY.thigh, BODY.shin, POLE_FORWARD, pose.kneeLeft);
-	const ankleRight = ANKLE_RIGHT.set(pose.footRight.x, pose.footRight.y + BODY.ankleY, pose.footRight.z);
-	solveTwoBone(pose.hipRight, ankleRight, BODY.thigh, BODY.shin, POLE_FORWARD, pose.kneeRight);
-	const spineLength = BODY.abdomen + BODY.chest;
-	pose.chest.set(pose.pelvis.x - Math.sin(sway) * spineLength, pose.pelvis.y + Math.cos(lean) * Math.cos(sway) * spineLength, pose.pelvis.z + Math.sin(lean) * spineLength);
-	pose.neck.set(pose.chest.x, pose.chest.y + BODY.neck * Math.cos(lean), pose.chest.z + BODY.neck * Math.sin(lean) * .5);
-	pose.head.set(pose.neck.x, pose.neck.y + BODY.headRadius * 1.05, pose.neck.z + Math.sin(lean) * .03);
-	const cos = Math.cos(twist);
-	const sin = Math.sin(twist);
-	const half = BODY.shoulderHalfWidth;
-	pose.shoulderLeft.set(pose.chest.x + half * cos, pose.chest.y + BODY.neck * .35, pose.chest.z - half * sin);
-	pose.shoulderRight.set(pose.chest.x - half * cos, pose.chest.y + BODY.neck * .35, pose.chest.z + half * sin);
-}
-/** Scratch poles for arm IK, so callers do not allocate. */
-var ARM_POLE_LEFT = new Vector3();
-var ARM_POLE_RIGHT = new Vector3();
-var ARM_REACH = (BODY.upperArm + BODY.forearm) * .985;
-var reachDelta = new Vector3();
-/**
-* Pull a hand target back to within arm's reach of its shoulder. Without this
-* an over-ambitious gesture silently stretches the forearm, because two-bone
-* IK keeps the end effector where it was told and lengthens the last bone.
-* Clamping the target instead keeps every figure's proportions honest.
-*/
-function clampToReach(shoulder, hand) {
-	reachDelta.subVectors(hand, shoulder);
-	const distance = reachDelta.length();
-	if (distance <= ARM_REACH || distance < 1e-5) return;
-	hand.copy(shoulder).addScaledVector(reachDelta, ARM_REACH / distance);
-}
-/**
-* Resolve both arms from hand targets. The pole hints point back and out from
-* the body, which is where a human's elbows actually sit.
-*/
-function poseArms(pose, elbowOut = .75, elbowBack = .6) {
-	clampToReach(pose.shoulderLeft, pose.handLeft);
-	clampToReach(pose.shoulderRight, pose.handRight);
-	ARM_POLE_LEFT.set(elbowOut, -.35, -elbowBack).normalize();
-	ARM_POLE_RIGHT.set(-elbowOut, -.35, -elbowBack).normalize();
-	solveTwoBone(pose.shoulderLeft, pose.handLeft, BODY.upperArm, BODY.forearm, ARM_POLE_LEFT, pose.elbowLeft);
-	solveTwoBone(pose.shoulderRight, pose.handRight, BODY.upperArm, BODY.forearm, ARM_POLE_RIGHT, pose.elbowRight);
-}
-/**
-* Allocate the three instanced meshes for `figures` figures' worth of parts.
-* `extraCylinders` / `extraBoxes` leave room for instruments drawn by the
-* caller through the same sink (a guitar neck, a drum stick, a cash box).
-*/
-function createFigureParts(figures, extra = {}) {
-	const cylinderCapacity = figures * 11 + (extra.cylinders ?? 0);
-	const sphereCapacity = figures * 10 + (extra.spheres ?? 0);
-	const boxCapacity = figures * 3 + (extra.boxes ?? 0);
-	const cylinderGeometry = new CylinderGeometry(1, 1, 1, 8, 1);
-	const sphereGeometry = new SphereGeometry(1, 10, 7);
-	const boxGeometry = new BoxGeometry(1, 1, 1);
-	const makeMaterial = () => new MeshStandardMaterial({
-		roughness: .82,
-		metalness: .02
-	});
-	const cylinders = new InstancedMesh(cylinderGeometry, makeMaterial(), cylinderCapacity);
-	const spheres = new InstancedMesh(sphereGeometry, makeMaterial(), sphereCapacity);
-	const boxes = new InstancedMesh(boxGeometry, makeMaterial(), boxCapacity);
-	for (const mesh of [
-		cylinders,
-		spheres,
-		boxes
-	]) {
-		mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(mesh.count * 3).fill(1), 3);
-		mesh.castShadow = true;
-		mesh.frustumCulled = false;
-	}
-	const group = new Group();
-	group.name = "figures";
-	group.add(cylinders, spheres, boxes);
-	let cylinderCursor = 0;
-	let sphereCursor = 0;
-	let boxCursor = 0;
-	const placement = new Matrix4();
-	const matrix = new Matrix4();
-	const quaternion = new Quaternion();
-	const scale = new Vector3();
-	const from = new Vector3();
-	const to = new Vector3();
-	const mid = new Vector3();
-	const direction = new Vector3();
-	const up = new Vector3(0, 1, 0);
-	const point = new Vector3();
-	return {
-		group,
-		sink: {
-			setPlacement(x, y, z, yaw) {
-				placement.makeRotationY(yaw);
-				placement.setPosition(x, y, z);
-			},
-			bone(a, b, radius, color, flatten = 1) {
-				if (cylinderCursor >= cylinderCapacity) return;
-				from.copy(a);
-				to.copy(b);
-				direction.subVectors(to, from);
-				const length = direction.length();
-				if (length < 1e-5) return;
-				direction.divideScalar(length);
-				quaternion.setFromUnitVectors(up, direction);
-				mid.addVectors(from, to).multiplyScalar(.5);
-				scale.set(radius, length, radius * flatten);
-				matrix.compose(mid, quaternion, scale);
-				matrix.premultiply(placement);
-				cylinders.setMatrixAt(cylinderCursor, matrix);
-				cylinders.setColorAt(cylinderCursor, color);
-				cylinderCursor++;
-			},
-			ball(at, radius, color, flattenZ = 1) {
-				if (sphereCursor >= sphereCapacity) return;
-				point.copy(at);
-				quaternion.identity();
-				scale.set(radius, radius, radius * flattenZ);
-				matrix.compose(point, quaternion, scale);
-				matrix.premultiply(placement);
-				spheres.setMatrixAt(sphereCursor, matrix);
-				spheres.setColorAt(sphereCursor, color);
-				sphereCursor++;
-			},
-			block(at, yaw, sizeX, sizeY, sizeZ, color) {
-				if (boxCursor >= boxCapacity) return;
-				point.copy(at);
-				quaternion.setFromAxisAngle(up, yaw);
-				scale.set(sizeX, sizeY, sizeZ);
-				matrix.compose(point, quaternion, scale);
-				matrix.premultiply(placement);
-				boxes.setMatrixAt(boxCursor, matrix);
-				boxes.setColorAt(boxCursor, color);
-				boxCursor++;
-			}
-		},
-		begin() {
-			cylinderCursor = 0;
-			sphereCursor = 0;
-			boxCursor = 0;
-		},
-		end() {
-			cylinders.count = cylinderCursor;
-			spheres.count = sphereCursor;
-			boxes.count = boxCursor;
-			cylinders.instanceMatrix.needsUpdate = true;
-			spheres.instanceMatrix.needsUpdate = true;
-			boxes.instanceMatrix.needsUpdate = true;
-			if (cylinders.instanceColor) cylinders.instanceColor.needsUpdate = true;
-			if (spheres.instanceColor) spheres.instanceColor.needsUpdate = true;
-			if (boxes.instanceColor) boxes.instanceColor.needsUpdate = true;
-		},
-		dispose() {
-			cylinderGeometry.dispose();
-			sphereGeometry.dispose();
-			boxGeometry.dispose();
-			cylinders.material.dispose();
-			spheres.material.dispose();
-			boxes.material.dispose();
-		}
-	};
-}
-/** Reusable scratch so writing a figure allocates nothing. */
-var ankle = new Vector3();
-var spineMid = new Vector3();
-var hairAt = new Vector3();
-var skinColor = new Color();
-var shirtColor = new Color();
-var trouserColor = new Color();
-var hairColor = new Color();
-var shoeColor = new Color();
-/**
-* Emit one posed figure into the sink: 11 bone cylinders, 10 joint spheres,
-* 3 boxes. Call `sink.setPlacement` first.
-*/
-function writeFigure(sink, pose, palette) {
-	skinColor.set(palette.skin);
-	shirtColor.set(palette.shirt);
-	trouserColor.set(palette.trousers);
-	hairColor.set(palette.hair);
-	shoeColor.set(palette.shoe);
-	sink.bone(pose.hipLeft, pose.kneeLeft, BODY.thighRadius, trouserColor);
-	sink.bone(pose.hipRight, pose.kneeRight, BODY.thighRadius, trouserColor);
-	ankle.set(pose.footLeft.x, pose.footLeft.y + BODY.ankleY, pose.footLeft.z);
-	sink.bone(pose.kneeLeft, ankle, BODY.shinRadius, trouserColor);
-	ankle.set(pose.footRight.x, pose.footRight.y + BODY.ankleY, pose.footRight.z);
-	sink.bone(pose.kneeRight, ankle, BODY.shinRadius, trouserColor);
-	spineMid.lerpVectors(pose.pelvis, pose.chest, .52);
-	sink.bone(pose.pelvis, spineMid, BODY.abdomenRadius, shirtColor, BODY.bodyFlatten);
-	sink.bone(spineMid, pose.chest, BODY.chestRadius, shirtColor, BODY.bodyFlatten);
-	sink.bone(pose.chest, pose.neck, BODY.neckRadius, skinColor);
-	sink.bone(pose.shoulderLeft, pose.elbowLeft, BODY.upperArmRadius, shirtColor);
-	sink.bone(pose.elbowLeft, pose.handLeft, BODY.forearmRadius, skinColor);
-	sink.bone(pose.shoulderRight, pose.elbowRight, BODY.upperArmRadius, shirtColor);
-	sink.bone(pose.elbowRight, pose.handRight, BODY.forearmRadius, skinColor);
-	sink.ball(pose.shoulderLeft, BODY.upperArmRadius * 1.45, shirtColor);
-	sink.ball(pose.shoulderRight, BODY.upperArmRadius * 1.45, shirtColor);
-	sink.ball(pose.elbowLeft, BODY.upperArmRadius * 1.05, skinColor);
-	sink.ball(pose.elbowRight, BODY.upperArmRadius * 1.05, skinColor);
-	sink.ball(pose.handLeft, BODY.handRadius, skinColor, .75);
-	sink.ball(pose.handRight, BODY.handRadius, skinColor, .75);
-	sink.ball(pose.kneeLeft, BODY.shinRadius * 1.15, trouserColor);
-	sink.ball(pose.kneeRight, BODY.shinRadius * 1.15, trouserColor);
-	sink.ball(pose.pelvis, BODY.abdomenRadius * .95, trouserColor, BODY.bodyFlatten);
-	sink.ball(pose.head, BODY.headRadius, skinColor, .92);
-	hairAt.set(pose.head.x, pose.head.y + BODY.headRadius * .38, pose.head.z - .012);
-	sink.block(hairAt, pose.headYaw, .185, .085, .19, hairColor);
-	hairAt.set(pose.footLeft.x, pose.footLeft.y + .0275, pose.footLeft.z + .02);
-	sink.block(hairAt, pose.headYaw * .2, .085, .055, .21, shoeColor);
-	hairAt.set(pose.footRight.x, pose.footRight.y + .0275, pose.footRight.z + .02);
-	sink.block(hairAt, pose.headYaw * .2, .085, .055, .21, shoeColor);
-}
-/** Deterministic palette for a figure index. */
-function paletteFor(rng) {
-	return {
-		skin: SKIN_TONES[Math.floor(rng() * SKIN_TONES.length)],
-		shirt: SHIRT_COLORS[Math.floor(rng() * SHIRT_COLORS.length)],
-		trousers: TROUSER_COLORS[Math.floor(rng() * TROUSER_COLORS.length)],
-		hair: rng() > .88 ? "#3b3b40" : "#17171c",
-		shoe: rng() > .5 ? "#1a1a1e" : "#43372c"
-	};
-}
-// src/world/shops/signAtlas.ts
-/**
-* Hand-painted shop boards, all of them in one texture.
-*
-* Fort Kochi's streets are lined with painted signboards — enamel-on-ply, a
-* flat colour field with the trade in Malayalam and the name in English (or
-* the other way round). This builds every board a scene needs into a single
-* atlas canvas and hands back the UV rect for each one, so a hundred signs are
-* one texture, one material and one instanced draw call.
-*
-* Only plain lettering is ever drawn. No logo, mark, wordmark or brand styling
-* is reproduced — a real shop's name appears as text on a painted board and
-* nothing more, the same way a street photograph would record it.
-*/
-/**
-* The shopfront atlas: 96 cells on a 2048 canvas, which is what 63 painted
-* frontages at their real surveyed positions need.
-*/
-var SHOPFRONT_LAYOUT = {
-	width: 2048,
-	height: 2048,
-	columns: 4,
-	rows: 24
-};
-SHOPFRONT_LAYOUT.columns * SHOPFRONT_LAYOUT.rows;
-/**
-* The stall atlas, which is a DIFFERENT shape and a different size on purpose.
-*
-* A stall board is a 2.3 m x 0.46 m strip over the counter, so its cells want an
-* aspect near 5, not the frontage atlas's 6. And the market needs ten boards,
-* not ninety-six: on the 2048 canvas that was 16 MB of texture memory to paint
-* ten strips, which a mid-range Android pays for in the worst possible place --
-* first load, over festival wifi. 1024 x 512 is 2 MB and the boards are still
-* 512 texels wide, which at 3 m is about one screen pixel per texel.
-*/
-var STALL_SIGN_LAYOUT = {
-	width: 1024,
-	height: 512,
-	columns: 2,
-	rows: 5
-};
-/**
-* Malayalam first in the stack. Devices that ship the script (every Android
-* and Windows machine in the region) render it; the rest fall back to Latin
-* and still read as a painted board rather than as broken glyphs, because the
-* English line carries the name either way.
-*/
-var FONT_STACK = "\"Noto Sans Malayalam\", \"Manjari\", \"Nirmala UI\", \"Segoe UI\", sans-serif";
-function fitText(context, text, maxWidth, startSize, weight) {
-	let size = startSize;
-	for (let i = 0; i < 6; i++) {
-		context.font = `${weight} ${size}px ${FONT_STACK}`;
-		const width = context.measureText(text).width;
-		if (width <= maxWidth) break;
-		size *= Math.max(maxWidth / width, .6);
-	}
-	return size;
-}
-function buildSignAtlas(signs, layout = SHOPFRONT_LAYOUT) {
-	const CELL_WIDTH = layout.width / layout.columns;
-	const CELL_HEIGHT = layout.height / layout.rows;
-	const canvas = document.createElement("canvas");
-	canvas.width = layout.width;
-	canvas.height = layout.height;
-	const context = canvas.getContext("2d");
-	const rects = [];
-	const count = Math.min(signs.length, layout.columns * layout.rows);
-	for (let i = 0; i < count; i++) {
-		const sign = signs[i];
-		const column = i % layout.columns;
-		const row = Math.floor(i / layout.columns);
-		const x = column * CELL_WIDTH;
-		const y = row * CELL_HEIGHT;
-		if (context) {
-			context.save();
-			context.beginPath();
-			context.rect(x + 2, y + 2, CELL_WIDTH - 4, CELL_HEIGHT - 4);
-			context.clip();
-			context.fillStyle = sign.board;
-			context.fillRect(x + 2, y + 2, CELL_WIDTH - 4, CELL_HEIGHT - 4);
-			context.strokeStyle = sign.ink;
-			context.globalAlpha = .35;
-			context.lineWidth = 4;
-			context.strokeRect(x + 10, y + 8, CELL_WIDTH - 20, CELL_HEIGHT - 16);
-			context.globalAlpha = 1;
-			context.fillStyle = sign.ink;
-			context.textAlign = "center";
-			context.textBaseline = "middle";
-			const centre = x + CELL_WIDTH / 2;
-			const inner = CELL_WIDTH - 44;
-			if (sign.line2) {
-				context.font = `700 ${fitText(context, sign.line1, inner, CELL_HEIGHT * .46, 700)}px ${FONT_STACK}`;
-				context.fillText(sign.line1, centre, y + CELL_HEIGHT * .38);
-				context.font = `400 ${fitText(context, sign.line2, inner, CELL_HEIGHT * .3, 400)}px ${FONT_STACK}`;
-				context.globalAlpha = .85;
-				context.fillText(sign.line2, centre, y + CELL_HEIGHT * .72);
-				context.globalAlpha = 1;
-			} else {
-				context.font = `700 ${fitText(context, sign.line1, inner, CELL_HEIGHT * .58, 700)}px ${FONT_STACK}`;
-				context.fillText(sign.line1, centre, y + CELL_HEIGHT * .52);
-			}
-			context.restore();
-		}
-		rects.push(new Vector4(x / layout.width, 1 - (y + CELL_HEIGHT) / layout.height, CELL_WIDTH / layout.width, CELL_HEIGHT / layout.height));
-	}
-	const texture = new CanvasTexture(canvas);
-	texture.colorSpace = SRGBColorSpace;
-	texture.anisotropy = 4;
-	return {
-		texture,
-		rects,
-		aspect: CELL_WIDTH / CELL_HEIGHT,
-		dispose() {
-			texture.dispose();
-		}
-	};
-}
-var signVertexShader = `
-  attribute vec4 aUvRect;
-  attribute float aGlow;
-
-  varying vec2 vUv;
-  varying float vGlow;
-
-  void main() {
-    vUv = uv * aUvRect.zw + aUvRect.xy;
-    vGlow = aGlow;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-  }
-`;
-var signFragmentShader = `
-  uniform sampler2D uMap;
-  uniform float uNight;
-  uniform float uTime;
-
-  varying vec2 vUv;
-  varying float vGlow;
-
-  void main() {
-    vec4 board = texture2D(uMap, vUv);
-
-    // By day the sun reads the board; at night a tube light over it does, and
-    // half the tubes in Fort Kochi hum and flicker.
-    float flicker = 0.94 + 0.06 * sin(uTime * 37.0 + vGlow * 91.0);
-    float lit = mix(1.0, (0.55 + 0.75 * vGlow) * flicker, uNight);
-
-    gl_FragColor = vec4(board.rgb * lit, 1.0);
-  }
-`;
-/**
-* One instanced mesh carrying every board in a scene. The per-instance
-* `aUvRect` picks the board out of the atlas, so all of them share a single
-* material and a single draw call.
-*/
-function createSignMesh(atlas, boards) {
-	const geometry = new PlaneGeometry(1, 1);
-	const rects = new Float32Array(boards.length * 4);
-	const glows = new Float32Array(boards.length);
-	boards.forEach((board, i) => {
-		const rect = atlas.rects[board.sign % Math.max(atlas.rects.length, 1)];
-		if (rect) {
-			rects[i * 4] = rect.x;
-			rects[i * 4 + 1] = rect.y;
-			rects[i * 4 + 2] = rect.z;
-			rects[i * 4 + 3] = rect.w;
-		}
-		glows[i] = board.glow;
-	});
-	geometry.setAttribute("aUvRect", new InstancedBufferAttribute(rects, 4));
-	geometry.setAttribute("aGlow", new InstancedBufferAttribute(glows, 1));
-	const material = new ShaderMaterial({
-		vertexShader: signVertexShader,
-		fragmentShader: signFragmentShader,
-		side: 2,
-		uniforms: {
-			uMap: { value: atlas.texture },
-			uNight: { value: 1 },
-			uTime: { value: 0 }
-		}
-	});
-	const mesh = new InstancedMesh(geometry, material, Math.max(boards.length, 1));
-	mesh.frustumCulled = false;
-	const placement = new Object3D();
-	boards.forEach((board, i) => {
-		placement.position.set(board.position[0], board.position[1], board.position[2]);
-		placement.rotation.set(0, board.yaw, 0);
-		placement.scale.set(board.width, board.width / atlas.aspect, 1);
-		placement.updateMatrix();
-		mesh.setMatrixAt(i, placement.matrix);
-	});
-	mesh.instanceMatrix.needsUpdate = true;
-	return {
-		mesh,
-		update(night, time) {
-			material.uniforms.uNight.value = night;
-			material.uniforms.uTime.value = time;
-		},
-		dispose() {
-			geometry.dispose();
-			material.dispose();
-		}
-	};
-}
-// src/world/shops/stallShaders.ts
-/**
-* The two shaders the market needs, kept in a file of their own for ONE reason:
-* GLSL cannot be compiled in Node, so the only way to know a shader is sound is
-* to hand it to a real WebGL context. Exporting the sources lets `shopcheck.html`
-* compile EXACTLY what ships rather than a copy that can drift.
-*
-* Two shader bugs have already cost this project dearly, and both are guarded
-* against here:
-*
-*   - A duplicate `#include <tonemapping_pars_fragment>` made the water render
-*     as nothing while typecheck and build stayed green. three.js injects that
-*     chunk itself. NEITHER SHADER BELOW INCLUDES IT, and neither should.
-*   - A backtick inside a GLSL template literal silently ended the literal and
-*     broke the whole page. There is no backtick in either source below; the
-*     check asserts that too.
-*/
-var lightVertexShader = `
-  uniform float uTime;
-  uniform float uNight;
-  uniform float uPixelScale;
-
-  attribute float aSeed;
-  attribute float aSize;
-  attribute vec3 aTint;
-  attribute float aKind;
-
-  varying vec3 vColor;
-  varying float vSoft;
-
-  void main() {
-    vec3 displaced = position;
-    float brightness = 1.0;
-    float size = aSize;
-    float soft = 0.0;
-
-    if (aKind < 0.5) {
-      // Mains bulb: the festoon sways, the supply hums, some bulbs are dead.
-      displaced.y += sin(uTime * 1.3 + aSeed * 23.0) * 0.02;
-      displaced.x += cos(uTime * 0.9 + aSeed * 31.0) * 0.015;
-      float mains = 0.86 + 0.14 * sin(uTime * 2.1 + aSeed * 17.0);
-      float dud = step(0.02, fract(aSeed * 97.0));
-      brightness = mains * dud * uNight;
-      size *= 1.0 + 0.16 * mains;
-    } else if (aKind < 1.5) {
-      // A gas ring: fast, irregular, and lit whatever the hour is.
-      float lick = 0.62 + 0.38 * sin(uTime * 17.0 + aSeed * 53.0)
-                 + 0.18 * sin(uTime * 29.0 + aSeed * 11.0);
-      displaced.y += max(lick, 0.0) * 0.035;
-      brightness = clamp(lick, 0.25, 1.4);
-      size *= 0.8 + 0.5 * clamp(lick, 0.0, 1.0);
-    } else if (aKind < 2.5) {
-      // Charcoal: a slow breath as the air moves across it.
-      float breath = 0.55 + 0.45 * sin(uTime * 1.7 + aSeed * 41.0);
-      brightness = breath;
-      size *= 0.85 + 0.3 * breath;
-    } else {
-      // Steam and smoke: rises, swells, fades. Lit by the stall, not emissive,
-      // so it keeps a floor by day as well as at night.
-      float rise = fract(uTime * 0.26 + aSeed);
-      displaced.y += rise * 0.95;
-      displaced.x += sin(uTime * 0.7 + aSeed * 19.0) * rise * 0.18;
-      size *= 0.45 + rise * 2.2;
-      brightness = (1.0 - rise) * (1.0 - rise) * (0.30 + 0.45 * uNight);
-      soft = 1.0;
-    }
-
-    vColor = aTint * brightness;
-    vSoft = soft;
-
-    vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
-    gl_Position = projectionMatrix * mvPosition;
-
-    // SIZE IN METRES, not in arbitrary pixels. uPixelScale is the drawing
-    // buffer height over tan(half the vertical field), fed from the live
-    // camera, so aSize is a real sprite radius: a 85 mm bulb is 85 mm at 2 m
-    // and at 40 m, instead of the half-metre blob the old formula drew at
-    // walking distance.
-    gl_PointSize = clamp(size * uPixelScale / max(-mvPosition.z, 0.05), 1.0, 170.0);
-  }
-`;
-var lightFragmentShader = `
-  varying vec3 vColor;
-  varying float vSoft;
-
-  void main() {
-    vec2 offset = gl_PointCoord - vec2(0.5);
-    float dist = length(offset);
-    if (dist > 0.5) discard;
-    float falloff = smoothstep(0.5, 0.0, dist);
-    // A bulb is a hot filament inside a halo. Steam has no core at all.
-    float core = pow(falloff, 4.0) * (1.0 - vSoft);
-    float body = mix(falloff + core * 2.2, falloff * falloff * 0.9, vSoft);
-    gl_FragColor = vec4(vColor * body, falloff);
-  }
-`;
-var glowVertexShader = `
-  attribute vec3 aTint;
-  attribute float aStrength;
-
-  varying vec2 vUv;
-  varying vec3 vTint;
-  varying float vStrength;
-
-  void main() {
-    vUv = uv;
-    vTint = aTint;
-    vStrength = aStrength;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-  }
-`;
-var glowFragmentShader = `
-  uniform float uNight;
-
-  varying vec2 vUv;
-  varying vec3 vTint;
-  varying float vStrength;
-
-  void main() {
-    vec2 d = (vUv - 0.5) * 2.0;
-    float r = length(d);
-    if (r > 1.0) discard;
-    float falloff = 1.0 - smoothstep(0.0, 1.0, r);
-    falloff *= falloff;
-    gl_FragColor = vec4(vTint, falloff * vStrength * uNight);
-  }
-`;
-// src/world/shops/meshBake.ts
-/**
-* Bakes boxes and cylinders into ONE vertex-coloured mesh.
-*
-* WHY BAKE RATHER THAN INSTANCE, which is the opposite of what this module used
-* to do. The stalls were three instanced meshes — a merged pole frame, a unit
-* box for every flat panel, a disc for every wheel — which is the right trade
-* when there are thousands of copies of a few shapes and memory is the scarce
-* thing. Here there are about two dozen stalls and the whole static set is
-* roughly 16,000 triangles: 0.9 MB of vertex data, once, at build time. Paying
-* three draw calls a frame, for ever, to save 0.9 MB is a bad trade on a phone,
-* and instancing also forced every part to share one material and one box
-* aspect, which is why the stalls had no round pans, no gas rings and no pipes.
-*
-* So: one geometry, one material, one draw call, real bounds for the frustum
-* cull, and per-part colour carried in the vertices. The park agent made the
-* same call for the same reason.
-*
-* Nothing here touches the DOM, so the whole bake runs in Node and the numbers
-* it produces are what the checks assert.
-*/
-function toUnit(geometry) {
-	const flat = geometry.index ? geometry.toNonIndexed() : geometry;
-	const position = flat.getAttribute("position").array;
-	const normal = flat.getAttribute("normal").array;
-	const unit = {
-		position: Float32Array.from(position),
-		normal: Float32Array.from(normal),
-		vertices: position.length / 3
-	};
-	if (flat !== geometry) flat.dispose();
-	geometry.dispose();
-	return unit;
-}
-/** Shapes the stalls are made of, built once and reused by every baker. */
-var unitBox = null;
-var unitCylinders = /* @__PURE__ */ new Map();
-function unitBoxPart() {
-	if (!unitBox) unitBox = toUnit(new BoxGeometry(1, 1, 1));
-	return unitBox;
-}
-/** A capped cylinder of unit radius and unit height, centred on the origin. */
-function unitCylinderPart(segments) {
-	const existing = unitCylinders.get(segments);
-	if (existing) return existing;
-	const made = toUnit(new CylinderGeometry(1, 1, 1, segments, 1, false));
-	unitCylinders.set(segments, made);
-	return made;
-}
-var scratchMatrix$1 = new Matrix4();
-var scratchNormal = new Matrix3();
-var scratchQuaternion = new Quaternion();
-var scratchPosition = new Vector3();
-var scratchScale$1 = new Vector3();
-var scratchDirection = new Vector3();
-var scratchMid$1 = new Vector3();
-var scratchTilt = new Quaternion();
-var UP$2 = new Vector3(0, 1, 0);
-var RIGHT = new Vector3(1, 0, 0);
-function createBaker(expectedVertices = 4096) {
-	let positions = new Float32Array(expectedVertices * 3);
-	let normals = new Float32Array(expectedVertices * 3);
-	let colors = new Float32Array(expectedVertices * 3);
-	let cursor = 0;
-	const grow = (needed) => {
-		if ((cursor + needed) * 3 <= positions.length) return;
-		let size = positions.length / 3;
-		while (size < cursor + needed) size *= 2;
-		const nextPositions = new Float32Array(size * 3);
-		nextPositions.set(positions);
-		positions = nextPositions;
-		const nextNormals = new Float32Array(size * 3);
-		nextNormals.set(normals);
-		normals = nextNormals;
-		const nextColors = new Float32Array(size * 3);
-		nextColors.set(colors);
-		colors = nextColors;
-	};
-	const emit = (unit, matrix, color) => {
-		grow(unit.vertices);
-		scratchNormal.getNormalMatrix(matrix);
-		const m = matrix.elements;
-		const n = scratchNormal.elements;
-		for (let i = 0; i < unit.vertices; i++) {
-			const px = unit.position[i * 3];
-			const py = unit.position[i * 3 + 1];
-			const pz = unit.position[i * 3 + 2];
-			const o = (cursor + i) * 3;
-			positions[o] = m[0] * px + m[4] * py + m[8] * pz + m[12];
-			positions[o + 1] = m[1] * px + m[5] * py + m[9] * pz + m[13];
-			positions[o + 2] = m[2] * px + m[6] * py + m[10] * pz + m[14];
-			const nx = unit.normal[i * 3];
-			const ny = unit.normal[i * 3 + 1];
-			const nz = unit.normal[i * 3 + 2];
-			let tx = n[0] * nx + n[3] * ny + n[6] * nz;
-			let ty = n[1] * nx + n[4] * ny + n[7] * nz;
-			let tz = n[2] * nx + n[5] * ny + n[8] * nz;
-			const length = Math.hypot(tx, ty, tz);
-			if (length > 1e-8) {
-				tx /= length;
-				ty /= length;
-				tz /= length;
-			} else {
-				tx = 0;
-				ty = 1;
-				tz = 0;
-			}
-			normals[o] = tx;
-			normals[o + 1] = ty;
-			normals[o + 2] = tz;
-			colors[o] = color.r;
-			colors[o + 1] = color.g;
-			colors[o + 2] = color.b;
-		}
-		cursor += unit.vertices;
-	};
-	return {
-		box(at, yaw, pitch, size, color) {
-			scratchQuaternion.setFromAxisAngle(UP$2, yaw);
-			if (pitch !== 0) {
-				scratchTilt.setFromAxisAngle(RIGHT, pitch);
-				scratchQuaternion.multiply(scratchTilt);
-			}
-			scratchMatrix$1.compose(scratchPosition.set(at[0], at[1], at[2]), scratchQuaternion, scratchScale$1.set(size[0], size[1], size[2]));
-			emit(unitBoxPart(), scratchMatrix$1, color);
-		},
-		tube(from, to, radius, color, segments = 6, flatten = 1) {
-			scratchDirection.subVectors(to, from);
-			const length = scratchDirection.length();
-			if (length < 1e-5) return;
-			scratchDirection.divideScalar(length);
-			scratchQuaternion.setFromUnitVectors(UP$2, scratchDirection);
-			scratchMid$1.addVectors(from, to).multiplyScalar(.5);
-			scratchMatrix$1.compose(scratchMid$1, scratchQuaternion, scratchScale$1.set(radius, length, radius * flatten));
-			emit(unitCylinderPart(segments), scratchMatrix$1, color);
-		},
-		disc(at, radius, thickness, color, segments = 10) {
-			scratchQuaternion.identity();
-			scratchMatrix$1.compose(scratchPosition.set(at[0], at[1], at[2]), scratchQuaternion, scratchScale$1.set(radius, thickness, radius));
-			emit(unitCylinderPart(segments), scratchMatrix$1, color);
-		},
-		get triangles() {
-			return cursor / 3;
-		},
-		get vertices() {
-			return cursor;
-		},
-		finish() {
-			const geometry = new BufferGeometry();
-			geometry.setAttribute("position", new BufferAttribute(positions.subarray(0, cursor * 3), 3));
-			geometry.setAttribute("normal", new BufferAttribute(normals.subarray(0, cursor * 3), 3));
-			geometry.setAttribute("color", new BufferAttribute(colors.subarray(0, cursor * 3), 3));
-			geometry.computeBoundingBox();
-			geometry.computeBoundingSphere();
-			if (!geometry.boundingSphere) geometry.boundingSphere = new Sphere(new Vector3(), 1);
-			return geometry;
-		}
-	};
-}
-// src/world/stage/audienceZones.ts
-/**
-* The real Parade Ground, 4.42 acres (17,906 m²), centroid (-2.9, -5.8).
-* Listed clockwise as seen from above with x east and z south, starting at the
-* north-east corner. The closing repeat of the first point is dropped.
-*/
-var PARADE_GROUND_OUTLINE = [
-	{
-		x: 84.1,
-		z: -69.7
-	},
-	{
-		x: 16.5,
-		z: 83.4
-	},
-	{
-		x: 7.7,
-		z: 82.2
-	},
-	{
-		x: -100,
-		z: 40.1
-	},
-	{
-		x: -104.1,
-		z: 33.7
-	},
-	{
-		x: 11.8,
-		z: -100
-	}
-];
-/**
-* Named edges of the real outline, by index into `PARADE_GROUND_OUTLINE`
-* (the edge runs from vertex `i` to vertex `i + 1`).
-*
-* - 0: the 167 m south-east frontage along Parade Road. 22 of the real POIs
-*   sit within 70 m of it, so this is the commercial side — shops and stalls.
-* - 2: the 116 m south-west end toward Napier Street.
-* - 4: the 177 m north-west flank toward Church Road and the Dutch Cemetery.
-* - 5: the 78 m north-east end. Shortest edge, fewest neighbours (5 POIs
-*   within 70 m), and the one the service road reaches — so this is where a
-*   real production would put the stage and its trucks.
-*/
-var GROUND_EDGE = {
-	parade_road: 0,
-	napier_end: 2,
-	church_road: 4,
-	stage_end: 5
-};
-var STAGE_EDGE = GROUND_EDGE.stage_end;
-function edgeFrame(index) {
-	const a = PARADE_GROUND_OUTLINE[index];
-	const b = PARADE_GROUND_OUTLINE[(index + 1) % PARADE_GROUND_OUTLINE.length];
-	const dx = b.x - a.x;
-	const dz = b.z - a.z;
-	const length = Math.hypot(dx, dz);
-	const tangent = {
-		x: dx / length,
-		z: dz / length
-	};
-	const outward = {
-		x: tangent.z,
-		z: -tangent.x
-	};
-	return {
-		a,
-		b,
-		length,
-		tangent,
-		outward,
-		inward: {
-			x: -outward.x,
-			z: -outward.z
-		},
-		mid: {
-			x: (a.x + b.x) / 2,
-			z: (a.z + b.z) / 2
-		}
-	};
-}
-/** Frames for every edge, so stalls and shopfronts can walk the real boundary. */
-var GROUND_EDGES = PARADE_GROUND_OUTLINE.map((_, i) => edgeFrame(i));
-var STAGE_DECK_HEIGHT = 1.4;
-/**
-* How far inside the north-east boundary the deck centre sits. Ten metres
-* leaves ~7 m of back-of-house between the LED wall and the edge of the ground
-* for cases, the generator and the band's van, and still keeps 33 m of clear
-* ground either side of the towers.
-*/
-var STAGE_SETBACK = 10;
-var stageEdge = edgeFrame(STAGE_EDGE);
-/** Centre of the deck, on the ground plane. */
-var STAGE_POSITION = {
-	x: stageEdge.mid.x + stageEdge.inward.x * STAGE_SETBACK,
-	z: stageEdge.mid.z + stageEdge.inward.z * STAGE_SETBACK
-};
-/** Unit vector from the stage toward the audience (and the Pappanji). */
-var STAGE_FORWARD = { ...stageEdge.inward };
-/** Unit vector along the stage front, stage-left to stage-right as seen by the crowd. */
-var STAGE_RIGHT = { ...stageEdge.tangent };
-Math.atan2(STAGE_FORWARD.x, STAGE_FORWARD.z);
-/** Centre of the downstage edge — the origin of the audience frame. */
-var STAGE_FRONT = {
-	x: STAGE_POSITION.x + STAGE_FORWARD.x * 3,
-	z: STAGE_POSITION.z + STAGE_FORWARD.z * 3
-};
-/** The Pappanji effigy stands at the centre of the ground; another agent owns it. */
-var PAPPANJI_POSITION = {
-	x: 0,
-	z: 0
-};
-Math.hypot(PAPPANJI_POSITION.x - STAGE_FRONT.x, PAPPANJI_POSITION.z - STAGE_FRONT.z);
-/**
-* Convert stage-frame metres to world metres.
-* @param forward metres out from the downstage edge
-* @param lateral metres to the crowd's right of the centre line
-*/
-function stageFrameToWorld(forward, lateral) {
-	return {
-		x: STAGE_FRONT.x + STAGE_FORWARD.x * forward + STAGE_RIGHT.x * lateral,
-		z: STAGE_FRONT.z + STAGE_FORWARD.z * forward + STAGE_RIGHT.z * lateral
-	};
-}
-function polygonArea(polygon) {
-	let total = 0;
-	for (let i = 0; i < polygon.length; i++) {
-		const a = polygon[i];
-		const b = polygon[(i + 1) % polygon.length];
-		total += a.x * b.z - b.x * a.z;
-	}
-	return Math.abs(total) / 2;
-}
-/** Rectangle in the stage frame, returned as a world polygon. */
-function stageRect(forwardNear, forwardFar, lateralLeft, lateralRight) {
-	return [
-		stageFrameToWorld(forwardNear, lateralLeft),
-		stageFrameToWorld(forwardNear, lateralRight),
-		stageFrameToWorld(forwardFar, lateralRight),
-		stageFrameToWorld(forwardFar, lateralLeft)
-	];
-}
-/**
-* Trapezoid in the stage frame. Needed on the west side, where the real
-* boundary runs away from the stage axis at about 10°, so a rectangle would
-* either waste ground or hang over the wall.
-*/
-function stageQuad(forwardNear, nearLeft, nearRight, forwardFar, farLeft, farRight) {
-	return [
-		stageFrameToWorld(forwardNear, nearLeft),
-		stageFrameToWorld(forwardNear, nearRight),
-		stageFrameToWorld(forwardFar, farRight),
-		stageFrameToWorld(forwardFar, farLeft)
-	];
-}
-/** Everyone in front of the stage looks back at it. */
-var TOWARD_STAGE = {
-	x: -STAGE_FORWARD.x,
-	z: -STAGE_FORWARD.z
-};
-function zone(id, kind, polygon, peakDensity, energy, fillOrder, facing = TOWARD_STAGE) {
-	return {
-		id,
-		kind,
-		polygon,
-		areaSqM: polygonArea(polygon),
-		peakDensity,
-		facing,
-		energy,
-		fillOrder
-	};
-}
-zone("pit", "pit", stageRect(2.6, 14, -14, 14), 2.1, 1, .95), zone("dancefloor", "dance", stageRect(14, 34, -24, 24), 1.15, .9, .8), zone("standing-mid", "standing", stageRect(34, 56, -32, 28), .62, .55, .55), zone("standing-rear", "standing", stageRect(56, 70, -40, 28), .38, .3, .3), zone("wing-left", "wing", stageRect(3, 26, -36, -20), .55, .5, .45), zone("wing-right", "wing", stageRect(3, 26, 20, 34), .55, .5, .45), zone("far-field", "standing", stageQuad(70, -46, 28, 100, -58, 28), .22, .2, .15), zone("promenade-east", "promenade", stageRect(4, 98, 29, 34.5), .2, .15, .25, {
-	x: STAGE_FORWARD.x,
-	z: STAGE_FORWARD.z
-}), zone("promenade-west", "promenade", stageQuad(18, -44, -38, 96, -70, -62), .18, .15, .2, {
-	x: -STAGE_FORWARD.x,
-	z: -STAGE_FORWARD.z
-});
-/** Structures the crowd simulation must route around. */
-var CROWD_KEEP_OUT = [
-	{
-		shape: "polygon",
-		id: "stage-and-backstage",
-		polygon: stageRect(-13, 2.4, -11, 11)
-	},
-	{
-		shape: "polygon",
-		id: "pa-stack-left",
-		polygon: stageRect(-1.5, 2.5, -11.2, -7.6)
-	},
-	{
-		shape: "polygon",
-		id: "pa-stack-right",
-		polygon: stageRect(-1.5, 2.5, 7.6, 11.2)
-	},
-	{
-		shape: "circle",
-		id: "foh-tower",
-		centre: stageFrameToWorld(40, 0),
-		radius: 3.6
-	},
-	{
-		shape: "circle",
-		id: "pappanji",
-		centre: PAPPANJI_POSITION,
-		radius: 14
-	}
-];
-function pointInPolygon(point, polygon) {
-	let inside = false;
-	for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-		const a = polygon[i];
-		const b = polygon[j];
-		if (a.z > point.z !== b.z > point.z && point.x < (b.x - a.x) * (point.z - a.z) / (b.z - a.z) + a.x) inside = !inside;
-	}
-	return inside;
-}
-/** True when a point is inside the real ground outline. */
-function isOnParadeGround(point) {
-	return pointInPolygon(point, PARADE_GROUND_OUTLINE);
-}
-/** True when a point falls inside any structure the crowd must avoid. */
-function isBlocked(point) {
-	for (const block of CROWD_KEEP_OUT) if (block.shape === "circle") {
-		if (Math.hypot(point.x - block.centre.x, point.z - block.centre.z) < block.radius) return true;
-	} else if (pointInPolygon(point, block.polygon)) return true;
-	return false;
-}
-// src/world/shops/stallLayout.ts
-/**
-* WHERE THE STALLS STAND, and where the people at them stand.
-*
-* Pure arithmetic: no three.js objects, no DOM, no React. That is deliberate —
-* every claim this module makes (nothing intersects, nothing is below the
-* ground, a vendor's hands reach the pan they are stirring) is checked
-* numerically in Node against THIS file, not against a screenshot.
-*
-* THE CHANGE THAT MATTERS AT 1.7 m. The old ring put eleven stalls round the
-* tree at 19 m on a 284-degree arc: 8.6 m of empty ground between neighbours.
-* From the air that reads as a ring of stalls. From standing height it reads as
-* eleven lonely huts, because you can only ever see one at a time and there is
-* nothing between them. A real festival bazaar is shoulder to shoulder — the
-* tarpaulins touch — with deliberate GAPS you walk through.
-*
-* So the stalls are now packed into RUNS at a 3.2 m pitch (2.6 m stall plus a
-* 0.6 m pole gap, so the 3.1 m tarpaulin sheets just miss each other), with
-* three wide aisles left in the ring, plus one double-sided LANE you can walk
-* down with stalls on both hands and a van parked at the far end.
-*/
-var STALL_WIDTH = 2.6;
-var STALL_DEPTH = 1.8;
-/** Pole height at the eaves. */
-var STALL_HEIGHT = 2.5;
-/** Tarpaulin ridge. */
-var TARP_APEX = 3.1;
-/**
-* Centre-to-centre along a run. 2.6 m of stall leaves a 0.6 m gap between
-* frames, and the 3.1 m tarpaulin sheets clear each other by 0.1 m — which is
-* what a row of real pitches looks like, and is checked in Node.
-*/
-var RUN_PITCH = 3.2;
-/**
-* How far the corner poles are driven into the sand. The poles LEAN, so their
-* base caps are tilted; cut flush at y = 0 the downhill edge floats 1.2 mm over
-* the ground and the uphill edge sinks 1.2 mm under it, which at 1.7 m reads as
-* a stall standing on tiptoe. Sinking them makes the joint unambiguous, and it
-* is also what a pitch erected on a playing field actually looks like.
-*/
-var POLE_EMBED = .04;
-/** The rain tree at Veli Ground, on the surveyed coordinates. */
-var VELI_TREE_CENTRE = {
-	x: 294.9,
-	z: 1576.8
-};
-/**
-* 17.5 m from the trunk, down from 19. Pulling the ring IN only increases every
-* clearance the old comment vouched for: the park's compound wall is 23.1 m
-* east of the trunk and the dance floor's near edge is at x = 268, so the
-* nearest stall on this ring is now 9.3 m clear of the floor rather than 7.9.
-* It also puts the stalls deeper under the crown, where the warm light is.
-*/
-var VELI_RING_RADIUS = 17.5;
-/** The arc the ring does NOT cover: +-38 degrees about due east, the park gate. */
-var VELI_ARC_START = 38 * Math.PI / 180;
-var VELI_ARC_SWEEP = 284 * Math.PI / 180;
-/** Trade per stall. Cycled, never sampled: a random pick clumps. */
-var RING_KINDS = [
-	"tea",
-	"snacks",
-	"corn",
-	"balloons",
-	"icecream",
-	"toys",
-	"cottoncandy",
-	"santa-caps"
-];
-var CRAFT_OF = {
-	tea: "pour",
-	snacks: "fry",
-	corn: "turn",
-	icecream: "scoop",
-	cottoncandy: "spin",
-	balloons: "wrap",
-	toys: "wrap",
-	"santa-caps": "wrap"
-};
-/**
-* The runs in the ring, as (start fraction of the arc, number of stalls). The
-* gaps between them are the aisles: 14.6 m, 11.8 m and the whole 29.7 m of the
-* excluded east arc, so you are never walled in.
-*/
-var RING_RUNS = [
-	[.03, 6],
-	[.42, 5],
-	[.74, 5]
-];
-/**
-* The bazaar lane: a double-sided spur running out from the ring on a 120-degree
-* bearing (south-south-west of the trunk), four pitches a side, counters facing
-* each other across a 4.8 m aisle. This is the one place you can stand with a
-* stall on each hand, which is what a festival night actually feels like.
-*
-* The bearing is chosen, not arbitrary: at 120 degrees the outermost stall sits
-* at x = 275.7, which is 7.7 m clear of the dance floor's near edge at x = 268.
-* Swinging it round to the 133-degree gap centre would cut that to 2.1 m.
-*/
-var LANE_BEARING = 120 * Math.PI / 180;
-var LANE_INNER_RADIUS = 21.5;
-var LANE_PER_SIDE = 4;
-/** Half the walkable aisle, measured to the stall centres, not the counters. */
-var LANE_HALF = 3.1999999999999997;
-var LANE_KINDS = [
-	"snacks",
-	"tea",
-	"corn",
-	"icecream",
-	"toys",
-	"snacks",
-	"cottoncandy",
-	"tea"
-];
-function siteAt(kind, x, z, yaw, ring, runId, runIndex, runLength, cartSide = 0, van = false) {
-	return {
-		kind,
-		craft: CRAFT_OF[kind],
-		position: {
-			x,
-			z
-		},
-		yaw,
-		ring,
-		van,
-		cartSide,
-		runId,
-		runIndex,
-		runLength
-	};
-}
-/** The packed ring under the rain tree. */
-function veliRingSites(rng, runIdFrom) {
-	const sites = [];
-	const step = RUN_PITCH / VELI_RING_RADIUS;
-	let kindCursor = 0;
-	RING_RUNS.forEach(([startFraction, length], run) => {
-		const start = VELI_ARC_START + startFraction * VELI_ARC_SWEEP;
-		for (let i = 0; i < length; i++) {
-			const angle = start + i * step;
-			const radius = VELI_RING_RADIUS + (rng() - .5) * .24;
-			const x = VELI_TREE_CENTRE.x + Math.cos(angle) * radius;
-			const z = VELI_TREE_CENTRE.z + Math.sin(angle) * radius;
-			const yaw = Math.atan2(-Math.cos(angle), -Math.sin(angle)) + (rng() - .5) * .03;
-			const cartSide = i === 0 ? -1 : i === length - 1 ? 1 : 0;
-			sites.push(siteAt(RING_KINDS[kindCursor % RING_KINDS.length], x, z, yaw, "veli-rain-tree", runIdFrom + run, i, length, cartSide));
-			kindCursor += 3;
-		}
-	});
-	return sites;
-}
-/** The double-sided lane, plus the van parked across its far end. */
-function veliLaneSites(rng, runIdFrom) {
-	const sites = [];
-	const dirX = Math.cos(LANE_BEARING);
-	const dirZ = Math.sin(LANE_BEARING);
-	const perpX = -dirZ;
-	const perpZ = dirX;
-	for (let side = 0; side < 2; side++) {
-		const sign = side === 0 ? 1 : -1;
-		for (let i = 0; i < LANE_PER_SIDE; i++) {
-			const along = LANE_INNER_RADIUS + i * RUN_PITCH;
-			const jitter = (rng() - .5) * .16;
-			const x = VELI_TREE_CENTRE.x + dirX * along + perpX * (LANE_HALF + jitter) * sign;
-			const z = VELI_TREE_CENTRE.z + dirZ * along + perpZ * (LANE_HALF + jitter) * sign;
-			const inX = -perpX * sign;
-			const inZ = -perpZ * sign;
-			const yaw = Math.atan2(inX, inZ) + (rng() - .5) * .03;
-			const cartSide = i === 0 ? -1 : i === 3 ? 1 : 0;
-			sites.push(siteAt(LANE_KINDS[(side * LANE_PER_SIDE + i) % LANE_KINDS.length], x, z, yaw, "veli-lane", runIdFrom + side, i, LANE_PER_SIDE, cartSide));
-		}
-	}
-	const along = 34.3 + 2.9;
-	sites.push(siteAt("icecream", VELI_TREE_CENTRE.x + dirX * along, VELI_TREE_CENTRE.z + dirZ * along, Math.atan2(-dirX, -dirZ), "veli-van", runIdFrom + 2, 0, 1, 0, true));
-	return sites;
-}
-/** Stalls along the real Parade Ground boundary, every edge but the stage end. */
-function paradeGroundSites(rng, runIdFrom) {
-	const sites = [];
-	const edges = [
-		GROUND_EDGE.parade_road,
-		GROUND_EDGE.napier_end,
-		GROUND_EDGE.church_road
-	];
-	let runId = runIdFrom;
-	for (const index of edges) {
-		const edge = GROUND_EDGES[index];
-		const runs = Math.max(1, Math.floor((edge.length - 18) / 25));
-		for (let r = 0; r < runs; r++) {
-			const base = 9 + r * 25;
-			for (let i = 0; i < 5; i++) {
-				const along = base + i * RUN_PITCH;
-				if (along > edge.length - 6) continue;
-				const inset = 5 + rng() * .4;
-				const position = {
-					x: edge.a.x + edge.tangent.x * along + edge.inward.x * inset,
-					z: edge.a.z + edge.tangent.z * along + edge.inward.z * inset
-				};
-				if (!isOnParadeGround(position) || isBlocked(position)) continue;
-				sites.push(siteAt(RING_KINDS[(i * 3 + index) % RING_KINDS.length], position.x, position.z, Math.atan2(edge.inward.x, edge.inward.z) + (rng() - .5) * .04, `parade-edge-${index}`, runId, i, 5, i === 0 ? -1 : i === 4 ? 1 : 0));
-			}
-			runId++;
-		}
-	}
-	return sites;
-}
-/**
-* Where every stall stands. Deterministic for a seed: same seed, same metres,
-* to the last decimal, which is asserted in Node.
-*/
-function stallSites(rings = ["veli"], seed = 3112) {
-	const rng = createRng(seed);
-	const sites = [];
-	if (rings.includes("parade")) sites.push(...paradeGroundSites(rng, 100));
-	if (rings.includes("veli")) {
-		sites.push(...veliRingSites(rng, 0));
-		sites.push(...veliLaneSites(rng, 10));
-	}
-	return sites;
-}
-/** The unit vectors of a stall: `forward` is where the counter faces. */
-function stallBasis(yaw) {
-	const forwardX = Math.sin(yaw);
-	const forwardZ = Math.cos(yaw);
-	return {
-		forwardX,
-		forwardZ,
-		rightX: forwardZ,
-		rightZ: -forwardX
-	};
-}
-var STALL_STATIONS = [
-	{
-		along: -.15,
-		out: 1.25,
-		role: "served"
-	},
-	{
-		along: .62,
-		out: 1.52,
-		role: "waiting"
-	},
-	{
-		along: -.72,
-		out: 1.62,
-		role: "waiting"
-	}
-];
-/** Where the vendor stands, in the stall's own frame. Behind the worktop. */
-var VENDOR_STAND_OUT = .15;
-/**
-* Prop anchors in the VENDOR's own frame: origin between their feet, +Z the way
-* they face (towards the counter and the customer), +X their left.
-*
-* The vendor stands VENDOR_STAND_OUT in front of the stall centre, so the
-* worktop — which is 0.50 m out from that centre — is at z = +0.35 here, and its
-* top face is at y = 0.96. Everything below sits ON that, within arm's reach of
-* a 1.70 m body whose shoulder is 1.405 m up and whose arm is 0.57 m long.
-*/
-var PROP = {
-	/** Centre of the kadai / brazier / freezer lid: what the hands work in. */
-	work: {
-		x: 0,
-		y: 1.1,
-		z: .3
-	},
-	/** The tea urn, off to the vendor's left on the worktop. */
-	urn: {
-		x: .52,
-		y: 1.24,
-		z: .26
-	},
-	/**
-	* The cash tin, on the vendor's right. Deliberately NOT on the same side as
-	* the urn: both hands have to be able to work at once, one over the counter
-	* for the note and one in the tin, and a tin at +0.52 would be under the urn.
-	*
-	* -0.50 and not -0.55, which is where it was: the vendor's weight shifts from
-	* foot to foot, and at the far end of that shift the shoulder travels to
-	* x = -0.167, which put the tin 0.5669 m away against the rig's 0.5615 m
-	* reach. Five millimetres over is still a hand that does not arrive. Measured,
-	* not estimated -- the pre-clamp reach is instrumented in `VendorFrame`.
-	*/
-	cash: {
-		x: -.5,
-		y: 1.03,
-		z: .26
-	},
-	/** Over the counter edge, where the goods and the money change hands. */
-	handover: {
-		x: 0,
-		y: 1.14,
-		z: .48
-	},
-	/** Front face of the counter, in the vendor's frame; the customer's side. */
-	counterFrontZ: .67,
-	/** Top of the worktop. */
-	worktopY: .96
-};
-// src/world/shops/stallBuild.ts
-/**
-* Builds a night market out of a list of pitches.
-*
-* Everything static — poles, tarpaulins, counters, worktops, the stock, the gas
-* rings, the kadais, the brazier, the urns, the glass racks, the freezer
-* chests, the push carts, the van, the festoon wire — is baked into ONE
-* vertex-coloured geometry. Everything that glows — bulbs, gas flames, charcoal
-* embers, steam — is one point cloud with a kind per point. Everything that
-* moves — balloons, people — is handled by the component.
-*
-* NOT ONE THREE.JS LIGHT. The scene already carries an ambient, a hemisphere
-* and a shadow-casting directional, and sixty point lights round a field is not
-* something a mid-range Android will render. The warmth is faked three ways,
-* all of them measured rather than guessed:
-*
-*   1. emissive point sprites for every bulb, flame and ember;
-*   2. an additive ground quad under each pitch — the pool of light a bulb
-*      string actually throws on dust;
-*   3. an additive card across the stall mouth, which is the glow you read as
-*      "that stall is lit" from thirty metres.
-*
-* There is no DOM in this file, so the whole bake runs under Node and the
-* triangle counts, bounds and clearances below are asserted there rather than
-* eyeballed.
-*/
-var TARP_COLORS = [
-	"#2f6fa8",
-	"#d2691e",
-	"#2f8a5a",
-	"#c7c2b4",
-	"#8d3a3a"
-];
-var COUNTER_COLORS = [
-	"#7a5a35",
-	"#6b4a2a",
-	"#8a6a44"
-];
-var WARM_BULB = "#ffcf8a";
-var COLOUR_BULBS = [
-	"#ff5a3c",
-	"#3cff9a",
-	"#3c9aff",
-	"#ff3cc8"
-];
-var STEEL$1 = "#9aa0a6";
-var BRASS$1 = "#b58a3c";
-/** Cast iron, burners, tyres. 8.2% at night. */
-var IRON = "#45454c";
-/** Festoon flex: dusty PVC, not black rubber. 8.7%. */
-var DARK_WIRE = "#4a463c";
-/** Van glazing and the hatch surround. 8.4%. */
-var GLAZING = "#3f4856";
-/** The toy stall's pegboard. 10.6%. */
-var PEGBOARD = "#474e62";
-var FLAME_BLUE = "#5ab4ff";
-var EMBER = "#ff6a1c";
-var STEAM_WHITE = "#e8ecf2";
-var SMOKE_GREY = "#8d8d92";
-/** Goods colours by trade — snack packets, cups, cones, caps, cobs. */
-var GOODS_COLORS = {
-	tea: [
-		"#d9d2c4",
-		"#8a6a44",
-		"#b5342a"
-	],
-	snacks: [
-		"#e8b23c",
-		"#d2541f",
-		"#f2e4c0",
-		"#8c3b1f"
-	],
-	icecream: [
-		"#f6f1e3",
-		"#f4a6c0",
-		"#8a5a3a"
-	],
-	balloons: [
-		"#ff3d5f",
-		"#ffd23c",
-		"#2fa8d6",
-		"#36c26b",
-		"#b45bd6"
-	],
-	toys: [
-		"#ff2f5f",
-		"#2fd6ff",
-		"#ffd23c",
-		"#7a3dff"
-	],
-	"santa-caps": ["#c7211f", "#f4f1e6"],
-	cottoncandy: ["#ff9ec4", "#f4f1e6"],
-	corn: ["#e8c23c", "#5a7a35"]
-};
-/** Point-cloud kinds. The shader branches on these. */
-var LIGHT = {
-	/** A bare mains bulb on a festoon: hums at twice mains, some are duds. */
-	bulb: 0,
-	/** A gas ring: fast blue flicker, no dud, never off. */
-	flame: 1,
-	/** Charcoal: a slow breath, hot core. */
-	ember: 2,
-	/** Steam or smoke: rises, swells and fades. Not emissive so much as lit. */
-	steam: 3
-};
-/**
-* SPRITE RADIUS IN METRES, and this is the single biggest change at eye level.
-*
-* The old festoon sized its sprites as `size * 300 / distance`, which is not a
-* size at all — it is pixels at an arbitrary scale. At 3 m from a counter that
-* put a 150 px blob on screen for a 40 mm bulb: measured through a 75-degree
-* field on a 1080-line display, a 480 mm bulb. Looked fine from a helicopter,
-* absurd from the pavement, and it is exactly the "built to be seen from the
-* air" problem.
-*
-* These are now real radii in metres and the shader divides by view depth
-* against a pixel scale the component feeds it from the live camera, so a bulb
-* is a bulb at 2 m and still a visible speck at 40 m.
-*/
-var SIZE = {
-	bulb: .085,
-	bulbBig: .1,
-	toyLed: .055,
-	flame: .05,
-	ember: .035,
-	steam: .16
-};
-/**
-* The boards, as they are actually painted in Kerala: the trade in Malayalam
-* over the English, enamel on ply, a border a shade of the lettering.
-*
-* Plain lettering only. No logo, mark or brand styling is reproduced.
-*/
-var BOARDS = [
-	{
-		line1: "ചായ",
-		line2: "CHAYA  ·  SULAIMANI",
-		board: "#0f5a3c",
-		ink: "#f6ecc8",
-		kinds: ["tea"]
-	},
-	{
-		line1: "പഴം പൊരി",
-		line2: "BANANA FRITTER  ·  HOT",
-		board: "#b53a22",
-		ink: "#f8eedb",
-		kinds: ["snacks"]
-	},
-	{
-		line1: "കപ്പ & മീൻ കറി",
-		line2: "KAPPA  ·  FISH CURRY",
-		board: "#1d4b7a",
-		ink: "#f3eddc",
-		kinds: ["snacks"]
-	},
-	{
-		line1: "ചുട്ട ചോളം",
-		line2: "GRILLED CORN",
-		board: "#6a4a16",
-		ink: "#ffe9a8",
-		kinds: ["corn"]
-	},
-	{
-		line1: "ഐസ് ക്രീം",
-		line2: "ICE CREAM  ·  CONES",
-		board: "#f0e4cf",
-		ink: "#b5342a",
-		kinds: ["icecream"]
-	},
-	{
-		line1: "ബലൂൺ",
-		line2: "BALLOONS",
-		board: "#c2286a",
-		ink: "#fff0d8",
-		kinds: ["balloons"]
-	},
-	{
-		line1: "കളിപ്പാട്ടം",
-		line2: "LIGHT TOYS",
-		board: "#2d2a6b",
-		ink: "#9ff0ff",
-		kinds: ["toys"]
-	},
-	{
-		line1: "പഞ്ഞി മിഠായി",
-		line2: "COTTON CANDY",
-		board: "#e0a0bc",
-		ink: "#5a1f36",
-		kinds: ["cottoncandy"]
-	},
-	{
-		line1: "ക്രിസ്മസ് തൊപ്പി",
-		line2: "SANTA CAPS",
-		board: "#9a1f1b",
-		ink: "#f8f4e8",
-		kinds: ["santa-caps"]
-	},
-	{
-		line1: "ഹാപ്പി ന്യൂ ഇയർ",
-		line2: "HAPPY NEW YEAR  2026",
-		board: "#1b1f3a",
-		ink: "#ffd98a",
-		kinds: []
-	}
-];
-/** Every board the market needs, once, for one atlas. */
-var STALL_SIGN_REQUESTS = BOARDS.map(({ line1, line2, board, ink }) => ({
-	line1,
-	line2,
-	board,
-	ink
-}));
-/** The festive board, used on the end pitch of every run. */
-var NEW_YEAR_BOARD = BOARDS.length - 1;
-function boardFor(kind, variant) {
-	const matches = [];
-	BOARDS.forEach((board, i) => {
-		if (board.kinds.includes(kind)) matches.push(i);
-	});
-	if (matches.length === 0) return NEW_YEAR_BOARD;
-	return matches[variant % matches.length];
-}
-var from = new Vector3();
-var to = new Vector3();
-function buildStalls(sites, seed = 3112) {
-	const rng = createRng((seed ^ 0x5bf03635) >>> 0);
-	const baker = createBaker(24e3);
-	const colour = new Color();
-	const hw = STALL_WIDTH / 2;
-	const hd = STALL_DEPTH / 2;
-	const balloons = [];
-	const glows = [];
-	const boards = [];
-	const vendors = [];
-	const customers = [];
-	const keepOut = [];
-	const capacity = sites.length * 64 + 64;
-	const positions = new Float32Array(capacity * 3);
-	const seeds = new Float32Array(capacity);
-	const sizes = new Float32Array(capacity);
-	const tints = new Float32Array(capacity * 3);
-	const kinds = new Float32Array(capacity);
-	let lightCursor = 0;
-	let minX = 1e400;
-	let maxX = -1e400;
-	let minY = 1e400;
-	let maxY = -1e400;
-	let minZ = 1e400;
-	let maxZ = -1e400;
-	const addLight = (x, y, z, size, hex, kind) => {
-		if (lightCursor >= capacity) return;
-		positions[lightCursor * 3] = x;
-		positions[lightCursor * 3 + 1] = y;
-		positions[lightCursor * 3 + 2] = z;
-		seeds[lightCursor] = rng();
-		sizes[lightCursor] = size;
-		colour.set(hex);
-		tints[lightCursor * 3] = colour.r;
-		tints[lightCursor * 3 + 1] = colour.g;
-		tints[lightCursor * 3 + 2] = colour.b;
-		kinds[lightCursor] = kind;
-		lightCursor++;
-		if (x < minX) minX = x;
-		if (x > maxX) maxX = x;
-		if (y < minY) minY = y;
-		if (y > maxY) maxY = y;
-		if (z < minZ) minZ = z;
-		if (z > maxZ) maxZ = z;
-	};
-	sites.forEach((site, index) => {
-		const b = stallBasis(site.yaw);
-		keepOut.push({
-			x: site.position.x,
-			z: site.position.z,
-			radius: site.van ? Math.hypot(2.4, 1.1) : Math.hypot(hw, hd)
-		});
-		/** A point in this stall's frame, as world metres. */
-		const at = (along, up, out) => [
-			site.position.x + b.rightX * along + b.forwardX * out,
-			up,
-			site.position.z + b.rightZ * along + b.forwardZ * out
-		];
-		const vec = (along, up, out, target) => {
-			const p = at(along, up, out);
-			return target.set(p[0], p[1], p[2]);
-		};
-		const panel = (along, up, out, size, pitch, hex) => {
-			baker.box(at(along, up, out), site.yaw, pitch, size, colour.set(hex));
-		};
-		const disc = (along, up, out, radius, thickness, hex, segments = 10) => {
-			baker.disc(at(along, up, out), radius, thickness, colour.set(hex), segments);
-		};
-		const pole = (along0, up0, out0, along1, up1, out1, radius, hex, segments = 5) => {
-			baker.tube(vec(along0, up0, out0, from), vec(along1, up1, out1, to), radius, colour.set(hex), segments);
-		};
-		if (site.van) {
-			buildVan({
-				site,
-				index,
-				at,
-				panel,
-				disc,
-				addLight,
-				glows,
-				boards,
-				vendors,
-				customers,
-				rng
-			});
-			return;
-		}
-		const poleHex = `#${colour.setHSL(.1, .22, .42 + rng() * .12).getHexString()}`;
-		const lean = [
-			[
-				-hw,
-				-hd,
-				.05
-			],
-			[
-				hw,
-				-hd,
-				-.04
-			],
-			[
-				-hw,
-				hd,
-				-.03
-			],
-			[
-				hw,
-				hd,
-				.06
-			]
-		];
-		for (const [along, out, tilt] of lean) pole(along, -POLE_EMBED, out, along + tilt, STALL_HEIGHT, out - tilt * .5, .045, poleHex);
-		pole(-hw, STALL_HEIGHT, -hd, hw, STALL_HEIGHT, -hd, .036, poleHex);
-		pole(-hw, STALL_HEIGHT, hd, hw, STALL_HEIGHT, hd, .036, poleHex);
-		pole(-hw, STALL_HEIGHT, -hd, -hw, STALL_HEIGHT, hd, .036, poleHex);
-		pole(hw, STALL_HEIGHT, -hd, hw, STALL_HEIGHT, hd, .036, poleHex);
-		pole(-hw, TARP_APEX, 0, hw, TARP_APEX, 0, .032, poleHex);
-		pole(-hw, STALL_HEIGHT, -hd, -hw, TARP_APEX, 0, .027, poleHex);
-		pole(hw, STALL_HEIGHT, -hd, hw, TARP_APEX, 0, .027, poleHex);
-		pole(-hw, .45, hd - .1, hw, .45, hd - .1, .03, poleHex);
-		const slope = Math.atan2(TARP_APEX - STALL_HEIGHT, hd);
-		const tarpHex = TARP_COLORS[Math.floor(rng() * TARP_COLORS.length)];
-		const sheet = [
-			STALL_WIDTH + .2,
-			.045,
-			hd / Math.cos(slope) + .3
-		];
-		panel(0, (TARP_APEX + STALL_HEIGHT) / 2, hd / 2, sheet, slope, tarpHex);
-		panel(0, (TARP_APEX + STALL_HEIGHT) / 2, -hd / 2, sheet, -slope, tarpHex);
-		const counterHex = COUNTER_COLORS[Math.floor(rng() * COUNTER_COLORS.length)];
-		panel(0, .47, hd - .08, [
-			STALL_WIDTH,
-			.9,
-			.05
-		], 0, counterHex);
-		panel(0, .93, hd - .4, [
-			STALL_WIDTH,
-			.06,
-			.66
-		], 0, counterHex);
-		panel(0, 1.44, -hd + .14, [
-			STALL_WIDTH,
-			.05,
-			.4
-		], 0, counterHex);
-		const palette = GOODS_COLORS[site.kind];
-		const items = 5 + Math.floor(rng() * 4);
-		for (let g = 0; g < items; g++) {
-			const onShelf = rng() > .55;
-			const size = .11 + rng() * .14;
-			panel((rng() - .5) * (STALL_WIDTH - .5), (onShelf ? 1.49 : .96) + size / 2, onShelf ? -hd + .16 : hd - .62 + (rng() - .5) * .2, [
-				size * (1.1 + rng() * .6),
-				size * (site.kind === "santa-caps" ? .7 : 1.3),
-				size
-			], 0, palette[Math.floor(rng() * palette.length)]);
-		}
-		buildTradeKit(site, panel, pole, addLight, at, rng);
-		if (site.cartSide !== 0 && (site.kind === "icecream" || site.kind === "cottoncandy")) {
-			const along = site.cartSide * (RUN_PITCH / 2 + .95);
-			panel(along, .72, .55, [
-				1.15,
-				.62,
-				.72
-			], 0, site.kind === "icecream" ? "#e8e2d4" : "#f0a8c4");
-			panel(along, 1.06, .55, [
-				1.2,
-				.06,
-				.78
-			], 0, "#8a5a3a");
-			pole(along, 1.06, .55, along, 1.84, .55, .022, STEEL$1);
-			panel(along, 1.88, .55, [
-				1.42,
-				.05,
-				1.42
-			], 0, "#c7211f");
-			disc(along - .44, .3, .55, .3, .07, IRON);
-			disc(along + .44, .3, .55, .3, .07, IRON);
-			for (let g = 0; g < 4; g++) addLight(...at(along - .5 + g * .33, 1.82, .55), SIZE.bulb, WARM_BULB, LIGHT.bulb);
-		}
-		if (site.kind === "balloons") {
-			const anchorPoint = at(hw - .1, STALL_HEIGHT, hd - .1);
-			const anchor = new Vector3(anchorPoint[0], anchorPoint[1], anchorPoint[2]);
-			for (let n = 0; n < 14; n++) {
-				const a = rng() * Math.PI * 2;
-				const r = .12 + rng() * .4;
-				balloons.push({
-					anchor,
-					radius: .15 + rng() * .06,
-					offset: new Vector3(Math.cos(a) * r, .55 + rng() * .45, Math.sin(a) * r),
-					phase: rng() * Math.PI * 2
-				});
-			}
-			pole(-hw + .22, 0, -hd + .2, -hw + .22, 1.1, -hd + .2, .11, "#2f6fa8", 8);
-		}
-		buildFestoon(at, pole, addLight, rng);
-		boards.push({
-			sign: site.runIndex === site.runLength - 1 ? NEW_YEAR_BOARD : boardFor(site.kind, index),
-			position: at(0, 2.1, hd + .03),
-			yaw: site.yaw,
-			width: 2.3,
-			glow: site.runIndex === site.runLength - 1 ? 1 : .68 + rng() * .22
-		});
-		addLight(...at(-.8, 2.36, hd + .08), SIZE.bulb, WARM_BULB, LIGHT.bulb);
-		addLight(...at(.8, 2.36, hd + .08), SIZE.bulb, WARM_BULB, LIGHT.bulb);
-		pushGlow(glows, site, at);
-		vendors.push({
-			stall: index,
-			x: site.position.x + b.forwardX * VENDOR_STAND_OUT,
-			z: site.position.z + b.forwardZ * VENDOR_STAND_OUT,
-			yaw: site.yaw,
-			phase: rng() * Math.PI * 2,
-			palette: Math.floor(rng() * 1024),
-			station: -1
-		});
-		const queue = rng() > .26 ? 3 : 2;
-		for (let s = 0; s < queue; s++) {
-			const station = STALL_STATIONS[s];
-			const wobble = (rng() - .5) * .18;
-			customers.push({
-				stall: index,
-				x: site.position.x + b.rightX * (station.along + wobble) + b.forwardX * station.out,
-				z: site.position.z + b.rightZ * (station.along + wobble) + b.forwardZ * station.out,
-				yaw: site.yaw + Math.PI + (rng() - .5) * .3,
-				phase: rng() * Math.PI * 2,
-				palette: Math.floor(rng() * 1024),
-				station: s
-			});
-		}
-	});
-	buildRunStrings(sites, addLight);
-	const centre = [
-		(minX + maxX) / 2,
-		(minY + maxY) / 2,
-		(minZ + maxZ) / 2
-	];
-	const radius = lightCursor === 0 ? 1 : Math.hypot(maxX - centre[0], maxY - centre[1], maxZ - centre[2]) + 1;
-	return {
-		geometry: baker.finish(),
-		triangles: baker.triangles,
-		lights: {
-			positions: positions.subarray(0, lightCursor * 3),
-			seeds: seeds.subarray(0, lightCursor),
-			sizes: sizes.subarray(0, lightCursor),
-			tints: tints.subarray(0, lightCursor * 3),
-			kinds: kinds.subarray(0, lightCursor),
-			count: lightCursor,
-			centre,
-			radius
-		},
-		balloons,
-		glows,
-		boards,
-		signRequests: STALL_SIGN_REQUESTS,
-		vendors,
-		customers,
-		keepOut
-	};
-}
-/** Half the rail the candy sticks hang from, inside the stall width. */
-var CANDY_RAIL = STALL_WIDTH / 2 - .2;
-/**
-* The kit each trade actually works with, placed so the vendor's hands land on
-* it. Everything here sits on the worktop, whose top face is at y = 0.96 and
-* which runs from out = 0.17 to out = 0.83 in the stall's frame.
-*
-* `PROP.work` in `stallLayout` is the matching anchor in the VENDOR's frame —
-* the vendor stands 0.15 m forward of the stall centre, so stall out = 0.45 is
-* vendor z = 0.30, which is where the pan below goes and where the stirring
-* hand is told to be. The two are checked against each other in Node.
-*/
-function buildTradeKit(site, panel, pole, addLight, at, rng) {
-	const workOut = PROP.work.z + VENDOR_STAND_OUT;
-	const workAlong = PROP.work.x;
-	switch (site.craft) {
-		case "pour": {
-			const urnAlong = PROP.urn.x;
-			const urnOut = PROP.urn.z + VENDOR_STAND_OUT;
-			panel(urnAlong, .985, urnOut, [
-				.36,
-				.05,
-				.36
-			], 0, IRON);
-			for (let f = 0; f < 8; f++) {
-				const a = f / 8 * Math.PI * 2;
-				addLight(...at(urnAlong + Math.cos(a) * .12, 1.025, urnOut + Math.sin(a) * .12), SIZE.flame, FLAME_BLUE, LIGHT.flame);
-			}
-			pole(urnAlong, 1.05, urnOut, urnAlong, 1.44, urnOut, .15, BRASS$1, 10);
-			panel(urnAlong, 1.46, urnOut, [
-				.3,
-				.04,
-				.3
-			], 0, BRASS$1);
-			for (let s = 0; s < 4; s++) addLight(...at(urnAlong + (rng() - .5) * .12, 1.52, urnOut + (rng() - .5) * .12), SIZE.steam, STEAM_WHITE, LIGHT.steam);
-			for (let g = 0; g < 7; g++) pole(-.3 + g * .1, .96, workOut - .04, -.3 + g * .1, 1.06, workOut - .04, .031, "#d8d2c2", 6);
-			break;
-		}
-		case "fry":
-			panel(workAlong, .985, workOut, [
-				.44,
-				.05,
-				.44
-			], 0, IRON);
-			for (let f = 0; f < 8; f++) {
-				const a = f / 8 * Math.PI * 2;
-				addLight(...at(workAlong + Math.cos(a) * .16, 1.03, workOut + Math.sin(a) * .16), SIZE.flame, FLAME_BLUE, LIGHT.flame);
-			}
-			panel(workAlong, 1.055, workOut, [
-				.52,
-				.09,
-				.52
-			], 0, IRON);
-			panel(workAlong, 1.105, workOut, [
-				.44,
-				.015,
-				.44
-			], 0, "#c98a2a");
-			for (let g = 0; g < 4; g++) {
-				const a = rng() * Math.PI * 2;
-				const r = rng() * .14;
-				panel(workAlong + Math.cos(a) * r, 1.125, workOut + Math.sin(a) * r, [
-					.11,
-					.03,
-					.07
-				], 0, "#c96a22");
-			}
-			for (let s = 0; s < 4; s++) addLight(...at(workAlong + (rng() - .5) * .2, 1.2, workOut + (rng() - .5) * .2), SIZE.steam, STEAM_WHITE, LIGHT.steam);
-			panel(.78, 1, workOut - .06, [
-				.4,
-				.02,
-				.3
-			], 0, STEEL$1);
-			for (let g = 0; g < 5; g++) panel(.64 + g % 3 * .1, 1.04, workOut - .14 + Math.floor(g / 3) * .14, [
-				.1,
-				.045,
-				.07
-			], 0, "#d8862a");
-			pole(-.82, .96, workOut - .02, -.82, 1.22, workOut - .02, .17, STEEL$1, 10);
-			panel(-.82, 1.24, workOut - .02, [
-				.36,
-				.03,
-				.36
-			], 0, STEEL$1);
-			for (let s = 0; s < 3; s++) addLight(...at(-.82 + (rng() - .5) * .14, 1.3, workOut - .02 + (rng() - .5) * .14), SIZE.steam, STEAM_WHITE, LIGHT.steam);
-			break;
-		case "turn":
-			panel(workAlong, .98, workOut, [
-				.68,
-				.16,
-				.42
-			], 0, IRON);
-			for (let e = 0; e < 12; e++) addLight(...at(workAlong + (rng() - .5) * .56, 1.045, workOut + (rng() - .5) * .3), SIZE.ember, EMBER, LIGHT.ember);
-			for (let bar = 0; bar < 5; bar++) pole(-.3 + bar * .15, 1.09, workOut - .19, -.3 + bar * .15, 1.09, workOut + .19, .008, STEEL$1, 4);
-			for (let cob = 0; cob < 4; cob++) panel(-.26 + cob * .17, 1.12, workOut - .1 + cob % 2 * .16, [
-				.055,
-				.055,
-				.21
-			], 0, "#e8c23c");
-			for (let s = 0; s < 3; s++) addLight(...at(workAlong + (rng() - .5) * .4, 1.2, workOut + (rng() - .5) * .2), SIZE.steam, SMOKE_GREY, LIGHT.steam);
-			panel(.95, 1.2, -STALL_DEPTH / 2 + .2, [
-				.22,
-				.26,
-				.02
-			], 0, "#8a6a44");
-			break;
-		case "scoop":
-			panel(workAlong + .12, .72, workOut + .04, [
-				.82,
-				.56,
-				.56
-			], 0, "#eceadf");
-			panel(workAlong + .12, 1.01, workOut + .04, [
-				.84,
-				.04,
-				.58
-			], 0, "#c7cdd2");
-			panel(workAlong + .12, 1.22, workOut - .26, [
-				.82,
-				.04,
-				.5
-			], -1.15, "#dfe3e6");
-			for (let t = 0; t < 3; t++) panel(workAlong - .12 + t * .24, 1, workOut + .08, [
-				.2,
-				.05,
-				.22
-			], 0, GOODS_COLORS.icecream[t % 3]);
-			pole(.78, .96, workOut, .78, 1.26, workOut, .07, "#d8b57a", 8);
-			break;
-		case "spin":
-			panel(workAlong, .985, workOut, [
-				.56,
-				.05,
-				.56
-			], 0, IRON);
-			pole(workAlong, 1, workOut, workAlong, 1.2, workOut, .29, STEEL$1, 12);
-			panel(workAlong, 1.22, workOut, [
-				.6,
-				.03,
-				.6
-			], 0, "#c7cdd2");
-			pole(-CANDY_RAIL, 1.6, workOut, CANDY_RAIL, 1.6, workOut, .012, STEEL$1, 4);
-			for (let s = 0; s < 5; s++) {
-				pole(-.7 + s * .35, 1.42, workOut, -.7 + s * .35, 1.6, workOut, .007, "#d8c8a8", 4);
-				panel(-.7 + s * .35, 1.33, workOut, [
-					.17,
-					.17,
-					.17
-				], 0, "#ff9ec4");
-			}
-			break;
-		default:
-			pole(.82, .96, workOut - .1, .82, 1.08, workOut - .1, .09, "#d8c8a8", 8);
-			panel(-.78, 1.02, workOut - .06, [
-				.24,
-				.12,
-				.2
-			], 0, STEEL$1);
-			if (site.kind === "toys") {
-				panel(0, 1.86, -STALL_DEPTH / 2 + .22, [
-					2.3,
-					1.1,
-					.03
-				], 0, PEGBOARD);
-				for (let t = 0; t < 10; t++) addLight(...at(-1 + t % 5 * .5, 1.56 + Math.floor(t / 5) * .5, -STALL_DEPTH / 2 + .26), SIZE.toyLed, COLOUR_BULBS[t % COLOUR_BULBS.length], LIGHT.bulb);
-			}
-	}
-	panel(PROP.cash.x, .985, PROP.cash.z + VENDOR_STAND_OUT, [
-		.24,
-		.1,
-		.18
-	], 0, "#5a4a32");
-}
-/** The bulbs strung over one pitch, and the flex they hang from. */
-function buildFestoon(at, pole, addLight, rng) {
-	const hd = STALL_DEPTH / 2;
-	const hw = STALL_WIDTH / 2;
-	const strung = 9;
-	for (let seg = 0; seg < 4; seg++) {
-		const t0 = seg / 4;
-		const t1 = (seg + 1) / 4;
-		pole((t0 - .5) * STALL_WIDTH, STALL_HEIGHT - .06 - Math.sin(t0 * Math.PI) * .18, hd - .03, (t1 - .5) * STALL_WIDTH, STALL_HEIGHT - .06 - Math.sin(t1 * Math.PI) * .18, hd - .03, .006, DARK_WIRE, 4);
-	}
-	for (let n = 0; n < strung; n++) {
-		const t = n / 8;
-		const along = (t - .5) * STALL_WIDTH;
-		const sag = Math.sin(t * Math.PI) * .18;
-		addLight(...at(along, STALL_HEIGHT - .14 - sag, hd - .03), n % 2 === 0 ? SIZE.bulbBig : SIZE.bulb, rng() > .84 ? COLOUR_BULBS[n % COLOUR_BULBS.length] : WARM_BULB, LIGHT.bulb);
-	}
-	for (let n = 0; n < 4; n++) addLight(...at(-.9 + n * .6, TARP_APEX - .22, -.1), SIZE.bulb, WARM_BULB, LIGHT.bulb);
-	addLight(...at(-hw + .1, 1.9, -STALL_DEPTH / 2 + .1), SIZE.bulb, WARM_BULB, LIGHT.bulb);
-}
-/**
-* Bulbs strung from one pitch to the next, so a run reads as a single lit
-* frontage rather than as separate huts. This is the thing you see first at a
-* real festival: not the stalls, the line of lights over them.
-*/
-function buildRunStrings(sites, addLight) {
-	const hd = STALL_DEPTH / 2;
-	for (let i = 0; i < sites.length; i++) {
-		const a = sites[i];
-		const next = sites[i + 1];
-		if (!next || a.van || next.van) continue;
-		if (next.runId !== a.runId || next.runIndex !== a.runIndex + 1) continue;
-		const ba = stallBasis(a.yaw);
-		const bb = stallBasis(next.yaw);
-		const ax = a.position.x + ba.rightX * (STALL_WIDTH / 2) + ba.forwardX * (hd - .03);
-		const az = a.position.z + ba.rightZ * (STALL_WIDTH / 2) + ba.forwardZ * (hd - .03);
-		const bx = next.position.x - bb.rightX * (STALL_WIDTH / 2) + bb.forwardX * (hd - .03);
-		const bz = next.position.z - bb.rightZ * (STALL_WIDTH / 2) + bb.forwardZ * (hd - .03);
-		for (let n = 1; n < 3; n++) {
-			const t = n / 3;
-			addLight(ax + (bx - ax) * t, STALL_HEIGHT - .1 - Math.sin(t * Math.PI) * .1, az + (bz - az) * t, SIZE.bulb, WARM_BULB, LIGHT.bulb);
-		}
-	}
-}
-/** The warm tint each trade throws. Corn is redder; toys are cooler. */
-var GLOW_TINT = {
-	tea: [
-		1,
-		.68,
-		.38
-	],
-	snacks: [
-		1,
-		.64,
-		.32
-	],
-	corn: [
-		1,
-		.52,
-		.24
-	],
-	icecream: [
-		1,
-		.78,
-		.56
-	],
-	balloons: [
-		1,
-		.7,
-		.46
-	],
-	toys: [
-		.72,
-		.8,
-		1
-	],
-	"santa-caps": [
-		1,
-		.66,
-		.42
-	],
-	cottoncandy: [
-		1,
-		.72,
-		.8
-	]
-};
-function pushGlow(glows, site, at) {
-	const hd = STALL_DEPTH / 2;
-	const tint = GLOW_TINT[site.kind];
-	glows.push({
-		position: at(0, .045, hd + 1.5),
-		yaw: site.yaw,
-		flat: true,
-		width: 6.2,
-		height: 5.4,
-		tint,
-		strength: .46
-	});
-	glows.push({
-		position: at(0, 1.62, hd - .02),
-		yaw: site.yaw,
-		flat: false,
-		width: 2.9,
-		height: 2,
-		tint,
-		strength: .24
-	});
-}
-function buildVan(kit) {
-	const { site, index, at, panel, disc, addLight, glows, boards, vendors, customers, rng } = kit;
-	const b = stallBasis(site.yaw);
-	panel(.4, 1.3, -.2, [
-		3.4,
-		1.74,
-		2
-	], 0, "#f2ece0");
-	panel(-1.9, 1.05, -.2, [
-		1.2,
-		1.24,
-		1.9
-	], 0, "#f2ece0");
-	panel(-1.9, 1.5, .78, [
-		1.1,
-		.55,
-		.08
-	], 0, GLAZING);
-	panel(.4, .84, .82, [
-		3.3,
-		.22,
-		.06
-	], 0, "#c7211f");
-	panel(.6, 2.16, 1.12, [
-		2.6,
-		.05,
-		1.1
-	], .3, "#2f6fa8");
-	panel(.6, 1.56, 1, [
-		2,
-		.88,
-		.06
-	], 0, GLAZING);
-	panel(.6, 1.1, 1.06, [
-		2.1,
-		.06,
-		.34
-	], 0, "#d8c8a8");
-	panel(1.7, 2.66, -.2, [
-		.3,
-		.9,
-		.3
-	], 0, "#f4a6c0");
-	for (const along of [-1.7, 1.5]) for (const out of [.78, -1.1]) {
-		panel(along, .42, out, [
-			.09,
-			.84,
-			.84
-		], 0, IRON);
-		disc(along, .42, out, .01, .01, IRON, 4);
-	}
-	for (let n = 0; n < 9; n++) addLight(...at(-1 + n * .3, 2.06, 1.3), n % 3 === 0 ? SIZE.bulbBig : SIZE.bulb, n % 3 === 0 ? COLOUR_BULBS[n % COLOUR_BULBS.length] : WARM_BULB, LIGHT.bulb);
-	boards.push({
-		sign: boardFor("icecream", 0),
-		position: at(.6, 1.98, 1.09),
-		yaw: site.yaw,
-		width: 2.2,
-		glow: 1
-	});
-	glows.push({
-		position: at(.6, .045, 2.6),
-		yaw: site.yaw,
-		flat: true,
-		width: 6.6,
-		height: 5.6,
-		tint: GLOW_TINT.icecream,
-		strength: .5
-	});
-	glows.push({
-		position: at(.6, 1.6, 1.02),
-		yaw: site.yaw,
-		flat: false,
-		width: 2.4,
-		height: 1.3,
-		tint: GLOW_TINT.icecream,
-		strength: .3
-	});
-	vendors.push({
-		stall: index,
-		x: site.position.x + b.forwardX * .45,
-		z: site.position.z + b.forwardZ * .45,
-		yaw: site.yaw,
-		phase: rng() * Math.PI * 2,
-		palette: Math.floor(rng() * 1024),
-		station: -1
-	});
-	for (let s = 0; s < 3; s++) {
-		const station = STALL_STATIONS[s];
-		customers.push({
-			stall: index,
-			x: site.position.x + b.rightX * (station.along + .6) + b.forwardX * (station.out + .75),
-			z: site.position.z + b.rightZ * (station.along + .6) + b.forwardZ * (station.out + .75),
-			yaw: site.yaw + Math.PI + (rng() - .5) * .3,
-			phase: rng() * Math.PI * 2,
-			palette: Math.floor(rng() * 1024),
-			station: s
-		});
-	}
-}
-// src/world/shops/vendorWork.ts
-/**
-* What the people at a stall are DOING.
-*
-* Two rules shaped this file.
-*
-* 1. NO SECOND BODY SYSTEM. `src/world/stage/humanRig.ts` already has a jointed
-*    figure with real two-bone IK — you animate the HAND and the elbow works out
-*    where it has to go — and it is already shared between the stage band and
-*    these vendors. Everything here is hand targets for that rig. Nothing here
-*    builds a limb.
-*
-* 2. THE HANDS MUST ACTUALLY REACH. A vendor miming a stir 200 mm above the pan
-*    is worse than a statue, because it reads as broken rather than as still. So
-*    every target below is a point on a real piece of kit in `PROP`, and the
-*    Node check sweeps the whole cycle asserting that each working hand lands on
-*    its prop AND that the shoulder-to-hand distance never exceeds the rig's own
-*    0.5615 m reach — past which `clampToReach` silently pulls the hand short
-*    and the vendor mimes.
-*/
-function createVendorFrame() {
-	return {
-		activity: "work",
-		prop: new Vector3(),
-		hand: "left",
-		reach: 0
-	};
-}
-/** Distance from each hand to its own shoulder, before any clamping. */
-function rawReach(pose) {
-	return Math.max(pose.handLeft.distanceTo(pose.shoulderLeft), pose.handRight.distanceTo(pose.shoulderRight));
-}
-/**
-* Seconds of work before the vendor breaks off to take money, and seconds of
-* taking money before they go back to it. A vendor who only ever stirs is a
-* machine; one who only ever takes money never cooked anything.
-*/
-var WORK_SECONDS = 7.5;
-var MONEY_SECONDS = 3.2;
-var CYCLE = 10.7;
-var LEAN_WORK = .3;
-var LEAN_MONEY = .22;
-var stanceLeft = new Vector3(.14, 0, .02);
-var stanceRight = new Vector3(-.14, 0, -.02);
-/**
-* Pose a vendor for this instant. Fills `pose` and reports, in `out`, what they
-* are doing and where their working hand is — which is what makes the claim
-* "their hands reach the thing they are using" checkable rather than rhetorical.
-*/
-function poseVendor(pose, craft, time, phase, out) {
-	const clock = (time + phase * (CYCLE / (Math.PI * 2))) % CYCLE;
-	const money = clock >= WORK_SECONDS;
-	out.activity = money ? "money" : "work";
-	const sway = Math.sin(time * .7 + phase) * .06;
-	pose.footLeft.copy(stanceLeft);
-	pose.footRight.copy(stanceRight);
-	poseStanding(pose, {
-		pelvisY: BODY.hipY - .012 + Math.sin(time * 1.1 + phase) * .012,
-		footLeft: pose.footLeft,
-		footRight: pose.footRight,
-		lean: money ? LEAN_MONEY : LEAN_WORK,
-		twist: sway * 1.6,
-		sway
-	});
-	if (money) {
-		const give = (clock - WORK_SECONDS) / MONEY_SECONDS;
-		const reach = Math.sin(Math.min(give, 1) * Math.PI);
-		pose.handLeft.set(PROP.handover.x, PROP.handover.y + reach * .03, PROP.handover.z - .06 + reach * .06);
-		pose.handRight.set(PROP.cash.x, PROP.cash.y + reach * .07, PROP.cash.z);
-		out.prop.copy(pose.handLeft);
-		out.hand = "left";
-	} else poseCraft(pose, craft, time, phase, out);
-	out.reach = rawReach(pose);
-	poseArms(pose, .8, .4);
-	pose.headYaw = Math.sin(time * .4 + phase) * .3;
-	pose.headPitch = money ? .06 : .26;
-}
-function poseCraft(pose, craft, time, phase, out) {
-	switch (craft) {
-		case "pour": {
-			const beat = (time * .42 + phase) % 3;
-			if (beat < 1) {
-				pose.handLeft.set(PROP.urn.x, PROP.urn.y - .08, PROP.urn.z + .04);
-				pose.handRight.set(-.16, 1, .34);
-				out.prop.set(PROP.urn.x, PROP.urn.y - .08, PROP.urn.z + .04);
-				out.hand = "left";
-			} else {
-				const swing = beat < 2 ? beat - 1 : 3 - beat;
-				const high = 1.5 + Math.sin(Math.min(swing, 1) * Math.PI) * .12;
-				if (beat < 2) {
-					pose.handLeft.set(.26, high, .26);
-					pose.handRight.set(-.18, 1, .34);
-				} else {
-					pose.handLeft.set(.22, 1, .3);
-					pose.handRight.set(-.2, high, .24);
-				}
-				out.prop.copy(beat < 2 ? pose.handLeft : pose.handRight);
-				out.hand = beat < 2 ? "left" : "right";
-			}
-			break;
-		}
-		case "fry": {
-			const turn = time * 1.6 + phase;
-			pose.handLeft.set(PROP.work.x + Math.cos(turn) * .09, PROP.work.y + .14 + Math.sin(turn * 2) * .02, PROP.work.z + Math.sin(turn) * .07);
-			pose.handRight.set(-.42, 1, .3);
-			out.prop.copy(pose.handLeft);
-			out.hand = "left";
-			break;
-		}
-		case "turn": {
-			const roll = time * 1.1 + phase;
-			const slide = Math.sin(roll * .4) * .2;
-			pose.handLeft.set(PROP.work.x + slide + .17, PROP.work.y + .09, PROP.work.z + .03);
-			pose.handRight.set(PROP.work.x + slide - .17, PROP.work.y + .09, PROP.work.z + .03);
-			out.prop.set(PROP.work.x + slide, PROP.work.y + .09, PROP.work.z + .03);
-			out.hand = "both";
-			break;
-		}
-		case "scoop": {
-			const dig = (time * .5 + phase) % 1;
-			const lift = Math.sin(dig * Math.PI);
-			pose.handRight.set(PROP.work.x - .18 + Math.cos(dig * Math.PI * 2) * .07, PROP.work.y - .07 + lift * .3, PROP.work.z + .02 + lift * .1);
-			pose.handLeft.set(.3, 1.1 + lift * .06, .34);
-			out.prop.copy(pose.handRight);
-			out.hand = "right";
-			break;
-		}
-		case "spin": {
-			const turn = time * 2.3 + phase;
-			pose.handRight.set(PROP.work.x + Math.cos(turn) * .2, PROP.work.y + .16, PROP.work.z + Math.sin(turn) * .14);
-			pose.handLeft.set(.34, 1.02, .3);
-			out.prop.copy(pose.handRight);
-			out.hand = "right";
-			break;
-		}
-		default: {
-			const fold = time * 1.3 + phase;
-			pose.handLeft.set(.13, 1.08 + Math.sin(fold) * .03, .4 + Math.cos(fold) * .02);
-			pose.handRight.set(-.13, 1.08 + Math.sin(fold + 1.7) * .03, .4);
-			out.prop.copy(pose.handLeft).add(pose.handRight).multiplyScalar(.5);
-			out.hand = "both";
-			break;
-		}
-	}
-}
-/**
-* Pose a customer. `served` leans on the counter with a hand out over it;
-* `waiting` shifts weight, reads the board and checks a phone; `leaving` walks
-* away with what they bought, which is the detail that makes a queue read as a
-* queue rather than as a row of statues facing a hut.
-*/
-function poseCustomer(pose, role, time, phase, walk, carries) {
-	const sway = Math.sin(time * .6 + phase) * .05;
-	if (role === "leaving") {
-		const step = walk * Math.PI * 2;
-		const swing = Math.sin(step);
-		pose.footLeft.set(.12, Math.max(0, swing) * .09, swing * .3);
-		pose.footRight.set(-.12, Math.max(0, -swing) * .09, -swing * .3);
-		poseStanding(pose, {
-			pelvisY: BODY.hipY - .02 - Math.abs(Math.cos(step)) * .018,
-			footLeft: pose.footLeft,
-			footRight: pose.footRight,
-			lean: .1,
-			twist: -swing * .14,
-			sway: sway * .5
-		});
-		pose.handLeft.set(.24, 1.08, .26);
-		pose.handRight.set(-.2, .96 - swing * .06, -swing * .22);
-		const reach = rawReach(pose);
-		poseArms(pose, .75, .5);
-		pose.headYaw = Math.sin(time * .5 + phase) * .28;
-		pose.headPitch = carries ? .18 : .04;
-		return reach;
-	}
-	pose.footLeft.set(.13, 0, .03 + sway * .2);
-	pose.footRight.set(-.13, 0, -.03 - sway * .2);
-	if (role === "served") {
-		const take = (time * .42 + phase) % 1;
-		const stretch = Math.sin(Math.min(take * 1.4, 1) * Math.PI);
-		poseStanding(pose, {
-			pelvisY: BODY.hipY - .03,
-			footLeft: pose.footLeft,
-			footRight: pose.footRight,
-			lean: .4,
-			twist: sway,
-			sway
-		});
-		pose.handLeft.set(-.02, 1.1 + stretch * .04, .46 + stretch * .05);
-		pose.handRight.set(0, .95, .4);
-		const reach = rawReach(pose);
-		poseArms(pose, .7, .45);
-		pose.headYaw = sway * 2;
-		pose.headPitch = .2;
-		return reach;
-	}
-	const bored = (time * .25 + phase) % 2;
-	poseStanding(pose, {
-		pelvisY: BODY.hipY - .01 + Math.sin(time * .9 + phase) * .01,
-		footLeft: pose.footLeft,
-		footRight: pose.footRight,
-		lean: .06,
-		twist: sway * 1.2,
-		sway: sway * 1.6
-	});
-	if (bored < 1) {
-		pose.handLeft.set(.1, 1.2, .3);
-		pose.handRight.set(-.1, 1.18, .28);
-		pose.headPitch = -.3;
-	} else if (carries) {
-		pose.handLeft.set(.2, 1.06, .24);
-		pose.handRight.set(-.2, .92, .04);
-		pose.headPitch = .16;
-	} else {
-		pose.handLeft.set(.21, .95, .06);
-		pose.handRight.set(-.21, .95, .06);
-		pose.headPitch = -.34;
-	}
-	const reach = rawReach(pose);
-	poseArms(pose, .8, .5);
-	pose.headYaw = Math.sin(time * .35 + phase * 1.6) * .4;
-	return reach;
-}
-/** True when a waiting customer has their phone out this instant. */
-function phoneIsOut(role, time, phase) {
-	if (role !== "waiting") return false;
-	return (time * .25 + phase) % 2 < 1;
-}
-/**
-* CLOTHES THAT ARE NOT HOLES IN THE FRAME.
-*
-* `stage/humanRig.ts` ships its own palette and this module used it. Measured
-* through daylight.ts's night keyframe, ACES filmic and the night grade, in the
-* shade under a tarpaulin, those colours resolve to:
-*
-*   navy shirt  #1c2742  ->  0.1% display luminance
-*   black shirt #2b2b33  ->  1.3%
-*   trousers    #15181f  ->  0.0%
-*   trousers    #20242e  ->  0.3%
-*   hair        #17171c  ->  0.0%
-*   shoes       #1a1a1e  ->  0.0%
-*
-* On a stage that is fine: the stage has its own rig throwing hundreds of lux
-* at the band. A vendor stands under a tarpaulin lit by nine bare bulbs, and at
-* those numbers their legs are a void with a shirt floating over them. Every
-* value below clears 4.9%, and the ones in the comments are what the Node check
-* prints. The band's palette is deliberately left alone.
-*
-* Skin is unchanged: the darkest of the rig's five tones measures 10.4%.
-*/
-var STALL_SKIN = [
-	"#8d5a3b",
-	"#a9714a",
-	"#6f4529",
-	"#c08a5e",
-	"#7d4e30"
-];
-var STALL_SHIRT = [
-	"#36425e",
-	"#c2342f",
-	"#f2f2ef",
-	"#1f6b4d",
-	"#45454c",
-	"#e0b23c",
-	"#6a4a96"
-];
-var STALL_TROUSERS = [
-	"#3a404e",
-	"#4a5260",
-	"#38414f",
-	"#6b5b45"
-];
-/** A palette for somebody who works or queues at a stall, at night, outdoors. */
-function stallPalette(rng) {
-	return {
-		skin: STALL_SKIN[Math.floor(rng() * STALL_SKIN.length)],
-		shirt: STALL_SHIRT[Math.floor(rng() * STALL_SHIRT.length)],
-		trousers: STALL_TROUSERS[Math.floor(rng() * STALL_TROUSERS.length)],
-		hair: rng() > .7 ? "#4a4036" : "#44392f",
-		shoe: rng() > .5 ? "#43372c" : "#4a4036"
-	};
-}
-var GLASS = new Color("#d8d2c2");
-var CHAI = new Color("#b07a3c");
-var LADLE = new Color("#8c8f94");
-var COB = new Color("#e8c23c");
-var CONE = new Color("#e2d6b8");
-var SCOOP = new Color("#f2ece0");
-var FLOSS = new Color("#ff9ec4");
-var NOTE = new Color("#b9c9a8");
-var PHONE = new Color("#12141a");
-var propA = new Vector3();
-var propB = new Vector3();
-/** Draw whatever is in the vendor's hands. At most three extra parts. */
-function drawVendorProps(sink, pose, craft, frame) {
-	if (frame.activity === "money") {
-		propA.set(pose.handLeft.x, pose.handLeft.y + .01, pose.handLeft.z + .03);
-		sink.block(propA, 0, .07, .002, .14, NOTE);
-		return;
-	}
-	switch (craft) {
-		case "pour": {
-			for (const hand of [pose.handLeft, pose.handRight]) {
-				propA.set(hand.x, hand.y - .05, hand.z);
-				propB.set(hand.x, hand.y + .07, hand.z);
-				sink.bone(propA, propB, .035, GLASS);
-			}
-			const high = pose.handLeft.y > pose.handRight.y ? pose.handLeft : pose.handRight;
-			const low = pose.handLeft.y > pose.handRight.y ? pose.handRight : pose.handLeft;
-			if (high.y - low.y > .2) {
-				propA.set(high.x, high.y - .02, high.z);
-				propB.set(low.x, low.y + .08, low.z);
-				sink.bone(propA, propB, .006, CHAI);
-			}
-			break;
-		}
-		case "fry":
-			propA.copy(pose.handLeft);
-			propB.set(PROP.work.x, PROP.work.y + .02, PROP.work.z);
-			sink.bone(propA, propB, .009, LADLE);
-			sink.ball(propB, .05, LADLE, .5);
-			break;
-		case "turn":
-			sink.bone(pose.handLeft, pose.handRight, .03, COB);
-			break;
-		case "scoop":
-			propA.copy(pose.handRight);
-			propB.set(pose.handRight.x, pose.handRight.y - .14, pose.handRight.z + .03);
-			sink.bone(propA, propB, .008, LADLE);
-			sink.ball(propB, .035, SCOOP);
-			propA.copy(pose.handLeft);
-			propB.set(pose.handLeft.x, pose.handLeft.y + .1, pose.handLeft.z);
-			sink.bone(propA, propB, .027, CONE);
-			break;
-		case "spin":
-			propA.copy(pose.handRight);
-			propB.set(pose.handRight.x, pose.handRight.y - .16, pose.handRight.z + .04);
-			sink.bone(propA, propB, .007, CONE);
-			sink.ball(propB, .08, FLOSS);
-			break;
-		default:
-			propA.set((pose.handLeft.x + pose.handRight.x) / 2, (pose.handLeft.y + pose.handRight.y) / 2 - .04, (pose.handLeft.z + pose.handRight.z) / 2);
-			propB.set(propA.x, propA.y + .13, propA.z);
-			sink.bone(propA, propB, .04, CONE);
-	}
-}
-/** Draw what a customer is holding: a glass, a cone, or a phone. */
-function drawCustomerProps(sink, pose, role, carries, phoneOut) {
-	if (phoneOut) {
-		propA.set((pose.handLeft.x + pose.handRight.x) / 2, (pose.handLeft.y + pose.handRight.y) / 2 + .02, (pose.handLeft.z + pose.handRight.z) / 2 + .02);
-		sink.block(propA, 0, .075, .15, .008, PHONE);
-		return;
-	}
-	if (!carries) return;
-	propA.copy(pose.handLeft);
-	propB.set(pose.handLeft.x, pose.handLeft.y + (role === "leaving" ? .12 : .09), pose.handLeft.z);
-	sink.bone(propA, propB, role === "leaving" ? .038 : .032, role === "leaving" ? CONE : GLASS);
-}
-// src/world/shops/Stalls.tsx
-/**
-* How far away a stall still gets its vendor posed with full IK, and how many
-* stalls at a time. Posing is 24 matrix composes a figure, so this is the knob.
-*
-* Nine is chosen against the bazaar's own geometry rather than plucked: standing
-* in the lane you can see the four pitches on each side of you plus the van at
-* the end, and standing at the ring you can see about five of a six-pitch run.
-* Nine therefore covers everything a person can actually look at, and the
-* remaining pitches cost nothing until you walk to them.
-*/
-var VENDOR_STALLS = 9;
-/**
-* Customers are three bodies a pitch, so they are capped harder. Five pitches
-* of queue is still fifteen people, which at a counter is a crowd.
-*/
-var CUSTOMER_STALLS = 5;
-/** Figures the rig has to have room for, worst case. */
-var FIGURE_BUDGET = VENDOR_STALLS + CUSTOMER_STALLS * STALL_STATIONS.length;
-/**
-* Every third pitch has somebody walking away from it with what they bought,
-* on a slow circuit in front of the counter. A queue where nobody ever leaves
-* is a waxwork; this is the cheapest possible fix for it.
-*/
-var LEAVER_EVERY = 3;
-var LEAVER_PERIOD = 9.4;
-var LEAVER_CENTRE_OUT = 3.6;
-var LEAVER_RADIUS_ALONG = 2;
-var LEAVER_RADIUS_OUT = 1.3;
-function Stalls({ night, rings = ["veli"], seed = 3112 }) {
-	const build = (0, import_react.useMemo)(() => {
-		const sites = stallSites(rings, seed);
-		const market = buildStalls(sites, seed);
-		const marketMaterial = new MeshStandardMaterial({
-			vertexColors: true,
-			roughness: .9,
-			metalness: .04
-		});
-		const atlas = buildSignAtlas(market.signRequests, STALL_SIGN_LAYOUT);
-		const signs = createSignMesh(atlas, market.boards);
-		signs.mesh.castShadow = false;
-		signs.mesh.receiveShadow = false;
-		const lightGeometry = new BufferGeometry();
-		lightGeometry.setAttribute("position", new BufferAttribute(market.lights.positions, 3));
-		lightGeometry.setAttribute("aSeed", new BufferAttribute(market.lights.seeds, 1));
-		lightGeometry.setAttribute("aSize", new BufferAttribute(market.lights.sizes, 1));
-		lightGeometry.setAttribute("aTint", new BufferAttribute(market.lights.tints, 3));
-		lightGeometry.setAttribute("aKind", new BufferAttribute(market.lights.kinds, 1));
-		lightGeometry.boundingSphere = new Sphere(new Vector3(...market.lights.centre), market.lights.radius + 1.2);
-		const glowGeometry = new PlaneGeometry(1, 1);
-		const glowCount = Math.max(market.glows.length, 1);
-		const glowTints = new Float32Array(glowCount * 3);
-		const glowStrengths = new Float32Array(glowCount);
-		market.glows.forEach((glow, i) => {
-			glowTints[i * 3] = glow.tint[0];
-			glowTints[i * 3 + 1] = glow.tint[1];
-			glowTints[i * 3 + 2] = glow.tint[2];
-			glowStrengths[i] = glow.strength;
-		});
-		glowGeometry.setAttribute("aTint", new InstancedBufferAttribute(glowTints, 3));
-		glowGeometry.setAttribute("aStrength", new InstancedBufferAttribute(glowStrengths, 1));
-		const balloonGeometry = new SphereGeometry(1, 6, 4);
-		const balloons = new InstancedMesh(balloonGeometry, new MeshStandardMaterial({
-			roughness: .3,
-			metalness: .05
-		}), Math.max(market.balloons.length, 1));
-		balloons.instanceColor = new InstancedBufferAttribute(new Float32Array(balloons.count * 3).fill(1), 3);
-		balloons.castShadow = true;
-		balloons.frustumCulled = false;
-		balloons.count = market.balloons.length;
-		const balloonColour = new Color();
-		const BALLOON_COLORS = [
-			"#ff3d5f",
-			"#ffd23c",
-			"#2fa8d6",
-			"#36c26b",
-			"#b45bd6"
-		];
-		market.balloons.forEach((_unused, i) => {
-			balloonColour.set(BALLOON_COLORS[i % BALLOON_COLORS.length]);
-			balloons.setColorAt(i, balloonColour);
-		});
-		if (balloons.instanceColor) balloons.instanceColor.needsUpdate = true;
-		const figureParts = createFigureParts(FIGURE_BUDGET, {
-			cylinders: FIGURE_BUDGET * 3,
-			spheres: FIGURE_BUDGET * 2,
-			boxes: FIGURE_BUDGET * 1
-		});
-		const paletteRng = createRng(seed * 7919 + 13 >>> 0);
-		const palettes = [];
-		for (let i = 0; i < 64; i++) palettes.push(stallPalette(paletteRng));
-		const vendorRuntime = market.vendors.map((vendor) => ({
-			pose: createPose(),
-			palette: palettes[vendor.palette % palettes.length]
-		}));
-		const customerRuntime = market.customers.map((customer) => ({
-			pose: createPose(),
-			palette: palettes[customer.palette % palettes.length]
-		}));
-		const customersByStall = /* @__PURE__ */ new Map();
-		market.customers.forEach((customer, i) => {
-			const list = customersByStall.get(customer.stall);
-			if (list) list.push(i);
-			else customersByStall.set(customer.stall, [i]);
-		});
-		const vendorByStall = [];
-		market.vendors.forEach((vendor, i) => {
-			vendorByStall[vendor.stall] = i;
-		});
-		return {
-			sites,
-			market,
-			marketMaterial,
-			atlas,
-			signs,
-			lightGeometry,
-			glowGeometry,
-			balloonGeometry,
-			balloons,
-			figureParts,
-			vendorRuntime,
-			customerRuntime,
-			customersByStall,
-			vendorByStall,
-			order: sites.map((_unused, i) => i),
-			distances: new Float64Array(sites.length),
-			glowCount: market.glows.length
-		};
-	}, [rings, seed]);
-	(0, import_react.useEffect)(() => {
-		const current = build;
-		return () => {
-			current.market.geometry.dispose();
-			current.marketMaterial.dispose();
-			current.signs.dispose();
-			current.atlas.dispose();
-			current.lightGeometry.dispose();
-			current.glowGeometry.dispose();
-			current.balloonGeometry.dispose();
-			current.balloons.material.dispose();
-			current.figureParts.dispose();
-		};
-	}, [build]);
-	const lightUniforms = (0, import_react.useMemo)(() => ({
-		uTime: { value: 0 },
-		uNight: { value: 1 },
-		uPixelScale: { value: 1200 }
-	}), []);
-	const glowUniforms = (0, import_react.useMemo)(() => ({ uNight: { value: 1 } }), []);
-	const lightMaterial = (0, import_react.useRef)(null);
-	const glowMaterial = (0, import_react.useRef)(null);
-	const glowMesh = (0, import_react.useRef)(null);
-	const dummy = (0, import_react.useMemo)(() => new Object3D(), []);
-	const vendorFrame = (0, import_react.useMemo)(() => createVendorFrame(), []);
-	const glowsWritten = (0, import_react.useRef)(false);
-	useFrame((state) => {
-		const time = state.clock.elapsedTime;
-		const lit = .1 + .9 * night;
-		const { market } = build;
-		if (lightMaterial.current) {
-			const uniforms = lightMaterial.current.uniforms;
-			uniforms.uTime.value = time;
-			uniforms.uNight.value = lit;
-			const camera = state.camera;
-			const fov = typeof camera.fov === "number" ? camera.fov : 75;
-			const height = state.gl.domElement.height || 1080;
-			uniforms.uPixelScale.value = height / Math.tan(fov * Math.PI / 360);
-		}
-		if (glowMaterial.current) glowMaterial.current.uniforms.uNight.value = lit;
-		build.signs.update(lit, time);
-		if (!glowsWritten.current && glowMesh.current) {
-			const mesh = glowMesh.current;
-			market.glows.forEach((glow, i) => {
-				dummy.position.set(glow.position[0], glow.position[1], glow.position[2]);
-				dummy.rotation.set(glow.flat ? -Math.PI / 2 : 0, glow.yaw, 0, "YXZ");
-				dummy.scale.set(glow.width, glow.height, 1);
-				dummy.updateMatrix();
-				mesh.setMatrixAt(i, dummy.matrix);
-			});
-			mesh.instanceMatrix.needsUpdate = true;
-			glowsWritten.current = true;
-		}
-		const { balloons } = build;
-		market.balloons.forEach((balloon, i) => {
-			const bobX = Math.sin(time * .9 + balloon.phase) * .07;
-			const bobZ = Math.cos(time * .73 + balloon.phase * 1.7) * .06;
-			dummy.position.set(balloon.anchor.x + balloon.offset.x + bobX, balloon.anchor.y + balloon.offset.y + Math.sin(time * 1.4 + balloon.phase) * .03, balloon.anchor.z + balloon.offset.z + bobZ);
-			dummy.rotation.set(bobZ * .5, 0, -bobX * .5);
-			dummy.scale.set(balloon.radius, balloon.radius * 1.22, balloon.radius);
-			dummy.updateMatrix();
-			balloons.setMatrixAt(i, dummy.matrix);
-		});
-		if (market.balloons.length > 0) balloons.instanceMatrix.needsUpdate = true;
-		const { sites, order, distances, figureParts } = build;
-		const camera = state.camera.position;
-		for (let i = 0; i < sites.length; i++) {
-			const dx = sites[i].position.x - camera.x;
-			const dz = sites[i].position.z - camera.z;
-			distances[i] = dx * dx + dz * dz;
-		}
-		order.sort((a, b) => distances[a] - distances[b]);
-		figureParts.begin();
-		const cut = 2704;
-		const vendorLimit = Math.min(VENDOR_STALLS, order.length);
-		for (let rank = 0; rank < vendorLimit; rank++) {
-			const stall = order[rank];
-			if (distances[stall] > cut) break;
-			poseStallVendor(build, stall, time, vendorFrame);
-			if (rank < CUSTOMER_STALLS) poseStallQueue(build, stall, time);
-		}
-		figureParts.end();
-	});
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("group", {
-		name: "stalls",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("mesh", {
-				geometry: build.market.geometry,
-				material: build.marketMaterial,
-				castShadow: true,
-				receiveShadow: true
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("primitive", { object: build.signs.mesh }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("instancedMesh", {
-				ref: glowMesh,
-				args: [
-					build.glowGeometry,
-					void 0,
-					Math.max(build.glowCount, 1)
-				],
-				count: build.glowCount,
-				frustumCulled: false,
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("shaderMaterial", {
-					ref: glowMaterial,
-					vertexShader: glowVertexShader,
-					fragmentShader: glowFragmentShader,
-					uniforms: glowUniforms,
-					transparent: true,
-					depthWrite: false,
-					side: 2,
-					blending: 2
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("primitive", { object: build.balloons }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("primitive", { object: build.figureParts.group }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("points", {
-				geometry: build.lightGeometry,
-				frustumCulled: false,
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("shaderMaterial", {
-					ref: lightMaterial,
-					vertexShader: lightVertexShader,
-					fragmentShader: lightFragmentShader,
-					uniforms: lightUniforms,
-					transparent: true,
-					depthWrite: false,
-					blending: 2
-				})
-			})
-		]
-	});
-}
-/** Pose and draw the vendor behind one counter. */
-function poseStallVendor(build, stall, time, frame) {
-	const which = build.vendorByStall[stall];
-	if (which === void 0) return;
-	const vendor = build.market.vendors[which];
-	const runtime = build.vendorRuntime[which];
-	const site = build.sites[vendor.stall];
-	build.figureParts.sink.setPlacement(vendor.x, 0, vendor.z, vendor.yaw);
-	poseVendor(runtime.pose, site.craft, time, vendor.phase, frame);
-	writeFigure(build.figureParts.sink, runtime.pose, runtime.palette);
-	drawVendorProps(build.figureParts.sink, runtime.pose, site.craft, frame);
-}
-/** Pose and draw everybody queueing at one counter. */
-function poseStallQueue(build, stall, time) {
-	const indices = build.customersByStall.get(stall);
-	if (!indices) return;
-	const site = build.sites[stall];
-	const forwardX = Math.sin(site.yaw);
-	const forwardZ = Math.cos(site.yaw);
-	const rightX = forwardZ;
-	const rightZ = -forwardX;
-	for (const index of indices) {
-		const customer = build.market.customers[index];
-		const runtime = build.customerRuntime[index];
-		let role = STALL_STATIONS[customer.station].role;
-		const leaves = customer.station === 2 && stall % LEAVER_EVERY === 0;
-		let x = customer.x;
-		let z = customer.z;
-		let yaw = customer.yaw;
-		let walk = 0;
-		if (leaves) {
-			role = "leaving";
-			const angle = (time + customer.phase * (LEAVER_PERIOD / (Math.PI * 2))) % LEAVER_PERIOD / LEAVER_PERIOD * Math.PI * 2;
-			const along = Math.sin(angle) * LEAVER_RADIUS_ALONG;
-			const out = LEAVER_CENTRE_OUT - Math.cos(angle) * LEAVER_RADIUS_OUT;
-			x = site.position.x + rightX * along + forwardX * out;
-			z = site.position.z + rightZ * along + forwardZ * out;
-			const dAlong = Math.cos(angle) * LEAVER_RADIUS_ALONG;
-			const dOut = Math.sin(angle) * LEAVER_RADIUS_OUT;
-			yaw = Math.atan2(rightX * dAlong + forwardX * dOut, rightZ * dAlong + forwardZ * dOut);
-			walk = (time * .95 + customer.phase) % 1;
-		}
-		const carries = role === "leaving" || customer.station === 0;
-		const phone = phoneIsOut(role, time, customer.phase);
-		build.figureParts.sink.setPlacement(x, 0, z, yaw);
-		poseCustomer(runtime.pose, role, time, customer.phase, walk, carries);
-		writeFigure(build.figureParts.sink, runtime.pose, runtime.palette);
-		drawCustomerProps(build.figureParts.sink, runtime.pose, role, carries, phone);
-	}
 }
 // src/world/stage/beatClock.ts
 var BEATS_PER_BAR = 4;
@@ -37989,13 +38596,6 @@ var VELI_TO_MARINE = [
 	0,
 	TREE$1[1] - VELI_GROUND[1]
 ];
-/**
-* How far out the city is built. Deliberately TIGHT: the festival -- ground,
-* tree, park, promenade, bridge and the water -- fits inside about 420 m, and
-* everything past that is city the visitor never walks to. A wide radius cost
-* frame rate and made the festival itself look small in frame.
-*/
-var CITY_RADIUS = 230;
 var ORBIT_POSITION = [
 	46,
 	118,
@@ -38141,7 +38741,7 @@ function Scene({ daylight, intensity, inWorld, appearance, audio, phase, seconds
 		}),
 		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(FortKochiCity, {
 			night,
-			radius: CITY_RADIUS,
+			radius: 230,
 			center: WORLD_CENTER,
 			roads: false,
 			buildings: false
@@ -38626,11 +39226,11 @@ var SystemTimers = class {
 				label: labelOf(original, subscription.priority, index),
 				priority: subscription.priority,
 				original,
+				wrapper: noop,
 				ref,
 				samples: []
 			};
-			this.slots.push(slot);
-			ref.current = (...args) => {
+			slot.wrapper = (...args) => {
 				const start = performance.now();
 				try {
 					return slot.original(...args);
@@ -38638,7 +39238,25 @@ var SystemTimers = class {
 					slot.samples.push(performance.now() - start);
 				}
 			};
+			this.slots.push(slot);
+			ref.current = slot.wrapper;
 		});
+	}
+	/**
+	* Re-wrap anything React has unwrapped since the last call. Cheap: one
+	* identity comparison per system. Call it once a frame -- see the header for
+	* why not doing so produced a table of zeroes.
+	*/
+	refresh() {
+		if (!this.installed) return;
+		for (const slot of this.slots) {
+			const current = slot.ref.current;
+			if (current === slot.wrapper) continue;
+			if (typeof current !== "function") continue;
+			this.refreshCount++;
+			slot.original = current;
+			slot.ref.current = slot.wrapper;
+		}
 	}
 	/** Throw away collected samples without unwrapping. */
 	reset() {
@@ -38658,6 +39276,8 @@ var SystemTimers = class {
 		for (const slot of this.slots) total += summarise(slot.samples).median;
 		return total;
 	}
+	/** How many times React has replaced a wrapped callback. */
+	refreshCount = 0;
 	/** Put the original callbacks back. Always do this when you are done. */
 	uninstall() {
 		if (!this.installed) return;
@@ -38666,6 +39286,8 @@ var SystemTimers = class {
 		this.installed = false;
 	}
 };
+/** Placeholder until the real wrapper closes over its own slot. */
+function noop() {}
 function labelOf(fn, priority, index) {
 	if (fn.name.length > 0 && fn.name !== "anonymous") return `${fn.name} (p${priority})`;
 	const snippet = fn.toString().replace(/^[^=]*=>\s*\{?/, "").replace(/^\s*function[^{]*\{/, "").replace(/\s+/g, " ").trim().slice(0, 72);
@@ -38795,9 +39417,9 @@ async function runPerfProbe(store, options = {}) {
 		systems.install();
 		const buffer = renderer.getDrawingBufferSize(new Vector2());
 		const baselineBefore = await measureCalibration(timer, calibration, 24);
-		const frame = await measurePhase(timer, renderer, frames);
+		const frame = await measurePhase(timer, renderer, frames, systems);
 		systems.reset();
-		const framed = await measurePhase(timer, renderer, frames);
+		const framed = await measurePhase(timer, renderer, frames, systems);
 		const systemReport = systems.report();
 		const census = censusOf(scene);
 		const attribution = [];
@@ -38809,7 +39431,7 @@ async function runPerfProbe(store, options = {}) {
 				if (node.triangles < minTriangles && node.drawables === 0) continue;
 				const was = node.object.visible;
 				node.object.visible = false;
-				const without = await measurePhase(timer, renderer, attributionFrames);
+				const without = await measurePhase(timer, renderer, attributionFrames, systems);
 				node.object.visible = was;
 				attribution.push({
 					label: node.label,
@@ -38818,7 +39440,7 @@ async function runPerfProbe(store, options = {}) {
 					calls: baselineCalls - without.draws.calls,
 					triangles: baselineTriangles - without.draws.triangles
 				});
-				await measurePhase(timer, renderer, 4);
+				await measurePhase(timer, renderer, 4, systems);
 			}
 		} else if (attribute) warnings.push("Attribution skipped: it needs GPU timing to mean anything.");
 		const baselineAfter = await measureCalibration(timer, calibration, 24);
@@ -38829,6 +39451,7 @@ async function runPerfProbe(store, options = {}) {
 		if (drift > .25) warnings.push(`Calibration drifted ${(drift * 100).toFixed(0)}% between the start and end of the run: the machine's load changed under the measurement. Treat the absolute milliseconds as indicative only; the ratios are still usable.`);
 		if (timer && timer.disjointCount > 0) warnings.push(`${timer.disjointCount} GPU samples discarded as disjoint (driver or power-state switch mid-query).`);
 		if (timer && timer.droppedCount > 0) warnings.push(`${timer.droppedCount} GPU spans refused because the query backlog was full: results stopped coming back, which usually means a second timer is open on this context or the context was lost. Reload before trusting this run.`);
+		if (systems.refreshCount > 0) warnings.push(`React replaced a wrapped useFrame callback ${systems.refreshCount} times during the run. That is the scene subtree re-rendering (the countdown is a prop on <Scene>), and it is itself a CPU cost worth looking at.`);
 		if (timer && timer.skippedCount > frames / 4) warnings.push(`${timer.skippedCount} GPU spans skipped because a query was already open on the context. Another measurement is probably running in this page.`);
 		for (const entry of attribution) entry.gpuBaselines = baselineMs > 0 ? round(entry.gpuMs / baselineMs, 3) : 0;
 		attribution.sort((a, b) => b.gpuMs - a.gpuMs);
@@ -38886,7 +39509,7 @@ async function runPerfProbe(store, options = {}) {
 * `TIME_ELAPSED_EXT` query may be open at a time and so finer grain is simply
 * not available. Finer grain comes from differences, not from nesting.
 */
-function measurePhase(timer, renderer, frames) {
+function measurePhase(timer, renderer, frames, systems) {
 	return new Promise((resolve, reject) => {
 		const gpu = [];
 		const cpu = [];
@@ -38906,6 +39529,7 @@ function measurePhase(timer, renderer, frames) {
 		};
 		let drawFrames = 0;
 		const stopBefore = addEffect(() => {
+			systems?.refresh();
 			cpuStart = performance.now();
 			renderer.info.reset();
 			timer?.begin();

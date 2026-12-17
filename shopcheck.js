@@ -4,6 +4,7 @@ import {
 } from '/src/world/shops/stallShaders.ts'
 import { stallSites } from '/src/world/shops/stallLayout.ts'
 import { buildStalls } from '/src/world/shops/stallBuild.ts'
+import { buildSignAtlas, createSignMesh, STALL_SIGN_LAYOUT } from '/src/world/shops/signAtlas.ts'
 
 const lines = []
 const say = (s) => { lines.push(s); document.getElementById('out').textContent = lines.join('\n') }
@@ -31,10 +32,30 @@ const market = buildStalls(stallSites(['veli'], 3112), 3112)
 say('baked triangles ' + market.triangles + ', emissive points ' + market.lights.count + ', glow quads ' + market.glows.length)
 
 const scene = new THREE.Scene()
+// The real night sky colour, so "black" in the readback means a hole and not
+// just the clear colour.
+scene.background = new THREE.Color('#091733')
 const camera = new THREE.PerspectiveCamera(75, 1.5, 0.1, 500)
-const c = market.lights.centre
-camera.position.set(c[0] + 6, 1.7, c[2] + 6)
-camera.lookAt(c[0], 1.6, c[2])
+// Stand at a counter, at eye height, where the player will be: 4.2 m out from
+// the stall in the middle of the longest run, looking straight at it.
+const sites = stallSites(['veli'], 3112)
+const pick = Number(new URLSearchParams(location.search).get('pitch') ?? 2)
+const site = sites[pick]
+const fx = Math.sin(site.yaw), fz = Math.cos(site.yaw)
+camera.position.set(site.position.x + fx * 4.2, 1.7, site.position.z + fz * 4.2)
+camera.lookAt(site.position.x, 1.5, site.position.z)
+say('standing 4.2 m off pitch ' + pick + ' (' + site.kind + ', ' + site.craft + ') at eye height 1.7 m')
+
+// A stand-in for the terrain, at exactly y = 0 like the real one, in the
+// ground shader's night albedo, so the additive pools land on something.
+const groundMat = new THREE.MeshStandardMaterial({ color: '#5c6747', roughness: 1 })
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), groundMat)
+ground.rotation.x = -Math.PI / 2
+// UNDER THE STALLS, not at the world origin: the market is at x~295, z~1577 in
+// survey metres, so a plane centred on 0,0 is 1.6 km away and the additive
+// pools glow against bare sky instead of against dust.
+ground.position.set(site.position.x, 0, site.position.z)
+scene.add(ground)
 
 // Exactly the three materials Stalls.tsx mounts.
 const baked = new THREE.Mesh(market.geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.04 }))
@@ -77,6 +98,14 @@ market.glows.forEach((g, i) => {
 glows.frustumCulled = false
 scene.add(glows)
 
+// The hand-lettered boards, which need a canvas and so cannot be checked in
+// Node at all -- this is the only place they get compiled and drawn.
+const atlas = buildSignAtlas(market.signRequests, STALL_SIGN_LAYOUT)
+const signs = createSignMesh(atlas, market.boards)
+signs.update(1, 3.2)
+scene.add(signs.mesh)
+say('sign atlas ' + STALL_SIGN_LAYOUT.width + 'x' + STALL_SIGN_LAYOUT.height + ' carrying ' + market.signRequests.length + ' painted boards on ' + market.boards.length + ' frontages')
+
 scene.add(new THREE.AmbientLight(0xbd8a53, 2.4))
 scene.add(new THREE.HemisphereLight(0xbd8a53, 0x8a6a42, 2.1))
 
@@ -99,4 +128,13 @@ for (let i = 0; i < pixels.length; i += 4) {
 const n = pixels.length / 4
 say('framebuffer: mean luminance ' + (sum/n/255*100).toFixed(1) + '%, peak ' + (max/255*100).toFixed(1) + '%, non-black pixels ' + (lit/n*100).toFixed(1) + '%')
 say(errors.length ? 'CONSOLE ERRORS:\n' + errors.join('\n') : 'no console errors or warnings')
-say(lit/n > 0.2 && err === 0 && errors.length === 0 ? 'RESULT: OK' : 'RESULT: LOOK AT THIS')
+// How much of the frame is readable rather than black, and how warm it is.
+let warm = 0, dark = 0
+for (let i = 0; i < pixels.length; i += 4) {
+  const l = 0.2126*pixels[i] + 0.7152*pixels[i+1] + 0.0722*pixels[i+2]
+  if (l < 0.04 * 255) dark++
+  if (pixels[i] > pixels[i+2] + 12) warm++
+}
+say('pixels below the 4% "reads as black" line: ' + (dark/n*100).toFixed(1) + '%')
+say('pixels that read WARM (red above blue): ' + (warm/n*100).toFixed(1) + '%')
+say((err === 0 && errors.length === 0 && renderer.info.programs.length === 4 && dark === 0) ? 'RESULT: shaders OK' : 'RESULT: LOOK AT THIS')

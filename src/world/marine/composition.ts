@@ -41,15 +41,18 @@ export const TREE: readonly [number, number] = [-22, -91]
  * width, so a tight bend here would be a real defect, not a style choice.
  */
 export const WALKWAY: readonly (readonly [number, number])[] = [
-  [96, 430],
-  [88, 350],
-  [76, 272],
-  [66, 196],
+  // TRIMMED to the land that actually exists. The terrain only fills 230 m
+  // around the tree (z -321..139), so the old north end at z=430 paved 300 m
+  // of promenade out over open sea, and navigation had to stop the player at
+  // an invisible wall mid-path. The old south end at z=-186 was the bridge
+  // CENTRE, so the last 13 m were paved out over the channel; it now stops at
+  // the south ramp foot, where the bridge approach begins.
+  [59.2, 130],
   [58, 118],
   [52, 40],
   [48, -40],
   [46, -118],
-  [46, -186],
+  [46, -158],
 ]
 
 /** Where the walkway crosses the water. On the path, by construction. */

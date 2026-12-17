@@ -1,6 +1,6 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect } from 'react'
+import { useEffect, useMemo} from 'react'
 import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { setLocalPose } from '../player/localPose'
@@ -8,6 +8,7 @@ import RemotePlayers from './RemotePlayers'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
+import { getPlayerNav, safeSpawn } from './navigation'
 import { Backwaters } from './marine/water'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
@@ -51,7 +52,7 @@ const VELI_GROUND: [number, number] = [294.9, 1576.8]
  * group offset rather than rewritten -- one transform, in one place, instead
  * of edits scattered through eight modules.
  */
-const WORLD_CENTER: [number, number] = [TREE[0], TREE[1]]
+export const WORLD_CENTER: [number, number] = [TREE[0], TREE[1]]
 /**
  * Carries the whole Veli cluster -- tree, DJ, park, stalls, stage -- onto the
  * composed site in ONE transform. Their arrangement relative to each other is
@@ -68,7 +69,12 @@ const VELI_TO_MARINE: [number, number, number] = [
  * everything past that is city the visitor never walks to. A wide radius cost
  * frame rate and made the festival itself look small in frame.
  */
-const CITY_RADIUS = 230
+/**
+ * Metres of terrain built around WORLD_CENTER. EXPORTED because
+ * navigation/festivalSolids derives the player's bounds from it -- if this
+ * changes and that does not, the player can walk out onto the sea.
+ */
+export const CITY_RADIUS = 230
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -112,12 +118,15 @@ const WIRE_STATE: Record<AvatarAnimState, PlayerState> = {
   cheer: STATE.CHEER,
 }
 
-/** You arrive just outside the canopy, facing the lit crown. */
-const SPAWN: [number, number, number] = [
-  TREE[0],
-  0,
-  TREE[1] + 44,
-]
+/**
+ * You arrive just outside the canopy, facing the lit crown -- snapped onto
+ * ground the collision solver agrees you can stand on, rather than trusting a
+ * hand-picked pair of numbers to stay clear as the layout moves.
+ */
+const SPAWN: [number, number, number] = (() => {
+  const [x, z] = safeSpawn(TREE[0], TREE[1] + 44)
+  return [x, 0, z]
+})()
 
 /** Puts the camera back where the orbit view expects it after a walkabout. */
 function OrbitCamera() {
@@ -200,6 +209,32 @@ export default function Scene({
    * matches from mount, but a remount leaves the dancers off the rig's grid.
    */
   const beat = useDjBeatClock()
+
+  /**
+   * The solid world. ~150 ms to build, once, lazily -- so it is created here
+   * during world load rather than being paid for inside the first frame.
+   */
+  const nav = useMemo(() => getPlayerNav(), [])
+
+  /*
+   * Hand the PA the SAME beat clock the rig's lights run on. Without this the
+   * music keeps its own bar line and drifts visibly against the light flashes
+   * -- the kick and the strobe pull apart over a few minutes, which reads as
+   * the lights being broken rather than the sound.
+   */
+  audio.useBeatClock(beat)
+
+  /*
+   * The evening's phase, from the scene's own clock rather than the audio
+   * engine re-deriving it. Crowd murmur rises with the real crowd.
+   */
+  audio.setPhase({ phase })
+
+  /*
+   * Cadence scales with leg length. Without the real height, step rate drifts
+   * about 5% from what the avatar's own gait solver is doing.
+   */
+  audio.setAvatarHeight(appearance.height)
   // The evening's running order, keyed to the Kochi clock.
   const programme = programmeAt(daylight.hour)
 
@@ -432,6 +467,14 @@ export default function Scene({
         <ThirdPersonController
           appearance={appearance}
           spawn={SPAWN}
+          /*
+           * The solid world: walls, railings, the shoreline, the fort, canopy
+           * posts, lamps, benches, stalls and the bridge deck. It replaces the
+           * old groundHeightAt/bounds pair and owns sliding, substepping and
+           * the no-penetration guarantee. NOTE: position.y is no longer always
+           * 0 -- it reaches 2.4 m on the bridge.
+           */
+          nav={nav}
           /*
            * Avatar forward is (-sin h, 0, -cos h), so heading 0 faces -z, which
            * is north. We spawn south of the tree, so 0 looks straight at it.

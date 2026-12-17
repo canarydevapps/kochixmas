@@ -31,6 +31,23 @@
  * its CPU time therefore includes `renderer.render()` -- the cost of *issuing*
  * every draw call in the frame. That number is the draw-call submission cost,
  * which is a real and important figure, but it is not "the bloom".
+ *
+ * WHY `refresh()` EXISTS, which is the subtle part. `useFrame` stores the
+ * callback through react-three-fiber's `useMutableCallback`, whose effect
+ * reassigns `ref.current` whenever the callback's identity changes -- and an
+ * inline arrow has a new identity on every render. So ANY React render of a
+ * component that calls `useFrame` silently puts the original callback back and
+ * the wrapper stops being called.
+ *
+ * That is not hypothetical here. `App` passes `secondsToMidnight` into
+ * `Scene`, and the countdown that produces it ticks once a second, so the
+ * whole scene subtree re-renders every second and every wrapper installed by
+ * this class is discarded within a second of being installed. The first run of
+ * this harness reported 0.00 ms and zero calls for all thirty-five systems,
+ * which looked like a measurement and was an artefact.
+ *
+ * `refresh()` re-wraps anything that has been unwrapped. Calling it once a
+ * frame costs a reference comparison per system and makes the table real.
  */
 
 import type { RootStore } from '@react-three/fiber'
@@ -50,7 +67,10 @@ export type SystemTiming = {
 type Slot = {
   label: string
   priority: number
+  /** The callback we are timing. Re-read whenever React swaps it out. */
   original: (...args: never[]) => unknown
+  /** Our wrapper, kept so `refresh()` can tell whether it is still installed. */
+  wrapper: (...args: never[]) => unknown
   ref: { current: unknown }
   samples: number[]
 }
@@ -81,11 +101,11 @@ export class SystemTimers {
         label: labelOf(original as (...args: never[]) => unknown, subscription.priority, index),
         priority: subscription.priority,
         original: original as (...args: never[]) => unknown,
+        wrapper: noop,
         ref: ref as { current: unknown },
         samples: [],
       }
-      this.slots.push(slot)
-      ref.current = (...args: never[]): unknown => {
+      slot.wrapper = (...args: never[]): unknown => {
         const start = performance.now()
         try {
           return slot.original(...args)
@@ -93,7 +113,28 @@ export class SystemTimers {
           slot.samples.push(performance.now() - start)
         }
       }
+      this.slots.push(slot)
+      ref.current = slot.wrapper
     })
+  }
+
+  /**
+   * Re-wrap anything React has unwrapped since the last call. Cheap: one
+   * identity comparison per system. Call it once a frame -- see the header for
+   * why not doing so produced a table of zeroes.
+   */
+  refresh(): void {
+    if (!this.installed) return
+    for (const slot of this.slots) {
+      const current = slot.ref.current
+      if (current === slot.wrapper) continue
+      if (typeof current !== 'function') continue
+      this.refreshCount++
+      // React has put a NEW callback in place, which may be a new closure over
+      // new props. Time that one from now on, not the stale one we captured.
+      slot.original = current as (...args: never[]) => unknown
+      slot.ref.current = slot.wrapper
+    }
   }
 
   /** Throw away collected samples without unwrapping. */
@@ -119,6 +160,9 @@ export class SystemTimers {
     return total
   }
 
+  /** How many times React has replaced a wrapped callback. */
+  refreshCount = 0
+
   /** Put the original callbacks back. Always do this when you are done. */
   uninstall(): void {
     if (!this.installed) return
@@ -127,6 +171,9 @@ export class SystemTimers {
     this.installed = false
   }
 }
+
+/** Placeholder until the real wrapper closes over its own slot. */
+function noop(): void {}
 
 function labelOf(fn: (...args: never[]) => unknown, priority: number, index: number): string {
   if (fn.name.length > 0 && fn.name !== 'anonymous') {

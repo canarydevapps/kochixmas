@@ -9,7 +9,7 @@
  * // the barges are declared in surveyed world metres because they sit on real
  * // water, so the component has to know where its own local origin is.
  * <group position={[TREE[0], 0, TREE[1]]}>
- *   <Fireworks intensity={intensity} origin={TREE} waterLevel={0.06} />
+ *   <Fireworks intensity={intensity} origin={TREE} />
  * </group>
  * ```
  *

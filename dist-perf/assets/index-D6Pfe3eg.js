@@ -1,7 +1,7 @@
 import { r as __toESM } from "./rolldown-runtime-nwr4M8im.js";
 import { f as useFrame, g as require_react, m as require_jsx_runtime, o as Canvas } from "./r3f-KJj2jny5.js";
 import { t as require_client } from "./react-DZdFA0na.js";
-import { A as DANCE_ZONE_CENTRE, C as JETTY, D as DJ_SEED, E as WALKWAY, F as SPEAKER_STACKS, I as suggestedCrowdCount, L as localPose, M as RAIN_TREE_CENTRE, N as RIG_FOOTPRINT, O as createBeatClock, P as RIG_ORIGIN, S as CHANNEL, T as TREE, _ as AvatarRig, a as decodeServerMessage, b as strideLengthFor, c as encodeHello, d as encodeVoice, f as toPlayerState, g as setJoystickAxes, h as releaseJoystick, i as STATE, j as DANCE_ZONE_POLYGON, k as CANOPY_HALF_SPREAD, l as encodeMove, m as computeDaylightForHour, n as PING_INTERVAL_MS, o as dequantPos, p as computeDaylight, s as dequantYaw, t as Scene, u as encodePing, v as GAIT_PARAM_DAMP, w as OPEN_WATER, x as BRIDGE, y as WALK_SPEED } from "./perf-DdXXLZtw.js";
+import { A as DANCE_ZONE_CENTRE, C as JETTY, D as DJ_SEED, E as WALKWAY, F as SPEAKER_STACKS, I as suggestedCrowdCount, L as localPose, M as RAIN_TREE_CENTRE, N as RIG_FOOTPRINT, O as createBeatClock, P as RIG_ORIGIN, S as CHANNEL, T as TREE, _ as AvatarRig, a as decodeServerMessage, b as strideLengthFor, c as encodeHello, d as encodeVoice, f as toPlayerState, g as setJoystickAxes, h as releaseJoystick, i as STATE, j as DANCE_ZONE_POLYGON, k as CANOPY_HALF_SPREAD, l as encodeMove, m as computeDaylightForHour, n as PING_INTERVAL_MS, o as dequantPos, p as computeDaylight, s as dequantYaw, t as Scene, u as encodePing, v as GAIT_PARAM_DAMP, w as OPEN_WATER, x as BRIDGE, y as WALK_SPEED } from "./perf-DGsDYmbL.js";
 // \0vite/modulepreload-polyfill.js
 (function polyfill() {
 	const relList = document.createElement("link").relList;
@@ -1191,6 +1191,11 @@ function voiceBudget() {
 	if (typeof window === "undefined" || typeof window.matchMedia !== "function") return 24;
 	return window.matchMedia("(pointer: coarse)").matches ? 24 : 48;
 }
+/**
+* How long to wait for `AudioContext.resume()` before calling the unlock
+* failed. See the note in `unlock`: the promise can stay pending forever.
+*/
+var RESUME_TIMEOUT_MS = 2e3;
 var AudioEngine = class {
 	ctx = null;
 	master = null;
@@ -1270,7 +1275,10 @@ var AudioEngine = class {
 				}
 				this.applyMix(0);
 			}
-			if (this.ctx.state === "suspended") await this.ctx.resume();
+			if (this.ctx.state === "suspended") {
+				await Promise.race([this.ctx.resume(), new Promise((resolve) => setTimeout(resolve, RESUME_TIMEOUT_MS))]);
+				if (this.ctx.state === "suspended") return false;
+			}
 			const warm = this.ctx.createBufferSource();
 			warm.buffer = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
 			warm.connect(this.ctx.destination);

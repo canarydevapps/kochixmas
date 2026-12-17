@@ -66,7 +66,23 @@ export function summary() {
 }
 
 export function exitWithSummary() {
-  process.exit(summary() ? 0 : 1)
+  const ok = summary()
+  /*
+   * Set the code and let the event loop DRAIN, rather than calling
+   * process.exit().
+   *
+   * Forcing an exit while handles are still closing is how a run that passed
+   * every assertion ends in `Assertion failed: !(handle->flags &
+   * UV_HANDLE_CLOSING), src/win/async.c:76` — libuv being asked to post to a
+   * handle that is already on its way out. It surfaced only when several suites
+   * ran under one `npm test`, and it reads exactly like a server bug, which is
+   * the worst kind of flake to leave for somebody else at five to midnight.
+   *
+   * The backstop is unref'd on purpose: a clean drain exits by itself and never
+   * touches it, and a genuinely stuck handle still cannot hang the run.
+   */
+  process.exitCode = ok ? 0 : 1
+  setTimeout(() => process.exit(ok ? 0 : 1), 5000).unref()
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +177,16 @@ export async function startServer({ port, env = {} } = {}) {
 export async function startBlackholeProxy(targetPort, { delayMs = 0, jitterMs = 0 } = {}) {
   const { createServer: createTcpServer, connect } = await import('node:net')
   const links = []
+  /**
+   * Every write still waiting on the latency timer.
+   *
+   * Tracked so `stop()` can cancel them. Leaving them to fire after the sockets
+   * have been destroyed crashed the test run with a libuv assertion out of
+   * `src/win/async.c` — a pending handle outliving its loop — which showed up
+   * only when several suites ran in one `npm test` and looked for all the world
+   * like a bug in the server rather than in the test's own plumbing.
+   */
+  const pending = new Set()
 
   /**
    * Holds a chunk back to imitate a slow link.
@@ -179,9 +205,12 @@ export async function startBlackholeProxy(targetPort, { delayMs = 0, jitterMs = 
     const wait = delayMs + (jitterMs === 0 ? 0 : Math.random() * jitterMs)
     const at = Math.max(now + wait, link.nextAt[direction])
     link.nextAt[direction] = at
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      pending.delete(timer)
       if (!link.blocked && socket.writable) socket.write(chunk)
-    }, at - now).unref()
+    }, at - now)
+    timer.unref()
+    pending.add(timer)
   }
 
   const proxy = createTcpServer((client) => {
@@ -223,12 +252,18 @@ export async function startBlackholeProxy(targetPort, { delayMs = 0, jitterMs = 
     },
     linkCount: () => links.length,
     async stop() {
+      // Timers first: a delayed write that fires after its socket is gone is
+      // what brought the whole run down. See `pending`.
+      for (const timer of pending) clearTimeout(timer)
+      pending.clear()
       for (const link of links) {
         link.blocked = false
         link.client.destroy()
         link.upstream.destroy()
       }
       await new Promise((done) => proxy.close(done))
+      // Let the destroys settle before the caller moves on or exits.
+      await sleep(50)
     },
   }
 }

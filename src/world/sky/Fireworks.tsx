@@ -22,6 +22,14 @@ import { FIREWORK_BARGES, SHOW_FIRST_CUE, SHOW_LAST_CUE } from './show'
  */
 import { TREE } from '../marine/composition'
 /*
+ * The water is 2.4 m BELOW the promenade, not level with it: the walkway's
+ * walking surface is world y = 0 and the sea wall drops SEA_WALL_DROP to the
+ * water. Imported rather than retyped, because this number moved once already
+ * — it used to be +0.06, which had the promenade nominally under water — and
+ * a second copy of it here would have put every reflection 2.46 m out.
+ */
+import { SEA_WALL_DROP } from '../marine/walkway'
+/*
  * Imported from the module file, not from `../pappanji`'s barrel: the barrel
  * pulls in the whole effigy, its fire and the club effigies, none of which the
  * sky needs, and it would put a cycle one edit away.
@@ -311,7 +319,12 @@ export type FireworksProps = {
    * where Scene.tsx currently mounts it.
    */
   origin?: readonly [number, number]
-  /** Water surface height, in the same local space. Scene uses 0.06. */
+  /**
+   * Water surface height in this group's local space. Defaults to the real one
+   * (`-SEA_WALL_DROP`); the mortar rafts float on it and the reflections are
+   * drawn on it, so a wrong value shows up as fireworks launching out of the
+   * air and reflecting onto nothing.
+   */
   waterLevel?: number
   /** Show seed. Same seed, same show, on every device. */
   seed?: number
@@ -323,7 +336,7 @@ export type FireworksProps = {
 export default function Fireworks({
   intensity = 1,
   origin = TREE,
-  waterLevel = 0.06,
+  waterLevel = -SEA_WALL_DROP,
   seed = 31122026,
   maxParticles,
   maxSmoke,

@@ -541,5 +541,27 @@ for (const [name, radius] of [['bulb', 0.085], ['big bulb', 0.1], ['toy LED', 0.
 const old = (1.2 * 300) / 3
 console.log(`for comparison, the OLD formula put a bulb at 3 m on ${old.toFixed(0)} px = ${((old / 1080) * 2 * Math.tan((75 * Math.PI) / 360) * 3).toFixed(3)} m across`)
 
-console.log(`\n${failures === 0 ? 'ALL CHECKS PASS' : failures + ' CHECK(S) FAILED'}`)
+
+/* ======================== 6. the terrain is at exactly y = 0 now ========= */
+// Another agent moved every terrain fill to exactly y = 0 with polygonOffset
+// holding the stack apart. Anything of ours COPLANAR with that plane would
+// z-fight. Count what sits within a millimetre of it.
+{
+  let coplanar = 0
+  let lowestAbove = Infinity
+  for (let i = 1; i < pos.length; i += 3) {
+    if (Math.abs(pos[i]) < 0.001) coplanar++
+    if (pos[i] > 0.001 && pos[i] < lowestAbove) lowestAbove = pos[i]
+  }
+  console.log(`\n--- AGAINST THE TERRAIN PLANE AT y = 0 ---`)
+  console.log(`baked vertices within 1 mm of y = 0:  ${coplanar}`)
+  console.log(`lowest baked vertex ABOVE the plane:  ${lowestAbove.toFixed(4)} m`)
+  const flatGlow = market.glows.filter((g) => g.flat)
+  const glowY = flatGlow.map((g) => g.position[1])
+  console.log(`ground glow quads lie at y =          ${Math.min(...glowY).toFixed(3)} .. ${Math.max(...glowY).toFixed(3)} m`)
+  check(coplanar === 0, 'nothing baked is coplanar with the terrain plane')
+  check(Math.min(...glowY) > 0.02, 'the additive ground pools clear the terrain plane', `${Math.min(...glowY)} m up`)
+}
+console.log(`\n${failures === 0 ? 'ALL CHECKS PASS (including the terrain check)' : failures + ' CHECK(S) FAILED'}`)
+
 process.exit(failures === 0 ? 0 : 1)

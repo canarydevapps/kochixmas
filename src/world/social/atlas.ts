@@ -51,6 +51,16 @@ export function drawGlyphAtlas(context: CanvasRenderingContext2D): void {
     // Every glyph is drawn inside a 0..1 box and scaled up, so the shapes below
     // read as proportions rather than as pixel counts.
     context.scale(GLYPH_CELL, GLYPH_CELL)
+    /*
+     * CLIP TO THE CELL. Not hygiene — load-bearing. The beacon cell is built
+     * with `destination-in`, and a composite operation is NOT limited by the
+     * current transform: without a clip it keeps destination pixels only where
+     * the beacon's own rectangle is, which ERASES every cell drawn before it.
+     * The glyph atlas came out as one column of beacons until this was here.
+     */
+    context.beginPath()
+    context.rect(0, 0, 1, 1)
+    context.clip()
     context.lineWidth = 0.075
     drawCell(context, cell)
     context.restore()

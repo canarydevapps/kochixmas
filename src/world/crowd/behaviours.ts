@@ -1294,6 +1294,25 @@ function addGroup(build: Build, spec: GroupSpec): number {
       // fence, the trunk and the boundary, which 3.2 m of circuit still fits in.
       agent.dashRadius = 2.4 + rng() * 0.8
       agent.dashRate = (0.6 + rng() * 0.25) * (rng() < 0.5 ? 1 : -1)
+      // STARTED ON THE CIRCUIT, not in the formation. A dasher's slot is a
+      // point going round a 2.4-3.2 m circle, and `addGroup` had just stood it
+      // shoulder to shoulder with its parents in the middle of that circle — so
+      // on the first half second of the scene every dasher sprinted outwards
+      // straight through its own family, measured at 0.15 m. Putting it where
+      // its circuit starts costs four lines and the first frame is correct.
+      const circuitAngle = agent.person.seed * 6.2831853
+      const circuitX = Math.cos(circuitAngle) * agent.dashRadius
+      const circuitZ = Math.sin(circuitAngle) * agent.dashRadius
+      const facingCos = Math.cos(spec.facing)
+      const facingSin = Math.sin(spec.facing)
+      agent.slotX = circuitX
+      agent.slotZ = circuitZ
+      agent.baseSlotX = circuitX
+      agent.baseSlotZ = circuitZ
+      agent.x = spec.anchorX + circuitX * facingCos + circuitZ * facingSin
+      agent.z = spec.anchorZ - circuitX * facingSin + circuitZ * facingCos
+      agent.groundY = groundHeight(agent.x, agent.z)
+
       // The dasher has to be able to keep up with the point it is chasing, or
       // it trails behind the circle instead of running round it.
       agent.walkSpeed = Math.max(agent.walkSpeed, Math.abs(agent.dashRate) * agent.dashRadius + 0.5)
@@ -2682,7 +2701,7 @@ function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
  * per person, and it runs at full rate regardless of what the renderer's LOD
  * skips, because it is the cheapest part of the frame.
  *
- * MEASURED, not estimated. In node, 880 agents in 212 groups with 780 visible:
+ * MEASURED, not estimated. In node, 880 agents in 222 groups with 780 visible:
  * 0.83 ms a frame with no player in the world, 0.91 ms with one walking the
  * promenade and 0.94 ms with one standing in the dance crush — so the player
  * costs about 13% on top, worst case, and the crowd-wide cost of them being
@@ -2970,31 +2989,36 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
     if (group.zone === 'dance') {
       if (floorNear) {
         // Back to their spot on the floor. A dancer only ever leaves it because
-        // the player pushed them off it, so this is a no-op for everybody the
-        // player is not touching, and it is what closes the gap up again
-        // afterwards — a crush that stayed dented would be worse than one that
-        // never moved.
-        const homeX = group.anchorX + agent.slotX * danceCos + agent.slotZ * danceSin
-        const homeZ = group.anchorZ - agent.slotX * danceSin + agent.slotZ * danceCos
-        const hx = homeX - agent.x
-        const hz = homeZ - agent.z
-        if (hx * hx + hz * hz > 1e-4) {
-          const k = Math.min(1, dt * DANCER_RECOVER)
-          agent.x += hx * k
-          agent.z += hz * k
+        // the player pushed them off it, which is what `displaced` records — so
+        // the three hundred people the player is not touching pay nothing for
+        // this, and the crush still closes up behind somebody who walks through
+        // it. A dent that stayed dented would be worse than a floor that never
+        // moved at all.
+        if (agent.displaced > 0) {
+          agent.displaced -= dt
+          const homeX = group.anchorX + agent.slotX * danceCos + agent.slotZ * danceSin
+          const homeZ = group.anchorZ - agent.slotX * danceSin + agent.slotZ * danceCos
+          const hx = homeX - agent.x
+          const hz = homeZ - agent.z
+          if (hx * hx + hz * hz > 1e-4) {
+            const k = Math.min(1, dt * DANCER_RECOVER)
+            agent.x += hx * k
+            agent.z += hz * k
+          }
+          agent.groundY = groundHeight(agent.x, agent.z)
         }
         const near = yieldToPlayer(agent, player, dt)
         if (near >= 0) {
           world.nearPlayer.push(i)
           if (near < PLAYER_YIELD) {
             world.playerYielding++
+            agent.displaced = PLAYER_RECOVER_TIME
             repairAfterShove(world, agent, group)
           }
+          // `poseDance` takes only 30% of lookYaw, which is right: you glance at
+          // whoever is pushing past you, you do not stop dancing.
+          if (agent.notice > 0.01) lookAtPlayer(agent, player)
         }
-        // `poseDance` takes only 30% of lookYaw, which is right: you glance at
-        // whoever is pushing past you, you do not stop dancing.
-        if (agent.notice > 0.01) lookAtPlayer(agent, player)
-        agent.groundY = groundHeight(agent.x, agent.z)
       }
       continue
     }

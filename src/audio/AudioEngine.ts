@@ -120,6 +120,12 @@ function voiceBudget(): number {
   return coarse ? 24 : 48
 }
 
+/**
+ * How long to wait for `AudioContext.resume()` before calling the unlock
+ * failed. See the note in `unlock`: the promise can stay pending forever.
+ */
+const RESUME_TIMEOUT_MS = 2000
+
 export class AudioEngine {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
@@ -208,7 +214,25 @@ export class AudioEngine {
         }
         this.applyMix(0)
       }
-      if (this.ctx.state === 'suspended') await this.ctx.resume()
+      if (this.ctx.state === 'suspended') {
+        /*
+         * MEASURED, Chrome 2026: resume() on a context that the browser does
+         * not consider gesture-authorised NEVER SETTLES. Not a rejection, not
+         * a slow resolve — the promise simply stays pending for the life of
+         * the page. Await it bare and the "Turn on sound" button is left
+         * spinning with nothing to report, on the one interaction the whole
+         * soundtrack depends on. So the wait is bounded, and a context that
+         * has not started in two seconds is reported as a failure the caller
+         * can show and the visitor can retry with another tap. If the resume
+         * lands later anyway, `running` simply becomes true and the next tap,
+         * or the next `unlock()`, succeeds immediately.
+         */
+        await Promise.race([
+          this.ctx.resume(),
+          new Promise<void>((resolve) => setTimeout(resolve, RESUME_TIMEOUT_MS)),
+        ])
+        if (this.ctx.state === 'suspended') return false
+      }
       // The silent one-sample buffer that convinces iOS the gesture was real.
       const warm = this.ctx.createBufferSource()
       warm.buffer = this.ctx.createBuffer(1, 1, this.ctx.sampleRate)

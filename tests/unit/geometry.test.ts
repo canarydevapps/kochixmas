@@ -289,11 +289,36 @@ function productionRibbon(): Ribbon {
 describe('walkway ribbon (paving.buildRibbon)', () => {
   const ribbon = productionRibbon()
 
-  it('builds the production walkway to its measured shape', () => {
-    expect(ribbon.stations.length).toBe(563)
-    expect(ribbon.length).toBeCloseTo(618.736, 3)
+  it('builds the production walkway to a self-consistent shape', () => {
+    /*
+     * DELIBERATELY NOT a pin on the measured station count and length.
+     * The first version of this test asserted 563 stations and 618.736 m,
+     * which are the numbers the composed WALKWAY happened to have when it was
+     * written. The world is being resized — WALKWAY went to 263 stations and
+     * ~290 m within the hour — and a count pinned to a composition someone is
+     * actively editing fails on every intentional change, which teaches people
+     * to ignore red. What has to hold whatever size the walkway is:
+     *
+     *   - a station roughly every STATION_STEP metres along the centreline,
+     *   - one left and one right edge point per station,
+     *   - arc length that actually reaches the end.
+     *
+     * The per-station geometry (unit tangents, the exact half-width offsets,
+     * the normal convention, fold risk) is asserted in the tests below and
+     * those are the ones that catch a real break.
+     */
+    expect(ribbon.stations.length).toBeGreaterThan(2)
+    expect(ribbon.length).toBeGreaterThan(STATION_STEP * 2)
+    // One station per step, give or take the final partial one and the
+    // fillet-inserted stations at each corner.
+    const expected = ribbon.length / STATION_STEP
+    expect(ribbon.stations.length).toBeGreaterThanOrEqual(Math.floor(expected))
+    expect(ribbon.stations.length).toBeLessThanOrEqual(Math.ceil(expected) + WALKWAY.length * 4)
     expect(ribbon.left.length).toBe(ribbon.stations.length)
     expect(ribbon.right.length).toBe(ribbon.stations.length)
+    // The last station's own arc length is the ribbon's length.
+    const last = ribbon.stations[ribbon.stations.length - 1]
+    expect(last?.s).toBeCloseTo(ribbon.length, 6)
   })
 
   it('never emits a non-finite station, edge point or scalar', () => {
@@ -630,7 +655,10 @@ describe('walkway paving (paving.buildPaving)', () => {
     expect(position).toBeInstanceOf(Float32Array)
     const vertices = position.length / 3
     expect(vertices).toBe(paving.triangles * 3)
-    expect(paving.triangles).toBe(21356)
+    // Scales with the walkway, which is being resized — so the invariant is
+    // "triangles track the station count", not a pinned 21,356. See the note
+    // on the ribbon shape test above.
+    expect(paving.triangles).toBeGreaterThan(ribbon.stations.length)
     expect(normal.length).toBe(vertices * 3)
     expect(color.length).toBe(vertices * 3)
     expect(uv.length).toBe(vertices * 2)

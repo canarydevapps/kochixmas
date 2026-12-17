@@ -190,3 +190,62 @@ export function hideSubtree<T>(object: Object3D, body: () => T): T {
     object.visible = was
   }
 }
+
+/**
+ * Hide every mesh, point cloud and line below `object` -- and NOTHING ELSE --
+ * for the duration of `body`.
+ *
+ * USE THIS AND NOT `hideSubtree` FOR MEASUREMENT. Hiding a whole subtree also
+ * hides any LIGHT inside it, and three keys its program cache on the number
+ * and kind of lights in the scene: remove one and every material in the scene
+ * needs a new program. On this project that is seventy-odd shader compiles, it
+ * takes tens of seconds, and it happens twice -- once when you hide the light
+ * and once when you put it back.
+ *
+ * That is not a subtle bias, it is a different experiment. The first version of
+ * the attribution step used `hideSubtree`, and every phase that touched a group
+ * containing a light timed out; the numbers it did produce would have been a
+ * shader compiler, not a scene.
+ *
+ * Leaving the lights lit also makes the measurement the one you actually want:
+ * the difference is this subtree's geometry, shaded by the same lights, in the
+ * same programs, as the frame around it.
+ */
+export function hideDrawables<T>(object: Object3D, body: () => T): T {
+  const hidden: Object3D[] = []
+  collectDrawables(object, hidden)
+  for (const node of hidden) node.visible = false
+  try {
+    return body()
+  } finally {
+    for (const node of hidden) node.visible = true
+  }
+}
+
+/**
+ * Visible drawables below `object`, including `object` itself.
+ *
+ * Only VISIBLE ones: an already-hidden mesh must stay hidden when we restore,
+ * and it is not part of the frame's cost either, so it is not part of the
+ * difference we are measuring.
+ */
+function collectDrawables(object: Object3D, into: Object3D[]): void {
+  if (!object.visible) return
+  const candidate = object as Object3D & {
+    isMesh?: boolean
+    isPoints?: boolean
+    isLine?: boolean
+  }
+  if (
+    candidate.isMesh === true ||
+    candidate.isPoints === true ||
+    candidate.isLine === true
+  ) {
+    into.push(object)
+    // No need to walk below a drawable: hiding it hides its children too, and
+    // a mesh with mesh children is rare enough that the extra precision is not
+    // worth a second traversal.
+    return
+  }
+  for (const child of object.children) collectDrawables(child, into)
+}

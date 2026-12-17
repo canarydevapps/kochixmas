@@ -91,9 +91,15 @@ export type CrowdProps = {
  * How many people are simulated, which is NOT how many are drawn.
  *
  * The split at this count, as built: 322 on the dance floor, 264 walking the
- * Marine Drive promenade, 77 spread over the play park's 47 zones, 60 at the
- * promenade railing, 57 under the tree's canopy, 76 on the open lawn and 24 on
- * the park's own paths.
+ * Marine Drive promenade, 92 on the open lawn, 77 spread over the play park's
+ * 47 zones, 60 at the promenade railing, 43 under the tree's canopy and 22 on
+ * the park's own paths, in 222 groups.
+ *
+ * The lawn gained and the canopy ring lost because placement now keeps groups
+ * clear of each other, of the park's zones, of the park's paving and of the
+ * Marine Drive walkway: the ring is a 35 m annulus and it fills up, so the
+ * families that no longer fit in it stand further out. Nobody is standing in
+ * anybody, which is the trade, and up close it is not a close call.
  *
  * It went up from 560 because the reference image has people EVERYWHERE and our
  * render had them only round the tree and the decks. BE HONEST ABOUT WHAT THAT
