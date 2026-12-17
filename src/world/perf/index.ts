@@ -37,7 +37,9 @@ export {
   hideSubtree,
   hideDrawables,
   hideDrawablesNow,
+  drawablesOf,
   type CensusNode,
+  type DrawableInfo,
 } from './sceneCensus.ts'
 export { SystemTimers, type SystemTiming } from './systemTimers.ts'
 export { summarise, round, type Summary } from './stats.ts'
@@ -46,6 +48,7 @@ export { runPerfProbe, type PerfReport, type ProbeOptions } from './probe.ts'
 export { withoutPostProcessing, hasPostProcessing } from './bypass.ts'
 export { selfTest, type SelfTestResult } from './selfTest.ts'
 export { formatReport, formatProjection } from './format.ts'
+export { estimateMemory, asMegabytes, type MemoryEstimate } from './memory.ts'
 export {
   project,
   postTrafficBytes,

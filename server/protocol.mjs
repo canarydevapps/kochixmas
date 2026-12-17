@@ -308,10 +308,35 @@ export function sanitizeName(value, fallback = 'guest') {
     // rendered into name tags and shown to strangers.
     // oxlint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    /*
+     * A LENGTH CAP ALONE STOPS NONE OF THE FOLLOWING, because every one of
+     * these is a legal character and 16 of them is still 16:
+     *
+     *   'ab' + '\u0300'.repeat(14)  a vertical Zalgo smear over the crowd
+     *   'a\u200b\u200b\u200bb'       zero-width padding, two names look identical
+     *   'abc\u202Edef'              a bidi override reorders everything after it
+     *
+     * These reach the DOM: VoiceControls renders the name straight off the
+     * wire. The client strips them too, but the client is not the boundary --
+     * anything that trusts a name from the socket needs this to have happened
+     * already. Kept in step with displayName() in src/world/social/nameTags.ts.
+     *
+     * NOT solvable by normalising to NFC, which COMPOSES combining marks onto
+     * the base letter rather than removing them -- the opposite of a Zalgo
+     * guard.
+     */
+    // oxlint-disable-next-line no-misleading-character-class
+    .replace(/[\u0300-\u036f\u0483-\u0489\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20f0\ufe00-\ufe0f\ufe20-\ufe2f]/g, '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, MAX_NAME_LENGTH)
-  return cleaned.length > 0 ? cleaned : fallback
+    // Cap by CODE POINT, not UTF-16 unit. A plain .slice(16) can cut a
+    // surrogate pair in half and leave an orphan that renders as a box whose
+    // width differs per platform -- which also desynchronises the name-tag
+    // overlap boxes from what is actually drawn.
+    .slice(0, MAX_NAME_LENGTH * 2)
+  const points = Array.from(cleaned).slice(0, MAX_NAME_LENGTH).join('').trim()
+  return points.length > 0 ? points : fallback
 }
 
 function clampInt(value, min, max, fallback) {

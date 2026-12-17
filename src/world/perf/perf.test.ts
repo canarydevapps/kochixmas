@@ -37,6 +37,7 @@ import test from 'node:test'
 import type { Object3D } from 'three'
 import { quantile, summarise, round } from './stats.ts'
 import { censusOf, hideSubtree, hideDrawables, hideDrawablesNow } from './sceneCensus.ts'
+import { estimateMemory } from './memory.ts'
 import { postTrafficBytes, project, MIDRANGE_ANDROID, type FrameDemand } from './budget.ts'
 
 test('quantile interpolates and does not fall off the ends', () => {
@@ -233,38 +234,70 @@ type FakeObject = {
   castShadow: boolean
   userData: Record<string, unknown>
   children: FakeObject[]
+  /** three's own walk. `estimateMemory` uses it; the census walks children. */
+  traverse: (visit: (node: FakeObject) => void) => void
   isMesh?: boolean
   isLight?: boolean
   isAmbientLight?: boolean
   isHemisphereLight?: boolean
   count?: number
-  geometry?: { index: { count: number } | null }
-  material?: { type: string }
+  instanceMatrix?: object
+  instanceColor?: object
+  /*
+   * `index.count` is what the census reads (triangles) and `*.array.byteLength`
+   * is what the memory estimate reads (bytes). A fixture may carry either, so
+   * both are optional here rather than two separate fake shapes.
+   */
+  geometry?: {
+    index?: { count?: number; array?: { byteLength: number } } | null
+    attributes?: Record<string, { array?: { byteLength: number } }>
+  }
+  material?: Record<string, unknown>
 }
 
 function base(): FakeObject {
-  return {
+  const node: FakeObject = {
     type: 'Object3D',
     name: '',
     visible: true,
     castShadow: false,
     userData: {},
     children: [],
+    traverse: (visit) => {
+      visit(node)
+      for (const child of node.children) child.traverse(visit)
+    },
   }
+  return node
 }
 
 function group(name: string, children: FakeObject[]): FakeObject {
-  return { ...base(), type: 'Group', name, children }
+  return rebind({ ...base(), type: 'Group', name, children })
+}
+
+/**
+ * Re-point `traverse` at the object it is actually on.
+ *
+ * `{ ...base() }` copies the closure from the object `base()` built, so the
+ * copy's `traverse` walks the ORIGINAL's children -- an empty list -- and every
+ * memory test silently measured nothing. Spread and closures do not mix.
+ */
+function rebind(node: FakeObject): FakeObject {
+  node.traverse = (visit) => {
+    visit(node)
+    for (const child of node.children) child.traverse(visit)
+  }
+  return node
 }
 
 function mesh(vertices: number): FakeObject {
-  return {
+  return rebind({
     ...base(),
     type: 'Mesh',
     isMesh: true,
     geometry: { index: { count: vertices } },
     material: { type: 'MeshStandardMaterial' },
-  }
+  })
 }
 
 function instancedMesh(
@@ -352,4 +385,82 @@ test('hideDrawablesNow hands back a restore that is safe to call twice', () => {
   box.visible = false
   restore()
   assert.equal(box.visible, false)
+})
+
+test('estimateMemory sizes textures, mip chains and instance buffers', () => {
+  const texture = {
+    isTexture: true,
+    image: { width: 2048, height: 2048 },
+    format: 1023, // RGBAFormat
+    type: 1009, // UnsignedByteType
+    generateMipmaps: true,
+  }
+  const node = rebind({
+    ...base(),
+    isMesh: true,
+    count: 100,
+    instanceMatrix: {},
+    instanceColor: {},
+    geometry: {
+      attributes: { position: { array: { byteLength: 1200 } } },
+      index: { array: { byteLength: 600 } },
+    },
+    material: { map: texture },
+  })
+  const root = group('root', [node])
+  const estimate = estimateMemory(root as unknown as Object3D)
+
+  // 2048 * 2048 * 4 bytes = 16.78 MB, plus a third again for the mip chain.
+  assert.equal(estimate.textureBytes, Math.round(2048 * 2048 * 4 * 4 / 3))
+  assert.equal(estimate.textureCount, 1)
+  assert.deepEqual(estimate.largestTexture, [2048, 2048, estimate.textureBytes])
+  assert.equal(estimate.geometryBytes, 1800)
+  // 100 instances: 64 bytes of matrix and 12 of colour each.
+  assert.equal(estimate.instanceBytes, 100 * 76)
+  assert.equal(
+    estimate.totalBytes,
+    estimate.textureBytes + estimate.geometryBytes + estimate.instanceBytes,
+  )
+})
+
+test('estimateMemory counts a shared texture once and finds one in a uniform', () => {
+  const shared = {
+    isTexture: true,
+    image: { width: 64, height: 64 },
+    format: 1023,
+    type: 1009,
+    generateMipmaps: false,
+  }
+  const a = rebind({ ...base(), isMesh: true, material: { map: shared } })
+  // The second mesh reaches the same texture through a uniform, which is how
+  // every hand-written shader in this project holds one.
+  const b = rebind({
+    ...base(),
+    isMesh: true,
+    material: { uniforms: undefined, tMap: { value: shared } },
+  })
+  const estimate = estimateMemory(group('root', [a, b]) as unknown as Object3D)
+  assert.equal(estimate.textureCount, 1, 'a shared texture must not be double-counted')
+  assert.equal(estimate.textureBytes, 64 * 64 * 4)
+})
+
+test('estimateMemory sizes a half-float texture at two bytes a channel', () => {
+  /*
+   * Pins the constant table. An earlier draft hard-coded FloatType and
+   * HalfFloatType and had them transposed, which doubled every half-float
+   * texture in the estimate.
+   */
+  const half = {
+    isTexture: true,
+    image: { width: 16, height: 16 },
+    format: 1023, // RGBAFormat
+    type: 1016, // HalfFloatType
+    generateMipmaps: false,
+  }
+  const estimate = estimateMemory(
+    group('root', [
+      rebind({ ...base(), isMesh: true, material: { map: half } }),
+    ]) as unknown as Object3D,
+  )
+  assert.equal(estimate.textureBytes, 16 * 16 * 4 * 2)
 })

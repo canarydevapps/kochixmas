@@ -273,3 +273,83 @@ function collectDrawables(object: Object3D, into: Object3D[]): void {
   }
   for (const child of object.children) collectDrawables(child, into)
 }
+
+/** One drawable, as the renderer sees it. For `drawablesOf`. */
+export type DrawableInfo = {
+  path: string
+  type: string
+  /** Triangles three will report for this object in one colour pass. */
+  triangles: number
+  instances: number
+  indexed: boolean
+  material: string
+  side: number
+  castShadow: boolean
+  receiveShadow: boolean
+  frustumCulled: boolean
+  transparent: boolean
+  depthWrite: boolean
+  polygonOffset: boolean
+}
+
+/**
+ * Every drawable below `object`, one row each.
+ *
+ * The census aggregates, which is what you want until two numbers disagree and
+ * you need to know WHICH mesh is responsible. It exists because the census and
+ * the renderer disagreed about one subtree by an order of magnitude and there
+ * was no way to ask the page which mesh accounted for the difference.
+ *
+ * It also reports the material flags that cost real time on a tile-based
+ * mobile GPU and are invisible in a triangle count -- `side`, `transparent`,
+ * `depthWrite` and `polygonOffset` -- because those are usually the answer
+ * when a subtree is expensive out of proportion to its geometry.
+ */
+export function drawablesOf(object: Object3D, prefix = ''): DrawableInfo[] {
+  const rows: DrawableInfo[] = []
+  walkDrawables(object, prefix, rows)
+  return rows
+}
+
+function walkDrawables(object: Object3D, path: string, rows: DrawableInfo[]): void {
+  const here = `${path}/${object.name.length > 0 ? object.name : object.type}`
+  const candidate = object as Object3D & {
+    isMesh?: boolean
+    isPoints?: boolean
+    isLine?: boolean
+    count?: number
+    geometry?: { index?: { count: number } | null; attributes?: { position?: { count: number } } }
+    material?: unknown
+  }
+  if (candidate.isMesh === true || candidate.isPoints === true || candidate.isLine === true) {
+    const instances = typeof candidate.count === 'number' ? candidate.count : 1
+    const indexed = candidate.geometry?.index != null
+    const vertices =
+      candidate.geometry?.index?.count ?? candidate.geometry?.attributes?.position?.count ?? 0
+    const material = (Array.isArray(candidate.material) ? candidate.material[0] : candidate.material) as
+      | {
+          type?: string
+          side?: number
+          transparent?: boolean
+          depthWrite?: boolean
+          polygonOffset?: boolean
+        }
+      | undefined
+    rows.push({
+      path: here,
+      type: object.type,
+      triangles: candidate.isMesh === true ? (vertices / 3) * instances : 0,
+      instances,
+      indexed,
+      material: material?.type ?? 'none',
+      side: material?.side ?? 0,
+      castShadow: object.castShadow,
+      receiveShadow: object.receiveShadow,
+      frustumCulled: object.frustumCulled,
+      transparent: material?.transparent === true,
+      depthWrite: material?.depthWrite !== false,
+      polygonOffset: material?.polygonOffset === true,
+    })
+  }
+  for (const child of object.children) walkDrawables(child, here, rows)
+}

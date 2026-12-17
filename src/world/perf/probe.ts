@@ -35,6 +35,7 @@ import type { Object3D, Scene, WebGLRenderer } from 'three'
 import { Calibration, CALIBRATION_FRAGMENTS } from './calibration.ts'
 import { GpuTimer, type GpuSample } from './gpuTimer.ts'
 import { censusOf, hideDrawablesNow, type CensusNode } from './sceneCensus.ts'
+import { estimateMemory, type MemoryEstimate } from './memory.ts'
 import { SystemTimers, type SystemTiming } from './systemTimers.ts'
 import { round, summarise, type Summary } from './stats.ts'
 import { rendererName } from './attach.ts'
@@ -52,6 +53,8 @@ export type DrawCounts = {
 }
 
 export type Attribution = {
+  /** The census row this came from: the scene child's index. Join on this. */
+  index: number
   label: string
   /** GPU ms the frame loses when this subtree is hidden. */
   gpuMs: number
@@ -101,6 +104,8 @@ export type PerfReport = {
     gpuBaselines: number
   }
   draws: DrawCounts
+  /** Estimated graphics memory the scene content holds. See memory.ts. */
+  memory: MemoryEstimate
   systems: SystemTiming[]
   census: CensusNode[]
   attribution: Attribution[]
@@ -218,6 +223,7 @@ export async function runPerfProbe(
           systems,
         )
         attribution.push({
+          index: node.index,
           label: node.label,
           gpuMs: Number.isNaN(paired.gpuMs) ? Number.NaN : round(paired.gpuMs, 3),
           gpuBaselines: 0, // filled in below, once the baseline ms is known
@@ -273,9 +279,24 @@ export async function runPerfProbe(
     }
 
     for (const entry of attribution) {
-      entry.gpuBaselines = baselineMs > 0 ? round(entry.gpuMs / baselineMs, 3) : 0
+      entry.gpuBaselines =
+        baselineMs > 0 && !Number.isNaN(entry.gpuMs) ? round(entry.gpuMs / baselineMs, 3) : Number.NaN
     }
-    attribution.sort((a, b) => b.gpuMs - a.gpuMs)
+    // NaN compares false against everything, so sort it to the end explicitly
+    // rather than letting the comparator leave it wherever it happened to be.
+    attribution.sort((a, b) => {
+      if (Number.isNaN(a.gpuMs)) return 1
+      if (Number.isNaN(b.gpuMs)) return -1
+      return b.gpuMs - a.gpuMs
+    })
+    const unusable = attribution.filter((entry) => Number.isNaN(entry.gpuMs)).length
+    if (unusable > 0) {
+      warnings.push(
+        `${unusable} of ${attribution.length} subtrees did not collect enough GPU samples in ` +
+          'both the shown and hidden halves. Their draw-call and triangle deltas are still ' +
+          'good; their milliseconds are not, and are printed as n/a.',
+      )
+    }
 
     const size = state.size
     const frameGpu = summarise(framed.gpu)
@@ -311,6 +332,7 @@ export async function runPerfProbe(
         gpuBaselines: baselineMs > 0 ? round(frameGpu.median / baselineMs, 3) : 0,
       },
       draws: framed.draws,
+      memory: estimateMemory(scene),
       systems: systemReport.map((entry) => ({
         ...entry,
         cpu: roundSummary(entry.cpu),

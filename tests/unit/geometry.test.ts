@@ -88,6 +88,7 @@ import {
   CANOPY_RADIUS,
   CANOPY_RIM_Y,
   CROWN_RISE,
+  CANOPY_ANCHOR_Y,
   SHELL_SCALE,
   TREE_HEIGHT,
   buildShellGeometry,
@@ -1624,10 +1625,33 @@ describe('raintree crown', () => {
     expect(noiseMin, 'crownNoise fell below 0').toBeGreaterThanOrEqual(0)
     expect(noiseMax, 'crownNoise rose above 1').toBeLessThanOrEqual(1)
 
+    /*
+     * Pin the SHAPE at scale 1, and the SCALING LAW separately.
+     *
+     * This used to pin canopyPoint(0.5, 1.0, SHELL_SCALE) to three absolute
+     * coordinates, which made SHELL_SCALE untunable: the tree agent moved it
+     * 0.78 -> 0.76 to fix a real artifact (the shell read as flat painted
+     * slabs across the crown because it intersected the inner leaves), and
+     * this test failed on arithmetic alone -- 6.578045011 * 0.76/0.78 is
+     * exactly the value it then saw. The shape functions had not changed at
+     * all. A test that goes red on every intentional tune teaches people to
+     * ignore red.
+     */
+    const unit = canopyPoint(0.5, 1.0, 1)
+    expect(unit.x).toBeCloseTo(8.433391040, 8)
+    expect(unit.y).toBeCloseTo(18.780785401, 8)
+    expect(unit.z).toBeCloseTo(13.134228350, 8)
+
+    // x and z scale about the trunk axis; y scales about the canopy anchor,
+    // NOT about the ground -- which is why shrinking the shell drags its rim
+    // DOWN and OUT from under the foliage rather than tucking it in.
     const p = canopyPoint(0.5, 1.0, SHELL_SCALE)
-    expect(p.x).toBeCloseTo(6.578045011, 8)
-    expect(p.y).toBeCloseTo(15.859012613, 8)
-    expect(p.z).toBeCloseTo(10.244698113, 8)
+    expect(p.x).toBeCloseTo(unit.x * SHELL_SCALE, 9)
+    expect(p.z).toBeCloseTo(unit.z * SHELL_SCALE, 9)
+    expect(p.y).toBeCloseTo(
+      CANOPY_ANCHOR_Y + (unit.y - CANOPY_ANCHOR_Y) * SHELL_SCALE,
+      9,
+    )
 
     const n = surfaceNormal(0.5, 1.0, new Vector3())
     expect(n.x).toBeCloseTo(0.483383303, 8)

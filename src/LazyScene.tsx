@@ -1,3 +1,16 @@
+/*
+ * WHY THIS FILE IS NOT UNDER src/world/.
+ *
+ * It was, and it did nothing. `vite.config.ts` groups everything matching
+ * `/src/world/` into the `world` chunk, so the lazy boundary itself landed
+ * INSIDE the chunk it exists to defer: App imported LazyScene, LazyScene was
+ * in `world`, therefore `world` was a static dependency of the entry and got
+ * a `modulepreload` like before. Measured: `dist/index.html` still preloaded
+ * the world chunk and the entry contained zero dynamic imports.
+ *
+ * A lazy boundary has to sit on the OUTSIDE of the thing it defers.
+ */
+
 /**
  * A deferred-loading drop-in for `world/Scene`, so the page can paint before
  * the world has finished downloading.
@@ -23,7 +36,7 @@
  * HOW TO USE IT. One line in `src/App.tsx`:
  *
  *     -import Scene from './world/Scene'
- *     +import Scene from './world/perf/LazyScene'
+ *     +import Scene from './LazyScene'
  *
  * Nothing else changes: the props are `Scene`'s own props, taken from `Scene`
  * by `ComponentProps`, so they cannot drift apart -- add a prop to `Scene` and
@@ -43,9 +56,9 @@
  */
 
 import { Suspense, lazy, type ComponentProps } from 'react'
-import type SceneComponent from '../Scene.tsx'
+import type SceneComponent from './world/Scene.tsx'
 
-const Scene = lazy(() => import('../Scene.tsx'))
+const Scene = lazy(() => import('./world/Scene.tsx'))
 
 export type LazySceneProps = ComponentProps<typeof SceneComponent>
 

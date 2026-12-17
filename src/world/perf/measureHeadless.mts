@@ -1,7 +1,23 @@
 /*
  * Take the measurement in a Chrome of our own, from the command line.
  *
- *     node src/world/perf/measureHeadless.mts [url] [distDir] [frames] [attrFrames]
+ *     node src/world/perf/measureHeadless.mts [url] [distDir] [frames] [attrFrames] [dump=N]
+ *
+ * It needs a production build that includes the harness, and a server for it:
+ *
+ *     PERF_ENTRY=1 npx vite build --outDir dist-perf --minify false
+ *     npx vite preview --outDir dist-perf --port 4199 --host 127.0.0.1 &
+ *     node src/world/perf/measureHeadless.mts "http://127.0.0.1:4199/?hour=23" dist-perf 48 16
+ *
+ * `--minify false` so the per-system table shows readable source snippets
+ * instead of mangled identifiers, and `?hour=23` to measure the night, which is
+ * the expensive case and the one the festival will actually see.
+ *
+ * `dump=N` lists the drawables of scene child N and measures nothing -- the
+ * census prints that index for exactly this. Use it when a subtree costs more
+ * than its triangle count can explain; it shows the material flags (double
+ * sided, transparent, no depth write, polygon offset, frustum culling off)
+ * that are usually the reason.
  *
  * WHY NOT JUST OPEN A TAB. Ten agents share one browser on this machine, and
  * all of a browser's tabs share ONE GPU process. With six tabs each rendering
@@ -98,6 +114,15 @@ async function main(): Promise<void> {
    * per-system CPU table and the census are worth having on their own.
    */
   const attributionFrames = Number(process.argv[5] ?? 10)
+  /*
+   * `dump=<n>` as the sixth argument lists the drawables of scene child n
+   * instead of measuring. The census prints that index for exactly this.
+   */
+  const dumpArg = process.argv[6]
+  const dumpIndex =
+    typeof dumpArg === 'string' && dumpArg.startsWith('dump=')
+      ? Number(dumpArg.slice('dump='.length))
+      : null
   const binary = findChrome()
   const port = 9800 + Math.floor(Math.random() * 180)
   const profileDir = mkdtempSync(join(tmpdir(), 'canary-perf-'))
@@ -232,6 +257,43 @@ async function main(): Promise<void> {
           '!!! still exact. Every MILLISECOND is a CPU rasteriser and is NOT a GPU\n' +
           '!!! measurement. Do not quote the timings.\n',
       )
+    }
+
+    /*
+     * `dump` mode: list the drawables of one scene child and stop. For when
+     * the aggregate census and the renderer disagree about a subtree and the
+     * question is which mesh accounts for it.
+     */
+    if (dumpIndex !== null) {
+      const dump = await evaluate<string>(
+        `(() => {
+           const perf = window.__perfHarness
+           const scene = window.__store.getState().scene
+           const child = scene.children[${dumpIndex}]
+           if (!child) return 'no child at index ${dumpIndex}'
+           const rows = perf.drawablesOf(child)
+           const total = rows.reduce((a, r) => a + r.triangles, 0)
+           return [
+             'child ${dumpIndex}: ' + child.type + ' ' + (child.name || '(unnamed)') +
+               '  ' + rows.length + ' drawables, ' + total + ' triangles',
+             ...rows.map((r) =>
+               '  ' + String(r.triangles).padStart(8) + ' tris x' + r.instances +
+               '  ' + (r.indexed ? 'indexed' : '  plain') +
+               '  side=' + r.side +
+               (r.transparent ? ' transparent' : '') +
+               (r.polygonOffset ? ' polyOffset' : '') +
+               (r.depthWrite ? '' : ' noDepthWrite') +
+               (r.castShadow ? ' cast' : '') +
+               (r.receiveShadow ? ' recv' : '') +
+               (r.frustumCulled ? '' : ' NOCULL') +
+               '  ' + r.material + '  ' + r.path,
+             ),
+           ].join(String.fromCharCode(10))
+         })()`,
+        30_000,
+      )
+      console.log(dump)
+      return
     }
 
     const text = await evaluate<string>(

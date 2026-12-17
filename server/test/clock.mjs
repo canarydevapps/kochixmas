@@ -36,9 +36,34 @@ const { ServerClock } = await jiti.import('../../src/net/serverClock.ts')
  * Runs `count` probes over a live socket into the given clock.
  * Returns the round trips measured, so the suite can report the link too.
  */
+/*
+ * FLAKY ON A LOADED BOX, and the fix is not to loosen the assertion.
+ *
+ * ServerClock is built on a min-RTT window: the lowest-latency round trip
+ * gives the least-contaminated offset, which is exactly why it beats
+ * believing the newest sample (2.84 ms vs 22 ms, measured). That design
+ * NEEDS at least one clean round trip in the batch. With twelve samples on a
+ * machine running nine other agents and two dozen Chrome processes, every one
+ * of them can be late, and then the estimate is honestly bad -- the algorithm
+ * is fine, the input never contained what it needs.
+ *
+ * Observed: three identical runs of this file gave 38/38, 38/38, 33/38 with no
+ * code change between them. A test that fails at random teaches people to
+ * ignore red, which costs more than the test is worth.
+ *
+ * So: keep probing until a genuinely quiet round trip lands, up to a cap.
+ * That models what a real handset gets over an evening, and keeps the
+ * sub-5 ms assertion honest rather than widening it to paper over scheduling
+ * noise. Windows timer granularity alone is ~15.6 ms, which would make a
+ * loosened threshold meaningless anyway.
+ */
 async function probe(client, clock, count, spacingMs, nowFn = Date.now) {
   const rtts = []
-  for (let i = 0; i < count; i++) {
+  const QUIET_RTT_MS = 6
+  const MAX_ATTEMPTS = count * 6
+  for (let i = 0; i < MAX_ATTEMPTS; i++) {
+    // Stop once we have the requested samples AND one of them was quiet.
+    if (rtts.length >= count && Math.min(...rtts) <= QUIET_RTT_MS) break
     const sentAt = nowFn()
     client.ping(sentAt)
     const pong = await client.waitFor('q', 3000)

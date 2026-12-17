@@ -60,8 +60,33 @@ export const CANOPY_ANCHOR_Y = 5.5
  * through a gap in the near foliage, so it sits well inside the leaves rather
  * than standing in for them — which is what it used to do, and why the tree
  * read as a black umbrella.
+ *
+ * It has to sit *well* inside, and 0.78 did not: cluster centres start at
+ * FOLIAGE_INNER 0.8 and a card is roughly 0.04 of scale across, so the shell
+ * was not merely touching the inner leaf surface, it was intersecting it.
+ * The leaf cloud is discrete and its silhouette is ragged; the shell is a
+ * continuous dome. Put the two at the same radius and the dome shows past
+ * the ragged edge as a smooth slab lying across the crown — which is exactly
+ * what it did, most of the way round, seen from anywhere near the rim.
+ * Dropping it here leaves about 0.14 of clearance under the innermost leaf
+ * texel, so a ray only reaches the shell after passing through real foliage.
  */
-export const SHELL_SCALE = 0.78
+export const SHELL_SCALE = 0.76
+
+/**
+ * How far down the crown the shell is drawn, as a fraction of the way from
+ * apex to rim.
+ *
+ * The shell has to stop before the rim does. Everything here is placed by its
+ * scale about CANOPY_ANCHOR_Y, so shrinking the shell drags its rim DOWN,
+ * towards the anchor, and out from under the leaves — which is why making it
+ * smaller made it more visible, not less: at 0.45 its rim hung below the
+ * foliage entirely and read as a brown awning slung under the tree. The fix
+ * is not a smaller dome but a shorter one. Ending it at 0.84 leaves its open
+ * lower edge buried in the densest part of the leaf cloud, and because it is
+ * wound outward and drawn single-sided, an edge you never reach from below.
+ */
+export const SHELL_U_MAX = 0.84
 
 /** Outermost and innermost scale a leaf cluster's centre may take. */
 export const FOLIAGE_OUTER = 0.934
@@ -301,7 +326,7 @@ export function buildShellGeometry() {
 
   let v = 0
   for (let i = 0; i <= rings; i++) {
-    const u = i / rings
+    const u = (i / rings) * SHELL_U_MAX
     for (let j = 0; j <= segments; j++) {
       const theta = (j / segments) * Math.PI * 2
       canopyPoint(u, theta, SHELL_SCALE, point)

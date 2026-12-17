@@ -9,6 +9,7 @@
 
 import type { PerfReport } from './probe.ts'
 import { round } from './stats.ts'
+import { asMegabytes } from './memory.ts'
 import {
   demandFor,
   project,
@@ -73,11 +74,34 @@ export function formatReport(report: PerfReport): string {
   out.push(`  ${pad(round(report.systems.reduce((a, s) => a + s.cpu.median, 0), 3), 7)}  TOTAL`)
   out.push('')
 
+  const memory = report.memory
+  out.push('--- scene memory (estimated; render targets NOT included) ---')
+  out.push(
+    `  ${asMegabytes(memory.textureBytes).padStart(8)}  ${memory.textureCount} textures` +
+      (memory.largestTexture
+        ? `, largest ${memory.largestTexture[0]}x${memory.largestTexture[1]} ` +
+          `at ${asMegabytes(memory.largestTexture[2])}`
+        : ''),
+  )
+  out.push(
+    `  ${asMegabytes(memory.geometryBytes).padStart(8)}  ${memory.geometryCount} geometries ` +
+      '(vertex and index buffers)',
+  )
+  out.push(`  ${asMegabytes(memory.instanceBytes).padStart(8)}  instance matrices and colours`)
+  out.push(`  ${asMegabytes(memory.totalBytes).padStart(8)}  TOTAL`)
+  out.push('')
+
   if (report.attribution.length > 0) {
-    out.push('--- GPU per subtree (hide-and-diff; colour + shadow pass together) ---')
+    out.push('--- GPU per subtree (A/B on alternate frames; colour + shadow together) ---')
+    out.push(
+      '  Draw and triangle deltas are exact. The milliseconds are a difference of two\n' +
+        '  medians and carry the noise of both, so read the ORDER, not the figures.',
+    )
     for (const entry of report.attribution) {
+      const ms = Number.isNaN(entry.gpuMs) ? '    n/a' : pad(entry.gpuMs, 7)
+      const base = Number.isNaN(entry.gpuBaselines) ? '   n/a' : pad(entry.gpuBaselines, 6)
       out.push(
-        `  ${pad(entry.gpuMs, 7)} ms  ${pad(entry.gpuBaselines, 6)} base  ` +
+        `  #${String(entry.index).padStart(2)}  ${ms} ms  ${base} base  ` +
           `${pad(entry.calls, 4)} calls  ${pad(entry.triangles, 9)} tris  ${entry.label}`,
       )
     }

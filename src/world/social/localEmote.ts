@@ -18,7 +18,7 @@
  * frame the emote starts and on the frame it ends, and never in between.
  */
 
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
 import { EMOTE_DURATION_MS, EMOTE_POSE, type EmoteId } from './emotes'
 
@@ -98,17 +98,28 @@ export function clearLocalEmote(): void {
  * is not reimplemented here.
  */
 export function useLocalEmote(): AvatarEmotePose | null {
-  const [pose, setPose] = useState<AvatarEmotePose | null>(localEmote.pose)
-  useEffect(() => {
-    // Catch an emote that started between render and effect — but only when it
-    // actually differs, so the common case does not start a second render pass
-    // on every mount.
-    setPose((current) => (current === localEmote.pose ? current : localEmote.pose))
-    const listener: Listener = (next) => setPose(next)
-    listeners.add(listener)
-    return () => {
-      listeners.delete(listener)
-    }
-  }, [])
-  return pose
+  /*
+   * `useSyncExternalStore`, not state-plus-effect.
+   *
+   * This is precisely the problem it exists for: a mutable value owned outside
+   * React that React has to read. The effect version has to re-read the store
+   * after mounting in case an emote started between render and effect, which is
+   * a second render pass on every mount — and it can tear, showing a stale pose
+   * for one frame if an emote lands mid-render. The snapshot here is a plain
+   * string or null, so React's own identity check does the de-duplication and
+   * nothing re-renders while the pose is unchanged.
+   */
+  return useSyncExternalStore(subscribeLocalEmote, readLocalEmote, readLocalEmote)
+}
+
+function subscribeLocalEmote(onChange: () => void): () => void {
+  const listener: Listener = () => onChange()
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+function readLocalEmote(): AvatarEmotePose | null {
+  return localEmote.pose
 }

@@ -9,7 +9,7 @@ import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
 import VoiceConsent from './components/VoiceConsent'
 import VoiceControls from './components/VoiceControls'
-import { SocialOverlay } from './world/social'
+
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCoarsePointer } from './hooks/useCoarsePointer'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
@@ -22,6 +22,31 @@ import type { PlayerProfile } from './player/profile'
 import { useProximityVoice, type VoicePeerInput } from './voice/useProximityVoice'
 import type { RemotePlayerView } from './net/interpolation'
 import Scene from './world/Scene'
+import { SocialOverlay } from './world/social'
+/*
+ * NOT lazy, and `src/LazyScene.tsx` is NOT mounted, because measuring it
+ * showed it buys nothing yet.
+ *
+ * React.lazy only defers a chunk the entry does not otherwise need, and the
+ * entry needs this one: `src/audio` statically imports five modules out of
+ * `src/world` (avatar/body/gait, marine/composition, shops/stallLayout,
+ * veli/dj/beat, veli/dj/danceZone) and `src/components` imports
+ * avatar/AvatarRig. vite groups everything under `src/world/` into one chunk,
+ * so any single one of those six edges makes the whole world chunk a static
+ * dependency of the entry, and the browser must fetch and execute it before
+ * React paints regardless of how Scene is imported.
+ *
+ * Measured, after moving the lazy boundary out of the world chunk and making
+ * the social overlay lazy too: the entry STILL carried a static import of 30
+ * symbols from world-*.js, and index.html still preloaded it.
+ *
+ * The prepared component is kept at `src/LazyScene.tsx`. Mounting it is worth
+ * doing ONCE those six edges are cut -- either by giving the handful of pure
+ * data modules that audio and components need their own chunk group, or by
+ * moving them out of `src/world/`. Two of the six are shared constants added
+ * deliberately to stop three copies of SPRINT_SPEED and a stale stall radius,
+ * so the answer is a chunk boundary, not putting the copies back.
+ */
 
 /**
  * How far through the evening we are, 0 to 1. This is what fills the world:

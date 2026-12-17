@@ -49,6 +49,7 @@
  */
 
 import { createRng } from '../layout'
+import { stallKeepOut, stallSites } from '../shops/stallLayout'
 import {
   ARTICULATED_BUDGET,
   DANCE_ZONE_CENTRE,
@@ -112,6 +113,76 @@ const TRUNK_CLEAR = TREE.trunkKeepOut + 1.6
 
 /** Outer edge of the ring of people gathered round the tree. */
 const CANOPY_RING = TREE.halfSpread + 7
+
+/**
+ * THE BAZAAR STANDS INSIDE THE RING OF PEOPLE ROUND THE TREE.
+ *
+ * `'canopy'` groups are spread uniformly by area over the annulus from
+ * TRUNK_CLEAR to CANOPY_RING — 6.1 m to 41.6 m — and the market's 25 pitches
+ * sit between 17.4 m and 37.2 m of the trunk, squarely inside it. Nothing here
+ * knew that: the stalls were rebuilt tonight into a packed ring plus a lane
+ * running out on a bearing, and a group whose centre landed on a pitch stood
+ * its family in the middle of somebody's frame.
+ *
+ * The shops module publishes the footprints, so this takes them rather than
+ * guessing: `stallKeepOut` gives a circle a pitch, 1.58 m for a tarpaulin
+ * stall and 2.64 m for an ice cream van.
+ *
+ * SAME FRAME, NO TRANSFORM. The stalls are absolute Veli survey metres off
+ * (294.9, 1576.8), and so is everything in this file — `TREE` here IS that
+ * point, and the world offset is applied at the one seam, `offsetX/offsetZ`,
+ * exactly as it is for the fort and the canopy posts. A keep-out circle in the
+ * wrong frame protects empty ground in silence, so the distance from the trunk
+ * to the nearest pitch is asserted in Node and printed, not assumed.
+ */
+const STALL_KEEP_OUT = stallSites(['veli']).map(stallKeepOut)
+
+/** A person's shoulder, so nobody stands with an arm through a tarpaulin. */
+const STALL_BODY = 0.3
+
+/**
+ * The annulus the whole bazaar lives in, as distances from the trunk. Two
+ * compares reject every candidate that is nowhere near it — the lawn, the dance
+ * floor, the promenade, the fort and the ring of people inside the stalls — so
+ * the loop over 25 pitches only ever runs for somebody standing among them.
+ */
+const STALL_FIELD = STALL_KEEP_OUT.reduce(
+  (acc, k) => {
+    const r = Math.hypot(k.x - TREE.x, k.z - TREE.z)
+    return {
+      inner: Math.min(acc.inner, r - k.radius - STALL_BODY),
+      outer: Math.max(acc.outer, r + k.radius + STALL_BODY),
+    }
+  },
+  { inner: Infinity, outer: 0 },
+)
+
+/**
+ * Out of a stall's frame, by the shortest way, or null if the point is clear.
+ * Survey metres in and out, like `pushOutOfCanopyPost` beside it.
+ */
+function pushOutOfStall(x: number, z: number, margin = 0): Vec2 | null {
+  const trunk = Math.hypot(x - TREE.x, z - TREE.z)
+  if (trunk < STALL_FIELD.inner - margin || trunk > STALL_FIELD.outer + margin) return null
+
+  for (const k of STALL_KEEP_OUT) {
+    const dx = x - k.x
+    const dz = z - k.z
+    const want = k.radius + STALL_BODY + margin
+    const d = Math.hypot(dx, dz)
+    if (d >= want) continue
+    if (d < 1e-4) {
+      // Dead on the pitch: out along the radius from the trunk, which leaves
+      // the ring rather than crossing into the pitch next door.
+      const ux = trunk > 1e-6 ? (x - TREE.x) / trunk : 1
+      const uz = trunk > 1e-6 ? (z - TREE.z) / trunk : 0
+      return [k.x + ux * want, k.z + uz * want]
+    }
+    const scale = want / d
+    return [k.x + dx * scale, k.z + dz * scale]
+  }
+  return null
+}
 
 /** Metres of bench per person. The slats run x +-0.86, so three fit. */
 const BENCH_PITCH = 0.56
@@ -865,6 +936,11 @@ function isOpenGround(x: number, z: number, margin = 1): boolean {
   // much to measure against: the placement search runs this tens of thousands
   // of times and almost every candidate is out of the park already.
   if (isInsidePark(x, z, -margin)) return false
+  // `margin` and not the group's radius, for the same reason the fort takes it:
+  // this is the anchor, and a family of five reaches 1.7 m past it. A metre of
+  // slack covers the common case and the pitches are not so tightly packed that
+  // the rest matters — measured at every seed below.
+  if (pushOutOfStall(x, z, margin) !== null) return false
   return distanceToFort(x, z) >= FORT_CLEAR + margin
 }
 
@@ -2685,7 +2761,13 @@ function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
     agent.z = fort[1] + offsetZ
     return
   }
-  const post = pushOutOfCanopyPost(agent.x - offsetX, agent.z - offsetZ)
+  const stall = pushOutOfStall(localX, localZ)
+  if (stall) {
+    agent.x = stall[0] + offsetX
+    agent.z = stall[1] + offsetZ
+    return
+  }
+  const post = pushOutOfCanopyPost(localX, localZ)
   if (post) {
     agent.x = post[0] + offsetX
     agent.z = post[1] + offsetZ

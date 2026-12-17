@@ -82,6 +82,23 @@ const FOLIAGE_COLOR = '#9fbe6e'
 const SHELL_COLOR = '#74955a'
 
 /**
+ * How far the shell is dragged toward whatever colour the canopy is showing.
+ *
+ * The shell is the one surface inside the crown that the bulbs do not light:
+ * the leaves carry a baked per-vertex glow and it carries none, so while the
+ * leaves cross-fade from gold to red to blue it stayed a fixed leaf-green.
+ * Seen from the rim that read as flat painted slabs lying across the dome
+ * wherever the leaf layer thinned — easily the most visible artifact in the
+ * hero view, and invisible to every numeric check, because the geometry was
+ * doing exactly what it was asked to do. Taking the canopy's own hue and
+ * sitting well below it in value turns it back into the shadow behind the
+ * leaves, which is all it was ever meant to be.
+ */
+const SHELL_TINT = 0.8
+/** How far the shell is darkened at full night, after taking the tint. */
+const SHELL_DARKEN = 0.8
+
+/**
  * How bright the baked bulb light is allowed to make a leaf at full night.
  * Pushed much past this the gold and white themes wash the leaves to near
  * white and the canopy loses the theme's hue, which is the thing worth having.
@@ -308,6 +325,10 @@ export default function RainTree({ night }: RainTreeProps) {
   const bellsRef = useRef<InstancedMesh>(null)
   const cordsRef = useRef<InstancedMesh>(null)
   const dappleRef = useRef<ShaderMaterial>(null)
+  const shellRef = useRef<MeshLambertMaterial>(null)
+  /** Scratch colours, so the frame loop allocates nothing. */
+  const themeTint = useRef(new Color())
+  const shellBase = useRef(new Color(SHELL_COLOR))
 
   const {
     geometry,
@@ -629,15 +650,30 @@ export default function RainTree({ night }: RainTreeProps) {
 
     material.uniforms.uPulse.value = breathe * night
 
+    // The colour the canopy is showing this frame, cross-fade included.
+    // Everything that has to agree with the leaves reads it from here.
+    const tint = themeTint.current
+      .copy(material.uniforms.uColorA.value)
+      .lerp(material.uniforms.uColorB.value, material.uniforms.uMix.value)
+
     const dapple = dappleRef.current
     if (dapple) {
       dapple.uniforms.uTime.value = time
       dapple.uniforms.uNight.value = night
-      // The pool on the ground takes the colour the canopy is currently
-      // showing, cross-fade included.
-      dapple.uniforms.uGlow.value
-        .copy(material.uniforms.uColorA.value)
-        .lerp(material.uniforms.uColorB.value, material.uniforms.uMix.value)
+      // The pool on the ground takes that colour too.
+      dapple.uniforms.uGlow.value.copy(tint)
+    }
+
+    // ...and so does the interior shell. See SHELL_TINT.
+    const shell = shellRef.current
+    if (shell) {
+      shell.color
+        .copy(shellBase.current)
+        .lerp(tint, SHELL_TINT * night)
+        .multiplyScalar(1 - SHELL_DARKEN * night)
+      // A little emissive so a gap still reads as shadow rather than as a
+      // hole cut in the world, which is the job the shell was added to do.
+      shell.emissive.copy(tint).multiplyScalar(0.03 * night)
     }
   })
 
@@ -678,7 +714,13 @@ export default function RainTree({ night }: RainTreeProps) {
         through the gaps — never a ceiling.
       */}
       <mesh geometry={shellGeometry}>
-        <meshLambertMaterial color={SHELL_COLOR} vertexColors flatShading side={FrontSide} />
+        <meshLambertMaterial
+          ref={shellRef}
+          color={SHELL_COLOR}
+          vertexColors
+          flatShading
+          side={FrontSide}
+        />
       </mesh>
 
       {/*
@@ -777,27 +819,27 @@ export default function RainTree({ night }: RainTreeProps) {
       {/*
         The tree throws real light on the crowd underneath.
 
-        A single point source inside a tree will always blow out whatever limb
-        happens to be nearest it, and moving it only moves the hot spot — at
-        y = 12 it clipped the fork, at y = 15 it clipped the limb nearest the
-        crown's centre, both to a flat 248/255 that read as pale plastic pipe
-        from underneath. Measured: the bark's brightest albedo is 0.103 in
-        linear light, so it starts to clip once the irradiance on it passes
-        about 37, and the nearest limb sits roughly four metres from any
-        placement inside the crown. 300 at a 1.7 decay puts 28 on that limb —
-        bright, as the centre of this tree really is in the photographs, but
-        still wood.
+        A single point source inside a tree always blows out whichever limb is
+        nearest it, and moving it only moves the hot spot. At y = 12, 520 put
+        an outgoing radiance of 2.66 on the brightest limb vertex (measured at
+        2.2, 10.0, 0.0): more than double the ~1.2 where ACES clips, so the
+        limbs read as pale plastic pipe from underneath rather than as wood.
 
-        CROSS-MODULE NOTE: this costs the warm pool on the ground directly
-        under the tree about a third of its level (7.9 -> 4.9 units of
-        irradiance at head height). The new dappled disc below puts some of
-        that back as colour rather than as level. If the crowd or the ground
-        was tuned against the old number, this is the line to look at.
+        Raising the light and trimming it trades that against the warm pool on
+        the ground, because moving away from the limbs moves away from the
+        crowd too. y = 14 at 480 is the knee of that curve: 1.19 on the limb,
+        just under the clip, while the ground keeps 68% of its old level.
+
+        CROSS-MODULE NOTE: that remaining 32% is a real change to shared
+        lighting — irradiance at head height directly under the tree goes from
+        9.9 to 6.7. The dappled disc below puts some of it back as colour
+        rather than as level. If the crowd or the ground was tuned against the
+        old number, this is the line to look at.
       */}
       {night > 0.05 && (
         <pointLight
-          position={[0, 13, 0]}
-          intensity={300 * night}
+          position={[0, 14, 0]}
+          intensity={480 * night}
           distance={120}
           decay={1.7}
           color="#ffb978"

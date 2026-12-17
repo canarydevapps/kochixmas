@@ -122,6 +122,16 @@ export default defineConfig({
  *    into the bundle regardless. One static import is defeating three modules'
  *    attempts to keep it out.
  *
+ *    MEASURED, 2026-12-18: the build now ships the file TWICE. Both
+ *        dist/assets/survey-data-*.js             193.67 kB raw / 59.87 kB gz
+ *        dist/assets/marine-drive-layout-*.json   207.88 kB raw / 60.65 kB gz
+ *    are emitted -- the first because of the static import, the second because
+ *    of the two `?url` ones. That is ~120 kB gzipped spent on one 60 kB file,
+ *    and the copy on the critical path is the slower of the two to parse.
+ *    Pointing `layoutData.ts` at the `?url` asset and fetching it removes a
+ *    whole 60 kB from the first load; nothing else in this list is worth as
+ *    much on a phone on mobile data.
+ *
  * 2. The `<Canvas>` and `<Scene>` are imported statically by `src/App.tsx`, so
  *    three.js, drei and the whole of `src/world` are required before React can
  *    render the countdown, the entry panel or the "your browser cannot do 3D"
