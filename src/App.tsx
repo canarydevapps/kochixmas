@@ -1,5 +1,6 @@
 import { Canvas } from '@react-three/fiber'
 import { useState } from 'react'
+import Attribution from './components/Attribution'
 import Countdown from './components/Countdown'
 import EnterPanel from './components/EnterPanel'
 import StaticBackdrop from './components/StaticBackdrop'
@@ -50,6 +51,8 @@ export default function App() {
       ) : (
         <StaticBackdrop />
       )}
+
+      <Attribution />
 
       <Countdown
         value={countdown}

@@ -37,7 +37,7 @@ export default function Countdown({
           {EVENT.brand}
         </p>
         <p className="mt-1 text-[0.55rem] tracking-[0.4em] text-white/40 uppercase sm:text-[0.65rem]">
-          {EVENT.venue} · {EVENT.city}
+          {EVENT.city}
         </p>
       </header>
 
