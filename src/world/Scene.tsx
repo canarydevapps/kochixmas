@@ -7,6 +7,7 @@ import { setLocalPose } from '../player/localPose'
 import RemotePlayers from './RemotePlayers'
 import type { SourceId } from '../audio/sources'
 import type { MoverSpec, SpatialAudioApi } from '../audio/useSpatialAudio'
+import Crowd from './Crowd'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
 import SkyLanterns from './SkyLanterns'
@@ -273,21 +274,15 @@ export default function Scene({
       </group>
 
       {/*
-        People are NOT mounted yet, deliberately.
+        People. Rebased onto surveyed metres, so agent coordinates and the
+        camera are finally the same space and the LOD is right by construction.
+        No transform: `center` moves the dance floor, the lanes, the play zones
+        and every clamp together.
 
-        Crowd is written against the old fictional promenade, and its LOD
-        compares each agent's LOCAL x/z against the camera's WORLD position:
-
-            const dx = agent.x - camX   // local 0..+-96 minus world ~329
-
-        So every person measures ~1,700 m away and is parked at zero scale.
-        Moving the whole group into place does relocate the instances, but the
-        LOD maths never sees the transform, so the crowd stays invisible and
-        costs CPU for nothing. Mounting it would be worse than leaving it out.
-
-        The crowd agent is rebasing onto surveyed metres. This goes back in,
-        as a plain <Crowd night density />, the moment that lands.
+        `phase` is what fills the floor -- 38 dancers early, 319 by mid-evening,
+        front-biased and facing the decks.
       */}
+      <Crowd night={night} phase={phase} density={1} center={VELI_GROUND} />
 
       {/*
         The Pappanji at the Parade Ground, on the area centroid of the real

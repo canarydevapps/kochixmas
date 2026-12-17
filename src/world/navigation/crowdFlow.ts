@@ -72,6 +72,49 @@ export const BEHAVIOURS: readonly Behaviour[] = [
   'leaving',
 ]
 
+/**
+ * What the body should be doing, for whoever animates it.
+ *
+ * Deliberately named for ANIMATION rather than intent, and declared here as
+ * plain string literals rather than imported from the renderer, so that the
+ * dependency keeps running one way: the renderer consumes navigation, never the
+ * reverse. `src/world/crowd/gait.ts` currently uses exactly these names.
+ */
+export type AnimationHint =
+  | 'walk'
+  | 'idle'
+  | 'watch'
+  | 'sit'
+  | 'eat'
+  | 'bargain'
+  | 'chat'
+  | 'dance'
+
+/**
+ * The animation each behaviour should read as. Several intents share a pose —
+ * a person browsing a stall and a person eating look the same from six metres —
+ * so the renderer is free to pick a livelier variant (selfie, filming,
+ * sparkler) from its own per-person randomness.
+ */
+const ANIMATION: Record<Behaviour, AnimationHint> = {
+  walking: 'walk',
+  strolling: 'walk',
+  hurrying: 'walk',
+  leaving: 'walk',
+  queueing: 'bargain',
+  browsing: 'eat',
+  watching: 'watch',
+  waiting: 'chat',
+  idling: 'idle',
+  dancing: 'dance',
+  sitting: 'sit',
+}
+
+/** Animation hint for a behaviour code from the simulation's output buffer. */
+export function animationFor(behaviourCode: number): AnimationHint {
+  return ANIMATION[BEHAVIOURS[behaviourCode] ?? 'idling']
+}
+
 const B_WALKING = 0
 const B_STROLLING = 1
 const B_HURRYING = 2
@@ -185,7 +228,7 @@ const PHASE_KEYS: readonly PhaseKey[] = [
     at: 20,
     name: 'stalls',
     population: 0.5,
-    weights: weightsOf(1.7, 1.5, 1.2, 1, 0.8, 0.6, 0.6, 0.3, 1),
+    weights: weightsOf(2.3, 1.4, 1.1, 1, 0.8, 0.6, 0.6, 0.3, 1),
     convergence: 0.06,
     dwell: 95,
     pace: 0.97,
@@ -194,7 +237,7 @@ const PHASE_KEYS: readonly PhaseKey[] = [
     at: 22,
     name: 'heavy',
     population: 0.88,
-    weights: weightsOf(1.4, 1.2, 0.7, 1.4, 0.8, 0.4, 1, 0.9, 1),
+    weights: weightsOf(1.9, 1.1, 0.7, 1.4, 0.8, 0.4, 1, 0.9, 1),
     convergence: 0.18,
     dwell: 85,
     pace: 1,
@@ -415,7 +458,7 @@ function buildAttractors(
   eateries.sort(byCore)
   shops.sort(byCore)
   const anchor = { x: 0, z: 0 }
-  for (const poi of eateries.slice(0, 26)) {
+  for (const poi of eateries.slice(0, 16)) {
     if (!field.snap(poi.x, poi.z, anchor, 22)) continue
     push(poi.name, 'eatery', anchor.x, anchor.z, 4.5, poi.x, poi.z)
   }
@@ -433,7 +476,7 @@ function buildAttractors(
     const mark = layout.landmarks.find((entry) => entry.key === key)
     if (!mark || !inRegion(mark.x, mark.z)) continue
     const placed: number[] = []
-    for (let attempt = 0; attempt < 240 && placed.length < 10; attempt += 1) {
+    for (let attempt = 0; attempt < 240 && placed.length < 5; attempt += 1) {
       if (!field.randomPointNear(rng, mark.x, mark.z, 55, point)) continue
       const clearance = field.clearanceAt(point.x, point.z)
       if (clearance < 1.6 || clearance > 7) continue
@@ -494,6 +537,8 @@ export interface CrowdFlowStats {
   despawned: number
   routesRequested: number
   routeFailures: number
+  /** Times the watchdog had to re-route somebody who had stopped getting anywhere. */
+  unstuck: number
 }
 
 /** Shared allowance so one simulation step cannot run a hundred A* searches. */
@@ -612,6 +657,7 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
     despawned: 0,
     routesRequested: 0,
     routeFailures: 0,
+    unstuck: 0,
   }
 
   let nextGroupId = 1
@@ -862,6 +908,7 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
           stallX[i] = motion.x[i]
           stallZ[i] = motion.z[i]
           stallStrikes[i] += 1
+          stats.unstuck += 1
           clearRoute(i)
           if (stallStrikes[i] >= 3 && field.snap(motion.x[i], motion.z[i], aim, 10)) {
             // Third strike: step them onto clear floor. A metre of cheating is
@@ -1065,8 +1112,11 @@ export function createCrowdFlow(options: CrowdFlowOptions): CrowdFlow {
       motion.hold[front] = 0
       behaviourCode[front] = B_BROWSING
       timer[front] = 12 + rng() * 25
-      // A chai takes twenty seconds; a plate of food takes a minute.
-      attractor.serveTimer = attractor.kind === 'stall' ? 11 + rng() * 18 : 18 + rng() * 34
+      // A plate of food off a griddle takes the best part of a minute, and that
+      // service time is what decides queue length: arrivals per stall are
+      // roughly one every half minute at the busy hour, so anything quicker and
+      // no tail ever forms.
+      attractor.serveTimer = attractor.kind === 'stall' ? 18 + rng() * 28 : 22 + rng() * 38
     }
   }
 

@@ -40,7 +40,13 @@ export {
   polygonArea,
   polygonBounds,
 } from './walkable'
-export type { Surface, WalkableField, WalkableOptions, WalkableStats } from './walkable'
+export type {
+  StitchedLink,
+  Surface,
+  WalkableField,
+  WalkableOptions,
+  WalkableStats,
+} from './walkable'
 
 export { buildNavGraph, getNavGraph } from './navGraph'
 export type { NavGraph, NavGraphOptions, NavGraphStats } from './navGraph'
@@ -59,8 +65,9 @@ export {
 } from './steering'
 export type { AgentHash, AgentMotion, SteeringParams } from './steering'
 
-export { BEHAVIOURS, createCrowdFlow, eveningHour, phaseAt } from './crowdFlow'
+export { BEHAVIOURS, animationFor, createCrowdFlow, eveningHour, phaseAt } from './crowdFlow'
 export type {
+  AnimationHint,
   Attractor,
   AttractorKind,
   Behaviour,

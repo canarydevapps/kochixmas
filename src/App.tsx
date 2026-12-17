@@ -22,15 +22,32 @@ import type { RemotePlayerView } from './net/interpolation'
 import Scene from './world/Scene'
 
 /**
- * How far through the evening we are, 0 to 1, over the last six hours before
- * midnight. Drives who is still about: families and children early, a thinner
- * and older crowd as it gets late. Queues empty out, benches fill up.
+ * How far through the evening we are, 0 to 1. This is what fills the world:
+ * the dance floor in front of the DJ, the play park, the stalls and the stage
+ * all read it, and at 0 the ground is nearly empty.
+ *
+ * Keyed to the KOCHI CLOCK, not to the countdown. The countdown is thirteen
+ * days out, so driving this from it would pin the world at "nobody here yet"
+ * every day until the 31st — you would never see the festival you are building.
+ * An evening in Kochi should look like an evening in Kochi.
+ *
+ * Runs 17:00 (empty) to midnight (packed), holds through the small hours while
+ * the after-party thins, and is flat and empty through the day.
  */
-function eveningPhase(countdown: CountdownValue): number {
-  if (countdown.arrived) return 1
-  const SPAN_MS = 6 * 60 * 60 * 1000
-  if (countdown.remaining >= SPAN_MS) return 0
-  return 1 - countdown.remaining / SPAN_MS
+function eveningPhase(hour: number, countdown: CountdownValue): number {
+  // On the night itself the last six hours take over, so the fill tracks the
+  // real approach to midnight rather than the wall clock alone.
+  if (!countdown.arrived) {
+    const SPAN_MS = 6 * 60 * 60 * 1000
+    if (countdown.remaining < SPAN_MS) {
+      return 1 - countdown.remaining / SPAN_MS
+    }
+  }
+
+  if (hour >= 17) return Math.min((hour - 17) / 7, 1)
+  // After midnight: still busy at 00:00, emptying by 03:00.
+  if (hour < 3) return Math.max(1 - hour / 3, 0.2)
+  return 0
 }
 
 /** The show builds through the last hour, peaks at midnight, then eases off. */
@@ -112,7 +129,7 @@ export default function App() {
             audio={audio}
             room={room}
             blockedIds={blockedIds}
-            phase={eveningPhase(countdown)}
+            phase={eveningPhase(daylight.hour, countdown)}
             secondsToMidnight={
               countdown.arrived
                 ? -countdown.elapsed / 1000

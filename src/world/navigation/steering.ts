@@ -426,27 +426,72 @@ export function stepAgent(
   let nz = pz + vz * dt
 
   if (!field.isWalkable(nx, nz)) {
-    // Slide along the obstacle: drop the component heading into it.
-    field.clearanceGradient(px, pz, gradient)
-    const intoWall = vx * -gradient.x + vz * -gradient.z
-    if (intoWall > 0) {
-      vx += gradient.x * intoWall
-      vz += gradient.z * intoWall
-    }
-    nx = px + vx * dt
-    nz = pz + vz * dt
-    if (!field.isWalkable(nx, nz)) {
-      // Give up on moving this step rather than clip through anything.
-      nx = px
+    // Axis-separated slide. Dropping only the blocked component is far more
+    // robust in a grid world than steering by the obstacle gradient: a person
+    // in a one-cell neck has a gradient that points along the neck in both
+    // directions at once, so gradient sliding wedges them there for good, which
+    // is exactly what used to happen in the alley behind Princess Street.
+    if (field.isWalkable(nx, pz)) {
       nz = pz
-      vx *= 0.3
-      vz *= 0.3
-      speed = Math.hypot(vx, vz)
-      if (!field.isWalkable(px, pz) && field.snap(px, pz, probe, 12)) {
-        nx = probe.x
-        nz = probe.z
+      vz = 0
+    } else if (field.isWalkable(px, nz)) {
+      nx = px
+      vx = 0
+    } else {
+      // Still blocked on both axes: take the best single cell step that is open
+      // and points most nearly where we want to go. Somebody in a corridor can
+      // then always make progress along it, whatever their velocity was doing.
+      const wantX = motion.goalX[i] - px
+      const wantZ = motion.goalZ[i] - pz
+      const wantLen = Math.hypot(wantX, wantZ)
+      const ux = wantLen > 1e-4 ? wantX / wantLen : Math.sin(motion.yaw[i])
+      const uz = wantLen > 1e-4 ? wantZ / wantLen : Math.cos(motion.yaw[i])
+      const reach = Math.max(field.cell, speed * dt)
+      let bestX = px
+      let bestZ = pz
+      let bestScore = -2
+      for (let k = 0; k < 8; k++) {
+        const angle = (k * Math.PI) / 4
+        const ox = Math.cos(angle)
+        const oz = Math.sin(angle)
+        const score = ox * ux + oz * uz
+        if (score <= bestScore) continue
+        const tx = px + ox * reach
+        const tz = pz + oz * reach
+        if (!field.isWalkable(tx, tz)) continue
+        bestScore = score
+        bestX = tx
+        bestZ = tz
+      }
+      if (bestScore > -2) {
+        nx = bestX
+        nz = bestZ
+        // Keep the body pointing where it is actually going.
+        vx = (nx - px) / dt
+        vz = (nz - pz) / dt
+        const moved = Math.hypot(vx, vz)
+        if (moved > params.maxSpeed) {
+          vx = (vx / moved) * params.maxSpeed
+          vz = (vz / moved) * params.maxSpeed
+          nx = px + vx * dt
+          nz = pz + vz * dt
+        }
+        speed = Math.hypot(vx, vz)
+      } else {
+        // Nothing open at all — stand still rather than clip through anything,
+        // and if the ground itself has gone, step back onto it.
+        nx = px
+        nz = pz
+        vx *= 0.3
+        vz *= 0.3
+        speed = Math.hypot(vx, vz)
+        if (!field.isWalkable(px, pz) && field.snap(px, pz, probe, 12)) {
+          nx = probe.x
+          nz = probe.z
+        }
       }
     }
+    if (nx !== px || nz !== pz) speed = Math.hypot(nx - px, nz - pz) / dt
   }
 
   motion.x[i] = nx

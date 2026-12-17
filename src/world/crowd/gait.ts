@@ -1,6 +1,6 @@
 /**
- * Procedural posing for the crowd: walking, idling and the half-dozen things
- * people are actually doing on the Fort Kochi waterfront on New Year's Eve.
+ * Procedural posing for the crowd: walking, idling, dancing, and the dozen
+ * other things people are actually doing at Veli Ground on New Year's Eve.
  *
  * Everything here is a pure function of (phase, speed, behaviour, seed) writing
  * into a pre-allocated `Pose`. Nothing allocates, nothing reads the clock and
@@ -26,7 +26,7 @@ import type { PersonBody } from './person'
 export type Behaviour =
   | 'walk'
   | 'idle'
-  | 'watchSea'
+  | 'watch'
   | 'selfie'
   | 'filming'
   | 'sit'
@@ -36,6 +36,7 @@ export type Behaviour =
   | 'bargain'
   | 'sparkler'
   | 'chat'
+  | 'dance'
 
 /**
  * A full-body pose. Flat scalar fields rather than nested objects or arrays so
@@ -105,6 +106,17 @@ export type PoseInput = {
   /** Where the person is looking, as a yaw offset from their facing. */
   lookYaw: number
   lookPitch: number
+  /**
+   * How hard a dancer is going, 0..1. Comes from `danceIntensityAt` times the
+   * person's own temperament, so the energy gradients away from the speakers.
+   */
+  intensity: number
+  /** 0..1 through the current beat, from the DJ's shared beat clock. */
+  beatPhase: number
+  /** Kick envelope: 1 at the beat, decaying to 0 before the next one. */
+  punch: number
+  /** True while the set is in a drop — hands go up and people jump. */
+  drop: boolean
 }
 
 const TAU = Math.PI * 2
@@ -355,22 +367,44 @@ function poseIdle(out: Pose, body: PersonBody, input: PoseInput): void {
   }
 }
 
-/** Leaning on the sea wall railing, forearms on the rail, watching the water. */
-function poseWatchSea(out: Pose, body: PersonBody, input: PoseInput): void {
+/**
+ * Standing and watching something — a parent at the edge of the play court, a
+ * grandmother keeping an eye on a child on the swings.
+ *
+ * This used to be a figure leaning on the promenade railing with its forearms
+ * on the rail. There is no railing at Veli Ground, so the lean has gone and
+ * what is left is the real posture: planted, still, arms folded or hands on
+ * the hips, head tracking whatever is being watched.
+ */
+function poseWatch(out: Pose, body: PersonBody, input: PoseInput): void {
   poseIdle(out, body, input)
-  out.torsoPitch = body.stoop + 0.22
-  out.pelvisZ = -0.05
-  for (let s = 0; s < 2; s++) {
-    out.armPitch[s] = 1.02 + Math.sin(input.time * 0.5 + s) * 0.03
-    out.elbow[s] = 1.35
-    out.armAbduct[s] = 0.16
+
+  if (input.seed < 0.55) {
+    // Arms folded across the chest: both elbows well up, forearms crossing in.
+    for (let s = 0; s < 2; s++) {
+      out.armPitch[s] = 0.42
+      out.armAbduct[s] = 0.3
+      out.armYaw[s] = s === 0 ? -0.55 : 0.55
+      out.elbow[s] = 2.0
+    }
+    // The left forearm rides over the right, so lift that shoulder slightly.
+    out.armPitch[0] += 0.12
+  } else {
+    // Hands on the hips: elbows winged out, forearms angled back and down.
+    for (let s = 0; s < 2; s++) {
+      out.armPitch[s] = -0.3
+      out.armAbduct[s] = 0.62
+      out.armYaw[s] = s === 0 ? 0.3 : -0.3
+      out.elbow[s] = 1.5
+    }
   }
-  // Crossed ankles against the rail — one foot back on its toe.
-  const back = input.seed < 0.5 ? 0 : 1
-  out.hipPitch[back] = -0.22
-  out.knee[back] = 0.3
-  out.headPitch = -0.02 + input.lookPitch + wave(input.time * 0.2, input.seed) * 0.05
-  out.headYaw = wave(input.time * 0.15, input.seed * 2.3) * 0.25 + input.lookYaw
+
+  out.torsoPitch = body.stoop + 0.03
+  // Watching is attentive: the head holds on the target and only drifts a
+  // little, rather than idling's wide look-around.
+  out.headYaw = input.lookYaw + wave(input.time * 0.21, input.seed * 2.3) * 0.16
+  out.headPitch =
+    body.stoop * 0.5 + input.lookPitch + wave(input.time * 0.26, input.seed) * 0.05
 }
 
 /** Phone held up at arm's length, head tipped towards it, free arm round a friend. */
@@ -594,6 +628,108 @@ function poseChat(out: Pose, body: PersonBody, input: PoseInput): void {
 }
 
 /**
+ * Dancing in front of the DJ.
+ *
+ * THE BOUNCE IS A REAL SQUAT, not a translation. The hips drop by `dip` and the
+ * knee angle is solved so the ankles stay exactly where they were — same
+ * principle as the walk. If you instead slide the whole body down, the feet
+ * sink through the ground and the crowd looks like it is on a lift.
+ *
+ * Solving it: with the hip directly over the ankle, the thigh swings forward by
+ * a and the shin back by b, and the ankle only stays put if
+ * thigh*sin(a) = shin*sin(b). Substituting that into the vertical closure
+ * gives a = sqrt(2 * dip * shin / (thigh * (thigh + shin))) for small dips,
+ * which is accurate to a millimetre over the range a dancer actually uses.
+ *
+ * People land ON the kick, so the lowest point of the bounce is at beatPhase 0
+ * and they rise through the beat — which is what `punch` already describes.
+ */
+function poseDance(out: Pose, body: PersonBody, input: PoseInput): void {
+  const power = clamp(input.intensity, 0, 1)
+  const beat = input.beatPhase
+  const punch = input.punch
+
+  // Four temperaments, picked by seed and gated by how near the decks they are.
+  // Everyone at the barricade has their hands up; the back sways and films.
+  const roll = (input.seed * 7.13) % 1
+  const handsUp = power > 0.55 ? roll < 0.52 : roll < 0.18
+  const pump = !handsUp && (power > 0.5 ? roll < 0.78 : roll < 0.45)
+  const jumper = power > 0.62 && roll > 0.74
+
+  /* ---- bounce ---------------------------------------------------------- */
+  let dip = punch * (0.045 + 0.085 * power)
+  let lift = 0
+  if (jumper && input.drop) {
+    // A ballistic hop that leaves and lands exactly on the beat.
+    lift = 0.16 * power * 4 * beat * (1 - beat)
+    dip *= 0.3
+  }
+
+  const a = body.thighLength
+  const b = body.shinLength
+  const alpha = Math.sqrt(Math.max(0, (2 * dip * b) / (a * (a + b))))
+  const beta = (a * alpha) / b
+
+  out.hipY = body.hipJointY - dip + lift
+  for (let s = 0; s < 2; s++) {
+    out.hipPitch[s] = alpha + lift * 1.6
+    // Knees tuck up in the air; on the ground the flex is whatever the squat needs.
+    out.knee[s] = alpha + beta + lift * 3.2 + 0.05
+    out.hipAbduct[s] = 0.06 + power * 0.07
+  }
+
+  /* ---- weight shift, two beats to a side ------------------------------- */
+  // Half the beat rate, so the sway lands on the bar rather than fighting it.
+  const sway = Math.sin((input.beatPhase + (input.seed * 4) % 2) * Math.PI)
+  out.pelvisX = sway * body.hipWidth * 0.1 * power
+  out.pelvisRoll = -sway * 0.05 * power
+  out.torsoRoll = sway * 0.055 * power
+  out.torsoYaw = sway * 0.08 * power
+  out.torsoPitch = body.stoop + 0.04 + punch * 0.06
+
+  /* ---- arms ------------------------------------------------------------ */
+  // armPitch is measured from hanging-down, so PI is straight overhead. 2.85
+  // stops just short of vertical, which is where a raised arm actually sits.
+  if (handsUp) {
+    const wave = Math.sin(beat * TAU + input.seed * TAU) * 0.22
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? 1 : -1
+      out.armPitch[s] = 2.5 + power * 0.35 + punch * 0.12
+      // Splayed into a V, and swaying together side to side.
+      out.armAbduct[s] = 0.26 + power * 0.16 + side * wave
+      out.armYaw[s] = side * (0.12 + wave * 0.5)
+      out.elbow[s] = 0.18 + (1 - power) * 0.5
+    }
+  } else if (pump) {
+    // One fist punching the air on every beat, the other arm loose.
+    const hand = input.seed < 0.5 ? 0 : 1
+    const side = hand === 0 ? 1 : -1
+    out.armPitch[hand] = 1.5 + punch * (1.0 + power * 0.3)
+    out.armAbduct[hand] = 0.3 + punch * 0.12
+    out.armYaw[hand] = side * 0.2
+    out.elbow[hand] = 1.35 - punch * 1.1
+    out.armPitch[1 - hand] = 0.25 + sway * 0.2
+    out.armAbduct[1 - hand] = 0.22
+    out.elbow[1 - hand] = 0.95 + sway * 0.25
+  } else {
+    // Swaying: forearms up at chest height, moving with the weight shift.
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? 1 : -1
+      out.armPitch[s] = 0.5 + power * 0.35 + punch * 0.18
+      out.armAbduct[s] = 0.34 + side * sway * 0.18
+      out.armYaw[s] = side * 0.25
+      out.elbow[s] = 1.5 + side * sway * 0.3
+    }
+  }
+
+  /* ---- head ------------------------------------------------------------ */
+  // Nodding on the kick, plus the Kerala sideways wobble on the off-beat.
+  out.headPitch = -0.06 - punch * 0.16 + input.lookPitch * 0.4
+  out.headRoll = sway * 0.1
+  out.headYaw = input.lookYaw * 0.3 + sway * 0.12
+}
+
+/**
  * Fills `out` with the pose for one person this frame. Safe to call at any
  * rate: it reads only `input`, so skipping frames for distant people costs
  * nothing but staleness.
@@ -605,8 +741,8 @@ export function poseBody(out: Pose, body: PersonBody, input: PoseInput): void {
     case 'walk':
       poseWalk(out, body, input)
       break
-    case 'watchSea':
-      poseWatchSea(out, body, input)
+    case 'watch':
+      poseWatch(out, body, input)
       break
     case 'selfie':
       poseSelfie(out, body, input)
@@ -635,6 +771,11 @@ export function poseBody(out: Pose, body: PersonBody, input: PoseInput): void {
     case 'chat':
       poseChat(out, body, input)
       break
+    case 'dance':
+      poseDance(out, body, input)
+      // No breathing pass: nobody sees a 12 mm chest rise on a figure that is
+      // bouncing 10 cm, and it costs a sine per dancer per frame.
+      return
     default:
       poseIdle(out, body, input)
   }
@@ -645,4 +786,9 @@ export function poseBody(out: Pose, body: PersonBody, input: PoseInput): void {
 /** Behaviours that keep a person rooted to the spot. */
 export function isStationary(behaviour: Behaviour): boolean {
   return behaviour !== 'walk' && behaviour !== 'shoulderRide'
+}
+
+/** Behaviours that need the beat clock and the dance-floor intensity field. */
+export function needsBeat(behaviour: Behaviour): boolean {
+  return behaviour === 'dance'
 }

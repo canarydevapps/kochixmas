@@ -37,6 +37,11 @@
  *                                  'queueing' | 'browsing' | 'watching' |
  *                                  'waiting' | 'idling' | 'dancing' |
  *                                  'sitting' | 'leaving').
+ *                                  `animationFor(sim.behaviour[id])` maps that
+ *                                  straight onto a gait name ('walk', 'idle',
+ *                                  'watch', 'sit', 'eat', 'bargain', 'chat',
+ *                                  'dance') if you would rather not switch on
+ *                                  intent yourself.
  *   sim.groupId      Uint16Array   people walking together share a group id
  *                                  (useful for linking hands, matching outfits,
  *                                  a shared umbrella…). 0 = no group.
@@ -86,13 +91,25 @@
  *    created once at start-up.
  *
  * One-off start-up cost (while the world is still loading, not during play):
- * ~1 MB JSON fetch, then ~80-150 ms to raster the walkable field and ~10-20 ms
- * to build the street graph. Both are scheduled through `requestIdleCallback`
- * where available so the first frames still paint.
+ * a ~1 MB JSON fetch, then ~40-130 ms to raster the walkable field and ~20-30 ms
+ * to build the street graph, measured on a desktop — reckon on four times that
+ * on a mid-range phone. Both run inside `requestIdleCallback` where available,
+ * so the first frames still paint.
+ *
+ * Measured on the shipped survey, driving `advance(1/30)` for 32 400 frames
+ * across the whole evening (desktop, Node):
+ *
+ *     420 agents   0.031 ms/frame mean, 1.97 ms worst
+ *     600 agents   0.046 ms/frame mean, 2.99 ms worst
+ *     900 agents   0.068 ms/frame mean, 3.31 ms worst
+ *
+ * Allow an order of magnitude for a mid-range Android and 420 agents still sits
+ * at a third of a millisecond a frame — the renderer, not the simulation, is
+ * what will decide how many people the phone can actually show.
  */
 
-import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame } from '@react-three/fiber'
+import { useEffect, useState } from 'react'
 import { BEHAVIOURS, createCrowdFlow, phaseAt } from './crowdFlow'
 import type { Behaviour, CrowdFlow, CrowdPhase, RouteBudget } from './crowdFlow'
 import { loadLayout } from './layoutSource'
@@ -498,15 +515,13 @@ export interface UseCrowdSimulationOptions extends CrowdSimulationOptions {
 export function useCrowdSimulation(options: UseCrowdSimulationOptions = {}): CrowdSimulation {
   const { enabled = true, hour, maxAgents, seed, steering, region } = options
   const [, setReady] = useState(false)
-  const camera = useThree((state) => state.camera)
 
-  // The simulation itself is created once and never re-created: changing the
-  // hour or pausing must not rebuild 840 000 raster cells.
-  const simRef = useRef<ReturnType<typeof createCrowdSimulation> | null>(null)
-  if (simRef.current === null) {
-    simRef.current = createCrowdSimulation({ maxAgents, seed, hour, steering, region })
-  }
-  const sim = simRef.current
+  // The simulation is created once and never re-created: changing the hour or
+  // pausing must not rebuild 600 000 raster cells. A lazy initial state is the
+  // React-sanctioned way to say that — the initialiser runs exactly once.
+  const [sim] = useState(() =>
+    createCrowdSimulation({ maxAgents, seed, hour, steering, region }),
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -538,17 +553,13 @@ export function useCrowdSimulation(options: UseCrowdSimulationOptions = {}): Cro
     if (hour !== undefined) sim.setHour(hour)
   }, [sim, hour])
 
+  // The viewer is read from the live camera every frame, before anything is
+  // simulated, so nobody is ever spawned or culled against a stale position.
   useFrame((state, delta) => {
     if (!enabled) return
     sim.setViewer(state.camera.position.x, state.camera.position.z)
     sim.advance(delta)
   })
-
-  // Seed the viewer position before the first frame so people do not all spawn
-  // on top of a camera that has not moved yet.
-  useMemo(() => {
-    sim.setViewer(camera.position.x, camera.position.z)
-  }, [sim, camera])
 
   return sim
 }

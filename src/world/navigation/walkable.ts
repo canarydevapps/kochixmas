@@ -12,10 +12,12 @@
  *
  * `isWalkable()` / `surfaceAt()` are then a bounds check and one array read.
  *
- * COST: building the field is a one-off ~80-150 ms (840 000 cells: paint roads,
- * paint areas, carve 2 853 buildings, flood-label, stitch, distance transform)
- * and ~1.7 MB of typed arrays. It is memoised per region, done while the world
- * is still loading, and never touched again — per-frame cost is zero.
+ * COST: building the field is a one-off ~40-130 ms on a desktop (607 200 cells
+ * over the default 880 × 690 m region: paint areas, paint road corridors, carve
+ * ~2 800 building footprints, flood-label, stitch the islands, distance
+ * transform) for ~1.2 MB of typed arrays. Reckon on four times that on a
+ * mid-range phone. It is memoised per region, built while the world is still
+ * loading, and never touched again — the per-frame cost is zero.
  *
  * HARD GUARANTEES this buys us:
  *  - A person can never be inside a building: footprints are carved out and
@@ -66,6 +68,29 @@ const SAND_AREA_KINDS = new Set(['beach'])
 /** Paved ways — the rest of the network is tar. */
 const PAVED_ROAD_KINDS = new Set(['footway', 'pedestrian', 'path', 'steps', 'cycleway'])
 
+/**
+ * An obstacle a hand-built site publishes that OSM never surveyed — a park's
+ * compound wall, a DJ rig, a speaker stack, a tree's buttress roots.
+ *
+ * These are carved after the OSM geometry and, like buildings, grown by the
+ * body margin, so `isWalkable` keeps meaning "a body fits here".
+ */
+export type Barrier =
+  /** A wall or fence run. `thickness` is the masonry itself, default 0.3 m. */
+  | { kind: 'wall'; from: Vec2; to: Vec2; thickness?: number }
+  /** A round keep-out: a trunk, a speaker stack, a lighting tower's feet. */
+  | { kind: 'disc'; at: Vec2; radius: number }
+  /** An axis-aligned footprint: a stage deck, a container, a generator. */
+  | { kind: 'box'; minX: number; maxX: number; minZ: number; maxZ: number }
+
+/** A paved run a site publishes — a park spine, an apron, a perimeter loop. */
+export interface PavedRun {
+  from: Vec2
+  to: Vec2
+  /** Full width in metres. */
+  width: number
+}
+
 export interface WalkableOptions {
   /** Region covered, in metres. Default spans the historic peninsula. */
   minX?: number
@@ -81,6 +106,23 @@ export interface WalkableOptions {
   minIslandCells?: number
   /** Longest desire-line we are willing to invent, in metres. */
   maxStitchGap?: number
+  /**
+   * Paved runs this site publishes, painted after the OSM roads so they read
+   * as paving rather than the grass underneath.
+   */
+  pavedRuns?: readonly PavedRun[]
+  /** Walls, keep-outs and footprints this site publishes. */
+  barriers?: readonly Barrier[]
+  /** Distinguishes two fields over the same rectangle in the memo cache. */
+  key?: string
+}
+
+/** One rectangle a field actually covers. A composite field covers several. */
+export interface WalkableRegion {
+  readonly minX: number
+  readonly maxX: number
+  readonly minZ: number
+  readonly maxZ: number
 }
 
 /**
@@ -135,6 +177,14 @@ export interface WalkableField {
   readonly width: number
   readonly height: number
   readonly stats: WalkableStats
+  /**
+   * The rectangles this field actually covers. A plain field reports one; a
+   * composite reports its parts'. Consumers that prune by connectivity must
+   * prune PER REGION — see `buildNavGraph` — because two regions a kilometre
+   * apart are genuinely separate components and keeping only the larger would
+   * silently delete the smaller site.
+   */
+  readonly regions: readonly WalkableRegion[]
 
   /**
    * True when a person may have their feet here — one array read.
@@ -329,6 +379,7 @@ class RasterField implements WalkableField {
   readonly width: number
   readonly height: number
   readonly stats: WalkableStats
+  readonly regions: readonly WalkableRegion[]
 
   private readonly grid: Uint8Array
   private readonly clearance: Uint8Array
@@ -360,6 +411,7 @@ class RasterField implements WalkableField {
     this.buildings = buildings
     this.stats = stats
     this.invCell = 1 / cell
+    this.regions = [{ minX, maxX, minZ, maxZ }]
   }
 
   /** -1 when outside the region. */
@@ -766,6 +818,72 @@ export function buildWalkableField(
     strokeRing(ring.points, bodyMargin, true)
   }
 
+  // 4b. Paved runs a hand-built site publishes — the Veli park spine, its
+  //     entrance apron, the perimeter loop. Painted over the park grass so
+  //     `surfaceAt` reports paving and footsteps sound right, and so the
+  //     corridor through each gate exists in the raster before the walls go up.
+  for (const run of options.pavedRuns ?? []) {
+    const halfWidth = Math.max(2.2, run.width) * 0.5
+    const length = Math.hypot(run.to[0] - run.from[0], run.to[1] - run.from[1])
+    const pieces = length > 12 ? Math.ceil(length / 12) : 1
+    for (let k = 0; k < pieces; k++) {
+      const t0 = k / pieces
+      const t1 = (k + 1) / pieces
+      fillSegment(
+        run.from[0] + (run.to[0] - run.from[0]) * t0,
+        run.from[1] + (run.to[1] - run.from[1]) * t0,
+        run.from[0] + (run.to[0] - run.from[0]) * t1,
+        run.from[1] + (run.to[1] - run.from[1]) * t1,
+        halfWidth,
+        SURF_PAVING,
+      )
+    }
+  }
+
+  /** Block every cell whose centre is within `radius` of (cx,cz). */
+  const fillDisc = (cx: number, cz: number, radius: number) => {
+    const gx0 = Math.max(0, toGx(cx - radius))
+    const gx1 = Math.min(width - 1, toGx(cx + radius) + 1)
+    const gz0 = Math.max(0, toGz(cz - radius))
+    const gz1 = Math.min(height - 1, toGz(cz + radius) + 1)
+    const r2 = radius * radius
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const dz = czOf(gz) - cz
+      const row = gz * width
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const dx = cxOf(gx) - cx
+        if (dx * dx + dz * dz > r2) continue
+        const i = row + gx
+        grid[i] = (grid[i] & ~BIT_WALK) | BIT_BLOCKED
+      }
+    }
+  }
+
+  // 4c. Barriers. A compound wall, a stage deck or a speaker stack is as solid
+  //     as masonry, so these win over anything painted above — including a
+  //     paved run, which is why a gate has to be a GAP in the wall list rather
+  //     than a hole punched afterwards.
+  for (const barrier of options.barriers ?? []) {
+    if (barrier.kind === 'wall') {
+      const half = (barrier.thickness ?? 0.3) * 0.5 + bodyMargin
+      strokeRing([barrier.from, barrier.to], half, false)
+    } else if (barrier.kind === 'disc') {
+      fillDisc(barrier.at[0], barrier.at[1], barrier.radius + bodyMargin)
+    } else {
+      const gx0 = Math.max(0, toGx(barrier.minX - bodyMargin))
+      const gx1 = Math.min(width - 1, toGx(barrier.maxX + bodyMargin))
+      const gz0 = Math.max(0, toGz(barrier.minZ - bodyMargin))
+      const gz1 = Math.min(height - 1, toGz(barrier.maxZ + bodyMargin))
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const row = gz * width
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const i = row + gx
+          grid[i] = (grid[i] & ~BIT_WALK) | BIT_BLOCKED
+        }
+      }
+    }
+  }
+
   // 5. Connectivity. OSM rarely maps the scuffed path from the road onto the
   //    sand, so the beach strip, Cabral Yard and a few courtyards come out as
   //    islands. Label everything, keep the biggest, and invent a short
@@ -836,7 +954,49 @@ export function buildWalkableField(
       if (id !== main && sizes[id] >= minIslandCells) islandIds.push(id)
     }
 
-    const entries: number[] = []
+    // 3 m of trodden ground — the width of a path people actually wear in.
+    const half = Math.max(1, Math.round(1.5 / cell))
+
+    /**
+     * Carve the BFS parent chain back from `entry`.
+     *
+     * This MUST happen before the next island floods: `parent` is shared, and a
+     * later flood overwrites the pointers this chain is made of. Carving later
+     * followed a chain spliced together from several floods and invented a 52 m
+     * path across the Parade Ground that nothing had asked for.
+     */
+    const carveChain = (entry: number) => {
+      let fromX = 0
+      let fromZ = 0
+      let toX = 0
+      let toZ = 0
+      let walked = 0
+      for (let v = entry; v >= 0; v = parent[v]) {
+        const gx = v % width
+        const gz = (v - gx) / width
+        if (walked === 0) {
+          fromX = cxOf(gx)
+          fromZ = czOf(gz)
+        }
+        toX = cxOf(gx)
+        toZ = czOf(gz)
+        walked++
+        for (let oz = -half; oz <= half; oz++) {
+          const az = gz + oz
+          if (az < 0 || az >= height) continue
+          for (let ox = -half; ox <= half; ox++) {
+            const axi = gx + ox
+            if (axi < 0 || axi >= width) continue
+            const i = az * width + axi
+            if ((grid[i] & BIT_BLOCKED) !== 0) continue
+            if ((grid[i] & BIT_WALK) === 0) grid[i] = BIT_WALK | (SURF_SAND << SURF_SHIFT)
+          }
+        }
+        if (parent[v] < 0) break
+      }
+      stitched.push({ x: fromX, z: fromZ, toX, toZ, gap: (walked - 1) * cell })
+    }
+
     for (const id of islandIds) {
       stamp += 1
       let head = 0
@@ -872,47 +1032,7 @@ export function buildWalkableField(
           depth += 1
         }
       }
-      if (found >= 0) entries.push(found)
-    }
-
-    // 3 m of trodden ground — the width of a path people actually wear in.
-    const half = Math.max(1, Math.round(1.5 / cell))
-    for (const entry of entries) {
-      let fromX = 0
-      let fromZ = 0
-      let toX = 0
-      let toZ = 0
-      let walked = 0
-      for (let v = entry; v >= 0; v = parent[v]) {
-        const gx = v % width
-        const gz = (v - gx) / width
-        if (walked === 0) {
-          fromX = cxOf(gx)
-          fromZ = czOf(gz)
-        }
-        toX = cxOf(gx)
-        toZ = czOf(gz)
-        walked++
-        for (let oz = -half; oz <= half; oz++) {
-          const az = gz + oz
-          if (az < 0 || az >= height) continue
-          for (let ox = -half; ox <= half; ox++) {
-            const axi = gx + ox
-            if (axi < 0 || axi >= width) continue
-            const i = az * width + axi
-            if ((grid[i] & BIT_BLOCKED) !== 0) continue
-            if ((grid[i] & BIT_WALK) === 0) grid[i] = BIT_WALK | (SURF_SAND << SURF_SHIFT)
-          }
-        }
-        if (parent[v] < 0) break
-      }
-      stitched.push({
-        x: fromX,
-        z: fromZ,
-        toX,
-        toZ,
-        gap: (walked - 1) * cell,
-      })
+      if (found >= 0) carveChain(found)
     }
 
     if (stitched.length > 0) labelAll()
@@ -963,22 +1083,162 @@ export function buildWalkableField(
   )
 }
 
-let memoised: { field: WalkableField; signature: string } | null = null
+/**
+ * One field over several disjoint rectangles.
+ *
+ * WHY NOT ONE BIG RECTANGLE: Fort Kochi and Veli Ground are 1.8 km apart. A
+ * single rectangle spanning both is 880 × 2250 = 1.98 M cells against the
+ * 607 k the peninsula needs on its own, and the whole-grid passes — component
+ * labelling, the distance transform, the prune — are linear in cells whether
+ * or not anything is painted in them. That is ~3.3× the build time and ~4 MB
+ * more resident memory to raster a kilometre and a half of empty backwater.
+ * Two rectangles of 607 k and 65 k cost 11 % more than the peninsula alone.
+ *
+ * WHAT IT COSTS: the parts are rastered and pruned independently, so each has
+ * its own largest connected component and there is NO walkable path between
+ * them. `lineOfSight` across the gap is false and `findRoute` across it fails.
+ * That is the truth of the situation rather than a limitation to work around:
+ * the surveyed road network does connect the two (1 925 m of real street), but
+ * nobody walks 1.9 km during a six-hour festival, so `crowdFlow` assigns every
+ * agent one core and never sets a destination in the other. If a route between
+ * cores is ever genuinely wanted, add the corridor as a third rectangle rather
+ * than inventing a desire-line across the water.
+ *
+ * Dispatch cost: one bounds test per part, cached on the last hit, so an agent
+ * that stays in its own core pays a single pair of comparisons.
+ */
+export function composeWalkableFields(parts: readonly WalkableField[]): WalkableField {
+  if (parts.length === 0) throw new Error('composeWalkableFields needs at least one field')
+  if (parts.length === 1) return parts[0]
 
-/** Memoised field for the default region — every system shares one copy. */
+  const regions: WalkableRegion[] = []
+  for (const part of parts) regions.push(...part.regions)
+
+  let last = 0
+  const owner = (x: number, z: number): WalkableField | null => {
+    const cached = parts[last]
+    if (x >= cached.minX && x < cached.maxX && z >= cached.minZ && z < cached.maxZ) return cached
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (x >= part.minX && x < part.maxX && z >= part.minZ && z < part.maxZ) {
+        last = i
+        return part
+      }
+    }
+    return null
+  }
+
+  const stats: WalkableStats = {
+    width: 0,
+    height: 0,
+    cells: 0,
+    walkableCells: 0,
+    stitched: [],
+    discardedCells: 0,
+    buildMs: 0,
+  }
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (const part of parts) {
+    minX = Math.min(minX, part.minX)
+    maxX = Math.max(maxX, part.maxX)
+    minZ = Math.min(minZ, part.minZ)
+    maxZ = Math.max(maxZ, part.maxZ)
+    stats.cells += part.stats.cells
+    stats.walkableCells += part.stats.walkableCells
+    stats.discardedCells += part.stats.discardedCells
+    stats.buildMs += part.stats.buildMs
+    stats.stitched.push(...part.stats.stitched)
+  }
+  stats.width = Math.ceil((maxX - minX) / parts[0].cell)
+  stats.height = Math.ceil((maxZ - minZ) / parts[0].cell)
+
+  return {
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    cell: parts[0].cell,
+    width: stats.width,
+    height: stats.height,
+    stats,
+    regions,
+    isWalkable: (x, z) => owner(x, z)?.isWalkable(x, z) ?? false,
+    isBlocked: (x, z) => owner(x, z)?.isBlocked(x, z) ?? false,
+    surfaceAt: (x, z) => owner(x, z)?.surfaceAt(x, z) ?? 'tar',
+    speedScaleAt: (x, z) => owner(x, z)?.speedScaleAt(x, z) ?? 1,
+    clearanceAt: (x, z) => owner(x, z)?.clearanceAt(x, z) ?? 0,
+    clearanceGradient: (x, z, out) => {
+      const part = owner(x, z)
+      if (part) return part.clearanceGradient(x, z, out)
+      out.x = 0
+      out.z = 0
+      return 0
+    },
+    lineOfSight: (ax, az, bx, bz) => {
+      const a = owner(ax, az)
+      // Both ends must be in the SAME part: a sight line between two parts
+      // crosses a kilometre of unrastered ground and cannot be honoured.
+      if (!a) return false
+      const b = owner(bx, bz)
+      if (b !== a) return false
+      return a.lineOfSight(ax, az, bx, bz)
+    },
+    snap: (x, z, out, maxMetres) => {
+      const part = owner(x, z)
+      if (part && part.snap(x, z, out, maxMetres)) return true
+      // Outside every part, or in a part with nothing walkable in reach: take
+      // the best result any part can offer. Only happens on spawn and repair.
+      let bestDist = Infinity
+      let bestX = 0
+      let bestZ = 0
+      const probe = { x: 0, z: 0 }
+      for (const other of parts) {
+        if (other === part) continue
+        if (!other.snap(x, z, probe, maxMetres)) continue
+        const d = (probe.x - x) ** 2 + (probe.z - z) ** 2
+        if (d < bestDist) {
+          bestDist = d
+          bestX = probe.x
+          bestZ = probe.z
+        }
+      }
+      if (bestDist === Infinity) return false
+      out.x = bestX
+      out.z = bestZ
+      return true
+    },
+    randomPointNear: (rng, cx, cz, radius, out) =>
+      owner(cx, cz)?.randomPointNear(rng, cx, cz, radius, out) ?? false,
+    buildingAt: (x, z) => owner(x, z)?.buildingAt(x, z) ?? null,
+  }
+}
+
+const memoised = new Map<string, WalkableField>()
+
+/** Memoised field for one region — every system shares one copy. */
 export function getWalkableField(
   layout: FortKochiLayout,
   options: WalkableOptions = {},
 ): WalkableField {
   const signature = JSON.stringify([
+    options.key ?? '',
     options.minX ?? DEFAULTS.minX,
     options.maxX ?? DEFAULTS.maxX,
     options.minZ ?? DEFAULTS.minZ,
     options.maxZ ?? DEFAULTS.maxZ,
     options.cell ?? DEFAULTS.cell,
+    options.pavedRuns?.length ?? 0,
+    options.barriers?.length ?? 0,
   ])
-  if (memoised && memoised.signature === signature) return memoised.field
+  const hit = memoised.get(signature)
+  if (hit) return hit
   const field = buildWalkableField(layout, options)
-  memoised = { field, signature }
+  // Two regions is the whole of it today; the cap only stops a caller that
+  // sweeps `cell` in a loop from pinning tens of megabytes of raster.
+  if (memoised.size >= 4) memoised.clear()
+  memoised.set(signature, field)
   return field
 }

@@ -43,7 +43,7 @@
  */
 
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import {
   BoxGeometry,
   BufferAttribute,
@@ -60,7 +60,14 @@ import {
   type InstancedMesh,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { effectiveBehaviour, stepCrowd, type CrowdWorld } from './behaviours'
+import type { BeatClock } from '../veli/dj/beat'
+import {
+  diagnoseCrowdPlacement,
+  effectiveBehaviour,
+  simulatedPlacement,
+  type CrowdPlacement,
+  type CrowdWorld,
+} from './behaviours'
 import { createPose, poseBody, type PoseInput } from './gait'
 import {
   REF,
@@ -420,16 +427,32 @@ function buildOffsets(body: PersonBody, look: PersonAppearance): Offsets {
 /* LOD                                                                         */
 /* -------------------------------------------------------------------------- */
 
-/** Full limb animation inside this radius. */
-const LOD_NEAR = 28
-/** Beyond this, poses refresh every third frame. */
-const LOD_MID = 65
-/** Beyond this, people are parked as zero-scale instances. */
-const LOD_CULL = 190
+/**
+ * LOD band edges, in metres from the camera. Four bands, because the world is
+ * now 250 m of surveyed ground rather than a 20 m promenade: the orbit camera
+ * sits ~148 m back from the tree and the far end of the play park is 225 m from
+ * it, so a 190 m cull used to erase a third of the crowd.
+ */
+const LOD_BANDS = [28, 65, 150] as const
 /** Frames between pose refreshes, per band. */
-const LOD_STRIDE = [1, 3, 9] as const
-/** Hard cap on fully posed people per frame. See the budget note at the top. */
-const MAX_POSE_UPDATES = 150
+const LOD_STRIDE = [1, 3, 9, 20] as const
+/**
+ * Past this, people are parked as zero-scale instances. Matched to
+ * OrbitControls' own `maxDistance` of 320 so the crowd never pops while
+ * someone is pulling the camera back.
+ */
+export const LOD_CULL = 320
+/**
+ * Hard cap on fully posed people per frame. See the budget note at the top; a
+ * rotating cursor means exceeding it costs staleness, never starvation.
+ */
+const MAX_POSE_UPDATES = 170
+/**
+ * The cheapest band a `cheap`-tier agent may use. The dance-floor contract is
+ * explicit: keep the density, cheapen the BACK. These are the people past
+ * ARTICULATED_BUDGET, who are by construction the furthest from the barricade.
+ */
+const CHEAP_TIER_BAND = 2
 
 const ZERO = new Matrix4().makeScale(0, 0, 0)
 
@@ -454,9 +477,31 @@ type CrowdInstancesProps = {
   /** 0 = daylight, 1 = night. Only used to light props, never to drive time. */
   night: number
   density: number
+  /** 0..1 through the evening. Fills the dance floor and empties the park. */
+  phase: number
+  /**
+   * The DJ's beat clock. Pass the very same object `VeliDj` was given and the
+   * floor bounces on exactly the kick the lights flash on — which is the whole
+   * point of that module having one clock. Without it we run a private clock on
+   * the same seed, which is plausible but will sit a few beats off the rig.
+   */
+  beat: BeatClock
+  /**
+   * Who decides where people stand. Defaults to the built-in simulation; pass a
+   * navigation-backed source to drive these same bodies from the street
+   * network. See the seam contract in behaviours.ts.
+   */
+  placement?: CrowdPlacement
 }
 
-export default function CrowdInstances({ world, night, density }: CrowdInstancesProps) {
+export default function CrowdInstances({
+  world,
+  night,
+  density,
+  phase,
+  beat,
+  placement = simulatedPlacement,
+}: CrowdInstancesProps) {
   const meshes = useRef<Partial<Record<PartKey, InstancedMesh>>>({})
 
   const geometry = useMemo(
@@ -535,6 +580,10 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
       seatHeight: 0,
       lookYaw: 0,
       lookPitch: 0,
+      intensity: 0,
+      beatPhase: 0,
+      punch: 0,
+      drop: false,
     }
     return {
       skeleton: makeSkeleton(),
@@ -542,14 +591,24 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
       matrix: new Matrix4(),
       input,
       needsPose: new Uint8Array(layout.n).fill(1),
+      // Last spawnVersion whose colours we wrote, per slot.
+      colorVersion: new Uint16Array(layout.n),
       cursor: 0,
+      diagnosed: false,
     }
   }, [layout])
 
-  /** Per-instance colours, written once — appearance never changes. */
-  useEffect(() => {
-    const m = meshes.current
-    for (let i = 0; i < layout.n; i++) {
+  /**
+   * Writes one person's per-instance colours into their fixed slot.
+   *
+   * Normally this runs once at mount and never again, which is the point of
+   * fixed slots. It is a named function rather than inline so the frame loop
+   * can call it for a single slot when `spawnVersion` bumps — the signal a
+   * navigation-backed placement sends when it recycles a slot for someone new.
+   */
+  const writeColors = useCallback(
+    (i: number) => {
+      const m = meshes.current
       const look = world.agents[i].person.look
       m.torso?.setColorAt(i, look.shirt)
       m.hips?.setColorAt(i, hipColor(look))
@@ -564,12 +623,18 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
       if (layout.slot.skirt[i] >= 0) m.skirt?.setColorAt(layout.slot.skirt[i], look.lower)
       if (layout.slot.glasses[i] >= 0) m.glasses?.setColorAt(layout.slot.glasses[i], look.glasses)
       if (layout.slot.prop[i] >= 0) m.prop?.setColorAt(layout.slot.prop[i], look.propColor)
-    }
+    },
+    [layout, world],
+  )
+
+  useEffect(() => {
+    const m = meshes.current
+    for (let i = 0; i < layout.n; i++) writeColors(i)
     for (const mesh of Object.values(m)) {
       if (!mesh) continue
       mesh.instanceMatrix.setUsage(DynamicDrawUsage)
-      // Instances are spread over 200 m of waterfront, far outside the base
-      // geometry's bounds, so per-object frustum culling would be wrong.
+      // Instances are spread over 250 m of surveyed ground, far outside the
+      // base geometry's bounds, so per-object frustum culling would be wrong.
       mesh.frustumCulled = false
       // Start every instance collapsed. The per-frame budget means not everyone
       // is posed on frame one, and an unposed instance would otherwise sit at
@@ -578,7 +643,22 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
       mesh.instanceMatrix.needsUpdate = true
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
     }
-  }, [layout, world])
+  }, [layout, world, writeColors])
+
+  /**
+   * A floor-level fill on the bodies themselves.
+   *
+   * WHY: at night the crowd is lit only by the rig, the tree's point light and
+   * a low ambient, and anyone between those pools was rendering as a black
+   * cut-out — the client's note was "in night nothing visible". This is a small
+   * warm emissive that stops a person ever reaching pure black, so the
+   * silhouette survives wherever they are standing. It is deliberately tiny:
+   * raising it any further flattens the lighting the DJ rig is there to make.
+   */
+  const nightFill = useMemo(
+    () => new Color('#2b2219').multiplyScalar(0.38 + 0.62 * night),
+    [night],
+  )
 
   // Props glow by night and go dark by day; the scene owns the clock.
   const sparkColor = useMemo(
@@ -594,7 +674,27 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
     const delta = Math.min(rawDelta, 0.05)
     world.night = night
     world.density = density
-    stepCrowd(world, delta)
+    world.phase = phase
+
+    // Advanced BEFORE anything that might bail out. `advance` integrates beats
+    // from frame deltas, so a clock that misses frames drifts off the grid for
+    // good; it early-returns on a repeated timestamp, so calling it here is
+    // safe whatever order R3F runs the DJ's own useFrame in.
+    const beatState = beat.advance(state.clock.elapsedTime, phase)
+
+    if (!placement.ready) return
+    placement.step(world, delta)
+
+    if (import.meta.env.DEV && !scratch.diagnosed) {
+      scratch.diagnosed = true
+      const complaint = diagnoseCrowdPlacement(
+        world,
+        { x: state.camera.position.x, y: state.camera.position.y, z: state.camera.position.z },
+        LOD_CULL,
+      )
+      // eslint-disable-next-line no-console
+      if (complaint) console.warn(complaint)
+    }
 
     const { agents } = world
     const { offsets, slot, n } = layout
@@ -611,6 +711,7 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
 
     let budget = MAX_POSE_UPDATES
     let stopped = -1
+    let colorsDirty = false
 
     for (let k = 0; k < n; k++) {
       const i = (scratch.cursor + k) % n
@@ -654,9 +755,27 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
         needsPose[i] = 1
       }
 
+      // A recycled slot is a different person wearing different clothes.
+      if (scratch.colorVersion[i] !== agent.spawnVersion) {
+        scratch.colorVersion[i] = agent.spawnVersion
+        writeColors(i)
+        colorsDirty = true
+      }
+
       // LOD band. Offsetting the stride test by the person's index spreads the
       // mid and far bands evenly across frames instead of spiking every third.
-      const band = distSq < LOD_NEAR * LOD_NEAR ? 0 : distSq < LOD_MID * LOD_MID ? 1 : 2
+      let band = 3
+      for (let b = 0; b < LOD_BANDS.length; b++) {
+        if (distSq < LOD_BANDS[b] * LOD_BANDS[b]) {
+          band = b
+          break
+        }
+      }
+      // Cheapening the back of the dance floor happens here, and ONLY here: the
+      // agent keeps its place in the crowd at full density and simply re-poses
+      // less often. Thinning it instead would strip the floor from the back and
+      // then, inevitably, from the front.
+      if (agent.tier === 'cheap' && band < CHEAP_TIER_BAND) band = CHEAP_TIER_BAND
       if (needsPose[i] === 0 && (frame + i) % LOD_STRIDE[band] !== 0) continue
 
       /* ---- pose -------------------------------------------------------- */
@@ -668,6 +787,10 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
       input.seatHeight = agent.seatHeight
       input.lookYaw = agent.lookYaw
       input.lookPitch = agent.lookPitch
+      input.intensity = agent.intensity
+      input.beatPhase = beatState.beatPhase
+      input.punch = beatState.punch
+      input.drop = beatState.drop
       poseBody(pose, body, input)
 
       /* ---- forward kinematics ------------------------------------------ */
@@ -784,7 +907,9 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
     scratch.cursor = stopped >= 0 ? (stopped + 1) % n : 0
 
     for (const mesh of Object.values(m)) {
-      if (mesh) mesh.instanceMatrix.needsUpdate = true
+      if (!mesh) continue
+      mesh.instanceMatrix.needsUpdate = true
+      if (colorsDirty && mesh.instanceColor) mesh.instanceColor.needsUpdate = true
     }
   })
 
@@ -797,38 +922,38 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
     <group>
       {/* Bodies. One material per mesh; colour comes from instanceColor. */}
       <instancedMesh ref={bind('torso')} args={[geometry.torso, undefined, n]}>
-        <meshStandardMaterial roughness={0.92} />
+        <meshStandardMaterial roughness={0.92} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('hips')} args={[geometry.hips, undefined, n]}>
-        <meshStandardMaterial roughness={0.9} />
+        <meshStandardMaterial roughness={0.9} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('head')} args={[geometry.head, undefined, n]}>
-        <meshStandardMaterial roughness={0.66} />
+        <meshStandardMaterial roughness={0.66} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('hair')} args={[geometry.hair, undefined, n]}>
-        <meshStandardMaterial roughness={0.95} />
+        <meshStandardMaterial roughness={0.95} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('upperArm')} args={[geometry.upperArm, undefined, n * 2]}>
-        <meshStandardMaterial roughness={0.85} />
+        <meshStandardMaterial roughness={0.85} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('forearm')} args={[geometry.forearm, undefined, n * 2]}>
-        <meshStandardMaterial roughness={0.8} />
+        <meshStandardMaterial roughness={0.8} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('thigh')} args={[geometry.thigh, undefined, n * 2]}>
-        <meshStandardMaterial roughness={0.9} />
+        <meshStandardMaterial roughness={0.9} emissive={nightFill} />
       </instancedMesh>
       <instancedMesh ref={bind('shin')} args={[geometry.shin, undefined, n * 2]}>
-        <meshStandardMaterial roughness={0.88} />
+        <meshStandardMaterial roughness={0.88} emissive={nightFill} />
       </instancedMesh>
 
       {/* Mundu, saree and kameez cones — open cylinders, so double sided. */}
       <instancedMesh ref={bind('skirt')} args={[geometry.skirt, undefined, layout.counts.skirt]}>
-        <meshStandardMaterial roughness={0.95} side={2} />
+        <meshStandardMaterial roughness={0.95} side={2} emissive={nightFill} />
       </instancedMesh>
 
       {/* Santa caps: two-tone from baked vertex colours, no instance colour. */}
       <instancedMesh ref={bind('cap')} args={[geometry.cap, undefined, layout.counts.cap]}>
-        <meshStandardMaterial roughness={0.9} vertexColors />
+        <meshStandardMaterial roughness={0.9} vertexColors emissive={nightFill} />
       </instancedMesh>
 
       {/* LED party glasses — drawn unlit so they read at night. */}
@@ -840,7 +965,7 @@ export default function CrowdInstances({ world, night, density }: CrowdInstances
       </instancedMesh>
 
       <instancedMesh ref={bind('prop')} args={[geometry.prop, undefined, layout.counts.prop]}>
-        <meshStandardMaterial roughness={0.6} vertexColors />
+        <meshStandardMaterial roughness={0.6} vertexColors emissive={nightFill} />
       </instancedMesh>
 
       {/* Phone screens and sparkler tips. */}
