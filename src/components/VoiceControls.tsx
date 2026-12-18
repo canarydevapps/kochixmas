@@ -5,6 +5,12 @@ import type { VoiceReportReason } from '../voice/signalling'
 
 type VoiceControlsProps = {
   voice: ProximityVoice
+  /**
+   * The first tap on Talk, while the mic consent question is unanswered. The
+   * app opens the consent dialog then, not on arrival: a mic request is easier
+   * to say yes to when you have just asked to talk.
+   */
+  onRequestTalk?: () => void
 }
 
 const REPORT_REASONS: { value: VoiceReportReason; label: string }[] = [
@@ -32,7 +38,7 @@ const REPORT_REASONS: { value: VoiceReportReason; label: string }[] = [
  * lifts clear of the stick when it is opened. A mouse gets it open, as before:
  * there is no stick to collide with and the screen has room.
  */
-export default function VoiceControls({ voice }: VoiceControlsProps) {
+export default function VoiceControls({ voice, onRequestTalk }: VoiceControlsProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [reporting, setReporting] = useState<string | null>(null)
   const [reported, setReported] = useState<string[]>([])
@@ -43,6 +49,39 @@ export default function VoiceControls({ voice }: VoiceControlsProps) {
   // visitor has opened or closed this themselves, a tablet's keyboard being
   // attached is no reason to overrule them.
   const [rosterOpen, setRosterOpen] = useState(() => !coarsePointer)
+  /*
+   * Collapsed to a single "Talk" pill until it is needed: tapped, or someone
+   * comes within earshot. The full panel's permanent "Nobody within earshot"
+   * state was a quarter of the corner spent saying nothing.
+   */
+  const [expanded, setExpanded] = useState(false)
+  const someoneNear = voice.speakers.length > 0
+  const panelOpen = expanded || someoneNear
+
+  /*
+   * Publish how much of the bottom of the screen this panel takes, as
+   * `--voice-clear` on <html>. On a narrow screen the emote bar is centred
+   * along the same bottom edge and has to sit above this panel, whose height
+   * changes as the roster opens and people come and go.
+   */
+  useEffect(() => {
+    const element = rootRef.current
+    if (!element) return
+    const root = document.documentElement
+    const publish = () => {
+      const clear = Math.max(0, window.innerHeight - element.getBoundingClientRect().top)
+      root.style.setProperty('--voice-clear', `${Math.round(clear)}px`)
+    }
+    publish()
+    const observer = new ResizeObserver(publish)
+    observer.observe(element)
+    window.addEventListener('resize', publish)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', publish)
+      root.style.removeProperty('--voice-clear')
+    }
+  }, [rosterOpen, panelOpen])
 
   // Close the per-player menu on an outside click or Escape.
   useEffect(() => {
@@ -72,6 +111,32 @@ export default function VoiceControls({ voice }: VoiceControlsProps) {
   const { micEnabled, micStatus, pushToTalk, pttActive } = voice
   const talking = micEnabled && (!pushToTalk || pttActive)
 
+  if (!panelOpen) {
+    const near = voice.speakers.length
+    return (
+      <div ref={rootRef} className="pointer-events-auto motion-safe:animate-rise">
+        <button
+          type="button"
+          onClick={() => {
+            setExpanded(true)
+            if (voice.consentNeeded) onRequestTalk?.()
+          }}
+          aria-label={`Voice chat: ${micEnabled ? 'mic on' : 'mic off'}, ${near} near you. Open voice controls`}
+          className={`flex h-10 items-center gap-2.5 rounded-full border border-white/15 bg-slate-950/65 pr-3.5 pl-3 text-xs text-white shadow-lg backdrop-blur-md transition hover:bg-slate-900/80 pointer-coarse:h-11 ${
+            talking ? 'ring-2 ring-emerald-400/80' : ''
+          }`}
+        >
+          <MicIcon />
+          <span className="font-medium">{micEnabled ? (talking ? 'Talking' : 'Mic on') : 'Talk'}</span>
+          {micEnabled && pushToTalk && !coarsePointer && (
+            <span className="text-[0.68rem] text-white/50">hold V</span>
+          )}
+          <span className="border-l border-white/15 pl-2.5 text-white/60">{near} near</span>
+        </button>
+      </div>
+    )
+  }
+
   const handleReport = (playerId: string, reason: VoiceReportReason) => {
     voice.report(playerId, reason)
     setReported((prev) => (prev.includes(playerId) ? prev : [...prev, playerId]))
@@ -91,6 +156,17 @@ export default function VoiceControls({ voice }: VoiceControlsProps) {
       }`}
     >
       <div className="flex items-center gap-1.5">
+        {!someoneNear && (
+          <button
+            type="button"
+            onClick={() => setExpanded(false)}
+            aria-label="Collapse voice controls"
+            title="Collapse"
+            className="flex min-h-9 w-7 items-center justify-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white pointer-coarse:min-h-11 pointer-coarse:w-9"
+          >
+            <span aria-hidden="true">▾</span>
+          </button>
+        )}
         <button
           type="button"
           aria-pressed={micEnabled}
@@ -388,5 +464,24 @@ function SpeakerRow({
         </div>
       )}
     </div>
+  )
+}
+
+function MicIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+    </svg>
   )
 }

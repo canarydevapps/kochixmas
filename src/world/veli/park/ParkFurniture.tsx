@@ -659,9 +659,12 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
 
       <group ref={detail}>
         {/* Festoon bulbs and lamp lenses — emissive geometry, no real lights. */}
+        {/* frames={1}: every bulb is static, and drei's default re-derives and
+            re-uploads all their matrices and colours on every frame. */}
         <Instances
           limit={build.lighting.bulbs.length + build.lighting.lenses.length}
           frustumCulled={false}
+          frames={1}
         >
           <sphereGeometry args={[0.055, 6, 5]} />
           <meshBasicMaterial toneMapped={false} color={bulbTint} />

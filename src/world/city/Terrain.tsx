@@ -64,6 +64,20 @@ const OFFSET_AREA = 4
 const OFFSET_WATER = 2
 const OFFSET_RECLAIMED = 1
 
+/**
+ * Draw the ground fill, and the sea under it, AFTER everything else that is
+ * opaque, so the depth test rejects their hidden pixels before the (heavy)
+ * ground shader runs on them.
+ *
+ * All the land layers share one object origin, so three.js cannot order them
+ * by distance and falls back to material id, which follows creation order.
+ * After the site was re-composed the ground fill (pushed BACK by its polygon
+ * offset) was drawn first, shaded the whole view, and then the grass on top
+ * shaded it all again. Measured in Chrome on an Intel UHD laptop, in world at
+ * night: 23.9 FPS as sorted, 30.3 FPS with this order. Same image either way.
+ */
+const GROUND_FILL_RENDER_ORDER = 2
+
 /** Sea reaches well past the fog so there is always a horizon. */
 const SEA_SPAN = 8
 
@@ -373,10 +387,27 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
         Left as a plain material on purpose: the detail field is baked over the
         festival, not over eight kilometres of open sea, so there is nothing
         here for the ground shader to read.
+
+        Pushed back further than the ground (factor 2 vs 1, units > OFFSET_GROUND).
+        Polygon offset grows with the surface's slope to the view, so at the
+        overview's grazing angles the ground's own push-back exceeded the 30 cm
+        between them and the sea showed through the land as horizontal streaks
+        across the whole frame. The sea must always lose where they overlap.
       */}
-      <mesh position={[centerX, SEA_Y, centerZ]} rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh
+        position={[centerX, SEA_Y, centerZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        renderOrder={GROUND_FILL_RENDER_ORDER + 1}
+      >
         <planeGeometry args={[radius * SEA_SPAN, radius * SEA_SPAN]} />
-        <meshStandardMaterial color={colors.water} roughness={0.35} metalness={0.15} />
+        <meshStandardMaterial
+          color={colors.water}
+          roughness={0.35}
+          metalness={0.15}
+          polygonOffset
+          polygonOffsetFactor={2}
+          polygonOffsetUnits={OFFSET_GROUND + 4}
+        />
       </mesh>
 
       {/*
@@ -385,7 +416,12 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
         straight through the world.
       */}
       {geometries.ground && (
-        <mesh geometry={geometries.ground} material={surfaces.ground.material} receiveShadow />
+        <mesh
+          geometry={geometries.ground}
+          material={surfaces.ground.material}
+          receiveShadow
+          renderOrder={GROUND_FILL_RENDER_ORDER}
+        />
       )}
       {geometries.sand && (
         <mesh geometry={geometries.sand} material={surfaces.sand.material} receiveShadow />

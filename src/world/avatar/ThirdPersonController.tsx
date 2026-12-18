@@ -2,7 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useImperativeHandle, useMemo, useRef } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
-import type { Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
+import type { InstancedMesh, Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
 import AvatarRig, { AVATAR_BASE_HEIGHT, avatarScaleFor } from './AvatarRig'
 import { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
@@ -250,6 +250,21 @@ function collectColliders(root: Object3D, exclude: Object3D | null, out: Object3
     if (node.userData['noCameraCollision'] === true) continue
 
     const mesh = node as Mesh
+    /*
+     * Instanced meshes are skipped. Their geometry's bounding sphere is ONE
+     * instance, so 13,000 tree bulbs, grass and the crowd all passed the size
+     * test above, and the ray then tested every instance every frame: 8.5 ms
+     * of a 47 ms frame on an Intel UHD laptop, against 0.05 ms without them.
+     * Bulbs, blades and people should not shove the lens anyway; the solid
+     * festival structures are handled by the analytic obstacle index.
+     * An instanced mesh that really is solid can opt in with
+     * `userData.cameraCollision = true`.
+     */
+    const instanced = (node as InstancedMesh).isInstancedMesh === true
+    if (instanced && node.userData['cameraCollision'] !== true) {
+      for (const child of node.children) stack.push(child)
+      continue
+    }
     if (mesh.isMesh && mesh.geometry) {
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere()
       const radius = mesh.geometry.boundingSphere?.radius ?? 0

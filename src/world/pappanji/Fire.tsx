@@ -1,5 +1,6 @@
 import { useFrame } from '@react-three/fiber'
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
+import type { Points } from 'three'
 import {
   AdditiveBlending,
   BufferAttribute,
@@ -11,6 +12,14 @@ import {
 import { createRng } from '../layout'
 import { BODY, EFFIGY_HEIGHT, burnStateAt } from './burn'
 import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
+
+/*
+ * Before the burn these points are fully transparent, yet drawing them still
+ * costs a vertex shader per point every frame. They hide while there is
+ * nothing to see -- but only after WARM_FRAMES real draws, so the shader is
+ * compiled on load and not at the exact second of midnight.
+ */
+const WARM_FRAMES = 3
 
 /**
  * Fire.tsx — the burn itself.
@@ -326,11 +335,20 @@ export default function Fire({ burnSeconds = IDLE_T }: FireProps) {
     return { geometry: geom, material: mat, uniforms: shaderUniforms }
   }, [])
 
+  const points = useRef<Points>(null)
+  const drawn = useRef(0)
+
   useFrame((state) => {
     // useFrame always invokes the latest closure, so `burnSeconds` here is the
     // current prop — no ref needed to smuggle it into the loop.
     const live = liveSequenceSeconds()
     const burn = burnStateAt(live <= IDLE_T / 2 ? burnSeconds : live)
+
+    // Alpha is multiplied by uIntensity in the shader, so 0 is exactly invisible.
+    if (points.current) {
+      drawn.current = Math.min(drawn.current + 1, WARM_FRAMES)
+      points.current.visible = drawn.current < WARM_FRAMES || burn.fireIntensity > 0
+    }
 
     // The particle cycle runs on the render clock, not the sequence clock: an
     // hourly replay rewinds the sequence, and rewinding the cycle would snap
@@ -343,5 +361,5 @@ export default function Fire({ burnSeconds = IDLE_T }: FireProps) {
       burn.fireIntensity < 0.3 ? 1 - burn.fireIntensity / 0.3 : 0
   })
 
-  return <points geometry={geometry} material={material} frustumCulled={false} />
+  return <points ref={points} geometry={geometry} material={material} frustumCulled={false} />
 }

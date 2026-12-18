@@ -1,6 +1,6 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useMemo} from 'react'
+import { memo, useEffect, useMemo, type ComponentProps } from 'react'
 import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { localPose, setLocalPose } from '../player/localPose'
@@ -8,6 +8,7 @@ import RemotePlayers from './RemotePlayers'
 import { PhotoModeRig, SocialLayer } from './social'
 import { EVENT } from '../event'
 import { serverNow } from '../net/serverClock'
+import { useCountdown } from '../hooks/useCountdown'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
@@ -24,11 +25,13 @@ import {
 } from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
+import SkyDome from './SkyDome'
 import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
 import Pappanji from './pappanji'
 import Stalls from './shops/Stalls'
+import StarLanterns from './festive/StarLanterns'
 import { Stage, ledMessageAt, programmeAt } from './stage'
 import { VeliDj, useDjBeatClock } from './veli/dj'
 import VeliPark from './veli/park'
@@ -89,8 +92,20 @@ export { CITY_RADIUS } from './city/radius'
 import { CITY_RADIUS } from './city/radius'
 
 /** Frozen at module scope: a fresh array each render would rebuild the
- *  terrain geometry on every frame the scene re-renders. */
+ *  terrain geometry on every frame the scene re-renders. The water surface
+ *  uses the same shape and has the same rule. Passing it inline cost ~970 ms
+ *  per countdown tick on an Intel UHD laptop (1.7 FPS), measured. */
 const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
+
+/*
+ * Scene re-renders once a second, because the countdown lives in App. These
+ * modules take only slow-changing props (night shifts once a minute) yet cost
+ * ~60 ms each to re-render, so they skip the tick unless their props change.
+ */
+const StallsMemo = memo(Stalls)
+const VeliParkMemo = memo(VeliPark)
+const BackwatersMemo = memo(Backwaters)
+const WalkwayMemo = memo(Walkway)
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -206,28 +221,48 @@ type SceneProps = {
   audio: SpatialAudioApi
   /** 0..1 through the evening. Families early, thinning crowd near midnight. */
   phase: number
-  /**
-   * Seconds until midnight; negative afterwards. Drives the whole burn.
-   *
-   * CAVEAT: this is the visitor's own device clock. On the night it needs a
-   * server offset, or a visitor whose phone is four minutes fast will watch the
-   * Pappanji catch fire while everyone around them is still counting.
-   */
-  secondsToMidnight: number
   /** The room socket. Reports 'offline' and renders nobody with no server. */
   room: RoomApi
   /** Players this visitor has blocked: neither heard nor seen. */
   blockedIds: ReadonlySet<string>
 }
 
-export default function Scene({
+/*
+ * The only two things in the world that need the countdown to the second.
+ * They read it themselves, so the tick re-renders these two small subtrees
+ * and not the whole scene (which cost ~140 ms a second when it lived in App).
+ *
+ * Seconds until midnight; negative afterwards. Drives the whole burn.
+ * CAVEAT: this is the visitor's own device clock. On the night it needs a
+ * server offset, or a visitor whose phone is four minutes fast will watch the
+ * Pappanji catch fire while everyone around them is still counting.
+ */
+function useSecondsToMidnight(): number {
+  const countdown = useCountdown(EVENT.target)
+  return countdown.arrived ? -countdown.elapsed / 1000 : countdown.remaining / 1000
+}
+
+function LivePappanji({ night }: { night: number }) {
+  return <Pappanji night={night} secondsToMidnight={useSecondsToMidnight()} />
+}
+
+function LiveSocialLayer(props: Omit<ComponentProps<typeof SocialLayer>, 'secondsToMidnight'>) {
+  return <SocialLayer {...props} secondsToMidnight={useSecondsToMidnight()} />
+}
+
+/*
+ * Memoised: App re-renders every second for the HUD countdown, and every prop
+ * here is kept stable across that tick (see App), so the world skips it.
+ */
+export default memo(Scene)
+
+function Scene({
   daylight,
   intensity,
   inWorld,
   appearance,
   audio,
   phase,
-  secondsToMidnight,
   room,
   blockedIds,
 }: SceneProps) {
@@ -282,6 +317,8 @@ export default function Scene({
       <AudioListenerRig audio={audio} />
 
       <color attach="background" args={[daylight.skyColor]} />
+      {/* Blends the fogged horizon into the sky; removes the hard band. */}
+      <SkyDome horizon={daylight.fogColor} zenith={daylight.skyColor} />
       {/*
         MEASURED against the opening camera, not guessed. Pulling the fog in to
         70/260 to match the smaller world looked right as arithmetic and was
@@ -415,7 +452,7 @@ export default function Scene({
           from Veli Ground -- it exists and burns on time, but you cannot yet
           travel to watch it. That journey is the next thing to build.
         */}
-        <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
+        <LivePappanji night={night} />
 
         {/*
           The stall band. Eleven stalls ring the tree at 19 m -- deliberately
@@ -424,7 +461,9 @@ export default function Scene({
           park's compound wall to the east and the dance floor to the west.
           The other 66 stalls line the Parade Ground boundary.
         */}
-        <Stalls night={night} />
+        <StallsMemo night={night} />
+        {/* A paper nakshatram at every stall: the Kerala Christmas star. */}
+        <StarLanterns night={night} />
 
         {/*
           The main stage, on the quiet 78 m north-east edge of the real Parade
@@ -456,7 +495,7 @@ export default function Scene({
           which has to land on a frame. Up to a second late is exactly what a
           shared moment cannot be.
         */}
-        <SocialLayer
+        <LiveSocialLayer
           active={inWorld}
           selfId={room.selfId}
           getSelf={() => localPose}
@@ -464,7 +503,6 @@ export default function Scene({
           groundHeight={() => 0}
           blockedIds={blockedIds}
           phase={phase}
-          secondsToMidnight={secondsToMidnight}
           getSecondsToMidnight={() => (EVENT.target.getTime() - serverNow()) / 1000}
         />
         <PhotoModeRig getSelf={() => localPose} groundHeight={() => 0} />
@@ -481,7 +519,7 @@ export default function Scene({
           zones are in the same frame, so wrapping it in a positioned group would
           desync the park from its own zone contract.
         */}
-        <VeliPark night={night} phase={phase} />
+        <VeliParkMemo night={night} phase={phase} />
 
         {/* Sky events follow the view, so they read wherever the player stands. */}
       </group>
@@ -517,8 +555,8 @@ export default function Scene({
         the end of the path. It also made the boat air-draft sum come out in
         the wrong frame -- see the bridge mount below.
       */}
-      <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={-2.4} reflectorCapacity={24} />
-      <Walkway night={night} path={WALKWAY} waterSide="right" />
+      <BackwatersMemo night={night} shape={WATER_HOLES} level={-2.4} reflectorCapacity={24} />
+      <WalkwayMemo night={night} path={WALKWAY} waterSide="right" />
 
       {/*
         The boats. Lanes are the one thing here OSM could not supply, so they
@@ -591,7 +629,18 @@ export default function Scene({
 
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
         {night > 0.35 && <SkyLanterns />}
-        {night > 0.3 && <Fireworks intensity={intensity} />}
+        {night > 0.3 ? (
+          <Fireworks intensity={intensity} />
+        ) : (
+          /*
+           * Stand-in for the flash light Fireworks owns, so the scene's point
+           * light COUNT never changes at dusk. three keys shader programs on
+           * that count: a light appearing recompiles every lit material in the
+           * scene, a multi-second freeze on an integrated GPU. Swapping one
+           * point light for another keeps the key, so nothing recompiles.
+           */
+          <pointLight intensity={0} distance={380} decay={1.7} />
+        )}
       </group>
 
       {inWorld ? (

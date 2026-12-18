@@ -49,8 +49,23 @@ canvas {
    * The third-person controller reads raw pointer events off this element for
    * look and zoom, so the browser must not claim them for scrolling or
    * double-tap zoom first.
+   *
+   * !important because something writes an inline `touch-action: auto` onto
+   * the canvas at runtime (measured: inline style present in the lobby and in
+   * the world), and an inline style beats any plain stylesheet rule. Without
+   * this, a phone could take a look-drag or pinch for its own page gestures.
    */
-  touch-action: none;
+  touch-action: none !important;
+}
+
+/*
+ * Taps on controls are taps: without this a quick double tap on an emote or
+ * the photo button zooms the page on mobile Safari. Pinch zoom stays allowed.
+ */
+button,
+a,
+[role='button'] {
+  touch-action: manipulation;
 }
 
 /*

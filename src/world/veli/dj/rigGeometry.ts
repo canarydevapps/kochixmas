@@ -934,12 +934,21 @@ export const ledVertexShader = /* glsl */ `
     // Screens stay readable by day; decorative lights go out with the sun.
     float dim = aKind > 1.5 ? uLevel : mix(0.4, 1.0, uLevel);
 
-    vColor = aColor * gain * dim;
-    vAlpha = gain * dim;
-
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = aSize * (260.0 / max(-mv.z, 0.001));
+    float size = aSize * (260.0 / max(-mv.z, 0.001));
+
+    // A GPU never draws a point smaller than one pixel. From the overview all
+    // 264 LEDs collapsed onto the same few pixels, each at full brightness,
+    // and additive blending stacked them into a white blob that the bloom
+    // then spread. Below 2 px, dim each point in proportion to the area it
+    // really covers, so a distant cluster emits about as much light as it
+    // should. At 2 px and up nothing changes.
+    float coverage = clamp(size * size / 4.0, 0.0, 1.0);
+
+    vColor = aColor * gain * dim * coverage;
+    vAlpha = gain * dim * coverage;
+    gl_PointSize = max(size, 1.0);
   }
 `
 
