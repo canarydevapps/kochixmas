@@ -130,12 +130,17 @@ export default function TouchJoystick({
   return (
     <div
       /*
-       * Lifted ~2.5rem off the bottom rather than sitting in the corner. Two
+       * Lifted 3.25rem off the bottom rather than sitting in the corner. Two
        * reasons, both learned the hard way: the OpenStreetMap credit lives in
        * this corner and must stay readable, and a pad flush with the bottom
        * edge of a phone fights the system's own swipe-up gesture.
+       *
+       * It was 2.25rem (36px) until the credit grew to 32px tall on touch
+       * (top edge at 40px): the two then overlapped by 4px with the link on
+       * top, so pulling the stick back could open OpenStreetMap in a new tab.
+       * 3.25rem leaves a 12px gap. EmoteBar's 12.5rem clearance depends on it.
        */
-      className={`pointer-events-none fixed bottom-0 left-0 z-20 p-4 pb-[calc(2.25rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] ${className}`}
+      className={`pointer-events-none fixed bottom-0 left-0 z-20 p-4 pb-[calc(3.25rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] ${className}`}
     >
       <div
         ref={pad}
