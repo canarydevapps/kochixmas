@@ -89,9 +89,13 @@ procedural code in this repository. Existing data remains © OpenStreetMap contr
 
 ### Not done, and recommended next
 
-1. **Ground shader cost.** Even drawn once, the ground fill is the most expensive thing on
-   screen (~8.5 ms a frame in world on this GPU): simplifying its detail shader is the next
-   big lever.
+1. **Ground shader: investigated, owner chose to keep the look.** GPU timer queries on
+   the main pass (24.0 ms): the land's PBR lighting costs ~3.6 ms, its detail code ~1.5 ms.
+   Lambert land (detail kept) measured 20.2 ms / ~32.6 FPS, but a same-frame comparison
+   showed it loses the glossy wet sheen in front of the stalls and the lamp glow on the field
+   (screenshots 40 PBR / 41 Lambert / 42 difference x4). **Decision (owner): keep PBR.** An
+   untuned Blinn-Phong variant gave harsh white glare. A cheap single-light sheen on Lambert
+   remains an untried option.
 2. **Measure on a real mid-range Android phone.** Nothing here has run on one.
 3. **Opening camera and tree canopy** (creative director's top two): lower, closer, slowly
    orbiting lobby shot; darker canopy base so the bulbs carry the light. Both touch
