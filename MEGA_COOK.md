@@ -1,0 +1,162 @@
+# MEGA COOK: canarymas polish pass
+
+Living plan and log for the "Christmas experience" polish pass. Future sessions:
+read this, then `README.md` (the project's own, very thorough, reference).
+
+## Decisions (from the owner, 2026-12-18)
+
+- **Art direction: Kerala Christmas in Fort Kochi.** No snow, no European village.
+- **Occasion: New Year only.** One countdown, to 00:00 IST on 1 Jan 2027.
+- Audit restarted on upstream `9f67ebc`. An earlier audit against `ad72c80` is
+  obsolete; that work is in `git stash` as "mega-cook WIP against ad72c80 (pre-pull)".
+
+## 1. Audit (commit `9f67ebc`, 2026-12-18)
+
+Test machine: Intel UHD (integrated), Chrome 159, 1536×720 viewport @ DPR 1.25
+(canvas 1920×900). Night measured with `?hour=22`.
+
+### Performance: measured
+
+| Scene | Before | After fix #1 (water) | After fix #2 (tick isolation) |
+|---|---|---|---|
+| Overview, night | **1.7 FPS** (≈850 ms frames) | 16.7 FPS (30 s avg) | **21.3 FPS** (30 s avg) |
+| In world, night | not measured | 16.8 FPS | **21.1 FPS** (20 s avg) |
+| Frames > 100 ms, overview, per 30 s | most frames | 52 | **4** |
+
+How the cause was found:
+- Rendering was only ~16 ms of each ~850 ms frame (9 `gl.render` calls). Lowering
+  DPR to 0.35 or turning shadows off changed nothing, so it was not GPU-bound.
+- Long Animation Frame attribution: ~913 ms/frame inside React's scheduler.
+- Freezing page timers raised FPS from 1.2 to 18.3. `App` holds the countdown, so
+  it re-renders `Scene` (2,571 fibers) every second.
+- Temporary `<Profiler>` wrappers on every `Scene` child:
+  `Backwaters` **971 ms per re-render**, `Walkway` 62, `VeliPark` 61, `Stalls` 56,
+  `RemotePlayers` 23, `SkyLanterns` 7, the rest under 3 ms.
+- **Root cause:** `Scene` passed `shape={[OPEN_WATER, CHANNEL]}` inline. That new
+  array invalidated the `useMemo` around `buildWaterGeometry`, which rebuilt and
+  re-uploaded the whole water surface every second.
+
+`perf.measure()` (the repo's harness) does not complete on this machine. At 1.7 FPS:
+"phase of 120 frames did not complete in time". At 21 FPS: "calibration phase did
+not complete in time", despite a `frames × 500 ms + 5 s` deadline. Likely the GPU
+timer queries never resolve on Intel/ANGLE-D3D11. Until fixed, figures here are
+direct rAF FPS and frame-time measurements.
+
+### Visual (screenshots in `docs/screenshots/`)
+
+Strong: the rain tree (lights, curtains, colour themes), stalls with Malayalam
+boards, the play park, the Ferris wheel, the people.
+
+Weak:
+- **Night grade is orange-mustard and overexposed** in-world: the ground reads as
+  lit sand at noon, not night. Kills the warm-against-cool contrast.
+- Overview: hard horizontal banding where the water/terrain meet the sky; a bright
+  white bloom blob at the DJ rig; the skybox is a flat band above the horizon.
+- Grass blades in visible rows; the player's shirt reads as a flat box.
+- UI crowds every corner at once in-world: HUD + controls card (top left), name +
+  sound (top right), emote bar (bottom centre), voice + photo (bottom right).
+- Kerala Christmas cues are thin outside the tree: no paper star lanterns on
+  buildings, no church presence near the player.
+
+### Not yet audited
+
+- **Mobile**: window resize had no effect (maximized window?). Needs a real phone or
+  an un-maximized window.
+- Daytime and dusk, the midnight sequence, audio, keyboard/screen-reader pass.
+- The browser test suite (`npm run test:browser`): not run yet, to be confirmed with
+  the owner first.
+
+## 2. Prioritised plan
+
+| # | Item | Status |
+|---|------|--------|
+| P0 | Stop the per-second scene rebuild (water shape hoisted, heavy children memoized) | **done** |
+| P1 | Remove the per-second hitch: `Scene` memoised; only Pappanji + SocialLayer read the countdown; room/appearance memoised; phase/intensity quantised | **done** |
+| P2a | Camera-collision raycast skipped instanced meshes (controller frame 13.8 → <0.3 ms) | **done** |
+| P2b | GPU-side budget: frame is ~48 ms but frame JS is only ~17 ms, and DPR 0.5–1.25 makes no difference. Lead: the stalls/stage/LED-wall group (hiding it: 20.4 → 27.1 FPS) | in progress |
+| P3 | Night grade: cooler fill, less exposure on the ground, keep emitters hot | todo |
+| P4 | Kerala Christmas dressing: nakshatram star lanterns on stalls/buildings | todo |
+| P5 | UI de-clutter: progressive disclosure, one quiet corner per concern | todo |
+| P6 | Mobile + reduced motion + keyboard pass | todo |
+| P7 | Critique passes (creative director, engineer, first-timer, mobile) | todo |
+
+## 3. Acceptance criteria
+
+- ≥ 30 FPS at night on this Intel UHD laptop, overview and in-world; measured.
+- No frame > 100 ms in steady state (no per-second hitch).
+- No console errors. `npm run build` and `npm run lint` clean.
+- Night screenshot reads as night: warm emitters against a cool world.
+
+## 4. Asset manifest
+
+Unchanged from upstream; see README §10. This pass has added no assets.
+
+## 5. Progress log
+
+- 2026-12-18: Fresh audit on `9f67ebc`. Found and fixed the per-second water
+  rebuild (1.7 → 16.7 FPS). Verified in Chrome over 30 s, no console errors.
+  Committed `6cc3b1f` on branch `polish/mega-cook`.
+- 2026-12-18: Isolated the countdown tick from the world (16.7 → 21.3 FPS,
+  hitches 52 → 4 per 30 s). HUD still ticks; no console errors.
+- 2026-12-18: Per-frame breakdown in world, night. useFrame JS ~36 ms → ~17 ms
+  after the raycast fix (commit on `polish/mega-cook`). FPS unchanged at ~20: the
+  rest is GPU/driver-side and resolution-independent. **Measurement caveat:** on
+  this laptop the baseline drifts 20.4 → 12.7 FPS over a 90 s run with nothing
+  changed (thermal/power throttling), so only short, early A/B comparisons are
+  trustworthy. Never run two in-page experiments at once (one timed-out script kept
+  running and corrupted a second run).
+- 2026-12-18 (plugged in): baseline steadier: in world 20–25 FPS (avg 22.7 over
+  30 s), overview 26.3 FPS. Per-child A/B toggling inside the stalls/stage group
+  proved unreliable: re-showing some subtrees stalls for seconds (child 3 of the
+  group, an unnamed InstancedMesh, probably club effigies, took 85 s for a 7 s
+  test). The LED wall is not the cost (it only redraws on text change). Next
+  measurement should be a real Chrome Performance trace, not visibility toggling.
+- 2026-12-18: Night look. The gold ground is DELIBERATE upstream: `daylight.ts`
+  NIGHT `hemiSky '#bd8a53'` × ambient 2.4 / hemi 2.1 "turns the ground gold" to
+  match a client reference, and `grade/bloom.ts` notes the client's standing
+  complaint is unreadable nights. Tried a luminance-preserving cool split-tone in
+  the grade (shadows/midtones cool, highlights warm): at 0.6 barely visible, at
+  1.0 the ground went olive, not moonlit. A gel cannot neutralise a source this
+  yellow. Reverted (screenshots 05/06). A real fix means changing the ambient
+  itself (e.g. gold near the tree, cooler with distance) and needs owner sign-off.
+- Pre-existing: `npm run test:types` fails on a duplicate `CANOPY_ANCHOR_Y`
+  identifier in `tests/unit/geometry.test.ts` (lines 87, 91). Not touched.
+- 2026-12-18: Code-review agent findings (GPU-side), verified items fixed:
+  constant light count across dusk (no scene-wide recompile; 6 point + 1 spot at
+  12/19/22h), fire/smoke hidden before ignition (burn verified with `?seq=55`),
+  empty remote-player slots hidden, static park bulbs `frames={1}`. In world
+  ~22.7 → 24.7 FPS; overview ~20–21 unchanged. Load-time hitch burst for ~30 s
+  after load (worst ~1 s frame) is shader compilation; candidate for
+  `renderer.compileAsync` pre-warm behind the loader.
+  Agent claim corrected: the Pappanji light is ~113 m away, not 1.6 km.
+  Measurement: rAF pauses entirely when the Chrome window is covered (samples
+  300 s apart with 0 FPS). Check `document.hasFocus()` before trusting a reading.
+- 2026-12-18: **DECISION (owner): keep the gold night ground.** Previewed three
+  ambient colours at equal luminance (screenshots 08 gold / 09 neutral / 10
+  moonlit). Owner chose the current gold. Do not re-propose cooling the ambient;
+  warm-vs-cool contrast must come from elsewhere (sky, water, emitters).
+- 2026-12-18: Load-time "compile burst" hypothesis REJECTED. Boot log: programs
+  reach 78 within 2 s of load and never change, so shader compilation is not
+  the cause. The slow frames were exactly 1 per second (~1000 ms each), the
+  signature of Chrome throttling a background window (focus went false). No
+  pre-warm needed. Dropped.
+- 2026-12-18: Kerala Christmas dressing: nakshatram star lanterns on all 25 Veli
+  stalls (`src/world/festive/StarLanterns.tsx`, 2 draw calls, no lights). v1
+  covered the shop boards (screenshot 11); moved to the corner posts (12, 14).
+  Fixed a stall board that said HAPPY NEW YEAR 2026 (now from `EVENT.year`, 13).
+- 2026-12-18: Mobile pass via a same-origin iframe harness at 390×844 (the
+  browser tool pins the page viewport, so window resizing cannot test mobile).
+  No horizontal overflow. Lobby fine apart from the top stack using ~30% of
+  the screen. **In world: emote bar overlaps the voice panel and the OSM
+  credit; the Photo pill overlaps the voice panel** (screenshot 16). Touch
+  sizes: entry/sound/voice already use `pointer-coarse:min-h-11`; EmoteBar,
+  the Photo pill and the HUD "?" have no touch sizing (36/28/28 px). The harness
+  reports a fine pointer, so the thumbstick could not be seen. Live mock of the
+  fix (emote bar above voice panel, Photo top-left, 44 px targets, headphones
+  tip hidden in world): 0 overlaps (screenshot 17). Awaiting owner OK.
+- 2026-12-18: Overlay collisions fixed (owner: "whatever you prefer"): 0
+  overlaps at 390×844 (roster open and closed) and at 1087 px desktop, where
+  the Photo pill had also covered the voice panel (19 → 20). Shared mechanism:
+  `--voice-clear`, published by VoiceControls. Touch sizes now ≥ 44 px on
+  coarse pointers. Not verified on a real touch device: the thumbstick and
+  coarse-pointer sizes were never seen applied, only their CSS rules.
