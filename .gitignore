@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Build output from the performance harness; it was committed once by accident.
+dist-perf

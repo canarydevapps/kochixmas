@@ -91,9 +91,9 @@ export type CrowdProps = {
  * How many people are simulated, which is NOT how many are drawn.
  *
  * The split at this count, as built: 322 on the dance floor, 264 walking the
- * Marine Drive promenade, 92 on the open lawn, 77 spread over the play park's
- * 47 zones, 60 at the promenade railing, 43 under the tree's canopy and 22 on
- * the park's own paths, in 222 groups.
+ * Marine Drive promenade, 86 on the open lawn, 77 spread over the play park's
+ * 47 zones, 60 at the promenade railing, 51 under the tree's canopy and 20 on
+ * the park's own paths, in 223 groups.
  *
  * The lawn gained and the canopy ring lost because placement now keeps groups
  * clear of each other, of the park's zones, of the park's paving, of the Marine
