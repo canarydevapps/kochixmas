@@ -217,3 +217,8 @@ my own `--voice-clear` placement (5dfaa09).
   white blob on the beat from the overview (frames alternate blob/no blob);
   intentional effect, so deferred to step 3 for owner sign-off (dampen at
   distance, and off under prefers-reduced-motion).
+- 2026-12-18: Step 2 done (d88325a). Desktop in-world: 8 controls → 4 clusters +
+  a passing hint (32 before, 33 mock, 34 after). Mic consent moved to the first
+  Talk tap (owner decision); hearing others now starts from the Enter click via
+  `startListening()`. Phones re-checked at 390 and 360 (35). Not verified: the
+  consent dialog on Talk (needs the room server running) and touch sizing.

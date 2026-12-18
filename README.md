@@ -105,34 +105,41 @@ get a clean first visit rather than an error.
 
 ### 2.3 In the world
 
-- **Top left:** a pill with the wordmark and the countdown (`13d 12:32:15 to 2027`), and
-  under it the **? Controls** card, which opens on your first visit.
-- **Top right:** a compact strip (avatar thumbnail, your name, **Leave**), then
-  **Turn on sound**, which becomes the audio mixer once enabled.
+Four anchored clusters and one passing hint, so the scene stays the hero:
+
+- **Top left:** one pill: the wordmark, the countdown (`13d 12:32:15 to 2027`) and
+  **?**, which opens the controls card beneath it. On a first visit the card opens by
+  itself and closes on your first step.
+- **Top right:** one chip: avatar, your name, a **sound** icon (turns sound on; then
+  opens the mixer), a **camera** icon (photo mode, also P) and **Leave**.
+- **Top centre, on arrival:** one hint line, "Walk the rain tree and the market ·
+  fireworks build to midnight". It goes away on your first step.
 - **Bottom centre:** the emote bar: Wave, Cheer, Clap, Dance, Point (keys 1–5).
-- **Bottom right:** voice: the mic, push-to-talk, and **Near you**, a list of who is
-  near and who is speaking, with per-person mute, block and report. **Photo** sits
-  just above it.
-- **Bottom left, touch devices only:** a thumbstick, shown only on a coarse pointer,
-  lifted clear of the credit beneath it.
+- **Bottom right:** a **Talk** pill ("Talk · hold V · 0 near"). It opens into the
+  full voice panel (mic, push-to-talk, **Near you** with per-person mute, block and
+  report) when tapped, or by itself when someone is within earshot.
+- **Bottom left, touch devices only:** a thumbstick, lifted clear of the credit.
 - **Bottom left corner, always:** "Map data © OpenStreetMap contributors". This is a
   licence condition, not decoration. Do not remove it. It stays visible in photo mode.
 
-**On a narrow screen (under 640 px)** the bottom edge has no free centre, so the emote
-bar rises above the taller of the voice panel and the thumbstick (the voice panel
-publishes its height as `--voice-clear`), and **Photo** moves to the top left under
-**? Controls**.
+**On a narrow screen (under 640 px)** the hint is not shown, the **?** sits under the
+clock pill, the chip shows your avatar without your name, and the emote bar rises
+above the taller of the voice control and the thumbstick (the voice control
+publishes its height as `--voice-clear`).
 
 **Photo mode** (P) hides everything above except the photo controls and the
 OpenStreetMap credit.
 
 ### 2.4 The microphone consent sheet
 
-Appears once, when you are in the world, and never on load.
+Appears once, on your **first tap of Talk**, and never on load or on arrival.
 
 - **Allow** requests the microphone inside the click, so the browser counts it as
   user-initiated.
-- **Not now** starts audio anyway, so you can hear everyone else without speaking.
+- **Not now** closes it without a microphone.
+
+Hearing other people does not depend on it: the **Enter** click starts voice
+playback, so you hear everyone near you whether or not you ever tap Talk.
 
 The microphone is **never** requested automatically.
 
