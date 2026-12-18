@@ -52,21 +52,12 @@
 import { useFrame } from '@react-three/fiber'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import {
-  BoxGeometry,
-  BufferAttribute,
-  CircleGeometry,
   Color,
-  ConeGeometry,
-  CylinderGeometry,
   DynamicDrawUsage,
-  IcosahedronGeometry,
   Matrix4,
   Object3D,
-  SphereGeometry,
-  type BufferGeometry,
   type InstancedMesh,
 } from 'three'
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { BeatClock } from '../veli/dj/beat'
 import {
   diagnoseCrowdPlacement,
@@ -75,7 +66,14 @@ import {
   type CrowdPlacement,
   type CrowdWorld,
 } from './behaviours'
+import {
+  TORSO_CHEST_RATIO,
+  TORSO_DEPTH_RATIO,
+  buildCrowdGeometry,
+  type PartKey,
+} from './geometry'
 import { createPose, poseBody, type PoseInput } from './gait'
+import { ARM_MERGE_DETAIL, LEG_MERGE_DETAIL, LOD_CULL, detailAtSq, drawsPart } from './lod'
 import {
   REF,
   forearmColor,
@@ -87,179 +85,6 @@ import {
   type PersonBody,
 } from './person'
 import { updatePlayerPresence, type PlayerPose } from './player'
-
-/* -------------------------------------------------------------------------- */
-/* Geometry                                                                    */
-/* -------------------------------------------------------------------------- */
-
-/** Flat vertex colour on a geometry, so one mesh can be two-tone. */
-function paint(geometry: BufferGeometry, hex: string): BufferGeometry {
-  const color = new Color(hex)
-  const count = geometry.attributes.position.count
-  const colors = new Float32Array(count * 3)
-  for (let i = 0; i < count; i++) {
-    colors[i * 3] = color.r
-    colors[i * 3 + 1] = color.g
-    colors[i * 3 + 2] = color.b
-  }
-  geometry.setAttribute('color', new BufferAttribute(colors, 3))
-  return geometry
-}
-
-/**
- * The chest, built in a normalised box: y runs 0 (waist) to 1 (shoulder line)
- * and the cross-section is a unit circle, so the per-person scale
- * (shoulderWidth, chestLength, chestDepth) turns it into a torso that is WIDE
- * AND SHALLOW — 0.40 m across by 0.21 m deep for an adult male. That flattened
- * cross-section, plus the taper to a 75% waist, is the first reason the figure
- * stops reading as a cylinder.
- *
- * The deltoid caps and the trapezius bridge are baked in with pre-corrected
- * radii, so that after the anisotropic body scale they come out round rather
- * than as flat discs. They matter: a horizontal shoulder line terminated by
- * two round bulges is the most recognisable thing about a human outline.
- */
-/**
- * The ribcage is baked NARROWER than the shoulder line — 0.37 m across against
- * a 0.49 m shoulder span — precisely so the deltoid caps stand proud of it.
- * If the chest fills the full shoulder width the caps are swallowed and the
- * outline goes back to being a tube with a bump on top.
- */
-const TORSO_CHEST_RATIO = 0.95
-const TORSO_DEPTH_RATIO = 0.84
-
-function makeTorsoGeometry(): BufferGeometry {
-  // The per-person scale this geometry is written for, at the reference adult.
-  // Baked spheres are pre-divided by it so they come out round rather than as
-  // flat discs once the anisotropic body scale is applied.
-  const SX = 0.4 / TORSO_CHEST_RATIO
-  const SY = 0.337
-  const SZ = 0.211 / TORSO_DEPTH_RATIO
-
-  // Tapers from the shoulder line to a waist 75% as wide.
-  const chest = new CylinderGeometry(0.42, 0.315, 1, 10)
-  chest.translate(0, 0.5, 0)
-
-  const parts: BufferGeometry[] = [chest]
-
-  const deltoid = 0.055
-  for (const side of [-1, 1]) {
-    const cap = new SphereGeometry(1, 6, 4)
-    cap.scale(deltoid / SX, deltoid / SY, deltoid / SZ)
-    cap.translate(side * 0.45, 0.93, 0)
-    parts.push(cap)
-  }
-
-  // Trapezius: a flattened lens bridging the two caps, which turns a flat
-  // shoulder "table" into the sloped line real shoulders have.
-  const traps = new SphereGeometry(1, 8, 3)
-  traps.scale(0.18 / SX, 0.035 / SY, 0.075 / SZ)
-  traps.translate(0, 0.9, 0)
-  parts.push(traps)
-
-  const neckRadius = 0.056
-  const neck = new CylinderGeometry(1, 1, 1, 8, 1, true)
-  neck.scale(neckRadius / SX, 0.33, neckRadius / SZ)
-  neck.translate(0, 1.09, 0)
-  parts.push(neck)
-
-  return mergeGeometries(parts)
-}
-
-/**
- * The pelvis block: widest at the trochanters, narrowing up to the waist. Set
- * below the chest it puts a visible notch in the middle of the silhouette,
- * which is the second reason the figure stops reading as a single tube.
- */
-function makeHipsGeometry(): BufferGeometry {
-  const block = new CylinderGeometry(0.44, 0.5, 1, 10)
-  block.translate(0, 0.5, 0)
-  const seat = new SphereGeometry(0.5, 8, 2, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2)
-  return mergeGeometries([block, seat])
-}
-
-/**
- * One limb segment, hanging from its joint at y = 0 down to y = -length. The
- * taper (thigh 0.095 -> 0.068 m) and the joint bulge at the top are what make
- * a leg read as a leg; a uniform capsule reads as a pipe.
- */
-function makeLimbGeometry(
-  rTop: number,
-  rBottom: number,
-  length: number,
-  end: BufferGeometry | null,
-): BufferGeometry {
-  const shaft = new CylinderGeometry(rTop, rBottom, length, 6, 1, true)
-  shaft.translate(0, -length / 2, 0)
-  const joint = new SphereGeometry(rTop, 6, 3)
-  const parts: BufferGeometry[] = [shaft, joint]
-  if (end) {
-    parts.push(end)
-  } else {
-    const tip = new SphereGeometry(rBottom, 6, 2)
-    tip.translate(0, -length, 0)
-    parts.push(tip)
-  }
-  return mergeGeometries(parts)
-}
-
-function makeForearmGeometry(): BufferGeometry {
-  // The hand: a flattened ellipsoid, longer than it is thick, hanging off the
-  // wrist. Hands are small but they close the end of the arm; without them the
-  // forearm looks amputated at anything closer than twenty metres.
-  const hand = new SphereGeometry(REF.handRadius, 6, 3)
-  hand.scale(1, 1.45, 0.6)
-  hand.translate(0, -(REF.forearmLength + REF.handRadius * 0.9), 0)
-  return makeLimbGeometry(REF.forearmTop, REF.forearmBottom, REF.forearmLength, hand)
-}
-
-function makeShinGeometry(): BufferGeometry {
-  // The foot is baked into the shin rather than given its own instance: it
-  // saves two matrices per person, and because the shin is near vertical at
-  // footfall the foot lands flat anyway, while during swing it points — which
-  // is what a real foot does.
-  const foot = new BoxGeometry(REF.footWidth, REF.footHeight, REF.footLength)
-  foot.translate(
-    0,
-    -(REF.shinLength + REF.footHeight * 0.45),
-    REF.footLength * 0.5 - REF.shinBottom * 1.3,
-  )
-  return makeLimbGeometry(REF.shinTop, REF.shinBottom, REF.shinLength, foot)
-}
-
-/** Mundu, saree or kameez: an open cone hanging from the waist. */
-function makeSkirtGeometry(): BufferGeometry {
-  const skirt = new CylinderGeometry(0.5, 0.78, 1, 14, 1, true)
-  skirt.translate(0, -0.5, 0)
-  return skirt
-}
-
-/** Santa cap — red cone, white brim and bobble, baked as vertex colours. */
-function makeCapGeometry(): BufferGeometry {
-  const cone = new ConeGeometry(1, 1.55, 10)
-  cone.translate(0, 0.775, 0)
-  const brim = new CylinderGeometry(1.1, 1.1, 0.26, 12)
-  brim.translate(0, 0.07, 0)
-  const bobble = new SphereGeometry(0.26, 6, 4)
-  bobble.translate(0, 1.56, 0)
-  return mergeGeometries([paint(cone, '#c42a32'), paint(brim, '#f3f1ec'), paint(bobble, '#f3f1ec')])
-}
-
-/** A phone, a paper cone of snacks or a sparkler stick — dark body, lit face. */
-function makePropGeometry(): BufferGeometry {
-  const body = new BoxGeometry(1, 1, 0.8)
-  const face = new BoxGeometry(0.84, 0.86, 0.3)
-  face.translate(0, 0, 0.3)
-  return mergeGeometries([paint(body, '#17191d'), paint(face, '#cfe4ff')])
-}
-
-/** Flat disc under the feet. Cheaper and more legible than a real shadow map. */
-function makeShadowGeometry(): BufferGeometry {
-  const disc = new CircleGeometry(1, 12)
-  // Baked flat so the per-person offset needs no rotation.
-  disc.rotateX(-Math.PI / 2)
-  return disc
-}
 
 /* -------------------------------------------------------------------------- */
 /* Skeleton                                                                    */
@@ -326,6 +151,18 @@ type Offsets = {
   forearm: Matrix4
   thigh: Matrix4
   shin: Matrix4
+  /**
+   * The same two segments, stretched to cover the whole limb.
+   *
+   * This is what keeps the part LOD from amputating anybody: past
+   * ARM_MERGE_DETAIL the forearm instance is parked and the upper arm is drawn
+   * with `armLong` instead, which reaches from the shoulder to where the hand
+   * was. The elbow bend is lost and nothing else is — and because it is a
+   * matrix scale on geometry that is already built, the longer limb costs the
+   * same triangles the shorter one did.
+   */
+  armLong: Matrix4
+  legLong: Matrix4
   shadow: Matrix4
   skirt: Matrix4 | null
   cap: Matrix4 | null
@@ -382,6 +219,19 @@ function buildOffsets(body: PersonBody, look: PersonAppearance): Offsets {
     forearm: scaled(g, body.forearmScale, g),
     thigh: scaled(g, body.thighScale, g),
     shin: scaled(g, body.shinScale, g),
+    // Shoulder to fingertips, and hip to sole, divided by the length the
+    // geometry was baked at. Taken from this person's own segment lengths, so
+    // a tall person's merged limb is as long as their real one.
+    armLong: scaled(
+      g,
+      (body.upperArmLength + body.forearmLength + REF.handRadius * 0.9 * g) / REF.upperArmLength,
+      g,
+    ),
+    legLong: scaled(
+      g,
+      (body.thighLength + body.shinLength + REF.footHeight * 0.45) / REF.thighLength,
+      g,
+    ),
     shadow: scaled(0.3 * g, 1, 0.26 * g, 0.014),
     skirt: null,
     cap: null,
@@ -445,11 +295,11 @@ const LOD_BANDS = [28, 65, 150] as const
 /** Frames between pose refreshes, per band. */
 const LOD_STRIDE = [1, 3, 9, 20] as const
 /**
- * Past this, people are parked as zero-scale instances. Matched to
- * OrbitControls' own `maxDistance` of 320 so the crowd never pops while
- * someone is pulling the camera back.
+ * Past this, people are parked as zero-scale instances. Lives in lod.ts with
+ * the rest of the distance arithmetic, and is re-exported here because that is
+ * where the rest of the scene has always imported it from.
  */
-export const LOD_CULL = 320
+export { LOD_CULL } from './lod'
 /**
  * Hard cap on fully posed people per frame. See the budget note at the top; a
  * rotating cursor means exceeding it costs staleness, never starvation.
@@ -497,22 +347,6 @@ const RESERVE_TRACK = 0.08
 
 const ZERO = new Matrix4().makeScale(0, 0, 0)
 
-type PartKey =
-  | 'torso'
-  | 'hips'
-  | 'head'
-  | 'hair'
-  | 'upperArm'
-  | 'forearm'
-  | 'thigh'
-  | 'shin'
-  | 'skirt'
-  | 'cap'
-  | 'glasses'
-  | 'prop'
-  | 'spark'
-  | 'shadow'
-
 type CrowdInstancesProps = {
   world: CrowdWorld
   /** 0 = daylight, 1 = night. Only used to light props, never to drive time. */
@@ -553,25 +387,7 @@ export default function CrowdInstances({
 }: CrowdInstancesProps) {
   const meshes = useRef<Partial<Record<PartKey, InstancedMesh>>>({})
 
-  const geometry = useMemo(
-    () => ({
-      torso: makeTorsoGeometry(),
-      hips: makeHipsGeometry(),
-      head: new SphereGeometry(1, 9, 6),
-      hair: new SphereGeometry(1, 9, 4, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      upperArm: makeLimbGeometry(REF.upperArmTop, REF.upperArmBottom, REF.upperArmLength, null),
-      forearm: makeForearmGeometry(),
-      thigh: makeLimbGeometry(REF.thighTop, REF.thighBottom, REF.thighLength, null),
-      shin: makeShinGeometry(),
-      skirt: makeSkirtGeometry(),
-      cap: makeCapGeometry(),
-      glasses: new BoxGeometry(1, 1, 1),
-      prop: makePropGeometry(),
-      spark: new IcosahedronGeometry(1, 0),
-      shadow: makeShadowGeometry(),
-    }),
-    [],
-  )
+  const geometry = useMemo(() => buildCrowdGeometry(), [])
 
   /**
    * Instance slots. Body parts use a FIXED slot per person (index i, or 2i+side
@@ -857,6 +673,23 @@ export default function CrowdInstances({
         colorsDirty = true
       }
 
+      /**
+       * HOW MANY PARTS this person is drawn with. From the raw camera distance
+       * and nothing else — see the note in lod.ts on why this is not the pose
+       * band, which gets adjusted per agent and would strip the legs off
+       * somebody standing next to you at the back of the dance floor.
+       *
+       * A change of level has to be written out, so it forces a pose this
+       * frame: the parts that have just been dropped are parked by the write
+       * block below, and the parts that have just come back are still sitting
+       * at zero scale from when they went.
+       */
+      const detail = detailAtSq(distSq)
+      if (agent.detail !== detail) {
+        agent.detail = detail
+        needsPose[i] = 1
+      }
+
       // LOD band. Offsetting the stride test by the person's index spreads the
       // mid and far bands evenly across frames instead of spiking every third.
       let band = 3
@@ -955,41 +788,78 @@ export default function CrowdInstances({
       sk.root.updateMatrixWorld(true)
 
       /* ---- write instance matrices -------------------------------------- */
+      // EVERY part is written on a posed frame, either with its matrix or with
+      // ZERO. Skipping the parts this detail level drops would leave them
+      // wherever they were when the person crossed the band — a pair of
+      // forearms hanging in the air, following nobody.
       const off = offsets[i]
+      const arms = drawsPart('upperArm', detail)
+      const legs = drawsPart('thigh', detail)
+      const mergedArm = detail >= ARM_MERGE_DETAIL
+      const mergedLeg = detail >= LEG_MERGE_DETAIL
       mat.multiplyMatrices(sk.torso.matrixWorld, off.torso)
       torso.setMatrixAt(i, mat)
       if (m.hips) {
-        mat.multiplyMatrices(sk.pelvis.matrixWorld, off.hips)
-        m.hips.setMatrixAt(i, mat)
+        if (drawsPart('hips', detail)) {
+          mat.multiplyMatrices(sk.pelvis.matrixWorld, off.hips)
+          m.hips.setMatrixAt(i, mat)
+        } else {
+          m.hips.setMatrixAt(i, ZERO)
+        }
       }
       if (m.head) {
         mat.multiplyMatrices(sk.head.matrixWorld, off.head)
         m.head.setMatrixAt(i, mat)
       }
       if (m.hair) {
-        mat.multiplyMatrices(sk.head.matrixWorld, off.hair)
-        m.hair.setMatrixAt(i, mat)
+        if (drawsPart('hair', detail)) {
+          mat.multiplyMatrices(sk.head.matrixWorld, off.hair)
+          m.hair.setMatrixAt(i, mat)
+        } else {
+          m.hair.setMatrixAt(i, ZERO)
+        }
       }
       if (m.shadow) {
-        mat.multiplyMatrices(sk.root.matrixWorld, off.shadow)
-        m.shadow.setMatrixAt(i, mat)
+        if (drawsPart('shadow', detail)) {
+          mat.multiplyMatrices(sk.root.matrixWorld, off.shadow)
+          m.shadow.setMatrixAt(i, mat)
+        } else {
+          m.shadow.setMatrixAt(i, ZERO)
+        }
       }
       for (let s = 0; s < 2; s++) {
         if (m.upperArm) {
-          mat.multiplyMatrices(sk.shoulder[s].matrixWorld, off.upperArm)
-          m.upperArm.setMatrixAt(i * 2 + s, mat)
+          if (arms) {
+            // Stretched to the whole arm once the forearm has gone.
+            mat.multiplyMatrices(sk.shoulder[s].matrixWorld, mergedArm ? off.armLong : off.upperArm)
+            m.upperArm.setMatrixAt(i * 2 + s, mat)
+          } else {
+            m.upperArm.setMatrixAt(i * 2 + s, ZERO)
+          }
         }
         if (m.forearm) {
-          mat.multiplyMatrices(sk.elbow[s].matrixWorld, off.forearm)
-          m.forearm.setMatrixAt(i * 2 + s, mat)
+          if (mergedArm) {
+            m.forearm.setMatrixAt(i * 2 + s, ZERO)
+          } else {
+            mat.multiplyMatrices(sk.elbow[s].matrixWorld, off.forearm)
+            m.forearm.setMatrixAt(i * 2 + s, mat)
+          }
         }
         if (m.thigh) {
-          mat.multiplyMatrices(sk.hip[s].matrixWorld, off.thigh)
-          m.thigh.setMatrixAt(i * 2 + s, mat)
+          if (legs) {
+            mat.multiplyMatrices(sk.hip[s].matrixWorld, mergedLeg ? off.legLong : off.thigh)
+            m.thigh.setMatrixAt(i * 2 + s, mat)
+          } else {
+            m.thigh.setMatrixAt(i * 2 + s, ZERO)
+          }
         }
         if (m.shin) {
-          mat.multiplyMatrices(sk.knee[s].matrixWorld, off.shin)
-          m.shin.setMatrixAt(i * 2 + s, mat)
+          if (mergedLeg) {
+            m.shin.setMatrixAt(i * 2 + s, ZERO)
+          } else {
+            mat.multiplyMatrices(sk.knee[s].matrixWorld, off.shin)
+            m.shin.setMatrixAt(i * 2 + s, mat)
+          }
         }
       }
 
@@ -998,17 +868,35 @@ export default function CrowdInstances({
         m.skirt.setMatrixAt(slot.skirt[i], mat)
       }
       if (off.cap && m.cap) {
-        mat.multiplyMatrices(sk.head.matrixWorld, off.cap)
-        m.cap.setMatrixAt(slot.cap[i], mat)
+        if (drawsPart('cap', detail)) {
+          mat.multiplyMatrices(sk.head.matrixWorld, off.cap)
+          m.cap.setMatrixAt(slot.cap[i], mat)
+        } else {
+          m.cap.setMatrixAt(slot.cap[i], ZERO)
+        }
       }
       if (off.glasses && m.glasses) {
-        mat.multiplyMatrices(sk.head.matrixWorld, off.glasses)
-        m.glasses.setMatrixAt(slot.glasses[i], mat)
+        if (drawsPart('glasses', detail)) {
+          mat.multiplyMatrices(sk.head.matrixWorld, off.glasses)
+          m.glasses.setMatrixAt(slot.glasses[i], mat)
+        } else {
+          m.glasses.setMatrixAt(slot.glasses[i], ZERO)
+        }
       }
+      // Props and their glow hang off the ELBOW NODE, which survives every
+      // detail level — the skeleton is posed in full whatever is drawn — so a
+      // phone stays in the hand even once the forearm holding it has been
+      // merged away. Only the dark body of the prop drops out (level 2); the
+      // lit face never does, because after dark it is often the only part of a
+      // distant person you can see at all.
       const propElbow = sk.elbow[look.propSide].matrixWorld
       if (off.prop && m.prop) {
-        mat.multiplyMatrices(propElbow, off.prop)
-        m.prop.setMatrixAt(slot.prop[i], mat)
+        if (drawsPart('prop', detail)) {
+          mat.multiplyMatrices(propElbow, off.prop)
+          m.prop.setMatrixAt(slot.prop[i], mat)
+        } else {
+          m.prop.setMatrixAt(slot.prop[i], ZERO)
+        }
       }
       if (off.spark && m.spark) {
         mat.multiplyMatrices(propElbow, off.spark)

@@ -6,6 +6,7 @@ import {
   TREE,
   WALKWAY,
 } from '../world/marine/composition'
+import { inJettyFootprint } from '../world/marine/jetty/jettySite'
 import {
   CANOPY_HALF_SPREAD,
   DANCE_ZONE_CENTRE,
@@ -57,16 +58,17 @@ const speakerMid: Vec2 = [
 ]
 
 /**
- * The park's fenced extent, from `world/veli/park/site.ts` PARK.
+ * The park's extent, from `world/veli/park/site.ts` PARK.
  *
  * COPIED, not imported, and this is the one place in this module that does
  * that: park/site.ts pulls in three.js and BufferGeometryUtils, and the audio
  * engine is unlocked from a tap on the entry screen, before the 3D world's
  * module graph has to exist. Four numbers against a few hundred kilobytes of
- * geometry code in the audio chunk is the trade. They are a fence line and
- * have not moved; if they do, the park simply sounds slightly the wrong size.
+ * geometry code in the audio chunk is the trade. `north` tracked the bridge
+ * down-frame when the channel moved (1500 -> 1528); if these drift again the
+ * park simply sounds slightly the wrong size.
  */
-const PARK_VELI = { west: 318, east: 357, north: 1500, south: 1660 } as const
+const PARK_VELI = { west: 318, east: 357, north: 1528, south: 1660 } as const
 
 const parkNW = fromVeli([PARK_VELI.west, PARK_VELI.north])
 const parkSE = fromVeli([PARK_VELI.east, PARK_VELI.south])
@@ -239,8 +241,6 @@ const WALKWAY_HALF_WIDTH = 6
 /** Half the bridge deck's width and its length along the walkway's axis. */
 const BRIDGE_HALF_WIDTH = 2.6
 const BRIDGE_HALF_LENGTH = 16
-/** Half the jetty's width — `Jetty width={6}`. */
-const JETTY_HALF_WIDTH = 3
 /**
  * How far back from the water's edge the ground is still wet sand. Also what
  * slows the avatar down: Scene.tsx reads `surfaceAt(...) === 'sand'`.
@@ -263,8 +263,11 @@ export function surfaceAt(x: number, z: number): Surface {
   if (Math.abs(x - BRIDGE[0]) <= BRIDGE_HALF_WIDTH && Math.abs(z - BRIDGE[1]) <= BRIDGE_HALF_LENGTH) {
     return 'bridge'
   }
-  // The jetty, out over the water.
-  if (distanceToPolyline(x, z, JETTY, false) <= JETTY_HALF_WIDTH) return 'wood'
+  // The jetty, out over the water. Asked of the jetty module rather than
+  // measured from the centreline: the deck is 6 m but the forecourt, the head
+  // and the pontoon are 12, 12 and 3 m across, and a 3 m band down the middle
+  // had two thirds of the structure sounding like grass.
+  if (inJettyFootprint(x, z)) return 'wood'
   // The promenade.
   if (distanceToPolyline(x, z, WALKWAY, false) <= WALKWAY_HALF_WIDTH) return 'stone'
   // The strip the water has wetted, on either bank.

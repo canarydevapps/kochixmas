@@ -15,7 +15,7 @@
  * layer's walkable raster. No furniture is ever placed inside it.
  */
 
-export { default, default as Walkway, walkwayCorridor } from './Walkway'
+export { default, default as Walkway, walkwayBenches, walkwayCorridor } from './Walkway'
 export type { WalkwayProps } from './Walkway'
 
 export type { WalkwayCorridor } from './furniture'

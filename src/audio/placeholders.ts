@@ -16,6 +16,7 @@ import { FOOTSTEP_VARIANTS, renderFootstep } from './footstepSynth'
  *   crowd_murmur   → the density-driven crowd bed  (crowd_murmur, bed_parade)
  *   bell           → clay bells and church bells   (rain_tree_*, church_bells)
  *   firework_boom  → firework reports              (firework_crack/boom)
+ *   boat_party     → the tour boats' sound systems (boat_music)
  *
  * EVERY sound produced here is a placeholder and must be replaced by a real
  * recording before launch. Nothing else gets a stand-in on purpose: a chenda,
@@ -36,7 +37,7 @@ import { FOOTSTEP_VARIANTS, renderFootstep } from './footstepSynth'
  * TWO CLASSES OF ENTRY, and the distinction matters when reading the manifest:
  *
  *  - PLACEHOLDERS, awaiting a licensed recording: `sea_wash`, `crowd_murmur`,
- *    `bell`, `firework_boom`. They are honest stand-ins so that the spatial
+ *    `bell`, `firework_boom`, `boat_party`. They are honest stand-ins so that the spatial
  *    engine can be heard and debugged, and every one of them should be
  *    replaced before launch.
  *
@@ -52,6 +53,7 @@ export type PlaceholderId =
   | 'crowd_murmur'
   | 'bell'
   | 'firework_boom'
+  | 'boat_party'
   // Synthesis — the finished article.
   | 'breeze'
   | 'canopy'
@@ -223,6 +225,101 @@ function renderFireworkBoom(sampleRate: number): Float32Array[] {
   return out
 }
 
+/**
+ * PLACEHOLDER — a tour boat's sound system, heard from the water.
+ *
+ * AWAITING A LICENSED TRACK, and it will be the last source cleared: a music
+ * bed needs a sync licence rather than a field recording. Said plainly, as the
+ * PA's own synth is: nobody will mistake this for a record. It is a tone
+ * generator standing where a boat's speakers stand, which is what the spatial
+ * model needs in order to be heard working — "music that pans and dopplers as
+ * the boat goes by" is untestable against silence.
+ *
+ * Shaped as music heard ACROSS WATER rather than as music: the kick and the
+ * bass carry, the top end does not, and the whole thing sits behind a slow
+ * filter sweep. The engine's own `bassOnlyBeyond` then takes the rest away
+ * with distance, so a boat at 80 m is a thump and a boat alongside is a party.
+ *
+ * Four bars of 4/4 at 120 BPM in 8 seconds: 16 beats, a whole number, so the
+ * bar line lands exactly on the loop point and the crossfade has nothing to
+ * smear. Picking a tempo that did NOT divide the loop would put a half-beat
+ * splice in the middle of every repeat, which is heard as a stumble and
+ * invariably blamed on the panner.
+ */
+function renderBoatParty(sampleRate: number): Float32Array[] {
+  const loopSeconds = 8
+  const bpm = 120
+  const beat = 60 / bpm
+  const fade = Math.floor(sampleRate * 0.9)
+  const n = Math.floor(sampleRate * loopSeconds) + fade
+  const out: Float32Array[] = [new Float32Array(n), new Float32Array(n)]
+
+  // A minor pentatonic over two bars, root A1 — the same scale the PA uses, so
+  // a boat passing the dance floor is not in a different key from it.
+  const root = 55
+  const semitones = [0, 0, 7, 0, 3, 0, 10, 7]
+  const hz = (s: number) => root * 2 ** (s / 12)
+
+  for (let c = 0; c < 2; c++) {
+    const rng = createRng(0xb0a7 + c * 7717)
+    const ch = out[c] as Float32Array
+    // The air in front of the speakers: a little hiss, a lot of low rumble.
+    const rumbleA = onePoleCoefficient(140, sampleRate)
+    const airA = onePoleCoefficient(3200, sampleRate)
+    let rumble = 0
+    let air = 0
+    const cone = createResonator(1500 + c * 90, 2.5, sampleRate)
+
+    for (let i = 0; i < n; i++) {
+      const t = i / sampleRate
+      const position = t % loopSeconds
+      const beatIndex = Math.floor(position / beat)
+      const intoBeat = position - beatIndex * beat
+
+      // Kick, four to the floor. A sine whose pitch drops from 95 to 48 Hz over
+      // its first 60 ms, which is what gives a kick its punch rather than its
+      // being a click with bass behind it.
+      const kickEnv = Math.exp(-intoBeat * 14)
+      const kickHz = 48 + 47 * Math.exp(-intoBeat * 34)
+      const kick = Math.sin(2 * Math.PI * kickHz * intoBeat) * kickEnv
+
+      // Bass, one note a beat, slightly detuned per channel for width.
+      const note = hz(semitones[beatIndex % semitones.length]) * (1 + c * 0.0015)
+      const bassEnv = Math.exp(-intoBeat * 3.2) * (1 - Math.exp(-intoBeat * 60))
+      const bass =
+        (Math.sin(2 * Math.PI * note * t) * 0.7 +
+          Math.sin(4 * Math.PI * note * t) * 0.22) *
+        bassEnv
+
+      // Offbeat hat: a short band of noise, which is physically what it is.
+      const white = rng() * 2 - 1
+      air = air * airA + white * (1 - airA)
+      const high = white - air
+      const offbeat = Math.abs(intoBeat - beat * 0.5)
+      const hat = high * Math.exp(-offbeat * 220) * 0.5
+
+      // A stab every other bar, so eight seconds does not read as one bar
+      // repeated. Through a cone resonance, so it sounds like a speaker.
+      const bar = Math.floor(position / (beat * 4))
+      const intoBar = position - bar * beat * 4
+      const stabEnv = bar % 2 === 1 ? Math.exp(-Math.abs(intoBar - beat * 2.5) * 9) : 0
+      const stab = cone(white) * stabEnv * 0.35
+
+      rumble = rumble * rumbleA + white * (1 - rumbleA)
+
+      // One slow sweep over the whole loop, so the bed breathes. Built from a
+      // period that divides the loop exactly, for the same reason as the tempo.
+      const sweep = 0.72 + 0.28 * Math.sin((2 * Math.PI * position) / loopSeconds + c)
+
+      ch[i] = (kick * 1.5 + bass * 1.1 + hat * sweep + stab + rumble * 0.5) * 0.5
+    }
+  }
+
+  const sealed = out.map((channel) => sealLoop(channel, fade))
+  normalise(sealed, 0.78)
+  return sealed
+}
+
 type Renderer = (sampleRate: number, variant: number) => Float32Array[]
 
 const RENDERERS: Record<PlaceholderId, Renderer> = {
@@ -230,6 +327,7 @@ const RENDERERS: Record<PlaceholderId, Renderer> = {
   crowd_murmur: renderCrowdMurmur,
   bell: renderBell,
   firework_boom: renderFireworkBoom,
+  boat_party: renderBoatParty,
   breeze: renderBreeze,
   canopy: renderCanopy,
   water_lap: renderWaterLap,
@@ -247,6 +345,7 @@ export const PLACEHOLDER_LOOPS: Readonly<Record<PlaceholderId, boolean>> = {
   crowd_murmur: true,
   bell: false,
   firework_boom: false,
+  boat_party: true,
   breeze: true,
   canopy: true,
   water_lap: true,

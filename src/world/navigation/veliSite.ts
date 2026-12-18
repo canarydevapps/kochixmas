@@ -7,9 +7,10 @@
  *
  *   - `../veli/dj/danceZone` publishes the dance floor, the rig, the speaker
  *     stacks, the barricade, the crowd-count curve and `danceIntensityAt`.
- *   - `../veli/park` publishes 47 play zones, the walkways, the gates, the
- *     compound wall line and `activityAt`, the one busyness curve the park's
- *     equipment animation and its crowd must share.
+ *   - `../veli/park` publishes 54 play zones, the walkways, its arrival points
+ *     on all four open sides and `activityAt`, the one busyness curve the
+ *     park's equipment animation and its crowd must share. It no longer
+ *     publishes a wall: there isn't one.
  *
  * Everything here either forwards those numbers or converts them into this
  * layer's conventions. Nothing re-derives them. Two conversions matter and are
@@ -42,7 +43,7 @@ import {
   isOnDanceFloor,
   suggestedCrowdCount,
 } from '../veli/dj/danceZone'
-import { GATES, PARK, TREE, parkEastFenceAt } from '../veli/park/site'
+import { SPINE_X, TREE } from '../veli/park/site'
 import {
   PARK_WALKWAYS,
   PLAY_ZONES,
@@ -57,7 +58,7 @@ import type { Barrier, PavedRun, WalkableField, WalkableOptions } from './walkab
  * The raster rectangle for this core.
  *
  * Sized to the published geometry and nothing more: Veli Ground's surveyed
- * polygon is x 220.5…368.2, z 1490.6…1752.0, the park's east fence reaches
+ * polygon is x 220.5…368.2, z 1490.6…1752.0, the park's east edge reaches
  * x 361 at its southern end, the DJ rig's west face is at x 239.6, and the
  * nearest surveyed road node is (230.3, 1598). A 190…395 by 1460…1775 box
  * holds all of it with ~25 m of approach on every side: 205 × 315 = 64 575
@@ -77,7 +78,7 @@ export const VELI_CORE = {
   x: TREE.x,
   z: TREE.z,
   /**
-   * Reaches the dance floor's front row (53 m west), the park's east fence
+   * Reaches the dance floor's front row (53 m west), the park's east edge
    * (66 m east) and the southern lawn (80 m south) without spilling past the
    * ground's boundary into the Dhobi Khana works.
    */
@@ -89,39 +90,21 @@ export const VELI_CORE = {
 /**
  * Everything solid at Veli that OSM never surveyed.
  *
- * The compound wall matters more than it looks: without it the raster reads
- * open grass from the dance floor straight through to the east fence, and
- * people walk through a wall the park renders. The gates are GAPS in this
- * list — a wall run stops short of each gate and resumes past it — rather than
- * holes punched afterwards, because barriers are painted last and would
- * otherwise overwrite the opening.
+ * THE PARK HAS NO BOUNDARY ANY MORE. It used to carry a compound wall with
+ * three gates, and that wall mattered to the raster — without it the crowd
+ * read open grass from the dance floor straight through to the east edge and
+ * walked through a wall the park rendered. `park/site.ts` has now dropped the
+ * wall and the gates on the client's instruction that the park be "accessible
+ * freely from everywhere" — what used to be `parkEastFenceAt` is now
+ * `parkEastEdgeAt`, an extent rather than a face — so there is nothing left to
+ * carve: `ENTRANCES` and `PATHS` mark where paths MEET the edge, not openings.
+ *
+ * What is left here is the three things at Veli that are genuinely solid and
+ * that OSM does not know about: the rain tree's trunk, the DJ rig, and the
+ * barricade across the front of the dance floor.
  */
 export function veliBarriers(): Barrier[] {
   const barriers: Barrier[] = []
-  const eastNorth = parkEastFenceAt(PARK.north)
-  const eastSouth = parkEastFenceAt(PARK.south)
-
-  // West fence, broken at each gate.
-  const gaps = GATES.map((gate) => ({
-    from: gate.z - gate.width / 2,
-    to: gate.z + gate.width / 2,
-  })).sort((a, b) => a.from - b.from)
-  let z: number = PARK.north
-  for (const gap of gaps) {
-    if (gap.from > z) {
-      barriers.push({ kind: 'wall', from: [PARK.west, z], to: [PARK.west, gap.from] })
-    }
-    z = gap.to
-  }
-  if (z < PARK.south) {
-    barriers.push({ kind: 'wall', from: [PARK.west, z], to: [PARK.west, PARK.south] })
-  }
-
-  // North and south walls, and the east fence, which leans ~15 m east over the
-  // length of the ground and so is a sloped run, not a bbox edge.
-  barriers.push({ kind: 'wall', from: [PARK.west, PARK.north], to: [eastNorth, PARK.north] })
-  barriers.push({ kind: 'wall', from: [PARK.west, PARK.south], to: [eastSouth, PARK.south] })
-  barriers.push({ kind: 'wall', from: [eastNorth, PARK.north], to: [eastSouth, PARK.south] })
 
   // The trunk and its buttress roots. The CROWN is not carved: see the file
   // header. A 4.5 m disc is what the park publishes as "walk nobody inside".
@@ -157,36 +140,28 @@ export function veliPavedRuns(): PavedRun[] {
 /**
  * The park walkways as graph ways.
  *
- * These have to be real edges rather than a lattice: the compound wall blocks
- * line of sight everywhere except the three gates, and a 12 m lattice either
- * side of it is connected only if two of its nodes happen to line up with a
- * 3.4 m opening. The main gate at z = 1577 is already on the published spine,
- * so a short stub west of the other two is all that is added — and `width`
- * forces each stub to the surveyed gate width, so nothing here claims a wider
- * way than the wall actually leaves.
+ * These have to be real edges rather than a lattice: a 12 m lattice over the
+ * park's planting and equipment is connected only where its nodes happen to
+ * miss both, so the paths the park publishes are the paths the crowd gets.
+ *
+ * THE GATE STUBS ARE GONE with the compound wall — there is no longer an
+ * opening to line a way up with, and a stub west of nothing is just a way that
+ * claims the crowd must funnel where it need not.
  */
 export function veliExtraWays(): { points: Vec2[]; kind: 'footway'; width: number }[] {
   const ways: { points: Vec2[]; kind: 'footway'; width: number }[] = []
   for (const line of PARK_WALKWAYS) {
     ways.push({ points: line.map((p) => [p[0], p[1]] as Vec2), kind: 'footway', width: 2.4 })
   }
-  for (const gate of GATES) {
-    ways.push({
-      points: [
-        [PARK.west - 6, gate.z],
-        [PARK.west + 5, gate.z],
-      ],
-      kind: 'footway',
-      width: Math.min(gate.width, 3),
-    })
-  }
-  // The approach from the rain tree and the dance floor to the main gate.
+  // The approach from the rain tree and the dance floor into the park. It now
+  // ends on the park's own spine rather than at a gate, because the boundary
+  // it used to pass through is not there.
   ways.push({
     points: [
       [DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]],
       [TREE.x - 12, TREE.z],
       [TREE.x + 14, TREE.z],
-      [PARK.west - 6, 1577],
+      [SPINE_X, TREE.z],
     ],
     kind: 'footway',
     width: 4,

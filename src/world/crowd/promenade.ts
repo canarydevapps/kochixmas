@@ -38,7 +38,7 @@ import { CHANNEL, OPEN_WATER, WALKWAY } from '../marine/composition'
 import { walkwayCorridor } from '../marine/walkway'
 
 /** The walkway's surveyed width, the same figure `Walkway` is mounted with. */
-const WALKWAY_WIDTH = 12
+export const WALKWAY_WIDTH = 12
 
 /**
  * Shoulders are ~0.42 m across, so a person whose centre sits this far inside

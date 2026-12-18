@@ -17,7 +17,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { Color, DoubleSide, Vector3 } from 'three'
+import { Color, DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three'
 
 import {
   expectAllFinite,
@@ -28,6 +28,9 @@ import {
 } from '../helpers/numeric'
 
 import { BRIDGE, CHANNEL, WALKWAY } from '../../src/world/marine/composition'
+// The pedestrian contract, so the geometry can be measured against the thing
+// that walks on it rather than only against itself.
+import { BRIDGE_NAV, BRIDGE_RAMP_FEET, bridgeHeightAt } from '../../src/world/navigation'
 import { WALKWAY_PATH } from '../../src/world/marine/survey'
 import {
   DECK_THICKNESS as WALKWAY_DECK_THICKNESS,
@@ -88,7 +91,6 @@ import {
   CANOPY_RADIUS,
   CANOPY_RIM_Y,
   CROWN_RISE,
-  CANOPY_ANCHOR_Y,
   SHELL_SCALE,
   TREE_HEIGHT,
   buildShellGeometry,
@@ -1027,7 +1029,7 @@ describe('bridgeGeometry emitters', () => {
     const normals = attr(steel, 'normal')
     const indices = steel.index?.array
     expect(indices, 'steel must be indexed').toBeDefined()
-    expect(steel.getAttribute('position').count).toBe(10090)
+    expect(steel.getAttribute('position').count).toBe(11658)
     expect(indices).toBeInstanceOf(Uint16Array)
     expectSaneIndexedGeometry({ positions, normals, indices: indices as Uint16Array }, 'bridge steel')
     expectUnitNormals(normals, 'bridge steel normals')
@@ -1063,7 +1065,7 @@ describe('bridgeGeometry emitters', () => {
       expect(report.degenerate, `${label} degenerate triangles`).toBe(0)
       expect(report.disagreeing, `${label} winding`).toBe(0)
     }
-    expect(deck.getAttribute('position').count).toBe(840)
+    expect(deck.getAttribute('position').count).toBe(1608)
     expect(glow.getAttribute('position').count).toBe(531)
   })
 
@@ -1105,7 +1107,7 @@ describe('bridgeGeometry emitters', () => {
     const geometry = buildLightPoints(dims)
     const count = geometry.getAttribute('position').count
     expect(count).toBe(lightPointCount(dims))
-    expect(count).toBe(374)
+    expect(count).toBe(416)
     for (const [name, itemSize] of [
       ['position', 3],
       ['aTint', 3],
@@ -1312,6 +1314,84 @@ describe('bridge placement crosses the channel', () => {
       gap,
       `${gap.toFixed(2)} m of unpaved ground between the promenade and the bridge deck`,
     ).toBeLessThan(13)
+  })
+
+  /*
+   * DRAWN SURFACE vs WALKED SURFACE, which is the one relationship on this
+   * bridge that nothing in 356 tests was checking, and which was wrong by the
+   * whole deck height.
+   *
+   * `navigation.bridgeHeightAt` is where the player's feet go. Every assertion
+   * about it in `playerNav.test.ts` is DERIVED from `BRIDGE_NAV.deckY`, so it
+   * passed just as happily when that number was 2.4 m too high and the player
+   * was walking in the air over the handrails. The only way to catch that is to
+   * measure the geometry itself, in world space, under the real mount — so this
+   * raycasts the merged deck from above, exactly as a foot finds a floor.
+   *
+   * The 8 cm patch is because the paving is laid in bays with a 2 cm joint
+   * between them: a single ray dropped into a joint reports the plate 5.5 cm
+   * down, and a 2 cm groove is not a hole a foot falls into.
+   */
+  it('draws its walking surface exactly where navigation walks people', () => {
+    const mesh = new Mesh(buildDeckGeometry(dims), new MeshBasicMaterial())
+    mesh.position.set(BRIDGE[0], SCENE_MOUNT_Y, BRIDGE[1])
+    mesh.rotation.y = SCENE_YAW
+    mesh.updateMatrixWorld(true)
+
+    const caster = new Raycaster()
+    const down = new Vector3(0, -1, 0)
+    const from = new Vector3()
+    const highest = (x: number, z: number): number | null => {
+      let best: number | null = null
+      for (const ox of [-0.04, 0, 0.04]) {
+        for (const oz of [-0.04, 0, 0.04]) {
+          caster.set(from.set(x + ox, SCENE_MOUNT_Y + 40, z + oz), down)
+          const hits = caster.intersectObject(mesh, false)
+          if (hits.length > 0 && (best === null || hits[0].point.y > best)) best = hits[0].point.y
+        }
+      }
+      return best
+    }
+
+    // Every half metre from foot to foot, plus the four joins and the centre of
+    // the span exactly, across the full clear width.
+    const alongs: number[] = []
+    for (let z = BRIDGE_RAMP_FEET.north; z <= BRIDGE_RAMP_FEET.south; z += 0.5) alongs.push(z)
+    for (const z of [
+      BRIDGE_RAMP_FEET.north,
+      BRIDGE_RAMP_FEET.south,
+      BRIDGE_NAV.z - BRIDGE_NAV.halfLength,
+      BRIDGE_NAV.z + BRIDGE_NAV.halfLength,
+      BRIDGE_NAV.z,
+    ]) {
+      alongs.push(z, z - 1e-4, z + 1e-4)
+    }
+
+    let worst = 0
+    let worstAt = ''
+    let unbuilt = ''
+    let checked = 0
+    for (const z of alongs) {
+      for (const u of [-1, -0.5, 0, 0.5, 1]) {
+        const x = BRIDGE_NAV.x + u * BRIDGE_NAV.halfWidth
+        const walked = bridgeHeightAt(x, z)
+        if (walked === null) continue
+        checked += 1
+        const drawn = highest(x, z)
+        if (drawn === null) {
+          if (unbuilt === '') unbuilt = `nothing is drawn under (${x}, ${z}), walked at ${walked}`
+          continue
+        }
+        if (Math.abs(drawn - walked) > worst) {
+          worst = Math.abs(drawn - walked)
+          worstAt = `(${x.toFixed(2)}, ${z.toFixed(2)}): walked ${walked}, drawn ${drawn}`
+        }
+      }
+    }
+
+    expect(checked).toBeGreaterThan(500)
+    expect(unbuilt, 'the player walks on something nobody built').toBe('')
+    expect(worst, `drawn and walked surfaces disagree at ${worstAt}`).toBeLessThan(0.01)
   })
 })
 

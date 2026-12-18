@@ -187,6 +187,20 @@ export function releaseObstruction(key: string): void {
   obstructions.delete(key)
 }
 
+/**
+ * Visit every published obstruction. For anything that has to know WHICH
+ * water is restricted rather than only how low the lowest thing is: the boats
+ * decide which of their lanes passes under a bridge by measuring, and one
+ * global minimum cannot answer that — it would close the whole basin because
+ * one channel has a bridge over it.
+ *
+ * Read-only by construction: the visitor is handed the stored record, so do
+ * not keep a reference to it past the call.
+ */
+export function eachObstruction(visit: (obstruction: Obstruction) => void): void {
+  for (const obstruction of obstructions.values()) visit(obstruction)
+}
+
 /** The lowest published obstruction, or null if nothing has published one. */
 export function lowestObstruction(): Obstruction | null {
   let lowest: Obstruction | null = null

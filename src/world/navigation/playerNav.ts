@@ -53,7 +53,10 @@ import {
   festivalPavedRuns,
   festivalSandDiscs,
   inBridgeCorridor,
+  inJettyFootprint,
   inWater,
+  jettyHeightAt,
+  JETTY_NAV,
 } from './festivalSolids'
 import type { Solid, SolidTag } from './festivalSolids'
 
@@ -129,6 +132,8 @@ export interface GroundSample {
   speedScale: number
   /** On the bridge deck or one of its ramps. */
   onBridge: boolean
+  /** On the jetty — forecourt, deck, head, gangway or pontoon. */
+  onJetty: boolean
 }
 
 /** The outcome of one frame's movement. Reused; copy anything you keep. */
@@ -157,10 +162,18 @@ export interface PlayerMove {
   surface: Surface
   speedScale: number
   onBridge: boolean
+  onJetty: boolean
 }
 
 export function createGroundSample(): GroundSample {
-  return { y: 0, standable: true, surface: 'grass', speedScale: 0.95, onBridge: false }
+  return {
+    y: 0,
+    standable: true,
+    surface: 'grass',
+    speedScale: 0.95,
+    onBridge: false,
+    onJetty: false,
+  }
 }
 
 export function createPlayerMove(): PlayerMove {
@@ -178,6 +191,7 @@ export function createPlayerMove(): PlayerMove {
     surface: 'grass',
     speedScale: 0.95,
     onBridge: false,
+    onJetty: false,
   }
 }
 
@@ -563,10 +577,32 @@ export function buildPlayerNav(): PlayerNav {
       out.surface = 'paving'
       out.speedScale = 1
       out.onBridge = true
+      out.onJetty = false
+      return out
+    }
+    /*
+     * The jetty, tested BEFORE the water. Its forecourt straddles the
+     * shoreline and its deck, head and pontoon are all over open water, so the
+     * land test below would condemn every one of them — which is exactly what
+     * it did, and why the pier could be seen and never walked on.
+     *
+     * The two structures cannot overlap (one spans the channel 190 m up-frame,
+     * the other runs out from the promenade), so the order of these two blocks
+     * is arbitrary and neither can mask the other.
+     */
+    const jetty = jettyHeightAt(x, z)
+    if (jetty !== null) {
+      out.y = jetty
+      out.standable = true
+      out.surface = 'paving'
+      out.speedScale = 1
+      out.onBridge = false
+      out.onJetty = true
       return out
     }
     out.y = 0
     out.onBridge = false
+    out.onJetty = false
     out.standable =
       x >= LAND_SQUARE.minX &&
       x <= LAND_SQUARE.maxX &&
@@ -806,6 +842,7 @@ export function buildPlayerNav(): PlayerNav {
     out.surface = standScratch.surface
     out.speedScale = standScratch.speedScale
     out.onBridge = standScratch.onBridge
+    out.onJetty = standScratch.onJetty
     out.travelled = requested > 1e-9 ? Math.hypot(px - x, pz - z) / requested : 1
     return out
   }
@@ -863,4 +900,14 @@ export function safeSpawn(x: number, z: number, radius = PLAYER_RADIUS): Vec2 {
   return [out.x, out.z]
 }
 
-export { BRIDGE_NAV, BRIDGE_RAMP_FEET, PLAY_BOUNDS, bridgeHeightAt, inBridgeCorridor, inWater }
+export {
+  BRIDGE_NAV,
+  BRIDGE_RAMP_FEET,
+  JETTY_NAV,
+  PLAY_BOUNDS,
+  bridgeHeightAt,
+  inBridgeCorridor,
+  inJettyFootprint,
+  inWater,
+  jettyHeightAt,
+}

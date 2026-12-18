@@ -11,6 +11,15 @@
  * Lighting) and the crowd contract (playZones) must agree on every coordinate
  * to the centimetre, or people will queue inside a slide. One table, many
  * readers.
+ *
+ * THE PARK IS NOT ENCLOSED. It used to have a compound wall with three gates,
+ * which is how a municipal park in Kochi is usually built and is NOT what the
+ * client wants: "park is accessible freely from everywhere". There is no
+ * fence, no gate and no barrier anywhere on the boundary — a visitor walks in
+ * and out from any direction. What marks the edge instead is a flush kerb band
+ * and a planting verge (see `ParkFurniture`), which reads as "the park" while
+ * standing 0.1 m tall. `ENTRANCES` below are the places the paths MEET that
+ * edge, not openings in anything.
  */
 
 import {
@@ -24,6 +33,7 @@ import {
   Vector3,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { PARK_NORTH_LIMIT, TREE as COMPOSED_TREE } from '../../marine/composition'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -36,9 +46,9 @@ export type Vec3 = readonly [number, number, number]
  * radius whose lumpy crown reaches 34.6 m at its widest, with the rim hanging
  * between 6.97 m and 10.56 m above the ground and rising towards the apex.
  *
- * The park's west strip (the spine walk, the gates and three lamp posts) sits
- * UNDER that crown, which is the whole point of a rain tree — it is the shade
- * people queue in. Nothing of ours reaches the underside: see
+ * The park's west strip (the spine walk, the main entrance and three lamp
+ * posts) sits UNDER that crown, which is the whole point of a rain tree — it
+ * is the shade people queue in. Nothing of ours reaches the underside: see
  * `UNDER_CANOPY_HEIGHT_LIMIT` and the audit note on LAMPS.
  */
 export const TREE = {
@@ -82,7 +92,7 @@ export function canopyClearanceAt(x: number, z: number): number {
  * Veli Ground's real eastern boundary is NOT the bounding box — the polygon
  * runs from (353.2, 1490.6) in the north to (368.2, 1752) in the south, so the
  * usable east edge slides ~15 m eastwards over the length of the ground. Build
- * to this line, never to the bbox, or the fence ends up in the street.
+ * to this line, never to the bbox, or the park ends up in the street.
  */
 const EAST_EDGE_FROM = { x: 353.2, z: 1490.6 } as const
 const EAST_EDGE_TO = { x: 368.2, z: 1752 } as const
@@ -93,21 +103,44 @@ export function groundEastEdgeAt(z: number): number {
   return EAST_EDGE_FROM.x + t * (EAST_EDGE_TO.x - EAST_EDGE_FROM.x)
 }
 
-/** Our compound wall stands this far inside the surveyed boundary. */
-export const FENCE_INSET = 1.6
+/** The park's own edge sits this far inside the surveyed ground boundary. */
+export const EDGE_INSET = 1.6
 
-/** East face of the park's compound wall at a given z. */
-export function parkEastFenceAt(z: number): number {
-  return groundEastEdgeAt(z) - FENCE_INSET
+/** East edge of the park at a given z. A kerb and a planting verge, no wall. */
+export function parkEastEdgeAt(z: number): number {
+  return groundEastEdgeAt(z) - EDGE_INSET
+}
+
+/**
+ * The Veli survey z of a composed-world z.
+ *
+ * The whole Veli cluster rides onto the composed site by one offset from the
+ * rain tree, so the two frames differ by exactly `TREE.z - COMPOSED_TREE[1]`.
+ * Derived rather than written down so that `PARK.north` below tracks the
+ * bridge automatically: see `PARK_NORTH_LIMIT`.
+ */
+function veliZOf(worldZ: number): number {
+  return worldZ + (TREE.z - COMPOSED_TREE[1])
 }
 
 export const PARK = {
   /**
-   * West fence, 23.1 m east of the trunk. That is inside the 34.6 m crown, so
+   * West edge, 23.1 m east of the trunk. That is inside the 34.6 m crown, so
    * the entrance walk is shaded; everything built there is under 5 m.
    */
   west: 318,
-  north: 1500,
+  /**
+   * North edge — the channel bank, and the one boundary this park does not
+   * choose for itself.
+   *
+   * The bridge moved 28 m down-frame and took the channel with it, so the
+   * northern 28 m of the old park (which reached z = 1500, world z = -167.8)
+   * is now open water. `composition.PARK_NORTH_LIMIT` is the most up-frame
+   * world z the park may build to; this converts it into the survey frame, so
+   * the next time the crossing moves the whole site plan follows instead of
+   * putting the swings in the channel.
+   */
+  north: veliZOf(PARK_NORTH_LIMIT),
   south: 1660,
   /** Only for culling / LOD maths — the real east edge varies with z. */
   eastApprox: 357,
@@ -123,10 +156,17 @@ export const PARK_CENTRE: Vec3 = [
 /** Radius of a sphere that contains the whole park, for frustum culling. */
 export const PARK_RADIUS = 92
 
-/** Is this point inside the fenced park and clear of the rain tree? */
+/**
+ * Is this point inside the park's extent and clear of the rain tree?
+ *
+ * EXTENT, NOT ENCLOSURE. Nothing stops a person crossing this line in either
+ * direction — there is no wall to stop them. It answers "is this the park?",
+ * which is what the planting sampler, the zone audit and the crowd's
+ * open-ground test all actually ask.
+ */
 export function isInsidePark(x: number, z: number, margin = 0): boolean {
   if (z < PARK.north + margin || z > PARK.south - margin) return false
-  if (x < PARK.west + margin || x > parkEastFenceAt(z) - margin) return false
+  if (x < PARK.west + margin || x > parkEastEdgeAt(z) - margin) return false
   // Only the trunk is out of bounds. People stand under the crown by choice.
   const dx = x - TREE.x
   const dz = z - TREE.z
@@ -146,7 +186,7 @@ export const PALETTE = {
    * block of pure red and yellow against an otherwise muted waterfront. The
    * sun-faded values these used to carry were honest about the paint and wrong
    * about the picture: from 200 m the park went grey-brown and vanished.
-   * The fence, wall and paving below stay faded — only the kit shouts.
+   * The kerb, verge and paving below stay faded — only the kit shouts.
    */
   steelRed: '#d4291a',
   steelYellow: '#f2ad12',
@@ -445,8 +485,18 @@ export const EQUIPMENT: readonly EquipmentPiece[] = [
   {
     id: 'swings-main',
     kind: 'swings',
-    x: 331,
-    z: 1518,
+    /**
+     * MOVED OUT OF THE NORTH COURT, to the open south-east lawn.
+     *
+     * Four bays make 7.8 m of frontage and 5.7 m of swept matting, and once
+     * the channel took the park's northern 28 m the court between the new
+     * boundary and the fort's safety surface was 10 m deep — enough for one
+     * big piece, not two. The tall slide kept the court (it lies flat along
+     * the court's width); the swings took the lawn, which had 20 m of nothing
+     * between the sand pit and the perimeter loop.
+     */
+    x: 345,
+    z: 1644,
     yaw: 0.1,
     bays: 4,
     size: 2.2,
@@ -456,9 +506,15 @@ export const EQUIPMENT: readonly EquipmentPiece[] = [
   {
     id: 'slide-big',
     kind: 'slide',
-    x: 341.5,
-    z: 1523,
-    yaw: -Math.PI / 2,
+    /**
+     * Pulled south out of the lost strip and turned a quarter: the chute now
+     * runs EAST, so its 8.5 m of matting lies along the court's width rather
+     * than across the 10 m that is left between the boundary and the fort.
+     * Children slide out towards the water, which is the view.
+     */
+    x: 343.5,
+    z: 1533,
+    yaw: 0,
     bays: 1,
     size: 2.6,
     toddler: false,
@@ -577,15 +633,62 @@ export function equipmentById(id: string): EquipmentPiece | undefined {
  * renderer place people on the paving, not in the flower beds.
  * ------------------------------------------------------------------ */
 
-/** The spine runs north-south just inside the west fence, facing the tree. */
+/** The spine runs north-south just inside the west edge, facing the tree. */
 export const SPINE_X = 322.3
 export const SPINE_WIDTH = 3.2
 
-/** Gates in the west fence. The main one looks straight at the rain tree. */
-export const GATES: readonly { z: number; width: number; main: boolean }[] = [
-  { z: 1515, width: 3.4, main: false },
-  { z: 1577, width: 5.2, main: true },
-  { z: 1641, width: 3.4, main: false },
+export type Entrance = {
+  id: string
+  x: number
+  z: number
+  /** How wide the approach reads on the ground, metres. */
+  width: number
+  /** Heading INTO the park: radians, 0 = +x (east), +PI/2 = +z (south). */
+  into: number
+  /** The one that looks straight back at the rain tree. */
+  main: boolean
+}
+
+/**
+ * Where the paths meet the park's edge — NOT gates.
+ *
+ * There is nothing to pass through: the boundary is a 0.1 m kerb and a
+ * planting verge, and a visitor may step over either one anywhere along it.
+ * These are simply the places the paving arrives at the edge, on all four
+ * sides, and they are what the crowd uses as entry points so that people are
+ * seen arriving from the tree, the bank, the promenade and the south lawn
+ * rather than filing through three holes in a wall.
+ *
+ * Each sits 0.8 m inside the line, so the standing area is on park ground.
+ */
+export const ENTRANCES: readonly Entrance[] = [
+  // West, off the rain tree and the dance floor: the busiest side by far.
+  { id: 'west-main', x: PARK.west + 0.8, z: 1577, width: 5.2, into: 0, main: true },
+  { id: 'west-north', x: PARK.west + 0.8, z: 1541, width: 3.4, into: 0, main: false },
+  { id: 'west-south', x: PARK.west + 0.8, z: 1630, width: 3.4, into: 0, main: false },
+  // North, off the channel bank and the bridge approach.
+  { id: 'north-court', x: 331, z: PARK.north + 0.8, width: 6, into: Math.PI / 2, main: false },
+  { id: 'north-east', x: 346, z: PARK.north + 0.8, width: 6, into: Math.PI / 2, main: false },
+  // East, off the promenade.
+  {
+    id: 'east-court',
+    x: parkEastEdgeAt(1558) - 0.8,
+    z: 1558,
+    width: 4,
+    into: Math.PI,
+    main: false,
+  },
+  {
+    id: 'east-lawn',
+    x: parkEastEdgeAt(1612) - 0.8,
+    z: 1612,
+    width: 4,
+    into: Math.PI,
+    main: false,
+  },
+  // South, off the rest of Veli Ground.
+  { id: 'south-west', x: 330, z: PARK.south - 0.8, width: 5, into: -Math.PI / 2, main: false },
+  { id: 'south-east', x: 348, z: PARK.south - 0.8, width: 5, into: -Math.PI / 2, main: false },
 ]
 
 export type PathRun = {
@@ -596,25 +699,31 @@ export type PathRun = {
 }
 
 export const PATHS: readonly PathRun[] = [
-  // Spine.
-  { from: [SPINE_X, 1504], to: [SPINE_X, 1656], width: SPINE_WIDTH },
-  // Entrance apron at the main gate, widening towards the tree.
+  // Spine. Its north end stops 1 m inside the new boundary.
+  { from: [SPINE_X, PARK.north + 1], to: [SPINE_X, 1656], width: SPINE_WIDTH },
+  // Entrance apron on the west side, widening towards the tree. It runs to the
+  // boundary and stops; there is nothing at the end of it to open.
   { from: [318.4, 1577], to: [327.5, 1577], width: 5.2 },
-  // Spurs east into each court.
-  { from: [SPINE_X, 1516], to: [336, 1516], width: 2.4 },
-  { from: [336, 1516], to: [345, 1524], width: 2.2 },
+  /* The riverside walk along the new north edge. This is what the park gained
+   * for the strip it lost: the boundary is now a channel bank 5.2 m from the
+   * water, and a walk along it is somewhere to stand and watch the boats. */
+  { from: [SPINE_X, PARK.north + 2], to: [351, PARK.north + 1.8], width: 2 },
   // The fort. The old spur ran straight through where it now stands, so the
   // approach stops at the edge of its safety matting and two flank paths carry
   // the walkers round it, north and south, to the perimeter loop.
   { from: [SPINE_X, 1541], to: [328.8, 1541], width: 2.4 },
-  { from: [SPINE_X, 1532], to: [348.5, 1530], width: 2.2 },
+  { from: [SPINE_X, 1533.2], to: [340, 1532.8], width: 2.2 },
   { from: [SPINE_X, 1550], to: [345, 1549], width: 2.2 },
   { from: [SPINE_X, 1558], to: [346, 1558], width: 2.4 },
   { from: [327.5, 1577], to: [345, 1575], width: 2.6 },
   { from: [SPINE_X, 1598], to: [345, 1600], width: 2.4 },
   { from: [SPINE_X, 1630], to: [342, 1632], width: 2.2 },
-  // Perimeter loop along the inside of the east wall, for the evening walkers.
-  { from: [348, 1512], to: [352, 1580], width: 2 },
+  // ...and on to the big swings, which now stand on the south-east lawn.
+  { from: [342, 1632], to: [349, 1637], width: 2.2 },
+  /* Perimeter loop, just inside the east edge, for the evening walkers. Its
+   * north end used to start at z = 1512, which is open water now; it starts on
+   * the riverside walk instead, so the loop still closes. */
+  { from: [351, PARK.north + 1.8], to: [352, 1580], width: 2 },
   { from: [352, 1580], to: [356, 1650], width: 2 },
   { from: [356, 1650], to: [330, 1654], width: 2 },
 ]
@@ -628,9 +737,11 @@ export type BenchSpec = {
 }
 
 export const BENCHES: readonly BenchSpec[] = [
-  { id: 'b01', x: 326.5, z: 1513, lookAt: [331, 1518] },
-  { id: 'b02', x: 336.5, z: 1514.5, lookAt: [331, 1518] },
-  { id: 'b03', x: 345.5, z: 1527.5, lookAt: [341.5, 1523] },
+  // b01..b03 were in the strip the channel took. All three moved south into
+  // what is left of the north court; b03 also swapped sides of the slide.
+  { id: 'b01', x: 325.5, z: 1537.5, lookAt: [330.3, 1536.3] },
+  { id: 'b02', x: 339.5, z: 1536.5, lookAt: [343.5, 1533] },
+  { id: 'b03', x: 348, z: 1539, lookAt: [343.5, 1533] },
   // b04, b05 and b07 were pushed clear of the fort and its two tube slides;
   // all three still look straight at it, which is what a parent wants.
   { id: 'b04', x: 327.5, z: 1534.5, lookAt: [332, 1537] },
@@ -645,7 +756,8 @@ export const BENCHES: readonly BenchSpec[] = [
   { id: 'b13', x: 326, z: 1620, lookAt: [334, 1630] },
   { id: 'b14', x: 340.5, z: 1620.5, lookAt: [336, 1631] },
   { id: 'b15', x: 328.5, z: 1645, lookAt: [336, 1636] },
-  { id: 'b16', x: 345, z: 1641, lookAt: [336, 1636] },
+  // Pushed clear of the big swings' matting, and turned to watch them.
+  { id: 'b16', x: 350.5, z: 1639, lookAt: [345, 1644] },
 ]
 
 export type LampSpec = {
@@ -662,8 +774,9 @@ export type LampSpec = {
  * lamps stand inside the rain tree's 34.6 m crown, at 25.9 m and 32.1 m from
  * the trunk (the next is at 35.7 m, in the open). The canopy underside there
  * is 7 m or more, so each has at least 2 m of air above it and both are well
- * under UNDER_CANOPY_HEIGHT_LIMIT. The only other things beneath the crown are
- * the 4.4 m gate-arch posts at 23.9 m and the 1.5 m wall at 23.1 m.
+ * under UNDER_CANOPY_HEIGHT_LIMIT. The only other thing beneath the crown is
+ * the pair of 4.4 m festoon-arch posts at 23.9 m; the 1.5 m compound wall that
+ * used to stand at 23.1 m is gone, and nothing replaced it above ankle height.
  *
  * Everything added for the reference image is in the open: the fort stands
  * 55.5 m from the trunk, the nearest shade canopy (4.54 m to its finial) 36.7 m,
@@ -672,7 +785,9 @@ export type LampSpec = {
  * up, 69 m from the trunk. Nothing in the park touches the tree.
  */
 export const LAMPS: readonly LampSpec[] = [
-  { x: 320.6, z: 1508, height: 5 },
+  /* Spine, every 22 m. The old northernmost post at z = 1508 is open water
+   * now; the run simply starts one bay further down. These must stay FIRST and
+   * in order — `Lighting` strings its festoons between consecutive 5 m posts. */
   { x: 320.6, z: 1530, height: 5 },
   { x: 320.6, z: 1552, height: 5 },
   { x: 320.6, z: 1574, height: 5 },
@@ -680,11 +795,14 @@ export const LAMPS: readonly LampSpec[] = [
   { x: 320.6, z: 1618, height: 5 },
   { x: 320.6, z: 1640, height: 5 },
   { x: 320.6, z: 1656, height: 5 },
-  { x: 337.5, z: 1511, height: 4.2 },
-  { x: 347, z: 1537, height: 4.2 },
+  // North court: the two that used to light it were at z = 1511 and 1537.
+  { x: 337.5, z: 1535.8, height: 4.2 },
+  { x: 349.5, z: 1536.5, height: 4.2 },
   { x: 348.5, z: 1566, height: 4.2 },
   { x: 346, z: 1592, height: 4.2 },
   { x: 350, z: 1620, height: 4.2 },
+  // The lawn post, and a new one over the relocated big swings.
+  { x: 339, z: 1639, height: 4.2 },
   { x: 341, z: 1650, height: 4.2 },
 ]
 
@@ -713,7 +831,21 @@ export type CanopySpec = {
 }
 
 export const CANOPIES: readonly CanopySpec[] = [
-  { id: 'c1', x: 331, z: 1525, radius: 3, eaves: 2.55, rise: 1.3, sides: 6, lookAt: [331, 1518] },
+  /* c1 stood at (331, 1525), which is 8 m out into the channel now. What is
+   * left of the north court is too tight for a 6 m shelter between the
+   * riverside walk, the tall slide and the fort's tube corridor, so it moved to
+   * the east flank, where the loop walk passes and there was 10 m of bare lawn
+   * between canopies c4 and c5. */
+  {
+    id: 'c1',
+    x: 347.5,
+    z: 1583,
+    radius: 3,
+    eaves: 2.55,
+    rise: 1.3,
+    sides: 6,
+    lookAt: [339.5, 1577],
+  },
   {
     id: 'c2',
     x: 345.6,
@@ -724,7 +856,7 @@ export const CANOPIES: readonly CanopySpec[] = [
     sides: 6,
     lookAt: [338, 1541],
   },
-  // The big one, inside the main gate: the first thing a visitor walks under.
+  // The big one, on the main approach: the first thing a visitor walks under.
   {
     id: 'c3',
     x: 331,

@@ -53,6 +53,7 @@ export type SourceId =
   | 'vendor_fish'
   | 'vendor_balloons'
   | 'vendor_trinkets'
+  | 'boat_music'
   | 'vehicle_scooter'
   | 'vehicle_auto'
   | 'vehicle_car'
@@ -279,6 +280,40 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'voice',
     gain: 0.5,
     note: 'SILENT. Trinket stall: light-up toys, bangles. AWAITING RECORDING.',
+  },
+  /*
+   * THE TOUR BOATS' SOUND SYSTEMS.
+   *
+   * Every launch and the cruise vessel registers one of these as a MOVING
+   * emitter (see audio/movers.ts), so each boat's music pans across the stereo
+   * field, dopplers as it passes and goes quiet behind the bank. That is the
+   * whole reason this is a positioned loop and not a share of the PA: the thing
+   * the client asked for -- "boats with music" -- is a sound that is over
+   * THERE, moving, and the engine already does that properly.
+   *
+   * near/far are tuned for a boat deck rather than a stack: full volume within
+   * 9 m (you are alongside it), gone by 120 m, and past 40 m only the bass
+   * survives, which is what a party boat across open water actually sounds
+   * like. Water carries bass a long way, so `far` is generous for a source
+   * this size.
+   */
+  boat_music: {
+    id: 'boat_music',
+    url: null,
+    placeholder: 'boat_party',
+    near: 9,
+    far: 120,
+    loop: true,
+    bus: 'music',
+    gain: 0.6,
+    bassOnlyBeyond: 40,
+    bassHz: 170,
+    doppler: true,
+    // Several boats are in earshot at once and the pool has a budget; six is
+    // enough that a lane sounds busy and few enough that the nearest-and-
+    // loudest cull is never fighting the crowd for voices.
+    maxVoices: 6,
+    note: 'PLACEHOLDER (boat_party), standing in for a licensed track -- a boat sound system needs a sync licence, not a field recording, so this is the last source that will be cleared. Deliberately a dull, distant-sounding loop: it is a tone generator standing where a boat stands, and nobody should mistake it for a record.',
   },
   vehicle_scooter: {
     id: 'vehicle_scooter',

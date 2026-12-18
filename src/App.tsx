@@ -23,6 +23,7 @@ import { useProximityVoice, type VoicePeerInput } from './voice/useProximityVoic
 import type { RemotePlayerView } from './net/interpolation'
 import Scene from './world/Scene'
 import { SocialOverlay } from './world/social'
+import { BoatPassPrompt } from './world/marine/jetty'
 /*
  * NOT lazy, and `src/LazyScene.tsx` is NOT mounted, because measuring it
  * showed it buys nothing yet.
@@ -102,10 +103,16 @@ export default function App() {
   /*
    * Lives up here, not in Scene, because the mixer UI sits outside the Canvas
    * while the per-frame listener update has to happen inside it. One engine,
-   * handed to both. Browsers refuse to start audio without a real gesture, so
-   * nothing is audible until someone taps.
+   * handed to both.
+   *
+   * `autoUnlock: false` is deliberate and load-bearing. With it on, the engine
+   * armed a window-wide pointerdown/keydown listener, so the click that enters
+   * the world — the one gesture every single visitor makes — started the
+   * soundtrack. Nobody ever chose that. Sound now starts only from the "Turn on
+   * sound" control in AudioControls, which is also the gesture that unmutes.
+   * The mix itself defaults to muted; see DEFAULT_MIX in AudioEngine.ts.
    */
-  const audio = useSpatialAudio({ autoUnlock: true })
+  const audio = useSpatialAudio({ autoUnlock: false })
 
   /*
    * The room connects only once you are actually in the world. With no server
@@ -235,6 +242,9 @@ export default function App() {
         Binds 1-5, P, Enter and Esc, all ignored while a text field has focus.
       */}
       <SocialOverlay inWorld={inWorld} />
+      {/* The boat pass. Positions itself bottom-centre clear of the emote bar
+          and binds KeyE; inert until you are at the jetty kiosk. */}
+      <BoatPassPrompt inWorld={inWorld} />
 
       <Attribution />
 

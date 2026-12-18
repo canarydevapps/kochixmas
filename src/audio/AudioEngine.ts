@@ -37,7 +37,17 @@ export interface MixState {
   readonly muted: boolean
 }
 
-const DEFAULT_MIX: MixState = { music: 0.8, ambience: 0.85, voice: 0.9, muted: false }
+/*
+ * MUTED BY DEFAULT, on purpose. A visitor arrives with no idea what this page
+ * is; a world that starts shouting a DJ set at them is a world they close. The
+ * slider positions are where they want to be the moment sound is wanted, so
+ * unmuting is one tap and lands at a sensible mix rather than at zero.
+ *
+ * The only thing that clears this is the visitor asking for sound: the "Turn on
+ * sound" button or the mute toggle. See `autoUnlock` in App.tsx — nothing else
+ * may start audio, which is why there is no gesture listener on the window.
+ */
+const DEFAULT_MIX: MixState = { music: 0.8, ambience: 0.85, voice: 0.9, muted: true }
 const MIX_STORAGE_KEY = 'canarymas.audio.mix'
 
 export interface EmitterSpec {
@@ -939,7 +949,13 @@ function readStoredMix(): MixState {
       music: num('music', DEFAULT_MIX.music),
       ambience: num('ambience', DEFAULT_MIX.ambience),
       voice: num('voice', DEFAULT_MIX.voice),
-      muted: rec['muted'] === true,
+      /*
+       * `=== true` would read a stored mix with no `muted` key as UNMUTED,
+       * silently overriding the default above. A stored mix only exists once
+       * the visitor has touched a control, so an explicit boolean is a real
+       * choice and is honoured in both directions; anything else is not.
+       */
+      muted: typeof rec['muted'] === 'boolean' ? rec['muted'] : DEFAULT_MIX.muted,
     }
   } catch {
     return DEFAULT_MIX

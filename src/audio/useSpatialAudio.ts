@@ -6,6 +6,7 @@ import { getAudioEngine, type AudioEngine, type EmitterSpec, type EngineStats, t
 import { createDjMusic, type MusicStats } from './djMusic'
 import { createFireworkAudio, type Burst } from './fireworkDelay'
 import { createFootsteps, type FootstepStats } from './footsteps'
+import { eachMover } from './movers'
 import { stallSites } from '../world/shops/stallLayout'
 import { DANCE_FLOOR, PLACES, fromVeli, occlusionBetween, surfaceAt as siteSurfaceAt, waterPoints } from './site'
 import { FOOTSTEP_BY_SURFACE, SOURCES, type SourceId, type Surface } from './sources'
@@ -470,6 +471,23 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
           gain: m.gain,
         })
       }
+      /*
+       * And whatever published itself. `setMovers` replaces the whole list, so
+       * it cannot be shared between modules: the boats carry their own music
+       * round the water and are mounted as a flat sibling of this hook's
+       * owner, with no prop path up to it. See audio/movers.ts.
+       */
+      eachMover((m) => {
+        emitters.push({
+          key: m.key,
+          sourceId: m.sourceId,
+          x: m.x,
+          z: m.z,
+          vx: m.vx,
+          vz: m.vz,
+          gain: m.gain,
+        })
+      })
       if (s.phase.pappanjiBurning) {
         const at = s.phase.pappanjiAt ?? PLACES.tree
         emitters.push({ key: 'pappanji', sourceId: 'pappanji_fire', x: at.x, z: at.z })

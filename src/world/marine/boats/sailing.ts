@@ -61,6 +61,23 @@
  * not of this code — see the note on `laneHalfWidth` in Boats.tsx.
  */
 
+import {
+  BOAT,
+  CRAFT_CLASSES,
+  CRUISE,
+  LAUNCHES,
+  type CraftClass,
+  airDraftOf,
+  closeQuarters,
+  followGapOf,
+  giveWayRangeOf,
+  minTurnRadius,
+  safePass,
+} from './craft'
+import { ACCEPTABLE_SET, berthRefusal, type Berth } from './berth'
+
+export { BOAT }
+
 /** A lane, as it arrives from the world: an ordered [x, z] polyline in metres. */
 export type Route = readonly (readonly [number, number])[]
 
@@ -101,10 +118,27 @@ export type BoatPose = {
   crossTrack: number
   /** Flat-water cruise for this boat, m/s. */
   cruise: number
-  /** How many passengers are aboard, 4 to 6. */
+  /** How many fares are aboard, never more than `craft.seats`. */
   passengers: number
   /** 0..1, picks the hull paint and the bulb warmth. */
   tint: number
+  /** What kind of craft this is. Every dimension comes off here. */
+  readonly craft: CraftClass
+  /**
+   * Seconds still to lie alongside. Positive means ALONGSIDE: the throttle is
+   * shut, the helm is irrelevant, and the boat is not a traffic problem for
+   * anyone because the gap controller already has everyone astern of it
+   * holding station.
+   */
+  dwell: number
+  /**
+   * Circuit position at which this boat last called, or -1 for never. A boat
+   * has to leave the call point and come round again before it may call a
+   * second time, which is what stops a stopped boat calling forever.
+   */
+  lastCall: number
+  /** Which berth it is lying at, or null. Published for the renderer. */
+  berth: Berth | null
 }
 
 export type Fleet = {
@@ -121,8 +155,22 @@ export type Fleet = {
    * pointlessly narrow for the basin.
    */
   readonly laneHalfWidth: readonly number[]
+  /**
+   * Where each lane's boats call, or null for a lane that passes no berth.
+   * Index-parallel with `lanes`.
+   */
+  readonly calls: readonly (LaneCall | null)[]
   /** Seconds of simulated time since the fleet was created. */
   time: number
+}
+
+/** Where on a lane's circuit its boats come alongside, and at which berth. */
+export type LaneCall = {
+  /** Arc length along the circuit at which the boat is alongside, metres. */
+  readonly progress: number
+  /** How far the circuit actually passes off the berth, metres. */
+  readonly set: number
+  readonly berth: Berth
 }
 
 /** A ring of recent poses, newest at `head`, used to curve the wake. */
@@ -143,60 +191,17 @@ export type Trail = {
 export type WaterHeight = (x: number, z: number, timeSeconds: number) => number
 
 /* ------------------------------------------------------------------ *
- * The boat itself — one set of numbers, shared by the sim and the model
+ * The craft — see craft.ts, which is the single source of every dimension
  * ------------------------------------------------------------------ */
 
-/**
- * A Kochi backwater tourist launch, the kind the Marine Drive Tourist Boat
- * Association runs: open hull, canopy on posts, four to six fares and a
- * boatman on the tiller.
- *
- * Checked against the Rainbow Bridge, whose span is 25.9 m: three of these end
- * to end just fit under it, and only one can pass at a time. If the boats ever
- * look as though four would fit abreast, the scale has drifted.
+/*
+ * `BOAT` is re-exported at the head of this file: it is the REFERENCE launch
+ * (the 6-seater), kept as a named view because every tuning constant below was
+ * measured on that hull and because anything about the FLEET rather than about
+ * one craft wants a single number. Per-craft dimensions come off
+ * `boat.craft`, never off `BOAT` — mixing the two is how an 8-seater ends up
+ * giving way as though it were 1.7 m shorter than it is.
  */
-export const BOAT = {
-  /** Bow to transom, metres. */
-  length: 8,
-  /** Widest point, metres. */
-  beam: 2.5,
-  /** Gunwale above the waterline amidships, metres. */
-  freeboard: 0.62,
-  /**
-   * Underside of the canopy roof above the waterline, metres.
-   *
-   * NOT a style choice. The Rainbow Bridge offers 2.10 m of air over the
-   * channel and a boat that pitches and rolls on the swell has to fit under it
-   * with the canopy, the roof above it and the worst of the motion all added
-   * up. See AIR_DRAFT in boatModel.ts, which is the number actually checked
-   * against the bridge.
-   *
-   * 1.47 and not 1.50. Three centimetres is nothing to look at and the whole
-   * margin was 2.8 cm before this: the bridge gave back 13 cm (a thinner hung
-   * slab, and its soffit light moved outboard so nothing dangles into the
-   * channel) and the fleet gives back 3, which is as much as it can without
-   * putting the roof on a seated passenger's head — SEATED_HEAD is 1.353, so
-   * there are 11.7 cm of headroom left and a tall fare already ducks.
-   */
-  canopy: 1.47,
-  /** Seats, so four to six passengers plus the boatman. */
-  seats: 6,
-  /** Comfortable cruise band, m/s — roughly 4.3 to 5.8 knots. */
-  cruiseLow: 2.2,
-  cruiseHigh: 3,
-  /** Hard ceiling used by the verifier; nothing should ever reach it. */
-  maxSpeed: 3.4,
-  /** Throttle up, m/s^2. Displacement hulls, not speedboats. */
-  accel: 0.55,
-  /** Chopping the throttle and going astern, m/s^2. */
-  brake: 1.8,
-  /** Hard over at cruise, rad/s. 0.28 rad/s at 2.6 m/s is a ~9 m radius. */
-  maxYawRate: 0.28,
-  /** Gap a boatman holds behind the boat ahead on his own leg, metres. */
-  followGap: 15,
-  /** Range at which boats on different lanes start giving way, metres. */
-  giveWay: 26,
-} as const
 
 /**
  * The carrot is held this many seconds ahead of the bow, clamped. It has to
@@ -504,10 +509,21 @@ export type ResolvedLanes = {
 export function resolveLanes(
   lanes: readonly Lane[],
   laneHalfWidth: number | readonly number[] = DEFAULT_LANE_HALF_WIDTH,
+  /**
+   * Longest hull that will run on each lane, metres. Two lanes have to stand
+   * apart by both their circuits PLUS a hull, and which hull matters: the gap
+   * that separates two lanes of 7.9 m launches puts a 26 m cruise vessel's
+   * bow through the next lane's return leg.
+   */
+  hullLength: number | readonly number[] = BOAT.length,
 ): ResolvedLanes {
   const halves = lanes.map((_, i) => {
     const value = typeof laneHalfWidth === 'number' ? laneHalfWidth : laneHalfWidth[i]
     return Number.isFinite(value) && value > 0.05 ? (value as number) : DEFAULT_LANE_HALF_WIDTH
+  })
+  const hulls = lanes.map((_, i) => {
+    const value = typeof hullLength === 'number' ? hullLength : hullLength[i]
+    return Number.isFinite(value) && value > 0.05 ? (value as number) : BOAT.length
   })
   const keep = lanes.map(() => true)
   const notes: string[] = []
@@ -518,12 +534,13 @@ export function resolveLanes(
     for (let j = i + 1; j < lanes.length; j++) {
       if (!keep[j]) continue
       const gap = laneGap(lanes[i], lanes[j])
-      const need = halves[i] + halves[j] + BOAT.length
+      const hull = Math.max(hulls[i], hulls[j])
+      const need = halves[i] + halves[j] + hull
       if (gap >= need) continue
 
       // Can narrowing both of them separate the circuits? Share the available
       // room evenly, and only if both ends stay above the turning floor.
-      const share = (gap - BOAT.length) / 2
+      const share = (gap - hull) / 2
       if (share >= MIN_LANE_HALF_WIDTH) {
         const was = `${halves[i].toFixed(1)}/${halves[j].toFixed(1)}`
         halves[i] = Math.min(halves[i], share)
@@ -541,7 +558,7 @@ export function resolveLanes(
       notes.push(
         `lane ${j} DROPPED: it passes ${gap.toFixed(1)} m from lane ${i}, which needs ` +
           `${need.toFixed(1)} m, and narrowing both to the ${MIN_LANE_HALF_WIDTH} m a boat ` +
-          `can turn in would still need ${(MIN_LANE_HALF_WIDTH * 2 + BOAT.length).toFixed(1)} m. ` +
+          `can turn in would still need ${(MIN_LANE_HALF_WIDTH * 2 + hull).toFixed(1)} m. ` +
           `Run them both and the two fleets give way to each other until they stop: measured, ` +
           `nine of fourteen boats parked. Move the lane apart in the layout, or remove it.`,
       )
@@ -623,76 +640,510 @@ function makeTrail(): Trail {
   }
 }
 
+/** Everything the fleet builder needs to know. Positions arrive as data. */
+export type FleetRequest = {
+  readonly lanes: readonly Lane[]
+  /** Metres each side of the centreline each circuit runs. */
+  readonly laneHalfWidth: number | readonly number[]
+  /**
+   * Headroom over each lane, metres above STILL water, or `Infinity` for open
+   * sky. A lane with a finite figure is a restricted lane and only craft that
+   * `fitsUnder` it may be placed there.
+   *
+   * There is no safe default for this and so there is no default: a fleet
+   * builder that guesses "probably open sky" is a fleet builder that one day
+   * routes a 26 m cruise vessel under a 2 m bridge. The caller measures it.
+   */
+  readonly laneClearance: readonly number[]
+  /** How many passenger LAUNCHES to place. The cruise vessel is extra. */
+  readonly launches: number
+  /** Same fleet on every reload for a given seed. */
+  readonly seed: number
+  /** Berths the fleet may call at. Empty is fine; nothing then calls. */
+  readonly berths?: readonly Berth[]
+  /**
+   * Which lane the cruise vessel runs on, or -1 for none.
+   *
+   * Pass -1 and she is not placed at all. Pass a lane she does not fit — too
+   * low, or too tight to turn in — and she is STILL not placed, with a note
+   * saying which of the two it was. She is never quietly downgraded onto a
+   * lane she cannot hold.
+   */
+  readonly cruiseLane: number
+}
+
+export type BuiltFleet = {
+  readonly fleet: Fleet
+  /** Things a human needs to read: a lane that calls nowhere, a barred craft. */
+  readonly notes: readonly string[]
+}
+
 /**
- * Lay a fleet out on the lanes. Boats are dealt round-robin so every lane is
- * used, and spread evenly along their circuit so the opening frame is already
- * safely spaced rather than leaving the gap controller to untangle a pile.
+ * Choose the cruise vessel's lane out of what the caller offered, or -1.
+ *
+ * THE CRITERION IS SEA ROOM, NOT WIDTH, and that distinction is the whole
+ * function. The first version took the widest unrestricted lane, which on the
+ * composed layout is the middle one of three — and the middle lane passes
+ * 30 m from the channel lane while a 26 m ship needs their two circuits plus
+ * her own length, 48 m, to stand clear of it. `resolveLanes` would then have
+ * DROPPED a lane rather than let the two overlap: the cruise vessel would have
+ * cost the water a third of its traffic, silently, and the note explaining it
+ * would have blamed the lane rather than her.
+ *
+ * So: of the unrestricted lanes she can physically turn in, take the one with
+ * the most room to spare around it, and if none has any, return -1 and let the
+ * caller say she has nowhere to go. She needs open sky (6.09 m of air draft)
+ * and a circuit no tighter than her creeping turning circle.
+ *
+ * Call this BEFORE `resolveLanes`, with the half-widths as requested: the
+ * resolver has to know which lane carries a 26 m hull in order to decide how
+ * far apart the lanes must stand, so the choice cannot wait for its answer.
  */
-export function createFleet(
+export function pickCruiseLane(
   lanes: readonly Lane[],
-  count: number,
-  seed: number,
-  laneHalfWidth: number | readonly number[] = DEFAULT_LANE_HALF_WIDTH,
-): Fleet {
+  laneHalfWidth: readonly number[],
+  laneClearance: readonly number[],
+): number {
+  const needed = minTurnRadius(CRUISE)
+  let best = -1
+  let bestRoom = -Infinity
+  for (let i = 0; i < lanes.length; i++) {
+    const clearance = laneClearance[i] ?? 0
+    // `channelCapable` is false for her, so `fitsUnder` refuses any finite
+    // headroom outright. That is the intent: a restricted lane is a channel.
+    if (Number.isFinite(clearance)) continue
+    const half = laneHalfWidth[i] ?? DEFAULT_LANE_HALF_WIDTH
+    if (half < needed) continue
+
+    let room = Infinity
+    for (let j = 0; j < lanes.length; j++) {
+      if (j === i) continue
+      const other = laneHalfWidth[j] ?? DEFAULT_LANE_HALF_WIDTH
+      room = Math.min(room, laneGap(lanes[i], lanes[j]) - half - other - CRUISE.length)
+    }
+    // A lane on her own in the world has infinite room and is obviously hers.
+    if (room < 0) continue
+    if (room > bestRoom) {
+      bestRoom = room
+      best = i
+    }
+  }
+  return best
+}
+
+/**
+ * Everything between a set of world polylines and a fleet on the water, in one
+ * place and in the right order.
+ *
+ * THE ORDER MATTERS AND IT IS NOT OBVIOUS:
+ *
+ *   1. prepare   — reject a polyline that is not a lane at all.
+ *   2. headroom  — map the caller's per-ROUTE clearances onto the lanes that
+ *                  survived step 1. Off by one here hands the channel's
+ *                  headroom to an open lane, which is how a cruise vessel ends
+ *                  up pointed at a bridge.
+ *   3. pick      — decide the cruise vessel's lane, because
+ *   4. resolve   — needs to know which lane carries a 26 m hull to work out how
+ *                  far apart the lanes must stand. Resolve first and the
+ *                  answer is computed against the wrong hull.
+ *   5. build     — lay the fleet out.
+ *
+ * Shared by the renderer and the verifier ON PURPOSE: a verifier that builds
+ * its fleet by a different route is a verifier that proves something about a
+ * fleet nobody sails.
+ */
+export function planFleet(request: {
+  readonly routes: readonly Route[]
+  readonly laneHalfWidth: number | readonly number[]
+  /** Headroom per ROUTE (not per surviving lane), metres above still water. */
+  readonly routeClearance: readonly number[]
+  readonly launches: number
+  readonly seed: number
+  readonly berths?: readonly Berth[]
+  /** Overrides the automatic choice. -1 leaves her off the water. */
+  readonly cruiseLane?: number
+}): BuiltFleet & { readonly cruiseLane: number } {
+  const prepared = prepareLanes(request.routes)
+  const notes: string[] = []
+  if (prepared.rejected > 0) {
+    notes.push(
+      `${prepared.rejected} route(s) rejected: fewer than two distinct points, or under 2 m long.`,
+    )
+  }
+
+  // Map per-route headroom onto surviving lanes by matching the first vertex,
+  // which `prepareLanes` preserves for any lane it keeps.
+  const headroom: number[] = []
+  for (let i = 0, k = 0; i < request.routes.length && k < prepared.lanes.length; i++) {
+    const route = request.routes[i]
+    const lane = prepared.lanes[k]
+    if (route.length >= 2 && Math.abs(lane.xs[0] - route[0][0]) < 0.06) {
+      headroom.push(request.routeClearance[i] ?? Infinity)
+      k++
+    }
+  }
+  while (headroom.length < prepared.lanes.length) headroom.push(0)
+
+  const requested = prepared.lanes.map((_, i) => {
+    const value =
+      typeof request.laneHalfWidth === 'number'
+        ? request.laneHalfWidth
+        : request.laneHalfWidth[i]
+    return Number.isFinite(value) && value > 0.05 ? (value as number) : DEFAULT_LANE_HALF_WIDTH
+  })
+
+  const picked =
+    request.cruiseLane !== undefined
+      ? request.cruiseLane
+      : pickCruiseLane(prepared.lanes, requested, headroom)
+  if (picked < 0) {
+    notes.push(
+      'no lane has the sea room for the cruise vessel: she needs her circuit, the next ' +
+        "lane's circuit and 26 m of her own length between the two centrelines. She is not " +
+        'placed. Give her a lane of her own in the layout.',
+    )
+  }
+
+  const hulls = prepared.lanes.map((_, i) =>
+    i === picked ? CRUISE.length : LAUNCHES[LAUNCHES.length - 1].length,
+  )
+  const resolved = resolveLanes(prepared.lanes, requested, hulls)
+  notes.push(...resolved.notes)
+
+  // `resolveLanes` can drop a lane, which renumbers everything after it.
+  const keptHeadroom: number[] = []
+  let cruiseLane = picked
+  for (let i = 0, out = 0; i < prepared.lanes.length; i++) {
+    if (resolved.dropped.includes(i)) {
+      if (i === picked) cruiseLane = -1
+      continue
+    }
+    keptHeadroom.push(headroom[i])
+    if (i === picked) cruiseLane = out
+    out++
+  }
+
+  const built = createFleet({
+    lanes: resolved.lanes,
+    laneHalfWidth: resolved.laneHalfWidth,
+    laneClearance: keptHeadroom,
+    launches: request.launches,
+    seed: request.seed,
+    berths: request.berths,
+    cruiseLane,
+  })
+
+  return {
+    fleet: built.fleet,
+    notes: [...notes, ...built.notes, ...diagnoseLanes(
+      built.fleet.lanes,
+      built.fleet.laneHalfWidth,
+      largestPerLane(built.fleet),
+    )],
+    cruiseLane,
+  }
+}
+
+/** The biggest craft actually afloat on each lane, index-parallel with lanes. */
+export function largestPerLane(fleet: Fleet): CraftClass[] {
+  return fleet.lanes.map((_, l) => {
+    let craft = LAUNCHES[0]
+    for (const boat of fleet.boats) {
+      if (boat.lane === l && boat.craft.length > craft.length) craft = boat.craft
+    }
+    return craft
+  })
+}
+
+/**
+ * Which launch classes may run on a lane, smallest first. A class that will
+ * not fit under the lane's headroom is simply not offered it.
+ */
+function launchesFor(clearance: number): CraftClass[] {
+  if (!Number.isFinite(clearance)) return [...LAUNCHES]
+  return LAUNCHES.filter((craft) => {
+    // The same worst-case figure the bridge check uses, plus the 2 cm of
+    // paint-and-tolerance allowance; see `fitsUnder`.
+    const margin = 0.02
+    return craft.channelCapable && airDraftFor(craft) + margin <= clearance
+  })
+}
+
+/** Local alias so the hot path does not re-enter the craft module's defaults. */
+function airDraftFor(craft: CraftClass): number {
+  return AIR_DRAFT_BY_ID.get(craft.id) ?? Infinity
+}
+
+/**
+ * Air draft per class, computed once. A map rather than a field on the class
+ * because it is DERIVED — writing it into the table by hand is how a hull gets
+ * taller and its air draft does not.
+ */
+const AIR_DRAFT_BY_ID = new Map<string, number>(
+  CRAFT_CLASSES.map((craft) => [craft.id, airDraftOf(craft)]),
+)
+
+/**
+ * Where on a lane's circuit a boat comes alongside, or null if the circuit
+ * passes no berth it could use.
+ *
+ * The circuit is walked at 2 m and refined at 0.25 m rather than solved
+ * analytically: the racetrack is a piecewise thing of straights, offsets and
+ * two arcs, and a closed-form nearest point to it would be a page of algebra
+ * that no one would ever check. A kilometre of circuit at 2 m is five hundred
+ * samples, once, at fleet build.
+ */
+export function findCall(
+  lane: Lane,
+  half: number,
+  berths: readonly Berth[],
+  craft: CraftClass,
+): { call: LaneCall | null; note: string | null } {
+  if (berths.length === 0) return { call: null, note: null }
+  const loop = circuitLength(lane, half)
+  const probePoint: LaneSample = { x: 0, z: 0, tx: 0, tz: 1 }
+
+  let best: { berth: Berth; progress: number; set: number } | null = null
+  let nearestAny = Infinity
+  let nearestKey = berths[0].key
+
+  for (const berth of berths) {
+    const refusal = berthRefusal(craft, berth)
+    for (let q = 0; q < loop; q += 2) {
+      carrotAt(lane, q, half, probePoint)
+      const d = Math.hypot(probePoint.x - berth.x, probePoint.z - berth.z)
+      if (d < nearestAny) {
+        nearestAny = d
+        nearestKey = berth.key
+      }
+      if (refusal) continue
+      if (d > berth.standOff + ACCEPTABLE_SET) continue
+      if (best && d >= best.set) continue
+      // Refine: a 2 m walk brackets the minimum, so step in from both sides.
+      let bq = q
+      let bd = d
+      for (let r = q - 2; r <= q + 2; r += 0.25) {
+        carrotAt(lane, (r + loop) % loop, half, probePoint)
+        const rd = Math.hypot(probePoint.x - berth.x, probePoint.z - berth.z)
+        if (rd < bd) {
+          bd = rd
+          bq = (r + loop) % loop
+        }
+      }
+      best = { berth, progress: bq, set: bd }
+    }
+  }
+
+  if (best) {
+    return {
+      call: { progress: best.progress, set: best.set, berth: best.berth },
+      note: null,
+    }
+  }
+  /*
+   * Only worth saying when the lane came CLOSE. A lane 300 m from the only
+   * berth in the world is an open-water lane and was never going to call
+   * anywhere; saying so once per lane per load is four lines of console noise
+   * that trains the reader to skip the one line that matters. The near miss —
+   * a lane drawn past the jetty but a few metres wide of it — is the real
+   * fault, and that is what this reports.
+   */
+  const NEAR_MISS = 60
+  if (nearestAny > NEAR_MISS) return { call: null, note: null }
+  return {
+    call: null,
+    note:
+      `this lane's circuit passes no berth it can use: the nearest, ${nearestKey}, is ` +
+      `${nearestAny.toFixed(1)} m off and a call is only taken inside ${ACCEPTABLE_SET} m ` +
+      `of the stand-off. Run the lane past the jetty head if the boats are meant to call.`,
+  }
+}
+
+/**
+ * Lay a fleet out on the lanes.
+ *
+ * Launches are dealt round-robin so every lane is used, CLASSES are dealt
+ * round-robin within a lane so no lane is all one size, and every boat is
+ * spread evenly along its circuit so the opening frame is already safely
+ * spaced rather than leaving the gap controller to untangle a pile.
+ */
+export function createFleet(request: FleetRequest): BuiltFleet {
+  const { lanes, launches: launchCount, seed } = request
   const boats: BoatPose[] = []
   const trails: Trail[] = []
+  const notes: string[] = []
   // One figure for every lane, or one per lane; short arrays fall back to the
   // default rather than to zero, which would collapse a circuit to a line.
   const halves = lanes.map((_, i) => {
-    const value = typeof laneHalfWidth === 'number' ? laneHalfWidth : laneHalfWidth[i]
+    const value =
+      typeof request.laneHalfWidth === 'number'
+        ? request.laneHalfWidth
+        : request.laneHalfWidth[i]
     return Number.isFinite(value) && value > 0.05 ? (value as number) : DEFAULT_LANE_HALF_WIDTH
   })
-  if (lanes.length === 0 || count <= 0) {
-    return { lanes, boats, trails, laneHalfWidth: halves, time: 0 }
+  const clearances = lanes.map((_, i) => request.laneClearance[i] ?? Infinity)
+  const berths = request.berths ?? []
+  const calls: (LaneCall | null)[] = lanes.map(() => null)
+
+  if (lanes.length === 0 || launchCount <= 0) {
+    return {
+      fleet: { lanes, boats, trails, laneHalfWidth: halves, calls, time: 0 },
+      notes,
+    }
   }
 
   const rng = rngFrom(seed)
-  const perLane: number[] = lanes.map(() => 0)
-  for (let i = 0; i < count; i++) perLane[i % lanes.length]++
+  const cruiseLane = request.cruiseLane
+  const laneClasses = lanes.map((_, i) => launchesFor(clearances[i]))
+  for (let i = 0; i < lanes.length; i++) {
+    if (laneClasses[i].length === 0) {
+      notes.push(
+        `lane ${i} has ${clearances[i].toFixed(2)} m of headroom and NO launch class fits ` +
+          `under it: the shortest is ${LAUNCHES[0].label} at ` +
+          `${airDraftFor(LAUNCHES[0]).toFixed(3)} m of air draft. No boats placed there.`,
+      )
+    } else if (laneClasses[i].length < LAUNCHES.length) {
+      const barred = LAUNCHES.filter((c) => !laneClasses[i].includes(c)).map((c) => c.label)
+      notes.push(
+        `lane ${i} (${clearances[i].toFixed(2)} m headroom) is closed to ${barred.join(', ')}.`,
+      )
+    }
+  }
+
+  // Lanes that can take a launch at all, so a restricted lane with no fitting
+  // class does not silently swallow its share of the fleet.
+  const open: number[] = []
+  for (let i = 0; i < lanes.length; i++) {
+    if (i === cruiseLane && lanes.length > 1) {
+      // The cruise vessel's lane is hers. A 26 m ship and a 6 m launch on one
+      // racetrack hold a 32 m gap between them, which works, but it fills a
+      // lane that the launches are better off not sharing when there is
+      // another. With only one lane in the world they do share it.
+      continue
+    }
+    if (laneClasses[i].length > 0) open.push(i)
+  }
+  if (open.length === 0) {
+    for (let i = 0; i < lanes.length; i++) if (laneClasses[i].length > 0) open.push(i)
+  }
+
+  const perLane = new Map<number, number>()
+  for (const l of open) perLane.set(l, 0)
+  for (let i = 0; i < launchCount && open.length > 0; i++) {
+    const l = open[i % open.length]
+    perLane.set(l, (perLane.get(l) ?? 0) + 1)
+  }
 
   const sample: LaneSample = { x: 0, z: 0, tx: 0, tz: 1 }
   let index = 0
-  for (let l = 0; l < lanes.length; l++) {
+
+  const place = (lane: number, craft: CraftClass, progress: number): void => {
+    const half = halves[lane]
+    const offset = half
+    carrotAt(lanes[lane], progress, offset, sample)
+    boats.push({
+      index,
+      lane,
+      x: sample.x,
+      z: sample.z,
+      y: 0,
+      heading: Math.atan2(sample.tx, sample.tz),
+      pitch: 0,
+      roll: 0,
+      speed: craft.cruiseLow,
+      progress,
+      offset,
+      crossTrack: 0,
+      cruise: craft.cruiseLow + rng() * (craft.cruiseHigh - craft.cruiseLow),
+      // A tour boat with two people in it reads as a boat nobody wanted. These
+      // are full or nearly so: a festival evening sells out.
+      passengers: craft.seats - (rng() < 0.3 ? 1 : 0),
+      tint: rng(),
+      craft,
+      dwell: 0,
+      lastCall: -1,
+      berth: null,
+    })
+    trails.push(makeTrail())
+    index++
+  }
+
+  for (const l of open) {
     const lane = lanes[l]
-    const n = perLane[l]
+    const n = perLane.get(l) ?? 0
+    if (n === 0) continue
     const half = halves[l]
     const loop = circuitLength(lane, half)
     const span = loop / n
+    const classes = laneClasses[l]
     for (let k = 0; k < n; k++) {
+      const craft = classes[k % classes.length]
       // Even spread, then a bounded deterministic jitter so the spacing does
       // not look machined. The bound keeps it from ever closing a gap below
-      // `followGap`, which is what makes the first frame safe by construction.
-      const room = Math.max(Math.min(span - BOAT.followGap - 4, 10), 0)
-      const progress = span * k + (rng() - 0.5) * room
+      // the following gap, which is what makes the first frame safe by
+      // construction — and it is the LARGEST class's gap, because the jitter
+      // does not know which of its neighbours is the big one.
+      const biggest = classes[classes.length - 1]
+      const room = Math.max(Math.min(span - followGapOf(biggest) - 4, 10), 0)
       // Every boat on a lane runs the SAME circuit. Varying the offset per
       // boat was tempting and wrong: it changes the circuit's length, and then
       // `progress` is no longer comparable between two boats on the same lane,
       // which is what the following-gap rule is built on.
-      const offset = half
-      carrotAt(lane, progress, offset, sample)
-      boats.push({
-        index,
-        lane: l,
-        x: sample.x,
-        z: sample.z,
-        y: 0,
-        heading: Math.atan2(sample.tx, sample.tz),
-        pitch: 0,
-        roll: 0,
-        speed: BOAT.cruiseLow,
-        progress,
-        offset,
-        crossTrack: 0,
-        cruise: BOAT.cruiseLow + rng() * (BOAT.cruiseHigh - BOAT.cruiseLow),
-        passengers: 4 + Math.floor(rng() * 3),
-        tint: rng(),
-      })
-      trails.push(makeTrail())
-      index++
+      place(l, craft, span * k + (rng() - 0.5) * room)
     }
   }
 
-  return { lanes, boats, trails, laneHalfWidth: halves, time: 0 }
+  /* --- the cruise vessel ------------------------------------------------ */
+  if (cruiseLane >= 0 && cruiseLane < lanes.length) {
+    const clearance = clearances[cruiseLane]
+    const half = halves[cruiseLane]
+    const turn = minTurnRadius(CRUISE)
+    if (Number.isFinite(clearance)) {
+      notes.push(
+        `the cruise vessel is NOT placed: lane ${cruiseLane} has ${clearance.toFixed(2)} m of ` +
+          `headroom and she stands ${airDraftFor(CRUISE).toFixed(2)} m out of the water. ` +
+          `She belongs in open water east of the channel mouth.`,
+      )
+    } else if (half < turn) {
+      notes.push(
+        `the cruise vessel is NOT placed: lane ${cruiseLane}'s circuit turns in ` +
+          `${half.toFixed(1)} m and she needs ${turn.toFixed(1)} m to creep round. Widen the ` +
+          `lane or give her one of her own.`,
+      )
+    } else {
+      place(cruiseLane, CRUISE, circuitLength(lanes[cruiseLane], half) * 0.5)
+    }
+  } else if (cruiseLane >= 0) {
+    notes.push(`cruiseLane ${cruiseLane} is not a lane; the cruise vessel is not placed.`)
+  }
+
+  /* --- where each lane calls -------------------------------------------- */
+  for (let l = 0; l < lanes.length; l++) {
+    // Size the call against the LARGEST craft that runs here: a berth that can
+    // take a 6 m launch cannot necessarily take the 9.6 m one behind it, and a
+    // lane whose boats queue for a berth half of them cannot use is worse than
+    // a lane that calls nowhere.
+    let biggest: CraftClass | null = null
+    for (const boat of boats) {
+      if (boat.lane !== l) continue
+      if (!biggest || boat.craft.length > biggest.length) biggest = boat.craft
+    }
+    if (!biggest) continue
+    const found = findCall(lanes[l], halves[l], berths, biggest)
+    calls[l] = found.call
+    if (found.note) notes.push(`lane ${l}: ${found.note}`)
+    else if (found.call) {
+      notes.push(
+        `lane ${l} calls at berth ${found.call.berth.key}, ${found.call.set.toFixed(1)} m off, ` +
+          `${found.call.berth.dwell.toFixed(0)} s alongside.`,
+      )
+    }
+  }
+
+  return {
+    fleet: { lanes, boats, trails, laneHalfWidth: halves, calls, time: 0 },
+    notes,
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -718,14 +1169,12 @@ const TURN_CREEP = 0.45
  */
 const CPA_HORIZON = 14
 
-/**
- * Closest approach that counts as a clean pass, metres between CENTRES.
- *
- * 2.6 beams, so two hulls pass with the better part of four metres of water
- * between their gunwales. Anything wider than this is a pass and needs no
- * action; anything narrower is a meeting.
+/*
+ * What counts as a clean pass is now PAIRWISE and lives in craft.ts
+ * (`safePass`), because it is a property of the two hulls meeting and not of
+ * the fleet: 6.5 m is a comfortable pass for two launches and is a collision
+ * for a launch and the 7.2 m beam of the cruise vessel.
  */
-const SAFE_PASS = BOAT.beam * 2.6
 
 /** Wraps an angle into (-pi, pi]. */
 function wrapAngle(a: number): number {
@@ -751,6 +1200,7 @@ export function stepFleet(
   const boats = fleet.boats
 
   for (const boat of boats) {
+    const craft = boat.craft
     const lane = fleet.lanes[boat.lane]
     const laneHalf = fleet.laneHalfWidth[boat.lane] ?? DEFAULT_LANE_HALF_WIDTH
     const loop = circuitLength(lane, laneHalf)
@@ -759,15 +1209,48 @@ export function stepFleet(
     // further down does not drive this one into it.
     let blocked = false
 
+    /* --- alongside -------------------------------------------------------
+     *
+     * A boat lying at a berth is not a boat with a traffic problem: the
+     * throttle is shut, the helm does nothing, and everyone astern is already
+     * holding station on the gap controller. So the dwell is taken FIRST and
+     * marks the boat `blocked`, which is what keeps the steerage-recovery
+     * burst further down from kicking it off its own berth — a bug that would
+     * read as a boat that cannot make up its mind at the jetty.
+     */
+    if (boat.dwell > 0) {
+      boat.dwell = Math.max(boat.dwell - step, 0)
+      if (boat.dwell === 0) boat.berth = null
+      wanted = 0
+      blocked = true
+    }
+
     /* --- hold station behind whoever is ahead on the same circuit ------ */
     let gap = Infinity
+    let leader: BoatPose | null = null
     for (const other of boats) {
       if (other === boat || other.lane !== boat.lane) continue
       let ahead = (other.progress - boat.progress) % loop
       if (ahead < 0) ahead += loop
-      if (ahead < gap) gap = ahead
+      if (ahead < gap) {
+        gap = ahead
+        leader = other
+      }
     }
-    if (gap < BOAT.followGap * 2.2) {
+    /*
+     * The gap to hold is the FOLLOWER's own, floored by the pair of hulls.
+     *
+     * One figure per fleet was fine while every boat was 8 m. It is not fine
+     * now: a 6.2 m launch holding its own 11.8 m gap astern of a 26 m cruise
+     * vessel is holding station 1 m off her transom, because `progress` is
+     * measured between centres and 13 of those metres are the ship. The floor
+     * is 0.95 of the two half-lengths summed — close astern, as a boat in a
+     * queue for a jetty actually lies, but never inside the other hull.
+     */
+    const followGap = leader
+      ? Math.max(followGapOf(craft), (craft.length + leader.craft.length) * 0.95)
+      : followGapOf(craft)
+    if (gap < followGap * 2.2) {
       /*
        * Gap controller. Zero at 60% of the following gap, full cruise at 2.5x
        * it, linear between.
@@ -782,8 +1265,8 @@ export function stepFleet(
        * well outside it. Equilibrium lands near 2.1x the following gap, which is
        * what a boatman astern of another actually holds.
        */
-      const close = BOAT.followGap * 0.6
-      const clear = BOAT.followGap * 2.5
+      const close = followGap * 0.6
+      const clear = followGap * 2.5
       const t = (gap - close) / (clear - close)
       wanted = Math.min(wanted, boat.cruise * Math.min(Math.max(t, 0), 1))
     }
@@ -800,7 +1283,17 @@ export function stepFleet(
       const dx = other.x - boat.x
       const dz = other.z - boat.z
       const range = Math.hypot(dx, dz)
-      if (range > BOAT.giveWay) continue
+      /*
+       * PAIRWISE, not per fleet. The range at which a meeting is worth acting
+       * on is a property of the two hulls: a launch and the cruise vessel are
+       * in each other's water 42 m apart, where two launches at 42 m are two
+       * boats on a wide river. Taking the larger of the two keeps both boats
+       * agreeing that there IS a meeting, which the stand-on/give-way split
+       * below depends on — one boat acting and the other not noticing is
+       * exactly how the old symmetric rules deadlocked.
+       */
+      const giveWayRange = Math.max(giveWayRangeOf(craft), giveWayRangeOf(other.craft))
+      if (range > giveWayRange) continue
 
       /*
        * Is this one astern of us on our own circuit?
@@ -854,13 +1347,13 @@ export function stepFleet(
       const cpa =
         tcpa > 0 ? Math.hypot(dx + rvx * tcpa, dz + rvz * tcpa) : range
 
-      if (!astern && tcpa > 0 && tcpa <= CPA_HORIZON && cpa < SAFE_PASS) {
+      if (!astern && tcpa > 0 && tcpa <= CPA_HORIZON && cpa < safePass(craft, other.craft)) {
         // Inside `floor` the give-way boat takes the way OFF ALTOGETHER rather
         // than creeping. An earlier version throttled to 8% of cruise, which at
         // 0.2 m/s still carried it into the other boat: the verifier measured a
         // 0.68 m closest approach. Zero means zero.
-        const floor = BOAT.length * 2
-        const slack = (range - floor) / Math.max(BOAT.giveWay - floor, 1)
+        const floor = (craft.length + other.craft.length)
+        const slack = (range - floor) / Math.max(giveWayRange - floor, 1)
         const give = boat.index > other.index ? 0 : 0.45
         wanted = Math.min(
           wanted,
@@ -911,8 +1404,8 @@ export function stepFleet(
       // able to turn, because each was "closing" on the other.
       if (closingSpeed > 0.05) {
         const room =
-          boat.index > other.index ? (closingSpeed * closingSpeed) / (2 * BOAT.brake) : 0
-        if (range < BOAT.length * 1.05 + room) {
+          boat.index > other.index ? (closingSpeed * closingSpeed) / (2 * craft.brake) : 0
+        if (range < closeQuarters(craft, other.craft) + room) {
           wanted = 0
           blocked = true
         }
@@ -951,7 +1444,7 @@ export function stepFleet(
     if (curvature > 1e-4) {
       // Yaw authority itself falls with speed, so only part of the nominal
       // rate is really available; 0.6 is the share that survives the slowdown.
-      wanted = Math.min(wanted, Math.max((BOAT.maxYawRate * 0.6) / curvature, TURN_CREEP))
+      wanted = Math.min(wanted, Math.max((craft.maxYawRate * 0.6) / curvature, TURN_CREEP))
     }
     // And still ease off for an error that has opened up anyway.
     wanted *= 1 - Math.min(Math.abs(error) / (Math.PI * 0.5), 1) * 0.82
@@ -1002,17 +1495,55 @@ export function stepFleet(
       wanted = Math.min(wanted, boat.cruise * Math.max(0.25, 1 - excursion / laneHalf))
     }
 
+    /* --- coming alongside ------------------------------------------------
+     *
+     * A boat is alongside when its circuit position reaches the lane's call
+     * point. Easing down for the last stretch rather than stopping dead at the
+     * mark is both what a boatman does and what keeps the hull from sliding
+     * the last few metres with the throttle already shut: `APPROACH` metres
+     * out the ceiling falls linearly to a slow bell.
+     *
+     * THE GUARD IS THE REASON THIS DOES NOT LATCH. A boat whose dwell has just
+     * expired is sitting ON the call point with its progress held — so without
+     * `lastCall` it would call again the instant it was released, forever, and
+     * the jetty would collect the whole lane. It has to leave and come round:
+     * the call is re-armed only once the boat is more than a quarter of the
+     * circuit past where it last called.
+     */
+    const call = fleet.calls[boat.lane]
+    if (call && boat.dwell === 0) {
+      let toCall = (call.progress - boat.progress) % loop
+      if (toCall < 0) toCall += loop
+      let sinceCall = boat.lastCall < 0 ? loop : (boat.progress - boat.lastCall + loop) % loop
+      if (sinceCall > loop) sinceCall = loop
+      const armed = sinceCall > loop * 0.25
+      if (armed) {
+        const APPROACH = craft.length * 2.5
+        if (toCall <= APPROACH) {
+          wanted = Math.min(wanted, boat.cruise * (0.18 + 0.82 * (toCall / APPROACH)))
+        }
+        // Alongside: inside a third of a hull length of the mark, and slow.
+        if (toCall <= craft.length * 0.33 && boat.speed < craft.cruiseLow * 0.5) {
+          boat.dwell = call.berth.dwell
+          boat.berth = call.berth
+          boat.lastCall = boat.progress
+          wanted = 0
+          blocked = true
+        }
+      }
+    }
+
     wanted = Math.min(Math.max(wanted, 0), boat.cruise)
 
-    const rate = wanted > boat.speed ? BOAT.accel : BOAT.brake
+    const rate = wanted > boat.speed ? craft.accel : craft.brake
     const delta = wanted - boat.speed
     boat.speed += Math.sign(delta) * Math.min(Math.abs(delta), rate * step)
-    boat.speed = Math.min(Math.max(boat.speed, 0), BOAT.maxSpeed)
+    boat.speed = Math.min(Math.max(boat.speed, 0), craft.maxSpeed)
 
     // Yaw authority falls away as the boat loses way: a launch barely under
     // steerage cannot pivot on the spot, and one that did would look wrong.
-    const authority = 0.35 + 0.65 * Math.min(boat.speed / BOAT.cruiseLow, 1)
-    const maxTurn = BOAT.maxYawRate * authority * step
+    const authority = 0.35 + 0.65 * Math.min(boat.speed / craft.cruiseLow, 1)
+    const maxTurn = craft.maxYawRate * authority * step
     const turn = Math.sign(error) * Math.min(Math.abs(error), maxTurn)
     boat.heading = wrapAngle(boat.heading + turn)
 
@@ -1043,8 +1574,8 @@ export function stepFleet(
     // Left of forward, for the roll sample.
     const px = fz
     const pz = -fx
-    const half = BOAT.length * 0.5
-    const halfBeam = BOAT.beam * 0.5
+    const half = craft.length * 0.5
+    const halfBeam = craft.beam * 0.5
     const centre = waterHeightAt(boat.x, boat.z, time)
     const fore = waterHeightAt(boat.x + fx * half, boat.z + fz * half, time)
     const aft = waterHeightAt(boat.x - fx * half, boat.z - fz * half, time)
@@ -1058,8 +1589,8 @@ export function stepFleet(
     boat.y = Number.isFinite(centre) ? centre : 0
     // A hull this long bridges short chop rather than following it, so trim is
     // damped well below the raw slope of the surface.
-    const pitch = Math.atan2(aft - fore, BOAT.length) * 0.55
-    const roll = Math.atan2(port - starboard, BOAT.beam) * 0.45
+    const pitch = Math.atan2(aft - fore, craft.length) * 0.55
+    const roll = Math.atan2(port - starboard, craft.beam) * 0.45
     boat.pitch = Number.isFinite(pitch) ? pitch : 0
     // A turning boat heels outward; a few degrees at cruise, which is all it
     // should be.
@@ -1113,21 +1644,25 @@ export function trailSample(trail: Trail, k: number, out: TrailSample): boolean 
 export function diagnoseLanes(
   lanes: readonly Lane[],
   laneHalfWidth: readonly number[],
+  /** Largest craft that actually runs on each lane, so the test is honest. */
+  hull: readonly CraftClass[] = [],
 ): string[] {
   const notes: string[] = []
+  const craftOn = (i: number): CraftClass => hull[i] ?? LAUNCHES[LAUNCHES.length - 1]
 
   for (let i = 0; i < lanes.length; i++) {
     const half = laneHalfWidth[i] ?? DEFAULT_LANE_HALF_WIDTH
-    if (half * 2 < BOAT.beam * 2) {
+    const beam = craftOn(i).beam
+    if (half * 2 < beam * 2) {
       notes.push(
         `lane ${i}: laneHalfWidth ${half.toFixed(1)} m puts passing boats ${(
           half * 2
-        ).toFixed(1)} m apart, less than two beams (${(BOAT.beam * 2).toFixed(
+        ).toFixed(1)} m apart, less than two beams (${(beam * 2).toFixed(
           1,
         )} m) — they will overlap.`,
       )
     }
-    if (circuitLength(lanes[i], half) < BOAT.followGap * 2) {
+    if (circuitLength(lanes[i], half) < followGapOf(craftOn(i)) * 2) {
       notes.push(`lane ${i}: the circuit is too short to hold even two boats apart.`)
     }
   }
@@ -1139,7 +1674,7 @@ export function diagnoseLanes(
       const need =
         (laneHalfWidth[i] ?? DEFAULT_LANE_HALF_WIDTH) +
         (laneHalfWidth[j] ?? DEFAULT_LANE_HALF_WIDTH) +
-        BOAT.length
+        Math.max(craftOn(i).length, craftOn(j).length)
       const gap = laneGap(lanes[i], lanes[j])
       if (gap < need) {
         notes.push(
@@ -1152,6 +1687,64 @@ export function diagnoseLanes(
   }
 
   return notes
+}
+
+/* ------------------------------------------------------------------ *
+ * Hull geometry, for anything that has to reason about the actual steel
+ * ------------------------------------------------------------------ */
+
+/**
+ * The four corners of a boat's footprint, world metres, written into `out` as
+ * [x0,z0, x1,z1, x2,z2, x3,z3] starting at the port bow and going clockwise.
+ * Used to draw mooring lines and to check that two hulls are not in the same
+ * water — a CENTRE-to-centre distance says nothing useful about a 26 m ship
+ * lying across a launch's bow.
+ */
+export function hullCorners(boat: BoatPose, out: number[]): void {
+  const fx = Math.sin(boat.heading)
+  const fz = Math.cos(boat.heading)
+  // Left of forward is the heading turned +90 degrees about Y.
+  const lx = fz
+  const lz = -fx
+  const h = boat.craft.length * 0.5
+  const w = boat.craft.beam * 0.5
+  let i = 0
+  for (const [along, across] of [
+    [h, w],
+    [h, -w],
+    [-h, -w],
+    [-h, w],
+  ] as const) {
+    out[i++] = boat.x + fx * along + lx * across
+    out[i++] = boat.z + fz * along + lz * across
+  }
+}
+
+/**
+ * Do two hulls occupy the same water? Each is treated as a CAPSULE — its
+ * centreline swept by half its beam — which is a slightly generous reading of
+ * a hull with a fine bow and exactly the right one for an assertion: a test
+ * that passes because two bows technically miss by 10 cm is not a test that
+ * the water looks right.
+ */
+export function hullsOverlap(a: BoatPose, b: BoatPose): boolean {
+  return hullGap(a, b) < 0
+}
+
+/** Metres of water between two hulls; negative when they interpenetrate. */
+export function hullGap(a: BoatPose, b: BoatPose): number {
+  const ha = a.craft.length * 0.5
+  const hb = b.craft.length * 0.5
+  const ax = a.x + Math.sin(a.heading) * ha
+  const az = a.z + Math.cos(a.heading) * ha
+  const ax2 = a.x - Math.sin(a.heading) * ha
+  const az2 = a.z - Math.cos(a.heading) * ha
+  const bx = b.x + Math.sin(b.heading) * hb
+  const bz = b.z + Math.cos(b.heading) * hb
+  const bx2 = b.x - Math.sin(b.heading) * hb
+  const bz2 = b.z - Math.cos(b.heading) * hb
+  const centreline = segmentGap(ax, az, ax2, az2, bx, bz, bx2, bz2)
+  return centreline - (a.craft.beam + b.craft.beam) * 0.5
 }
 
 /** Closest approach between two lane centrelines, segment to segment. */
@@ -1187,10 +1780,27 @@ function pointToSegment(
   return Math.hypot(px - (ax + dx * t), pz - (az + dz * t))
 }
 
+/**
+ * Distance between two segments, and ZERO when they cross.
+ *
+ * The four endpoint-to-segment distances alone are not it. Two segments that
+ * cross in an X have every endpoint well clear of the other segment, so the
+ * endpoint-only version reports a comfortable gap for a pair of hulls that are
+ * physically through each other — the worst possible failure mode for a check
+ * whose entire job is to catch that. The orientation test below is the cheap,
+ * exact answer for the crossing case; the endpoint distances handle the rest.
+ */
 function segmentGap(
   ax: number, az: number, bx: number, bz: number,
   cx: number, cz: number, dx: number, dz: number,
 ): number {
+  const cross = (px: number, pz: number, qx: number, qz: number, rx: number, rz: number) =>
+    (qx - px) * (rz - pz) - (qz - pz) * (rx - px)
+  const d1 = cross(cx, cz, dx, dz, ax, az)
+  const d2 = cross(cx, cz, dx, dz, bx, bz)
+  const d3 = cross(ax, az, bx, bz, cx, cz)
+  const d4 = cross(ax, az, bx, bz, dx, dz)
+  if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0))) return 0
   return Math.min(
     pointToSegment(ax, az, cx, cz, dx, dz),
     pointToSegment(bx, bz, cx, cz, dx, dz),

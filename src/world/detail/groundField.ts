@@ -210,7 +210,7 @@ function desireLines(): DesireLine[] {
     { points: [tree, [2, -86], [20, -80], [38, -76]], core: 2.4, weight: 0.95 },
     // Tree to the DJ rig and its dance floor.
     { points: [tree, [-36, -92], [-50, -92]], core: 2.0, weight: 0.9 },
-    // Tree to the park's main gate, which looks straight back at the trunk.
+    // Tree to the park's west entrance, which looks straight back at the trunk.
     { points: [tree, toWorld([PARK.west - 2, 1577])], core: 1.8, weight: 0.85 },
     // DJ rig to the promenade, round the south of the dance floor.
     { points: [[-52, -74], [-20, -66], [10, -64], [36, -66]], core: 1.9, weight: 0.8 },

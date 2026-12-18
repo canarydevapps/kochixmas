@@ -88,6 +88,22 @@ import {
   type PromenadeProjection,
   type PromenadeSample,
 } from './promenade'
+import {
+  BENCH_SEAT_Y,
+  BRIDGE_WALK,
+  JETTY_WALK,
+  PARK_NORTH_LIMIT,
+  bayViewSpots,
+  bridgeParapetSpots,
+  isStandableWithMargin,
+  jettyWaitingSpots,
+  overlookBenches,
+  pushOntoBridge,
+  pushOntoJetty,
+  sampleBridgeWalk,
+  sampleJettyWalk,
+  standingSurfaceY,
+} from './sites'
 import { relaxSpacing } from './spacing'
 
 type Vec2 = readonly [number, number]
@@ -420,6 +436,59 @@ function eveningFill(phase: number): number {
   return 0.3 + 0.7 * (p * p * (3 - 2 * p))
 }
 
+/**
+ * `Group.lane` markers for the zones that stand on a published structure.
+ *
+ * `lane` is already "which path is this group walking", and on the bridge and
+ * the jetty there is exactly one path each, so rather than inventing a second
+ * field these reuse it to say WHICH SURFACE the group is on. It matters because
+ * the three bridge-side zones do not share a surface: the crossing and the deck
+ * parapet are the corridor 2.4 m up, a viewing bay is a balcony outboard of the
+ * handrail line, and a bench is on the apron at ground level. Clamping all
+ * three into the corridor would drag the benches onto the carriageway.
+ */
+const BRIDGE_DECK_LANE = 0
+const BRIDGE_BAY_LANE = 1
+const BRIDGE_BENCH_LANE = 2
+const JETTY_DECK_LANE = 0
+
+/**
+ * Puts somebody who belongs on a raised structure back on it.
+ *
+ * Only the four zones that live on one are tested, and only one test each: the
+ * lawn does not pay for the bridge. A person shoved off the deck would be left
+ * standing on water at deck height — the surface query keeps the last good
+ * height precisely so they do not fall, which would turn one wrong position
+ * into a person dropping through the world.
+ */
+function keepOnStructure(agent: Agent, group: Group): void {
+  if (group.zone === 'bridge' || group.zone === 'parapet') {
+    // Bench sitters and bay watchers are not on the deck corridor: a bay hangs
+    // outboard of the handrail line and a bench stands on the apron below, so
+    // clamping them into the corridor would drag them onto the carriageway.
+    if (group.lane !== BRIDGE_DECK_LANE) return
+    const back = pushOntoBridge(agent.x, agent.z)
+    if (back) {
+      agent.x = back[0]
+      agent.z = back[1]
+    }
+    return
+  }
+  if (group.zone === 'jetty') {
+    const back = pushOntoJetty(agent.x, agent.z)
+    if (back) {
+      agent.x = back[0]
+      agent.z = back[1]
+    }
+  }
+}
+
+/** Writes the height of whatever this person is standing on. */
+function surfaceUnder(agent: Agent): void {
+  const y = standingSurfaceY(agent.x, agent.z)
+  if (y !== null) agent.groundY = y
+}
+
 export type Zone =
   /** In front of the decks, facing the rig. The headline. */
   | 'dance'
@@ -440,6 +509,23 @@ export type Zone =
   | 'promenade'
   /** Stopped at the promenade's water edge, looking out over the backwaters. */
   | 'railing'
+  /**
+   * Crossing the bridge: walking the 3.8 m corridor between the handrails,
+   * 2.4 m up on the deck and on the slope of each approach ramp. The ONE zone
+   * whose people are not standing on y = 0, which is why the crowd finally has
+   * a surface query instead of a `groundHeight` that returned zero.
+   */
+  | 'bridge'
+  /**
+   * Stopped at the crossing to look at the river and the boats: at the deck's
+   * own parapet, and in the viewing bays corbelled off each abutment. This is
+   * the client's "people can stand and watch river and boats".
+   */
+  | 'parapet'
+  /** Sitting on one of the overlook benches at the bridge approaches. */
+  | 'bench'
+  /** Waiting for a boat on the jetty: along the deck, watching the water. */
+  | 'jetty'
 
 /**
  * How expensively to animate someone.
@@ -549,6 +635,16 @@ export type Agent = {
   displaced: number
   /** True while the person is parked as zero-scale instances. */
   parked: boolean
+  /**
+   * Which detail level this person was last DRAWN at — how many of their parts
+   * the renderer wrote matrices for. Renderer bookkeeping, like `parked`: it
+   * lives on the agent so that a change of level can force a re-pose, because
+   * the parts a level drops have to be parked explicitly and the parts it
+   * restores are still sitting at zero scale from when they went. See lod.ts.
+   *
+   * -1 until the first frame, so the first pose always writes every part.
+   */
+  detail: number
   /**
    * Bumped when this slot is reused for a different person. The built-in
    * placement never recycles anyone, so it stays at 0; a navigation-backed
@@ -698,6 +794,20 @@ type Group = {
    * Past PLAYER_SQUEEZE the group gives up waiting and edges past.
    */
   flowBlock: number
+  /**
+   * True for the groups that stand on the bridge or the jetty — the only ones
+   * whose feet are not on flat ground at y = 0.
+   *
+   * It exists to keep the surface query OFF the hot path for everybody else.
+   * Asking `standingSurfaceY` for all 880 agents every frame measured 0.56 ms —
+   * most of it spent telling three hundred promenade walkers that they are not
+   * in the backwaters, which they cannot be, because the stream is clamped to
+   * the walkway corridor. The invariant is checked exhaustively in node instead
+   * (`verify-crowd.mjs` tests every agent on every sampled frame), which is
+   * where an invariant belongs: it does not need to be re-proved sixty times a
+   * second on a phone.
+   */
+  onStructure: boolean
 }
 
 export type CrowdWorld = {
@@ -800,6 +910,25 @@ export type CrowdOptions = {
   promenadeShare?: number
   /** People stopped at the promenade railing, looking over the backwaters. */
   railingShare?: number
+  /**
+   * THE AREAS THAT USED TO BE DESERTED, and the client's note that every area
+   * should have people in it.
+   *
+   * Measured at the shipping seed before these existed: nobody at all on the
+   * bridge, nobody on the jetty, and eight people within thirty metres of the
+   * crossing — all of them promenade walkers who happened to be near its foot.
+   *
+   * The budget comes OUT OF THE PROMENADE rather than off the dance floor. The
+   * walkway was compacted from 619 m to 193 m when the site shrank, and the
+   * promenade's old 30% share put 264 people on it: 1.4 people per metre of
+   * path, which is a crush and not a stroll. These three shares are what that
+   * over-provision pays for.
+   */
+  bridgeShare?: number
+  overlookShare?: number
+  jettyShare?: number
+  /** People sitting on the promenade's own seven benches. */
+  benchShare?: number
 }
 
 /* -------------------------------------------------------------------------- */
@@ -823,11 +952,22 @@ function angleDelta(from: number, to: number): number {
 }
 
 /**
- * Ground height under a person. Veli Ground is flat and surveyed at y = 0; this
- * stays a function so a future terrain sampler has one place to hook into.
+ * The surface a person's feet rest on.
+ *
+ * It used to return 0 with a comment promising a terrain sampler one day. That
+ * was honest while every single person stood on flat surveyed ground, and it
+ * became a bug the day the crowd was asked to cross the bridge: the deck is
+ * 2.4 m up, and a walker on it at y = 0 is wading through the channel with
+ * their head at deck level.
+ *
+ * `null` from the query means there is nothing to stand on there at all —
+ * water, or off the end of the terrain square. At BUILD time that is a rejected
+ * candidate; at STEP time it must never happen, so `surfaceUnder` keeps the
+ * last good height rather than dropping somebody to zero, and the numeric check
+ * asserts it never happens at all.
  */
-function groundHeight(_x: number, _z: number): number {
-  return 0
+function groundHeight(x: number, z: number): number {
+  return standingSurfaceY(x, z) ?? 0
 }
 
 /**
@@ -1135,7 +1275,7 @@ function sampleLane(lane: Lane, t: number): { x: number; z: number; yaw: number 
 
 /** Behaviours a free-roaming group picks from when it stops. */
 const HOLD_BEHAVIOURS: Record<
-  'canopy' | 'lawn' | 'walkway' | 'promenade' | 'railing',
+  'canopy' | 'lawn' | 'walkway' | 'promenade' | 'railing' | 'bridge' | 'parapet' | 'bench' | 'jetty',
   ReadonlyArray<Behaviour>
 > = {
   // Under the lit crown, most people are looking up at it.
@@ -1148,6 +1288,19 @@ const HOLD_BEHAVIOURS: Record<
   promenade: ['chat', 'selfie', 'idle'],
   // At the railing everybody is looking the same way — out over the water.
   railing: ['watch', 'watch', 'watch', 'filming', 'selfie', 'chat', 'idle', 'sparkler'],
+  // Bridge groups walk; this only fires if one stops to let somebody past.
+  bridge: ['watch', 'chat', 'filming', 'idle'],
+  // At the parapet and in the bays: watching the river and the boats on it,
+  // which is what the client asked these people to be doing. Weighted harder
+  // towards watching than the promenade railing is — you do not climb onto a
+  // bridge to stand with your back to the view.
+  parapet: ['watch', 'watch', 'watch', 'filming', 'filming', 'selfie', 'chat'],
+  // Benches are for sitting on. `assignHoldBehaviours` puts anybody in a long
+  // wrap back on their feet, as it does at the park's own benches.
+  bench: ['sit'],
+  // Waiting for a boat: a lot of standing about, some of it impatient, and
+  // people watching the ones already alongside.
+  jetty: ['idle', 'idle', 'watch', 'watch', 'chat', 'chat', 'filming', 'eat', 'selfie'],
 }
 
 /** Behaviours for each kind of published play zone. */
@@ -1260,6 +1413,11 @@ function addGroup(build: Build, spec: GroupSpec): number {
     flowLo: spec.flowLo ?? spec.flowU ?? 0,
     flowHi: spec.flowHi ?? spec.flowU ?? 0,
     flowBlock: 0,
+    onStructure:
+      spec.zone === 'bridge' ||
+      spec.zone === 'parapet' ||
+      spec.zone === 'bench' ||
+      spec.zone === 'jetty',
   })
 
   const group = groups[index]
@@ -1336,6 +1494,7 @@ function addGroup(build: Build, spec: GroupSpec): number {
       notice: 0,
       displaced: 0,
       parked: false,
+      detail: -1,
       spawnVersion: 0,
     })
     group.members.push(agentIndex)
@@ -1837,6 +1996,234 @@ function allocateRailing(build: Build, people: number): void {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* The crossing, the overlooks and the jetty                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * People crossing the bridge.
+ *
+ * TWO LANES OF ONE, not a promenade. The clear deck is 3.8 m between the
+ * handrails, so a group is at most two abreast and walks 0.95 m off the
+ * centreline — keep-left, which going north (towards -z) is the WEST side,
+ * because facing north puts east on your right.
+ *
+ * Groups patrol: they walk to the far ramp foot, turn round and come back, the
+ * same model the park's own paths use. A one-way stream would need somewhere
+ * for people to disappear to, and the far bank is 30 m of terrain with nothing
+ * on it. Turning round at the end of a footbridge is also simply what visitors
+ * to a festival crossing do.
+ */
+function allocateBridge(build: Build, people: number): void {
+  if (people <= 0) return
+  const { rng } = build
+  const inset = 1.6
+  const from = inset
+  const to = BRIDGE_WALK.length - inset
+  const span = to - from
+  if (span < 8) return
+
+  const plan: { size: number; dir: 1 | -1 }[] = []
+  let placed = 0
+  // Three is as many as walk abreast-and-behind on a deck this narrow before
+  // the group is longer than the span.
+  while (placed < people) {
+    const size = rollGroupSize(rng, people - placed, 3)
+    plan.push({ size, dir: plan.length % 2 === 0 ? 1 : -1 })
+    placed += size
+  }
+
+  // Spread over the whole crossing, alternating direction, so the deck reads as
+  // two-way traffic from the first frame rather than filling from one end.
+  for (let k = 0; k < plan.length; k++) {
+    const g = plan[k]
+    const t = from + ((k + 0.5) / plan.length) * span
+    const at = sampleBridgeWalk(t)
+    // Keep-left: northbound (dir +1, towards -z) on the west side.
+    const flowU = g.dir > 0 ? -BRIDGE_WALK.laneOffset : BRIDGE_WALK.laneOffset
+    addGroup(build, {
+      zone: 'bridge',
+      size: g.size,
+      anchorX: at.x + flowU,
+      anchorZ: at.z,
+      facing: g.dir > 0 ? Math.PI : 0,
+      lane: BRIDGE_DECK_LANE,
+      laneT: t,
+      laneDir: g.dir,
+      flowU,
+      /**
+       * SINGLE FILE, and it is the deck that decides that, not a style
+       * preference. 3.8 m of clear width has to hold two lanes of traffic AND
+       * the people standing at both parapets, who are 1.58 m off the centreline
+       * with 0.21 m of shoulder: that leaves 1.37 m a side, and a pair walking
+       * abreast at the usual 0.66 m pitch needs 1.54 m of it. Two abreast was
+       * measured brushing the watchers; in file nobody is within 0.3 m of
+       * anybody they do not know.
+       */
+      slots: (m, _size, r) => ({
+        x: (r() - 0.5) * 0.08,
+        z: -m * 0.95,
+        rest: (r() - 0.5) * 0.2,
+      }),
+    })
+  }
+}
+
+/**
+ * People stopped at the crossing to watch the river: at the deck's parapet, in
+ * the viewing bays, and on the benches at the approaches.
+ *
+ * EVERY POSITION COMES FROM A PUBLISHED CONTRACT. The bays and benches are the
+ * overlook module's own site plan — it is building them while this is being
+ * written, which is exactly why nothing here re-derives where they are — and
+ * the deck parapet is `BRIDGE_NAV`'s own clear width. The three are allocated
+ * in that order because that is their order of quality: a bay is a balcony
+ * built to stand in, a bench is a seat facing the water, and the deck parapet
+ * is a place you stop on your way past.
+ */
+function allocateOverlooks(build: Build, people: number): void {
+  if (people <= 0) return
+  const { rng } = build
+  let left = people
+
+  /* ---- the benches: two to a bench, facing the water ------------------- */
+  for (const bench of overlookBenches()) {
+    if (left <= 0) break
+    const size = Math.min(left, 1 + (rng() < 0.75 ? 1 : 0))
+    addGroup(build, {
+      zone: 'bench',
+      size,
+      anchorX: bench.x,
+      anchorZ: bench.z,
+      // The module publishes the direction the sitter LOOKS; the body model's
+      // forward is local +z, so this is that direction as a yaw.
+      facing: Math.atan2(bench.view[0], bench.view[1]),
+      lane: BRIDGE_BENCH_LANE,
+      // Along the seat, which is local x once the group faces the view.
+      slots: (m, groupSize, r) => ({
+        x: (m - (groupSize - 1) / 2) * 0.62,
+        z: (r() - 0.5) * 0.06,
+        rest: (r() - 0.5) * 0.35,
+      }),
+    })
+    left -= size
+  }
+
+  /* ---- the viewing bays ------------------------------------------------ */
+  const bays = bayViewSpots()
+  for (let i = 0; i < bays.length && left > 0; i++) {
+    const spot = bays[i]
+    addGroup(build, {
+      zone: 'parapet',
+      size: 1,
+      anchorX: spot.x,
+      anchorZ: spot.z,
+      facing: spot.yaw,
+      lane: BRIDGE_BAY_LANE,
+    })
+    left -= 1
+  }
+
+  /* ---- the deck parapet ------------------------------------------------ */
+  // Spread along the span by stepping through the spot list, which is already
+  // interleaved left/right and ordered from the south end.
+  const spots = bridgeParapetSpots()
+  for (let i = 0; i < spots.length && left > 0; i++) {
+    const spot = spots[i]
+    const size = Math.min(left, 1 + (rng() < 0.55 ? 1 : 0))
+    addGroup(build, {
+      zone: 'parapet',
+      size,
+      anchorX: spot.x,
+      anchorZ: spot.z,
+      facing: spot.yaw,
+      lane: BRIDGE_DECK_LANE,
+      // Shoulder to shoulder ALONG the rail: facing is across the deck, so
+      // local x runs along the span.
+      slots: (m, groupSize, r) => ({
+        x: (m - (groupSize - 1) / 2) * 0.72,
+        z: (r() - 0.5) * 0.1,
+        rest: (r() - 0.5) * 0.28,
+      }),
+    })
+    left -= size
+  }
+}
+
+/**
+ * People at the jetty: waiting for a boat, watching the ones already alongside,
+ * and walking the deck.
+ *
+ * The spots come from the jetty module's own footprint test — generated off its
+ * published axis and filtered by `inJettyFootprint` — so a pier that changes
+ * shape takes its passengers with it. One group in four walks the deck instead
+ * of standing on it, because a landing stage where nobody is moving reads as a
+ * photograph of a queue.
+ */
+function allocateJetty(build: Build, people: number): void {
+  if (people <= 0) return
+  const { rng } = build
+  const spots = jettyWaitingSpots()
+  if (spots.length === 0) return
+  let left = people
+
+  // Walk the spot list from the shore outwards, taking every spot in turn, so
+  // the deck fills evenly instead of crowding the head.
+  for (let i = 0; i < spots.length && left > 0; i++) {
+    const spot = spots[i]
+    const size = Math.min(left, rollGroupSize(rng, left, 4))
+    addGroup(build, {
+      zone: 'jetty',
+      size,
+      anchorX: spot.x,
+      anchorZ: spot.z,
+      facing: spot.yaw,
+      lane: -1,
+      // Abreast at the rail, looking out over the water.
+      slots: (m, groupSize, r) => ({
+        x: (m - (groupSize - 1) / 2) * 0.68,
+        z: (r() - 0.5) * 0.3,
+        rest: (r() - 0.5) * 0.4,
+      }),
+    })
+    left -= size
+  }
+
+  /* ---- and a couple of groups walking out along it --------------------- */
+  const walkers = Math.min(6, Math.max(2, Math.round(people * 0.22)))
+  let budget = walkers
+  for (let k = 0; budget > 0 && k < 4; k++) {
+    const size = Math.min(budget, 1 + Math.floor(rng() * 2))
+    const dir: 1 | -1 = k % 2 === 0 ? 1 : -1
+    const t = JETTY_WALK.from + ((k + 0.5) / 4) * (JETTY_WALK.to - JETTY_WALK.from)
+    const at = sampleJettyWalk(t)
+    // KEEP TO A SIDE. Everybody at flowU = 0 put the outbound and the inbound
+    // walkers on one centreline, and two groups met head on at 0.000 m before
+    // the give-way rule was fixed. Half a metre each way is also what people do
+    // on a 6 m pier whose edges are lined with other people's backs.
+    const flowU = dir > 0 ? -JETTY_WALK.laneOffset : JETTY_WALK.laneOffset
+    const lx = JETTY_WALK.uz
+    const lz = -JETTY_WALK.ux
+    addGroup(build, {
+      zone: 'jetty',
+      size,
+      anchorX: at.x + lx * flowU,
+      anchorZ: at.z + lz * flowU,
+      facing: dir > 0 ? at.yaw : at.yaw + Math.PI,
+      lane: JETTY_DECK_LANE,
+      laneT: t,
+      laneDir: dir,
+      flowU,
+      slots: (m, groupSize, r) => ({
+        x: (m - (groupSize - 1) / 2) * 0.66,
+        z: (r() - 0.5) * 0.2,
+        rest: (r() - 0.5) * 0.18,
+      }),
+    })
+    budget -= size
+  }
+}
+
 /**
  * Builds the crowd. Group sizes follow what you actually see at Veli Ground on
  * the 31st: a lot of families of four or five, pairs of friends, and relatively
@@ -1908,6 +2295,28 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
     const want = Math.min(zone.capacity, share, parkBudget - build.agents.length)
     if (want <= 0) continue
 
+    /**
+     * ...UNLESS IT IS IN THE RIVER.
+     *
+     * The bridge moved 28 m down-frame and the park owes that ground back. Until
+     * it has, some of its published zones still reach past `PARK_NORTH_LIMIT`
+     * into the channel: measured at the shipping seed, ELEVEN people were
+     * standing in the water on swings that are not there any more, plus four on
+     * a path that goes with them. A zone the composition has flooded is skipped
+     * rather than clamped — moving a queue 20 m south puts it inside the
+     * roundabout — and the head-count it would have taken goes to the zones that
+     * are still on dry land.
+     *
+     * Delete this the day the park's own site file holds the line, and not
+     * before: the crowd owns where its people stand whoever's numbers put them
+     * there.
+     */
+    const zx = zone.center[0] + offsetX
+    const zz = zone.center[2] + offsetZ
+    if (zz < PARK_NORTH_LIMIT || !isStandableWithMargin(zx, zz, Math.max(0.6, zone.radius))) {
+      continue
+    }
+
     addGroup(build, {
       zone: 'play',
       size: want,
@@ -1938,8 +2347,18 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
   /* ---- the Marine Drive promenade --------------------------------------- */
   // Absolute world metres, straight off the walkway module's own corridor. This
   // is the one block that does not take `offsetX/offsetZ`: see ./promenade.ts.
-  allocatePromenade(build, Math.round(options.count * (options.promenadeShare ?? 0.3)))
+  allocatePromenade(build, Math.round(options.count * (options.promenadeShare ?? 0.24)))
   allocateRailing(build, Math.round(options.count * (options.railingShare ?? 0.068)))
+
+  /* ---- the crossing, the overlooks and the jetty ------------------------- */
+  // Also absolute world metres, and for the same reason: the bridge and the
+  // pier are the composition's, not the Veli cluster's, so `center` does not
+  // move them. Allocated AFTER the promenade because they are the ends of it —
+  // the bridge is where it arrives and the jetty is a spur off it — and their
+  // head-counts are small and fixed rather than a share of what is left.
+  allocateBridge(build, Math.round(options.count * (options.bridgeShare ?? 0.03)))
+  allocateOverlooks(build, Math.round(options.count * (options.overlookShare ?? 0.026)))
+  allocateJetty(build, Math.round(options.count * (options.jettyShare ?? 0.032)))
 
   /* ---- everybody else, round the tree and across the ground ------------- */
   // Hands out the park's paved lanes one at a time rather than at random. See
@@ -2065,6 +2484,12 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
     let haveFallback = false
 
     const legalHere = (): boolean =>
+      // ON GROUND THAT EXISTS, first, because it is the only one of these tests
+      // whose failure cannot be seen from the camera until somebody is already
+      // ankle-deep in the backwaters. `isOpenGround` below knows the surveyed
+      // Veli boundary and nothing about the composed site's water, and the
+      // composition has moved twice since it was written.
+      isStandableWithMargin(x + offsetX, z + offsetZ, radius + 0.4) &&
       // `isOpenGround` works in the surveyed Veli frame; the city's footprints,
       // the backwaters and the walkway are in the composed world frame, so those
       // tests have to be made after the offset. Nothing on Veli Ground is built
@@ -2254,9 +2679,23 @@ function assignHoldBehaviours(world: CrowdWorld, group: Group, roll: number): vo
 
   const options = HOLD_BEHAVIOURS[group.zone as keyof typeof HOLD_BEHAVIOURS]
   const shared = options[Math.floor(roll * 997) % options.length]
-  // A chat circle re-seats everyone on a ring, which is wrong at a railing —
-  // people there stand in a row facing out, not in a huddle facing in.
-  const circle = shared === 'chat' && members.length >= 3 && group.zone !== 'railing'
+  /**
+   * A chat circle re-seats everyone on a 0.95 m ring, which is wrong anywhere
+   * people stand in a ROW rather than a huddle — and on a deck it is not just
+   * wrong, it is dangerous. The ring is 1.9 m across: on the bridge's 3.8 m
+   * carriageway that is both lanes at once, and a three that stopped for a chat
+   * on its way over put a member in the oncoming lane, measured at 0.022 m from
+   * somebody walking the other way. At a rail, a parapet, a bench or a jetty
+   * edge the row is also the whole point of the position.
+   */
+  const circle =
+    shared === 'chat' &&
+    members.length >= 3 &&
+    group.zone !== 'railing' &&
+    group.zone !== 'bridge' &&
+    group.zone !== 'parapet' &&
+    group.zone !== 'bench' &&
+    group.zone !== 'jetty'
 
   for (let m = 0; m < members.length; m++) {
     const agent = agents[members[m]]
@@ -2314,8 +2753,20 @@ function assignHoldBehaviours(world: CrowdWorld, group: Group, roll: number): vo
       // a seated figure would push its legs straight through it. Rather than
       // rebuild the garment every frame, people in long wraps stay up.
       const hem = agent.person.look.skirt
-      if (hem && hem.length > 0.5) agent.behaviour = 'idle'
-      else agent.seatHeight = GROUND_SEAT
+      if (hem && hem.length > 0.5) agent.behaviour = group.zone === 'bench' ? 'watch' : 'idle'
+      else if (group.zone === 'bench') {
+        // A bench is 0.45 m off the apron, which is what the overlook module
+        // publishes its seat slats at.
+        agent.seatHeight = BENCH_SEAT_Y
+      } else if (group.zone === 'bridge' || group.zone === 'parapet' || group.zone === 'jetty') {
+        // NOBODY SITS DOWN ON A DECK. A child picked 'sit' on the bridge
+        // carriageway, which besides looking like a lost toddler left a
+        // stationary body in a 3.8 m lane that the gap rules then had to
+        // route a crossing group round.
+        agent.behaviour = 'idle'
+      } else {
+        agent.seatHeight = GROUND_SEAT
+      }
     }
   }
 }
@@ -2697,8 +3148,12 @@ function separateNearPlayer(world: CrowdWorld): void {
   for (let a = 0; a < n; a++) {
     const agent = agents[list[a]]
     enforcePlayerKeepOut(agent, world.player)
-    repairAfterShove(world, agent, world.groups[agent.group])
-    agent.groundY = groundHeight(agent.x, agent.z)
+    const group = world.groups[agent.group]
+    repairAfterShove(world, agent, group)
+    if (group.onStructure) {
+      keepOnStructure(agent, group)
+      surfaceUnder(agent)
+    }
   }
 }
 
@@ -2847,6 +3302,233 @@ function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
  * The cost is dominated by the per-agent steering block below — trigonometry
  * per visible person — which is why dancers and hidden agents skip it entirely.
  */
+/**
+ * How close two groups on one deck may get, measured ALONG the deck, before the
+ * one behind waits.
+ *
+ * Wider than the park's 3.3 m junction rule would suggest is needed, because
+ * there is nowhere to step aside to: on a deck this narrow, passing IS the
+ * manoeuvre. Two groups abreast of each other in opposite lanes are not close
+ * in this sense at all, which is why the test decomposes the gap rather than
+ * using a radius — a radius stopped every northbound group dead the moment a
+ * southbound one drew level, 1.9 m away across the centreline.
+ */
+const DECK_LOOKAHEAD = 8
+
+/** How much lateral overlap counts as "in my lane" rather than "passing me". */
+const DECK_LANE_OVERLAP = 0.95
+
+/** Air left between the nearest bodies of two groups on a deck, metres. */
+const DECK_BODY_GAP = 0.5
+
+/**
+ * How far along the deck this group's PEOPLE reach, from `origin`, in the
+ * direction `(tx, tz)` — and only counting the ones inside the lane.
+ *
+ * MEASURED OFF THE BODIES, not off the anchor, and that distinction is the
+ * whole of this rule. Two separate defects came from reasoning about anchors:
+ *
+ *   - A group that turns round has its slots negated, so its formation then
+ *     reaches FORWARD of its anchor — the person who was last is now first,
+ *     which is what turning round means. An anchor gap that assumed "behind"
+ *     let a three walk its new leader into a stopped group: 0.246 m, measured,
+ *     by the north ramp foot.
+ *   - A group that STOPS leaves its anchor wherever the lane had got to while
+ *     its members stand where they were, because a person only walks towards
+ *     their slot while their behaviour is a walking one. Measured at 1.17 m of
+ *     daylight between a held group's anchor and the person it belonged to,
+ *     and 0.017 m between that person and the next group's.
+ *
+ * Bodies are where people are. Bodies are what must not overlap.
+ */
+function deckExtent(
+  world: CrowdWorld,
+  group: Group,
+  originX: number,
+  originZ: number,
+  tx: number,
+  tz: number,
+  sx: number,
+  sz: number,
+  pick: 'nearest' | 'furthest',
+): number {
+  let best = pick === 'nearest' ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY
+  for (const i of group.members) {
+    const agent = world.agents[i]
+    const dx = agent.x - originX
+    const dz = agent.z - originZ
+    if (Math.abs(dx * sx + dz * sz) > DECK_LANE_OVERLAP) continue
+    const along = dx * tx + dz * tz
+    if (pick === 'nearest' ? along < best : along > best) best = along
+  }
+  return best
+}
+
+/**
+ * One group walking the bridge or the jetty: along the deck, turning round at
+ * each end.
+ *
+ * Both are straight published axes with one lane each way, so the same lines
+ * serve both; what differs is the sampler and where the ends are. The
+ * turn-round is the park patrol's, including the slot negation — flipping
+ * `facing` by half a turn without it sends every member of a family walking
+ * through every other member to reach their mirrored slot, which was measured
+ * at 27 mm on the park's paths and would be worse here, where there is a
+ * handrail 1.2 m away.
+ *
+ * GIVING WAY IS NOT OPTIONAL HERE and the first version of it was wrong. It
+ * only yielded to groups that were THEMSELVES MOVING, and only to lower seeds,
+ * so a group that had stopped to look over the rail was walked straight
+ * through: measured at 0.000 m between two bridge groups at (46.6, -157.6), and
+ * again on the jetty, where two walkers met head-on on the same centreline. A
+ * stopped group cannot give way, so whoever is still moving has to.
+ */
+function stepDeckLane(world: CrowdWorld, group: Group, dt: number): void {
+  const bridge = group.zone === 'bridge'
+  const from = bridge ? 1.6 : JETTY_WALK.from
+  const to = bridge ? BRIDGE_WALK.length - 1.6 : JETTY_WALK.to
+  const deckOffset = bridge ? BRIDGE_WALK.laneOffset : JETTY_WALK.laneOffset
+
+  // Unit vector along this group's direction of travel, and across it.
+  const tx = bridge ? 0 : JETTY_WALK.ux * group.laneDir
+  const tz = bridge ? -group.laneDir : JETTY_WALK.uz * group.laneDir
+  const sx = -tz
+  const sz = tx
+
+  // The side of the deck this group BELONGS on, given which way it is walking.
+  // Keep-left: northbound (towards -z) is the west side, because facing north
+  // puts east on your right.
+  const properU = group.laneDir > 0 ? -deckOffset : deckOffset
+
+  let pace = group.speed
+  /**
+   * How far in front of the anchor this group's own leading person is GOING to
+   * be: the furthest slot, not the furthest body.
+   *
+   * Using the measured body here was the last of three near-misses on this
+   * rule. A group whose members have not caught up with their slots yet has a
+   * SHORT measured reach, so it was allowed to keep walking; the members then
+   * closed up, the formation grew forward, and by the time the reach was real
+   * it had already overlapped the group in front. Measured at 0.015 m. The slot
+   * is where the person will stand, and it does not move while they walk to it.
+   */
+  let front = 0
+  for (const i of group.members) {
+    const planned = world.agents[i].slotZ
+    if (planned > front) front = planned
+  }
+  for (const other of world.groups) {
+    if (other === group || other.zone !== group.zone) continue
+    const dx = other.anchorX - group.anchorX
+    const dz = other.anchorZ - group.anchorZ
+    if (Math.abs(dx * tx + dz * tz) > DECK_LOOKAHEAD + 6) continue
+    // The nearest BODY of theirs that is in our lane, measured from our anchor.
+    const nearest = deckExtent(world, other, group.anchorX, group.anchorZ, tx, tz, sx, sz, 'nearest')
+    const ahead = nearest - front
+    if (ahead > DECK_LOOKAHEAD) continue
+    if (ahead <= 0) {
+      // Already as close as this rule ever permits. Stop, whoever is at fault
+      // and whichever way they are walking: this is the line that makes the
+      // rest of it a brake rather than a suggestion.
+      pace = 0
+      break
+    }
+    const gap = DECK_BODY_GAP
+
+    if (other.state === 'move' && other.laneDir !== group.laneDir) {
+      /**
+       * HEAD ON, IN ONE LANE. Which can only happen because one of the two is
+       * on the wrong side — the lanes are 1.9 m apart and this test is 0.95 m
+       * wide — so the fix is not for somebody to stop, it is for whoever is out
+       * of place to get back in place. Braking instead deadlocks the pair: both
+       * stop two metres short and neither ever moves again, which is what the
+       * first version of this did on the seed that ships.
+       */
+      if (group.flowU !== properU) {
+        // Merging back into our own lane is handled below, every frame, and it
+        // always completes. What is needed HERE is not to walk into them while
+        // it does: brake as well as merge, which is also what a person does.
+        const closing = (ahead - gap) * 1.1
+        if (closing < pace) pace = closing > 0 ? closing : 0
+        continue
+      }
+      // We are where we should be; they are not. Hold station while they move.
+      pace = 0
+      break
+    }
+
+    /**
+     * SOMEBODY AHEAD IN MY LANE, going my way or stopped. Nobody overtakes on a
+     * 3.8 m deck, so this is a car-following rule rather than a right of way:
+     * close the gap linearly and stop exactly at it. It cannot overshoot,
+     * because at `ahead = gap` it gives exactly zero.
+     *
+     * The seed tie-break that used to live here was simply wrong for this case
+     * — it let a group whose leader happened to have a higher seed walk
+     * straight through it, measured at 0.006 m between two northbound groups on
+     * the west side at (46.9, -174.8).
+     */
+    const allowed = (ahead - gap) * 1.1
+    if (allowed < pace) pace = allowed > 0 ? allowed : 0
+  }
+
+  group.laneT += group.laneDir * pace * dt
+  let reversed = false
+  if (group.laneT <= from) {
+    group.laneT = from
+    if (group.laneDir !== 1) reversed = true
+    group.laneDir = 1
+  } else if (group.laneT >= to) {
+    group.laneT = to
+    if (group.laneDir !== -1) reversed = true
+    group.laneDir = -1
+  }
+  if (reversed) {
+    for (const i of group.members) {
+      const member = world.agents[i]
+      member.slotX = -member.slotX
+      member.slotZ = -member.slotZ
+      member.baseSlotX = -member.baseSlotX
+      member.baseSlotZ = -member.baseSlotZ
+    }
+  }
+
+  /**
+   * CHANGING SIDES AFTER THE TURN, over a couple of metres of walking rather
+   * than in one frame.
+   *
+   * Keep-left has to survive the turn or a group walks back up the lane it came
+   * down. The first version simply negated `flowU` at the end of the deck,
+   * which teleported the group's anchor 1.9 m sideways and left its members
+   * sprinting across the carriageway to catch up with it — straight through
+   * whoever was walking the other lane, measured at 0.019 m between two bridge
+   * groups by the north ramp foot. Walking across takes about two seconds at
+   * 0.8 m/s, which is a merge rather than a jump, and the head-on rule above
+   * brakes for anybody already in the lane being merged into.
+   */
+  if (group.flowU !== properU) {
+    const step = 0.8 * dt
+    const delta = properU - group.flowU
+    group.flowU += Math.abs(delta) <= step ? delta : Math.sign(delta) * step
+  }
+
+  const at = bridge ? sampleBridgeWalk(group.laneT) : sampleJettyWalk(group.laneT)
+  if (bridge) {
+    // The deck runs along z, so the lateral offset is world x outright.
+    group.anchorX = at.x + group.flowU
+    group.anchorZ = at.z
+    group.facing = group.laneDir > 0 ? Math.PI : 0
+  } else {
+    const lx = JETTY_WALK.uz
+    const lz = -JETTY_WALK.ux
+    group.anchorX = at.x + lx * group.flowU
+    group.anchorZ = at.z + lz * group.flowU
+    group.facing = group.laneDir > 0 ? at.yaw : at.yaw + Math.PI
+  }
+  group.homeX = group.anchorX
+  group.homeZ = group.anchorZ
+}
+
 export function stepCrowd(world: CrowdWorld, dt: number): void {
   world.time += dt
   world.frame++
@@ -3027,10 +3709,25 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       if (group.zone === 'walkway') {
         group.state = group.state === 'move' ? 'hold' : 'move'
         group.stateDuration = group.state === 'move' ? 14 + group.seed * 18 : 5 + group.seed * 9
-      } else if (group.playZone >= 0 || group.zone === 'railing') {
-        // Park zones and the railing stay put; only the activity is re-rolled,
-        // so a queue never picks itself up and wanders into the slide, and
-        // nobody at the rail turns round and strolls off into the stream.
+      } else if (group.zone === 'bridge' || (group.zone === 'jetty' && group.lane >= 0)) {
+        // On a deck, the pause is short and the walk is long: a 3.8 m corridor
+        // with people coming the other way is no place to stand about, and a
+        // group that stopped for twenty seconds would dam the crossing.
+        group.state = group.state === 'move' ? 'hold' : 'move'
+        group.stateDuration = group.state === 'move' ? 16 + group.seed * 14 : 4 + group.seed * 5
+      } else if (
+        group.playZone >= 0 ||
+        group.zone === 'railing' ||
+        group.zone === 'parapet' ||
+        group.zone === 'bench' ||
+        group.zone === 'jetty'
+      ) {
+        // Park zones, the railing, the parapet, the benches and the people
+        // waiting on the jetty all stay put; only the activity is re-rolled, so
+        // a queue never picks itself up and wanders into the slide, and nobody
+        // at a rail turns round and strolls off into the stream. It matters more
+        // here than it did at the railing: a bay watcher who drifted 1.5 m would
+        // be over the parapet, and a bench sitter would be sitting on air.
         group.state = 'hold'
         group.stateDuration = 11 + group.seed * 16
       } else {
@@ -3042,6 +3739,11 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
     }
 
     if (group.state !== 'move') continue
+
+    if (group.zone === 'bridge' || group.zone === 'jetty') {
+      stepDeckLane(world, group, dt)
+      continue
+    }
 
     if (group.zone === 'walkway') {
       // Patrol the lane, turning round at each end.
@@ -3139,7 +3841,7 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
             agent.x += hx * k
             agent.z += hz * k
           }
-          agent.groundY = groundHeight(agent.x, agent.z)
+          surfaceUnder(agent)
         }
         const near = yieldToPlayer(agent, player, dt)
         if (near >= 0) {
@@ -3279,7 +3981,18 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       }
     }
 
-    agent.groundY = groundHeight(agent.x, agent.z)
+    if (group.onStructure) {
+      // Nor off the bridge or the jetty, which is the same idea as the fort
+      // with a handrail and a river behind it. LAST, after every other
+      // correction has had its say, because it is the one that cannot be
+      // overruled.
+      keepOnStructure(agent, group)
+      surfaceUnder(agent)
+    } else {
+      // Flat surveyed ground. See `Group.onStructure` for why this is not a
+      // query: everybody else is on a surface that is zero by construction.
+      agent.groundY = 0
+    }
 
     // Integrate the gait phase from the stride frequency. Doing it this way —
     // rather than from absolute time — keeps the phase continuous when the
@@ -3311,6 +4024,23 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       // two hundred people does not turn its head in unison.
       agent.lookPitch = 0
       agent.lookYaw = Math.sin(time * 0.21 + agent.person.seed * 9.1) * 0.5
+    } else if (group.zone === 'parapet' || group.zone === 'bench') {
+      // Over the parapet at the channel, which from a deck 2.4 m up and a
+      // waterline 2.4 m down is a real angle rather than a token one. The body
+      // is already facing it: these groups were placed facing the water.
+      agent.lookPitch = group.zone === 'parapet' ? -0.22 : -0.12
+      agent.lookYaw = -agent.restYaw * 0.7
+    } else if (group.zone === 'jetty') {
+      // Watching for the boat, which means looking along the water rather than
+      // down at it, with the occasional glance up the deck.
+      agent.lookPitch = -0.08
+      agent.lookYaw =
+        -agent.restYaw * 0.6 + Math.sin(time * 0.17 + agent.person.seed * 7.7) * 0.35
+    } else if (group.zone === 'bridge') {
+      // Crossing: people look over the rail at what is passing underneath, then
+      // back at where they are going.
+      agent.lookPitch = -0.1
+      agent.lookYaw = Math.sin(time * 0.19 + agent.person.seed * 5.3) * 0.65
     } else {
       agent.lookPitch = 0
       agent.lookYaw = 0

@@ -92,6 +92,8 @@ import {
   promenadeSpotIsClear,
   resetPromenadeCache,
 } from '../../src/world/crowd/promenade'
+import { standingSurfaceY } from '../../src/world/crowd/sites'
+import { TREE as COMPOSED_TREE } from '../../src/world/marine/composition'
 import { clearCrowdPlayer } from '../../src/world/crowd/player'
 import { expectAllFinite, expectIdentical, seededRng } from '../helpers/numeric'
 
@@ -1278,8 +1280,19 @@ function buildAndStep(centerX: number, centerZ: number, count: number, seed: num
  * them. `insideBuilding` and `insideWater` are not disjoint, so a fixture that
  * needed them to be would be testing the composition, not the predicate.
  */
+/** `Scene.tsx`'s WORLD_CENTER: the composed site's rain tree. */
+const COMPOSED_CENTER: readonly [number, number] = [COMPOSED_TREE[0], COMPOSED_TREE[1]]
+
 const INSIDE_A_BUILDING = { x: -16, z: -221 }
-const IN_THE_BACKWATERS = { x: -60, z: -190 }
+/**
+ * MOVED WITH THE CHANNEL. This used to be (-60, -190), which was inside the
+ * channel when the channel was centred on z = -186; the bridge and its water
+ * came 28 m down-frame and that point has been dry land ever since, so the
+ * vacuity guard was itself vacuous. Now taken from `CHANNEL`'s own span
+ * (z -171..-145) at an x well clear of the bridge corridor, so it is water that
+ * nothing is built over.
+ */
+const IN_THE_BACKWATERS = { x: 0, z: -158 }
 
 describe('crowd/behaviours — placement is in WORLD survey metres', () => {
   beforeAll(() => {
@@ -1363,8 +1376,22 @@ describe('crowd/behaviours — placement is in WORLD survey metres', () => {
           !insideBuilding(agent.x, agent.z),
           () => `agent inside a building at (${agent.x.toFixed(1)}, ${agent.z.toFixed(1)})`,
         )
+        /**
+         * NOBODY IN THE WATER — unless they are standing on something.
+         *
+         * The plan-view test alone was right while the whole crowd stood on
+         * flat ground and became wrong when people were put on the bridge and
+         * the jetty: both are over water by construction, so `insideWater`
+         * calls somebody in the middle of a 26 m span "in the backwaters".
+         * `standingSurfaceY` is the crowd's own query and knows the difference.
+         *
+         * These cases build the crowd at centres hundreds of metres from the
+         * composed site, to check the frame arithmetic, so the TERRAIN half of
+         * that query cannot be asserted here — there is no ground at the Veli
+         * survey frame. The test below does that at the centre the scene ships.
+         */
         problems.check(
-          !insideWater(agent.x, agent.z),
+          !insideWater(agent.x, agent.z) || standingSurfaceY(agent.x, agent.z) !== null,
           () => `agent in the water at (${agent.x.toFixed(1)}, ${agent.z.toFixed(1)})`,
         )
       }
@@ -1372,6 +1399,42 @@ describe('crowd/behaviours — placement is in WORLD survey metres', () => {
     },
     60_000,
   )
+
+  /**
+   * THE CENTRE THE SCENE ACTUALLY SHIPS, where the whole surface invariant can
+   * be asserted: `<Crowd center={WORLD_CENTER} />` with WORLD_CENTER =
+   * `composition.TREE`, which is the only centre the composed terrain, water,
+   * bridge and jetty exist around.
+   *
+   * This is the regression guard for two measured defects. ELEVEN people stood
+   * in the channel on play-park equipment the bridge's move had flooded, and
+   * nobody at all stood on the bridge or the jetty — the two structures a
+   * visitor is most likely to walk out onto. See `verify-crowd.mjs`, which runs
+   * the same checks over five seeds and two simulated minutes.
+   */
+  it('stands everybody on a real surface at the composed centre', () => {
+    const world = buildAndStep(COMPOSED_CENTER[0], COMPOSED_CENTER[1], 400, 1)
+    const problems = new Problems()
+    for (const agent of world.agents) {
+      const surface = standingSurfaceY(agent.x, agent.z)
+      problems.check(
+        surface !== null,
+        () =>
+          `nothing to stand on at (${agent.x.toFixed(1)}, ${agent.z.toFixed(1)})` +
+          `${insideWater(agent.x, agent.z) ? ' — in the water' : ' — off the terrain'}`,
+      )
+      // A carried child's root is their parent's shoulder, not the ground.
+      if (surface !== null && agent.rideOf < 0) {
+        problems.check(
+          Math.abs(surface - agent.groundY) < 1e-6,
+          () =>
+            `agent at (${agent.x.toFixed(1)}, ${agent.z.toFixed(1)}) stands at ` +
+            `${agent.groundY.toFixed(3)} on a surface of ${surface.toFixed(3)}`,
+        )
+      }
+    }
+    problems.report('crowd at the composed centre')
+  })
 
   it('keeps the promenade on its surveyed corridor, whatever the centre is', () => {
     // The promenade is the ONE part that does not move with `center`. Two crowds

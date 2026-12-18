@@ -7,6 +7,8 @@ import {
   buildFurniture,
   buildGlobeSprite,
   walkwayGlow,
+  type FurnitureBuild,
+  type Placement,
   type WalkwayCorridor,
 } from './furniture'
 import {
@@ -372,14 +374,14 @@ export default function Walkway({
  * a plain function over the same inputs rather than something the component
  * publishes. Same path in, same corridor out.
  */
-const corridorCache = new Map<string, WalkwayCorridor>()
+const buildCache = new Map<string, FurnitureBuild>()
 
-export function walkwayCorridor(
+function furnitureFor(
   path: readonly (readonly [number, number])[],
-  width = 12,
-  waterSide: WaterSide = 'right',
-  seed = 20261231,
-): WalkwayCorridor {
+  width: number,
+  waterSide: WaterSide,
+  seed: number,
+): FurnitureBuild {
   // Memoised, because the crowd module asked for it in a comment and was right
   // to: this builds the whole furniture set -- every lamp, baluster, palm and
   // frond -- to hand back a centreline and a half width, and it is called from
@@ -387,14 +389,35 @@ export function walkwayCorridor(
   const key = `${width}|${waterSide}|${seed}|${path.length}|${path[0]?.[0]}|${path[0]?.[1]}|${
     path[path.length - 1]?.[0]
   }|${path[path.length - 1]?.[1]}`
-  const hit = corridorCache.get(key)
+  const hit = buildCache.get(key)
   if (hit) return hit
-  const corridor = buildFurniture(
-    buildRibbon(path, width, STATION_STEP),
-    width,
-    waterSide,
-    seed,
-  ).corridor
-  corridorCache.set(key, corridor)
-  return corridor
+  const build = buildFurniture(buildRibbon(path, width, STATION_STEP), width, waterSide, seed)
+  buildCache.set(key, build)
+  return build
+}
+
+export function walkwayCorridor(
+  path: readonly (readonly [number, number])[],
+  width = 12,
+  waterSide: WaterSide = 'right',
+  seed = 20261231,
+): WalkwayCorridor {
+  return furnitureFor(path, width, waterSide, seed).corridor
+}
+
+/**
+ * Where the benches are, for the crowd to sit people on.
+ *
+ * Published for the same reason as the corridor: the alternative is the crowd
+ * module building its own furniture from a copy of these four arguments, which
+ * is a silent drift away from the benches that are actually drawn the first
+ * time anybody changes the width or the seed here.
+ */
+export function walkwayBenches(
+  path: readonly (readonly [number, number])[],
+  width = 12,
+  waterSide: WaterSide = 'right',
+  seed = 20261231,
+): readonly Placement[] {
+  return furnitureFor(path, width, waterSide, seed).benches
 }

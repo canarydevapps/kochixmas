@@ -65,6 +65,14 @@ export default function AudioControls({ className = '', onEnable }: AudioControl
 
   const enable = useCallback(async () => {
     const ok = onEnable ? await onEnable() : await engine.unlock()
+    /*
+     * Unmute here, not in the engine. The mix ships muted (see DEFAULT_MIX)
+     * and nothing on the page may start sound on its own, so THIS tap is the
+     * manual unmute — a button labelled "Turn on sound" that unlocks the
+     * context and then leaves every bus at zero is just a broken button.
+     * The mute toggle below still works in both directions afterwards.
+     */
+    if (ok) engine.setMuted(false)
     setRunning(ok)
     setOpen(ok)
     dismissHint()
@@ -101,7 +109,7 @@ export default function AudioControls({ className = '', onEnable }: AudioControl
         className="flex min-h-9 items-center gap-2 rounded-lg border border-white/15 bg-slate-950/65 px-2.5 text-xs text-white shadow-lg backdrop-blur-md transition hover:bg-slate-900/80 pointer-coarse:min-h-11 pointer-coarse:px-3.5"
       >
         <SpeakerIcon muted={mix.muted} />
-        <span className="text-white/80">Sound</span>
+        <span className="text-white/80">{mix.muted ? 'Muted' : 'Sound'}</span>
       </button>
 
       {open && (

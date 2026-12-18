@@ -100,6 +100,7 @@ export type {
 export {
   BRIDGE_NAV,
   BRIDGE_RAMP_FEET,
+  JETTY_NAV,
   LAND_SQUARE,
   PLAY_BOUNDS,
   SOLID_TAGS,
@@ -110,7 +111,9 @@ export {
   festivalPavedRuns,
   festivalSandDiscs,
   inBridgeCorridor,
+  inJettyFootprint,
   inWater,
+  jettyHeightAt,
   veliToWorld,
 } from './festivalSolids'
 export type { Solid, SolidTag } from './festivalSolids'

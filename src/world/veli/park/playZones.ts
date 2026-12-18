@@ -17,9 +17,8 @@
 import {
   BENCHES,
   CANOPIES,
+  ENTRANCES,
   EQUIPMENT,
-  GATES,
-  PARK,
   faceTowards,
   isInsidePark,
 } from './site'
@@ -33,7 +32,12 @@ export type PlayZoneKind =
   | 'watch'
   /** A bench: people arrive, sit, and stay a long time. */
   | 'seat'
-  /** A gate: people enter and leave the park here. */
+  /**
+   * A way in. The park has no gates — nothing is enclosed — but `gate` is the
+   * string `crowd/behaviours` keys its behaviour record by and `crowdFlow`
+   * branches on to build its entry ring, so the NAME stays while the thing it
+   * names is now simply the point where a path meets the park's edge.
+   */
   | 'gate'
 
 export type PlayZone = {
@@ -81,8 +85,8 @@ type QueueSpec = {
 }
 
 const QUEUES: readonly QueueSpec[] = [
-  { equipment: 'swings-main', at: [328.6, 1521.2], radius: 1.7, capacity: 6 },
-  { equipment: 'slide-big', at: [343.8, 1526.4], radius: 1.4, capacity: 5 },
+  { equipment: 'swings-main', at: [345, 1639], radius: 1.7, capacity: 6 },
+  { equipment: 'slide-big', at: [341.2, 1533.2], radius: 1.4, capacity: 5 },
   // At the foot of the fort's ladder, on the end of the approach path. The
   // fort is three times the size of anything else here, so it queues like it.
   { equipment: 'play-fort', at: [330.6, 1541.4], radius: 1.9, capacity: 9 },
@@ -110,8 +114,13 @@ type WatchSpec = {
 }
 
 const WATCHES: readonly WatchSpec[] = [
-  { id: 'watch-north-court', at: [335.5, 1513], lookAt: [334, 1521], radius: 4.5, capacity: 14 },
-  { id: 'watch-slide', at: [346, 1521], lookAt: [341.5, 1523], radius: 3, capacity: 8 },
+  /* The north court is now a 10 m band between the channel bank and the fort's
+   * matting, so its two watching areas are smaller and both face the one piece
+   * left in it. `watch-north-court` stands on the riverside walk. */
+  { id: 'watch-north-court', at: [334, 1530.3], lookAt: [343.5, 1533], radius: 2.8, capacity: 9 },
+  { id: 'watch-slide', at: [346.5, 1537], lookAt: [343.5, 1533], radius: 2.2, capacity: 6 },
+  // And the big swings took their watchers with them to the south-east lawn.
+  { id: 'watch-big-swings', at: [340, 1644.5], lookAt: [345, 1644], radius: 2.6, capacity: 9 },
   // Three sides of the fort: the ladder end, and the mouth of each tube slide,
   // where a parent stands to catch whoever comes out of it.
   { id: 'watch-fort-west', at: [327.5, 1538], lookAt: [332, 1539], radius: 2.4, capacity: 7 },
@@ -197,16 +206,16 @@ function buildZones(): PlayZone[] {
     })
   }
 
-  for (const gate of GATES) {
+  for (const entrance of ENTRANCES) {
     zones.push({
-      id: `gate-${Math.round(gate.z)}`,
+      id: `gate-${entrance.id}`,
       kind: 'gate',
       equipment: null,
-      center: [PARK.west + 0.4, 0, gate.z],
-      radius: gate.width / 2,
-      // Everyone at a gate faces into the park, which is east.
-      facing: 0,
-      capacity: gate.main ? 8 : 3,
+      center: [entrance.x, 0, entrance.z],
+      radius: entrance.width / 2,
+      // Into the park, whichever side of it this one is on.
+      facing: entrance.into,
+      capacity: entrance.main ? 8 : 3,
       lateNight: 0.6,
     })
   }
@@ -271,20 +280,25 @@ export function parkPopulation(phase: number): number {
  */
 export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
   [
-    [322.3, 1504],
+    [322.3, 1529],
     [322.3, 1577],
     [322.3, 1656],
   ],
+  /* FIXED: the third point used to be (338, 1575), which is 0.795 m off the
+   * centre line of the single straight PATH run it mirrors — only 0.505 m of
+   * paving was left on the near side, so the 0.8 m corridor this file promises
+   * overhung the grass for about 6 m. z = 1575.8 is where that centre line
+   * actually passes at x = 338, which makes all four points collinear with it. */
   [
     [318.6, 1577],
     [327.5, 1577],
-    [338, 1575],
+    [338, 1575.8],
     [345, 1575],
   ],
+  // The riverside walk along the channel bank.
   [
-    [322.3, 1516],
-    [336, 1516],
-    [345, 1524],
+    [322.3, 1530],
+    [351, 1529.8],
   ],
   // The fort blocks the old straight spur at z = 1541: the approach now dead
   // ends at its matting and the walkers go round, north or south. These three
@@ -294,8 +308,8 @@ export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
     [328.8, 1541],
   ],
   [
-    [322.3, 1532],
-    [348.5, 1530],
+    [322.3, 1533.2],
+    [340, 1532.8],
   ],
   [
     [322.3, 1550],
@@ -312,9 +326,10 @@ export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
   [
     [322.3, 1630],
     [342, 1632],
+    [349, 1637],
   ],
   [
-    [348, 1512],
+    [351, 1529.8],
     [352, 1580],
     [356, 1650],
     [330, 1654],
@@ -322,15 +337,23 @@ export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
 ]
 
 /**
- * Where crowd agents should enter and leave. People arrive from the rain tree
- * and the DJ stage, both of which are west of here.
+ * Where crowd agents should enter and leave.
+ *
+ * All four sides, because the park has no fence: see `ENTRANCES` in ./site.
+ * `into` is the heading a newcomer walks on arrival, so a caller does not have
+ * to work out which edge this one is on.
  */
-export const PARK_ENTRANCES: readonly { at: Vec2; width: number; main: boolean }[] =
-  GATES.map((gate) => ({
-    at: [PARK.west, gate.z] as Vec2,
-    width: gate.width,
-    main: gate.main,
-  }))
+export const PARK_ENTRANCES: readonly {
+  at: Vec2
+  width: number
+  into: number
+  main: boolean
+}[] = ENTRANCES.map((entrance) => ({
+  at: [entrance.x, entrance.z] as Vec2,
+  width: entrance.width,
+  into: entrance.into,
+  main: entrance.main,
+}))
 
 /** Re-exported so the crowd can keep its agents on the grass and off the wall. */
 export { isInsidePark }

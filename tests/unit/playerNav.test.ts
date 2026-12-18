@@ -27,6 +27,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BRIDGE_NAV,
   BRIDGE_RAMP_FEET,
+  JETTY_NAV,
   PLAYER_RADIUS,
   bridgeHeightAt,
   buildFestivalSolids,
@@ -34,16 +35,42 @@ import {
   createPlayerMove,
   getPlayerNav,
   inWater,
+  jettyHeightAt,
   veliToWorld,
 } from '../../src/world/navigation'
-import { BRIDGE, TREE } from '../../src/world/marine/composition'
+import { BRIDGE, TREE, WALKWAY } from '../../src/world/marine/composition'
+import {
+  JETTY_ZONES,
+  fromJettyFrame,
+  toJettyFrame,
+} from '../../src/world/marine/jetty/jettySite'
 import { DANCE_ZONE_CENTRE, SPEAKER_STACKS } from '../../src/world/veli/dj/danceZone'
+import { CANOPIES, PARK, equipmentById, parkEastEdgeAt } from '../../src/world/veli/park/site'
 
 const R = PLAYER_RADIUS
 const nav = getPlayerNav()
+/** A point in the jetty's own (s, t) frame, in world metres. */
+const jetty = (s: number, t: number): [number, number] => {
+  const p = fromJettyFrame(s, t)
+  return [p[0], p[1]]
+}
 const W = (x: number, z: number): [number, number] => {
   const p = veliToWorld(x, z)
   return [p[0], p[1]]
+}
+/**
+ * One piece of play equipment, in world metres, TAKEN FROM THE SCHEDULE.
+ *
+ * Literals do not survive here. The channel moved 28 m down-frame, the park
+ * gave back its northern strip, and three pieces were re-fitted inside the new
+ * boundary: a hard-coded (331, 1518) for the big swings now names 8 m of open
+ * water, where `canStand` is false, every approach is skipped and the test
+ * silently stops testing anything.
+ */
+const piece = (id: string): [number, number] => {
+  const found = equipmentById(id)
+  if (!found) throw new Error(`no equipment '${id}'`)
+  return W(found.x, found.z)
 }
 
 describe('the solid world', () => {
@@ -69,12 +96,25 @@ describe('the solid world', () => {
     ['under shade canopy c3 — a ROOF, not a wall', ...W(331, 1570), true],
     ['a canopy post', ...W(333.18, 1571.26), false],
     ['the park spine walk', ...W(322.3, 1577), true],
-    ['the park main gate', ...W(318, 1577), true],
-    ['the park wall away from a gate', ...W(318, 1540), false],
+    /* THE PARK IS OPEN ON ALL FOUR SIDES. Its west edge used to be a compound
+     * wall with three gates: on a gate line you could stand, a metre either
+     * side of it you could not. All four edges are now just park ground. */
+    ['the park boundary — there is no wall there any more', ...W(PARK.west, 1540), true],
+    ['the park north edge, on the channel bank', ...W(331, PARK.north), true],
+    ['the park east edge, off the promenade', ...W(parkEastEdgeAt(1600) - 0.2, 1600), true],
+    ['the park south edge', ...W(330, PARK.south), true],
     ['the sandpit — sand is a surface, not an obstacle', ...W(336, 1631), true],
     ['the bridge deck', BRIDGE[0], BRIDGE[1], true],
     ['the channel, clear of the bridge', BRIDGE[0] + 20, BRIDGE[1], false],
     ['the open backwaters', 200, 0, false],
+    // The jetty: a standing surface over the same backwaters that are not one.
+    ['the jetty forecourt, at the gate', ...jetty(2, 0), true],
+    ['the jetty deck, 20 m out over the water', ...jetty(20, 0), true],
+    ['the jetty head', ...jetty(40, 0), true],
+    ['half way down the gangway', ...jetty(31.2, -10), true],
+    ['the boarding pontoon', ...jetty(40, -15.5), true],
+    ['the water a metre off the deck edge', ...jetty(20, 4), false],
+    ['the basin between the head and the pontoon', ...jetty(40, -10), false],
     ['the promenade', 46.3, -100, true],
     ['past the edge of the terrain the scene fills', 46, 200, false],
   ] as const)('%s: standable = %s', (_label, x, z, want) => {
@@ -135,18 +175,115 @@ describe('the bridge', () => {
   })
 })
 
+describe('the jetty', () => {
+  it('publishes an axis that matches the surveyed centreline', () => {
+    expect(JETTY_NAV.length).toBeCloseTo(46, 6)
+    expect(JETTY_NAV.deckY).toBe(0)
+    expect(JETTY_NAV.pontoonY).toBeLessThan(JETTY_NAV.deckY)
+    // The two raised structures must not claim the same ground, or whichever
+    // `groundAt` tests first silently wins.
+    expect(jettyHeightAt(BRIDGE[0], BRIDGE[1])).toBeNull()
+    expect(bridgeHeightAt(...jetty(20, 0))).toBeNull()
+  })
+
+  it('is walkable from the promenade to the head at sprint speed', () => {
+    const out = createPlayerMove()
+    const start = jetty(-5, 0)
+    let x = start[0]
+    let z = start[1]
+    let previousY = 0
+    let worstStep = 0
+    // Straight out along the deck. 420 frames at 5.4 m/s is 37.8 m, which from
+    // 5 m behind the root lands well onto the head (which starts at s = 28).
+    for (let frame = 0; frame < 420; frame += 1) {
+      nav.move(x, z, JETTY_NAV.ux * (5.4 / 60), JETTY_NAV.uz * (5.4 / 60), R, out)
+      x = out.x
+      z = out.z
+      worstStep = Math.max(worstStep, Math.abs(out.y - previousY))
+      previousY = out.y
+      expect(out.blocked).toBe(false)
+    }
+    // Arrived on the head, on the jetty, at deck level, having never once been
+    // reported as standing on water.
+    const frame = toJettyFrame(x, z)
+    expect(frame[0]).toBeGreaterThan(30)
+    expect(out.onJetty).toBe(true)
+    expect(out.y).toBe(JETTY_NAV.deckY)
+    // Flush from end to end: the whole walk is level, so there is no step at
+    // all, not merely a small one.
+    expect(worstStep).toBe(0)
+  })
+
+  it('carries the player down the gangway onto the pontoon', () => {
+    const out = createPlayerMove()
+    const start = jetty(31.2, -5)
+    let x = start[0]
+    let z = start[1]
+    let previousY = 0
+    let worstStep = 0
+    const down = fromJettyFrame(31.2, -6) 
+    const toward = fromJettyFrame(31.2, -7)
+    const dx = toward[0] - down[0]
+    const dz = toward[1] - down[1]
+    for (let frame = 0; frame < 200; frame += 1) {
+      nav.move(x, z, dx * (5.4 / 60), dz * (5.4 / 60), R, out)
+      x = out.x
+      z = out.z
+      worstStep = Math.max(worstStep, Math.abs(out.y - previousY))
+      previousY = out.y
+    }
+    expect(out.onJetty).toBe(true)
+    expect(out.y).toBeCloseTo(JETTY_NAV.pontoonY, 6)
+    // A 1 : 5.16 gangway at 5.4 m/s falls 1.7 cm a frame. Anything over 5 cm
+    // would read as a stair rather than a slope — the bridge's own threshold.
+    expect(worstStep).toBeLessThan(0.05)
+  })
+
+  it('does not let the player off the pontoon into the water', () => {
+    const out = createPlayerMove()
+    const start = jetty(40, -15.5)
+    let x = start[0]
+    let z = start[1]
+    for (let frame = 0; frame < 240; frame += 1) {
+      // Straight at the outer face of the pontoon, which is a berth and is
+      // railed because `playerNav` does not model falling.
+      nav.move(x, z, -JETTY_NAV.uz * (5.4 / 60), JETTY_NAV.ux * (5.4 / 60), R, out)
+      x = out.x
+      z = out.z
+      expect(out.onJetty).toBe(true)
+    }
+    /*
+     * Still ON the pontoon. `inWater` is no use here: the whole pontoon is over
+     * `OPEN_WATER` by construction, which is the point of a pontoon — the
+     * question is whether the rail held, and that is answered in the jetty's own
+     * frame, with the body's radius still to spare inboard of the face.
+     */
+    const frame = toJettyFrame(x, z)
+    const pontoon = JETTY_ZONES.find((zone) => zone.id === 'pontoon')
+    expect(pontoon).toBeDefined()
+    expect(frame[1]).toBeGreaterThanOrEqual((pontoon?.t0 ?? 0) + R)
+    expect(jettyHeightAt(x, z)).toBeCloseTo(JETTY_NAV.pontoonY, 6)
+  })
+})
+
 describe('collision response', () => {
   it('slides along a wall instead of stopping dead', () => {
+    /*
+     * The jetty's deck railing, which is the longest dead-straight run left in
+     * the world now that the park has no compound wall. Axis-aligned, 18 m of
+     * it, with nothing standing in the lane — so driving at exactly 45 degrees
+     * into it gives exactly the cos(45) this test is about.
+     */
     const out = createPlayerMove()
-    const wall = W(318, 1545)
-    let x = wall[0] - 3
-    let z = wall[1]
+    const wall = fromJettyFrame(14, 3)
+    let x = wall[0]
+    let z = wall[1] + 3
     let travelled = 0
     const step = (5.4 / 60) * Math.SQRT1_2
     for (let frame = 0; frame < 120; frame += 1) {
       const fromX = x
       const fromZ = z
-      nav.move(x, z, step, step, R, out)
+      nav.move(x, z, step, -step, R, out)
       x = out.x
       z = out.z
       if (frame > 40) travelled += Math.hypot(x - fromX, z - fromZ)
@@ -160,24 +297,26 @@ describe('collision response', () => {
   })
 
   it('settles into a corner without jitter', () => {
+    // The jetty head's seaward corner: its outer railing meets its up-frame
+    // railing at a true right angle, with 12 m of deck to run at it across.
     const out = createPlayerMove()
-    const corner = W(318, 1500)
-    let x = corner[0] + 6
+    const corner = fromJettyFrame(46, 6)
+    let x = corner[0] - 6
     let z = corner[1] + 6
     const step = (5.4 / 60) * Math.SQRT1_2
     for (let frame = 0; frame < 240; frame += 1) {
-      nav.move(x, z, -step, -step, R, out)
+      nav.move(x, z, step, -step, R, out)
       x = out.x
       z = out.z
     }
-    // Resting against both walls at once, outside both.
-    expect(x - corner[0]).toBeGreaterThan(0.3)
+    // Resting against both rails at once, inboard of both.
+    expect(corner[0] - x).toBeGreaterThan(0.3)
     expect(z - corner[1]).toBeGreaterThan(0.3)
     // And held input moves it no further: no oscillation between the two walls.
     const startX = x
     const startZ = z
     for (let frame = 0; frame < 20; frame += 1) {
-      nav.move(x, z, -step, -step, R, out)
+      nav.move(x, z, step, -step, R, out)
       x = out.x
       z = out.z
     }
@@ -190,16 +329,18 @@ describe('collision response', () => {
       ['rain tree', TREE[0], TREE[1]],
       ['DJ rig', ...W(242.1, 1577)],
       ['barricade', ...W(244.6, 1577)],
-      ['play fort', ...W(336.5, 1540.5)],
-      ['big swings', ...W(331, 1518)],
-      ['tall slide', ...W(341.5, 1523)],
-      ['roundabout', ...W(342.5, 1557)],
-      ['park west wall', ...W(318, 1545)],
-      ['park east fence', ...W(356, 1600)],
-      ['canopy posts', ...W(331, 1525)],
+      ['play fort', ...piece('play-fort')],
+      ['big swings', ...piece('swings-main')],
+      ['tall slide', ...piece('slide-big')],
+      ['roundabout', ...piece('roundabout')],
+      ['canopy posts', ...W(CANOPIES[0].x, CANOPIES[0].z)],
       ['stall ring', TREE[0] + 19, TREE[1]],
       ['channel shore', BRIDGE[0] - 30, -173],
       ['promenade sea rail', 52, -60],
+      ['jetty deck railing', ...jetty(20, 0)],
+      ['jetty ticket kiosk', ...jetty(5.5, 4.6)],
+      ['jetty head corner', ...jetty(44, 4)],
+      ['boarding pontoon', ...jetty(40, -15.5)],
     ]
     let penetrations = 0
     let nonFinite = 0
@@ -353,9 +494,36 @@ describe('the festival is one connected place', () => {
     expect(reachable(...W(DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]))).toBe(true)
     expect(reachable(...W(322.3, 1577))).toBe(true)
     expect(reachable(...W(336, 1631))).toBe(true)
+    /* All four park edges, because the park is open on all four. The north one
+     * is the new riverside walk on the channel bank, which is the whole reason
+     * the boundary moved; the other three used to be behind a wall. */
+    expect(reachable(...W(PARK.west + 0.4, 1540))).toBe(true)
+    expect(reachable(...W(331, PARK.north + 0.4))).toBe(true)
+    expect(reachable(...W(parkEastEdgeAt(1600) - 0.4, 1600))).toBe(true)
+    expect(reachable(...W(330, PARK.south - 0.4))).toBe(true)
     expect(reachable(46.3, -100)).toBe(true)
-    expect(reachable(50.5, 100)).toBe(true)
+    /*
+     * The promenade's far (down-frame) end, DERIVED from the path. The literal
+     * z=100 that used to be here was on the walkway when the walkway ran to
+     * z=130; the site was then compacted, the tail trimmed to z=62, and the
+     * point became 29 m out over water the terrain does not fill. Pulled 4 m
+     * inboard of the end node so the capsule radius has somewhere to sit.
+     */
+    const promenadeEnd = WALKWAY[0]
+    expect(reachable(promenadeEnd[0] - 1, promenadeEnd[1] - 4)).toBe(true)
     expect(reachable(BRIDGE[0], BRIDGE[1])).toBe(true)
     expect(reachable(BRIDGE[0], BRIDGE_RAMP_FEET.north - 2)).toBe(true)
+    /*
+     * THE JETTY, which is the whole point of it. A flood fill from the spawn
+     * has to arrive at the head and then at the pontoon 1.55 m below it — which
+     * it can only do if the promenade's sea-wall railing and the shoreline are
+     * both gapped at the gate and the deck is a standing surface. Any one of
+     * those three missing and the pier is decoration.
+     */
+    expect(reachable(...jetty(2, 0))).toBe(true)
+    expect(reachable(...jetty(20, 0))).toBe(true)
+    expect(reachable(...jetty(44, 0))).toBe(true)
+    expect(reachable(...jetty(31.2, -10))).toBe(true)
+    expect(reachable(...jetty(44, -15.5))).toBe(true)
   })
 })

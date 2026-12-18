@@ -11,14 +11,16 @@ import { serverNow } from '../net/serverClock'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
-import { getPlayerNav, safeSpawn } from './navigation'
+import { BRIDGE_NAV, getPlayerNav, safeSpawn } from './navigation'
 import { Backwaters } from './marine/water'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
-import { Boats, Jetty } from './marine/boats'
+import BridgeOverlook from './marine/overlook'
+import { Boats } from './marine/boats'
+import JettyPier from './marine/jetty'
 import { waterHeightAt } from './marine/water'
 import {
-  TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, JETTY as JETTY_LINE, BOAT_LANES,
+  TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, BOAT_LANES, LANE_HALF_WIDTH, CRUISE_LANE,
 } from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
@@ -73,11 +75,18 @@ const VELI_TO_MARINE: [number, number, number] = [
  * frame rate and made the festival itself look small in frame.
  */
 /**
- * Metres of terrain built around WORLD_CENTER. EXPORTED because
- * navigation/festivalSolids derives the player's bounds from it -- if this
- * changes and that does not, the player can walk out onto the sea.
+ * Metres of terrain built around WORLD_CENTER. Lives in `city/radius.ts` and is
+ * re-exported here for the scene's existing consumers: navigation needs the
+ * same number and cannot import a `.tsx`, so a declaration here is a
+ * declaration only one of the two users can reach.
  */
-export const CITY_RADIUS = 230
+export { CITY_RADIUS } from './city/radius'
+/*
+ * Imported SEPARATELY as well, because a re-export does not bind the name in
+ * this module -- `export { X } from './y'` forwards X to importers and leaves
+ * X undefined here. This scene uses the value itself, below.
+ */
+import { CITY_RADIUS } from './city/radius'
 
 /** Frozen at module scope: a fresh array each render would rebuild the
  *  terrain geometry on every frame the scene re-renders. */
@@ -89,8 +98,16 @@ const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
  * to the apex, so any camera above the apex flattens it into a disc and throws
  * away the mushroom silhouette that makes the tree recognisable.
  */
-const ORBIT_POSITION: [number, number, number] = [46, 118, 104]
-const ORBIT_TARGET: [number, number, number] = [-28, 14, -96]
+/*
+ * The opening shot. Pulled IN and the aim pushed up-frame so the crossing is
+ * part of the establishing view rather than a silhouette past the fog: the old
+ * rig sat 104 m down-frame looking at z=-96, which left the bridge 290 m out
+ * and most of the frame given to empty promenade. The target now sits between
+ * the tree and the park so the opening view reads as one place -- tree, park,
+ * promenade, bridge, water -- which is the whole point of compacting the site.
+ */
+const ORBIT_POSITION: [number, number, number] = [38, 88, 52]
+const ORBIT_TARGET: [number, number, number] = [8, 10, -92]
 
 /*
  * Vehicle audio. The traffic renderer reuses its state array and the objects
@@ -258,7 +275,14 @@ export default function Scene({
       <AudioListenerRig audio={audio} />
 
       <color attach="background" args={[daylight.skyColor]} />
-      <fog attach="fog" args={[daylight.fogColor, 90, 390]} />
+      {/*
+        Fog pulled in with the world. At CITY_RADIUS 170 the far corner of the
+        terrain is ~240 m out, so a 390 m far plane never reached full density
+        and the horizon ended on a hard terrain edge instead of fading. Near
+        plane off the opening camera's distance to the tree so the foreground
+        stays clear.
+      */}
+      <fog attach="fog" args={[daylight.fogColor, 70, 260]} />
 
       {/* Light levels stay readable at every hour; only the colour shifts. */}
       <ambientLight intensity={daylight.ambientIntensity} color={daylight.hemiSkyColor} />
@@ -485,18 +509,38 @@ export default function Scene({
       {/*
         The boats. Lanes are the one thing here OSM could not supply, so they
         are drawn rather than surveyed -- declared as such in composition.ts.
-        Air draft is 1.94 m against the bridge's measured 1.97 m clearance, so
-        passengers really do duck going under; the module asserts that on mount
-        rather than letting it rot into a clipped roof.
+
+        Air draft is 1.888-1.919 m across the three launch classes against the
+        bridge's 1.97 m clearance, so passengers really do duck going under;
+        the module asserts that on mount rather than letting it rot into a
+        clipped roof. It is still sized against 1.97 even though the bridge now
+        reports 2.10, deliberately: a margin handed back by one module gets
+        spent by the next without either noticing.
+
+        `count` is LAUNCHES. The cruise vessel is additional and rides lane 4,
+        her own circuit of the open bay -- she clears neither the bridge
+        (6.085 m of air draft) nor the turn into the pontoon, so she is kept
+        out of the channel by having nowhere in it to go, not by a flag.
       */}
       <Boats
         night={night}
         routes={BOAT_LANES}
         count={14}
-        laneHalfWidth={[9, 13, 13]}
+        laneHalfWidth={LANE_HALF_WIDTH}
+        cruiseLane={CRUISE_LANE}
         waterHeightAt={waterHeightAt}
       />
-      <Jetty night={night} line={JETTY_LINE} width={6} moored={2} />
+      {/*
+        The pier. Replaces boats/Jetty, which is now dead: it built in a frame
+        where still water is y = 0, so in this composition (water at -2.4) its
+        piles hung 2.4 m in the air, and it claimed the same 'jetty' water
+        reflector key. Both cannot be mounted.
+
+        No transform and no geometry props -- every coordinate comes from
+        composition.JETTY through the module's own (s,t) frame, so the pier
+        follows the centreline if it is ever re-seated again.
+      */}
+      <JettyPier night={night} />
       {/*
         The bridge module builds its deck along LOCAL +x. Our walkway runs
         north-south and the channel runs east-west, so the deck has to be
@@ -516,6 +560,20 @@ export default function Scene({
       <group position={[BRIDGE[0], -2.4, BRIDGE[1]]} rotation={[0, Math.PI / 2, 0]}>
         <RainbowBridge night={night} />
       </group>
+
+      {/*
+        The bridgeheads: aprons, benches facing the water, viewing bays at the
+        parapet, and the lighting that makes the whole corner somewhere to stop
+        rather than somewhere to cross.
+
+        A SIBLING of the bridge group, not a child, and deliberately so. That
+        group is mounted at the waterline and turned a quarter turn so the
+        bridge module can work in its own local frame; this module already
+        works in world metres, and nesting it would apply that offset and
+        rotation twice. It derives every placement from BRIDGE_NAV, so it
+        follows the crossing whenever the crossing moves.
+      */}
+      <BridgeOverlook night={night} bridge={BRIDGE_NAV} />
 
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
         {night > 0.35 && <SkyLanterns />}

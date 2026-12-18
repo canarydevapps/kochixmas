@@ -17,9 +17,10 @@
  *
  * So the player gets an ANALYTIC solid world instead: a few hundred circles,
  * capsules and oriented boxes, each lifted straight out of the contract the
- * module that renders it publishes. Nothing here invents geometry. If the park
- * moves its fence, this file moves with it, because it reads `PARK` rather
- * than a copy of its numbers.
+ * module that renders it publishes. Nothing here invents geometry. Every
+ * number is imported from the module that owns it, never copied — which is why
+ * the park dropping its compound wall cost this file a deleted call and not a
+ * hunt for stale literals.
  *
  * FRAME. Everything here is WORLD metres — the frame `Scene.tsx` renders in,
  * +x east, +z south, y = 0 at ground. The Veli cluster (tree, park, DJ rig,
@@ -37,13 +38,34 @@
  */
 
 import { CHANNEL, OPEN_WATER, TREE as TREE_SITE, WALKWAY, BRIDGE } from '../marine/composition'
+import { CITY_RADIUS } from '../city/radius'
 import {
-  DEFAULT_DECK_HEIGHT,
+  APPROACH_LENGTH,
+  DECK_WORLD_Y,
   DEFAULT_DECK_WIDTH,
   DEFAULT_SPAN,
   deckLength,
   walkableWidth,
 } from '../marine/bridge/bridgeGeometry'
+import {
+  overlookDeckHeightAt,
+  overlookPavedRuns,
+  overlookSolids,
+  railRuns,
+} from '../marine/overlook/site'
+import {
+  DECK_Y as JETTY_DECK_Y,
+  JETTY_AXIS,
+  JETTY_BENCHES,
+  JETTY_RAILS,
+  KIOSK,
+  PONTOON_Y,
+  QUEUE_RAIL,
+  RAIL_RADIUS,
+  fromJettyFrame,
+  inJettyFootprint,
+  jettyHeightAt,
+} from '../marine/jetty/jettySite'
 import { buildRibbon, ribbonPoint } from '../marine/walkway/paving'
 import { buildFurniture } from '../marine/walkway/furniture'
 import { stallSites } from '../shops'
@@ -57,13 +79,10 @@ import {
   CANOPIES,
   EQUIPMENT,
   FORT,
-  GATES,
   LAMPS,
-  PARK,
   PATHS,
   TREE,
   equipmentById,
-  parkEastFenceAt,
 } from '../veli/park/site'
 import type { EquipmentPiece } from '../veli/park/site'
 import type { Vec2 } from './layoutSource'
@@ -98,12 +117,16 @@ export function veliToWorld(x: number, z: number): Vec2 {
  * nothing but the horizon plane at y = -0.3, eight radii across. A player who
  * walks off the square is standing on the sea.
  *
- * These four numbers mirror `Scene.tsx`'s `WORLD_CENTER` (= `composition.TREE`)
- * and `CITY_RADIUS`. The centre is imported; the radius cannot be, because the
- * scene does not export it — see the report. If `CITY_RADIUS` changes, change
- * `LAND_RADIUS` with it.
+ * These four numbers mirror the terrain's own square. BOTH are imported now:
+ * the centre from `composition.TREE` and the radius from `city/radius.ts`. The
+ * radius used to be hand-copied here, because it was declared in `Scene.tsx`
+ * and a `.ts` module cannot import a `.tsx` — with a comment asking whoever
+ * changed one to remember the other. It then went stale exactly as you would
+ * expect, and a stale value here is the quiet kind of wrong: the terrain
+ * shrinks, this does not, and the player keeps permission to walk out over
+ * ground that is no longer under them.
  */
-export const LAND_RADIUS = 230
+export const LAND_RADIUS = CITY_RADIUS
 
 export const LAND_SQUARE = {
   minX: TREE_SITE[0] - LAND_RADIUS,
@@ -124,13 +147,33 @@ export const LAND_SQUARE = {
  * stops short of it. See the report: the fix is to trim `composition.WALKWAY`
  * or widen `CITY_RADIUS`, and then this number follows.
  */
+/**
+ * Length of each bridge approach ramp, metres, measured from the deck end.
+ *
+ * Declared up here because BOTH `PLAY_BOUNDS` (whose northern limit is set by
+ * where the far ramp comes down) and `BRIDGE_NAV` below need it, and a `const`
+ * is not hoisted: reading `BRIDGE_NAV.rampLength` from `PLAY_BOUNDS` would
+ * throw at module init.
+ */
+const RAMP_LENGTH = APPROACH_LENGTH
+
+/** The far side of the bridge: the north ramp's foot, world z. */
+const NORTH_RAMP_FOOT = BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - RAMP_LENGTH
+
 export const PLAY_BOUNDS = {
   /** 22 m clear west of the DJ rig's west face at x = -77.3. */
   minX: -100,
-  /** Past the water's edge at x ~ 124; the water itself stops you sooner. */
+  /** Past the water's edge; the water itself stops you sooner. */
   maxX: 136,
-  /** 12 m clear of the bridge's north ramp foot at z = -213.55. */
-  minZ: -226,
+  /**
+   * 12 m clear of the bridge's north ramp foot.
+   *
+   * DERIVED, because it was previously the hard-coded -226 that went with a
+   * ramp foot at -213.55, and the bridge has since moved 28 m down-frame. A
+   * stale limit here lets the player walk 40 m past the end of the bridge into
+   * terrain that holds nothing.
+   */
+  minZ: NORTH_RAMP_FOOT - 12,
   /** `LAND_SQUARE.maxZ` less 8 m. */
   maxZ: LAND_SQUARE.maxZ - 8,
 } as const
@@ -138,29 +181,47 @@ export const PLAY_BOUNDS = {
 /* -------------------------------------------------------------- bridge --- */
 
 /**
- * The bridge, as navigation sees it: a raised corridor with a ramp at each end.
+ * The bridge, as navigation sees it: a walking corridor with an approach at
+ * each end.
  *
- * The deck is FLAT and 2.4 m up. `bridgeGeometry` pins its height to the
- * walkway's `SEA_WALL_DROP` so that a promenade whose walking surface is one
- * sea wall ABOVE the water meets it flush — but this composition puts the
- * water at the same level as the ground, so the deck stands a full 2.4 m over
- * the promenade with nothing between them. A player cannot step up 2.4 m, and
- * a 2.4 m drop off the end of a footbridge is not something to let them fall.
+ * CORRECTED, and this is worth reading before anyone changes `deckY` back.
+ * This block used to say "the deck is FLAT and 2.4 m up", and the 2.4 came from
+ * `DEFAULT_DECK_HEIGHT`, which is the deck's height above the WATER. The
+ * reasoning was that "this composition puts the water at the same level as the
+ * ground", so the two were interchangeable. That was true once. It has not been
+ * true since `Scene.tsx` dropped the backwaters to `level={-2.4}` and remounted
+ * the bridge group at the waterline, and the consequence was measured rather
+ * than argued: raycasting the drawn deck in world space (see
+ * `check-bridge-surface.mjs`) put the walking surface at y = 0 over the ENTIRE
+ * 55 m corridor while this table walked people at y = 2.4 — a flat 2.400000 m
+ * of disagreement at all 26,688 sample points. The player was walking in the
+ * air above the handrails, and `marine/overlook`, which lays its viewing bays
+ * at `deckY`, was floating them beside the bridge for the same reason.
  *
- * So navigation publishes a RAMP at each end, and this is the authoritative
- * spec for it: 12 m long (1 : 5, which is a steep but ordinary festival ramp
- * and reads as "the approach" rather than "a hill"), the same clear width as
- * the deck, and continuous with both the deck at the top and the ground at the
- * foot. The bridge module should build matching wedge geometry from these
- * numbers — see the report. Until it does, the player walks up an invisible
- * slope, which is wrong in the picture but right under the feet.
+ * The deck is FLUSH with the promenade. That is not a coincidence to be worked
+ * around but the point of `DEFAULT_DECK_HEIGHT = SEA_WALL_DROP`: the promenade
+ * stands one sea wall above the water, so a deck one sea wall above the water
+ * meets it without a step. `DECK_WORLD_Y` is that same surface in the WORLD
+ * frame, which is the frame this table is in, and it is zero.
+ *
+ * So the approaches CLIMB NOTHING — see `APPROACH_RISE` in the bridge module,
+ * where it is derived rather than assumed. They are still 12 m long and still
+ * the full width of the corridor, because they are real paved aprons that the
+ * bridge module now BUILDS: parapets, kerbs, bays, splayed mouths. What was
+ * removed is the invisible 1 : 5 slope, which had nothing under it.
  */
 export const BRIDGE_NAV = {
   /** Deck centre in world metres — `composition.BRIDGE`, on the walkway path. */
   x: BRIDGE[0],
   z: BRIDGE[1],
-  /** Walking surface, world y. Flat along the whole span. */
-  deckY: DEFAULT_DECK_HEIGHT,
+  /**
+   * Walking surface, WORLD y. Flat along the whole span.
+   *
+   * Imported, not written out: it is the bridge module's own published figure
+   * for where its paving lands under the mount its header asks for. Reading
+   * `DEFAULT_DECK_HEIGHT` here instead is the bug described above.
+   */
+  deckY: DECK_WORLD_Y,
   /**
    * Half the clear width between the handrails, along world x.
    *
@@ -172,11 +233,16 @@ export const BRIDGE_NAV = {
   halfWidth: walkableWidth(DEFAULT_DECK_WIDTH) / 2,
   /** Half the deck plate's length, along world z. Span plus both bank seats. */
   halfLength: deckLength(DEFAULT_SPAN) / 2,
-  /** Length of each approach ramp, metres, measured from the deck end. */
-  rampLength: 12,
+  /**
+   * Length of each approach, metres, measured from the deck end. The bridge
+   * module's `APPROACH_LENGTH`, which is the apron it actually lays, and which
+   * `composition.ts` reserves when it stops paving the promenade. One number,
+   * three readers.
+   */
+  rampLength: RAMP_LENGTH,
 } as const
 
-/** The two ramp feet, where the slope meets the ground at y = 0. */
+/** The two approach feet, where the apron meets the open ground. */
 export const BRIDGE_RAMP_FEET = {
   south: BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength,
   north: BRIDGE_NAV.z - BRIDGE_NAV.halfLength - BRIDGE_NAV.rampLength,
@@ -185,15 +251,25 @@ export const BRIDGE_RAMP_FEET = {
 /**
  * Walking height on the bridge corridor, or `null` off it.
  *
- * This is the whole of the bridge's third dimension. Deck and ramps are one
- * corridor of constant width, so the test is two comparisons and, on the
- * ramps, one multiply. There is no ambiguity about which surface the player is
- * on: the ramps rise FROM y = 0, so the deck is the only standing surface
- * anywhere inside the corridor and nothing is ever underneath it on land.
+ * This is the whole of the bridge's third dimension. Deck and approaches are
+ * one corridor of constant width, so the test is two comparisons and, on the
+ * approaches, one multiply. There is no ambiguity about which surface the
+ * player is on: the approaches run from the deck down to the bank at y = 0, so
+ * the deck is the only standing surface anywhere inside the corridor and
+ * nothing is ever underneath it on land.
+ *
+ * The interpolation is kept even though `deckY` is currently zero, which makes
+ * it return a constant. It is the general case — deck height down to bank
+ * height over the approach length — and it is the line that would come back to
+ * life, correctly, if the promenade were ever re-levelled against the water.
+ * The bridge module lays its aprons from the same two numbers.
  */
 export function bridgeHeightAt(x: number, z: number): number | null {
   if (x < BRIDGE_NAV.x - BRIDGE_NAV.halfWidth || x > BRIDGE_NAV.x + BRIDGE_NAV.halfWidth) {
-    return null
+    // Off the running width, but possibly on one of the four viewing bays
+    // corbelled off the abutments at deck level. They can only ever be OUTSIDE
+    // the corridor, so the deck's own hot path above is untouched.
+    return overlookDeckHeightAt(BRIDGE_NAV, x, z)
   }
   const along = Math.abs(z - BRIDGE_NAV.z)
   if (along <= BRIDGE_NAV.halfLength) return BRIDGE_NAV.deckY
@@ -213,6 +289,39 @@ export function inBridgeCorridor(x: number, z: number, pad = 0): boolean {
   const along = Math.abs(z - BRIDGE_NAV.z)
   return along <= BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength + pad
 }
+
+/* --------------------------------------------------------------- jetty --- */
+
+/**
+ * The jetty, as navigation sees it: the counterpart of `BRIDGE_NAV`, and the
+ * answer to the one thing that made the pier unreachable — it was not a
+ * standing surface at all, so `groundAt` read "over water" and refused to let
+ * the player walk out onto a structure that was drawn right there.
+ *
+ * Unlike the bridge this needs no ramp at the shore: the deck is deliberately
+ * at the promenade's own level (`DECK_Y`, see `jettySite.ts` for why), so the
+ * join is a zero step. The only slope on it is the gangway down to the
+ * pontoon, and `jettyHeightAt` owns that.
+ *
+ * The numbers are not copied — they are the jetty module's own, re-exported so
+ * that `playerNav` has one place to import its world from.
+ */
+export const JETTY_NAV = {
+  /** Shore root in world metres: `composition.JETTY[0]`, on the promenade kerb. */
+  x: JETTY_AXIS.rootX,
+  z: JETTY_AXIS.rootZ,
+  /** Unit direction from root to head. */
+  ux: JETTY_AXIS.ux,
+  uz: JETTY_AXIS.uz,
+  /** Surveyed deck length, metres. */
+  length: JETTY_AXIS.length,
+  /** Walking surface of forecourt, deck and head — flush with the promenade. */
+  deckY: JETTY_DECK_Y,
+  /** Walking surface of the floating pontoon. */
+  pontoonY: PONTOON_Y,
+} as const
+
+export { inJettyFootprint, jettyHeightAt }
 
 /* --------------------------------------------------------------- water --- */
 
@@ -409,40 +518,16 @@ function pieceBox(
 
 /* ------------------------------------------------------------ the park --- */
 
-/** The compound wall, its three gates left as gaps rather than punched out. */
-function parkWall(out: Solid[]): void {
-  const eastNorth = parkEastFenceAt(PARK.north)
-  const eastSouth = parkEastFenceAt(PARK.south)
-  const w = (x: number, z: number): Vec2 => veliToWorld(x, z)
-  const thickness = 0.2
-
-  const gaps = GATES.map((gate) => ({
-    from: gate.z - gate.width / 2,
-    to: gate.z + gate.width / 2,
-  })).sort((a, b) => a.from - b.from)
-  let z: number = PARK.north
-  for (const gap of gaps) {
-    if (gap.from > z) {
-      const a = w(PARK.west, z)
-      const b = w(PARK.west, gap.from)
-      pushRun(out, 'wall', a[0], a[1], b[0], b[1], thickness)
-    }
-    z = gap.to
-  }
-  if (z < PARK.south) {
-    const a = w(PARK.west, z)
-    const b = w(PARK.west, PARK.south)
-    pushRun(out, 'wall', a[0], a[1], b[0], b[1], thickness)
-  }
-
-  const nw = w(PARK.west, PARK.north)
-  const ne = w(eastNorth, PARK.north)
-  const sw = w(PARK.west, PARK.south)
-  const se = w(eastSouth, PARK.south)
-  pushRun(out, 'wall', nw[0], nw[1], ne[0], ne[1], thickness)
-  pushRun(out, 'wall', sw[0], sw[1], se[0], se[1], thickness)
-  pushRun(out, 'wall', ne[0], ne[1], se[0], se[1], thickness)
-}
+/*
+ * THERE IS NO PARK WALL ANY MORE, and that is the client's instruction, not a
+ * regression: "park is accessible freely from everywhere". `park/site.ts` has
+ * dropped its compound wall and its three gates (`parkEastFenceAt` is now
+ * `parkEastEdgeAt`: an extent, not a face), so the capsule chain that used to
+ * be built here is gone too. `ENTRANCES` and
+ * `PATHS` are where paths MEET the boundary, not openings in anything, so
+ * nothing replaces it — the park's solids are now its equipment, its canopy
+ * posts, its lamps, its benches and the fort, and nothing else.
+ */
 
 /**
  * Plan footprint of one piece of play equipment.
@@ -550,7 +635,8 @@ export function buildFestivalSolids(): Solid[] {
   out.push({ kind: 'circle', tag: 'trunk', x: TREE_SITE[0], z: TREE_SITE[1], r: TREE.trunkKeepOut })
 
   /* --- the park ------------------------------------------------------- */
-  parkWall(out)
+  // No boundary: see the note above `equipmentSolids`. Only what stands on the
+  // ground inside it is solid.
   for (const piece of EQUIPMENT) equipmentSolids(out, piece)
   for (const canopy of CANOPIES) {
     // Posts stand on a 0.74 x radius ring, `sides` of them, the first half a
@@ -667,9 +753,17 @@ export function buildFestivalSolids(): Solid[] {
     }
     // The sea-wall railing, as a chain along the water edge of the ribbon.
     // `waterSide` is 'right', so the water edge is `ribbon.right`.
+    //
+    // GAPPED AT THE JETTY. The railing runs the whole length of the promenade
+    // and the jetty's root meets that edge head on, so without this the pier
+    // was fenced off from the only path that reaches it. The gate is the
+    // forecourt's full width and the forecourt behind it is at the same y, so
+    // this is an opening in a wall, not a hole in a floor.
     const edge = ribbon.right
     for (let i = 0; i + 1 < edge.length; i += 1) {
-      pushRun(out, 'railing', edge[i][0], edge[i][1], edge[i + 1][0], edge[i + 1][1], 0.1)
+      pushRun(out, 'railing', edge[i][0], edge[i][1], edge[i + 1][0], edge[i + 1][1], 0.1, (mx, mz) =>
+        inJettyFootprint(mx, mz, 1),
+      )
     }
     // The clipped hedge on the land side, WITH its gaps. `buildFurniture`
     // breaks it every 24 m so people can step off towards the road, and those
@@ -703,7 +797,77 @@ export function buildFestivalSolids(): Solid[] {
     const z1 = BRIDGE_RAMP_FEET.south - 1.5
     for (const side of [-1, 1] as const) {
       const x = BRIDGE_NAV.x + side * BRIDGE_NAV.halfWidth
-      pushRun(out, 'railing', x, z0, x, z1, 0.08)
+      // ...with a gap at each viewing bay, which is the only way onto one. A
+      // continuous rail walls all four of them off and nobody ever stands in
+      // one, so the overlook module publishes the runs that remain.
+      for (const [a, b] of railRuns(BRIDGE_NAV, z0, z1)) {
+        pushRun(out, 'railing', x, a, x, b, 0.08)
+      }
+    }
+  }
+
+  /* --- the bridgehead overlooks --------------------------------------- */
+  // Parapets, bench frames, lamps, bins, bollards and planting on the four
+  // aprons, plus the three walled sides of each viewing bay. Laid out from
+  // BRIDGE_NAV above, so it follows the crossing wherever it moves next.
+  for (const solid of overlookSolids(BRIDGE_NAV)) out.push(solid)
+
+  /* --- the jetty ------------------------------------------------------ */
+  {
+    // Railings down every open edge, from the jetty module's own (s, t) runs.
+    // The deck and the pontoon are 2.4 m and 0.85 m over water respectively
+    // and `playerNav` does not model falling, so the edges have to be solid;
+    // the two deliberate openings — the shore gate and the gangway mouth — are
+    // absences in `JETTY_RAILS`, not special cases here.
+    for (const [s0, t0, s1, t1] of JETTY_RAILS) {
+      const a = fromJettyFrame(s0, t0)
+      const b = fromJettyFrame(s1, t1)
+      pushRun(out, 'railing', a[0], a[1], b[0], b[1], RAIL_RADIUS)
+    }
+
+    // The ticket kiosk. Tagged `stall` because that is what it is: a counter
+    // with a person behind it, and it should sound underfoot like the others.
+    {
+      const centre = fromJettyFrame(KIOSK.s, KIOSK.t)
+      const along = fromJettyFrame(1, 0)
+      const origin = fromJettyFrame(0, 0)
+      out.push({
+        kind: 'box',
+        tag: 'stall',
+        x: centre[0],
+        z: centre[1],
+        hu: KIOSK.length / 2,
+        hv: KIOSK.depth / 2,
+        cu: along[0] - origin[0],
+        su: along[1] - origin[1],
+      })
+    }
+
+    // The queue rail in front of the window.
+    {
+      const a = fromJettyFrame(QUEUE_RAIL[0], QUEUE_RAIL[1])
+      const b = fromJettyFrame(QUEUE_RAIL[2], QUEUE_RAIL[3])
+      pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.06)
+    }
+
+    for (const bench of JETTY_BENCHES) {
+      const at = fromJettyFrame(bench.s, bench.t)
+      const look = fromJettyFrame(bench.s, bench.t + bench.faceT)
+      const dx = look[0] - at[0]
+      const dz = look[1] - at[1]
+      const len = Math.hypot(dx, dz) || 1
+      out.push({
+        kind: 'box',
+        tag: 'bench',
+        x: at[0],
+        z: at[1],
+        // The seat is 1.7 m long across the direction it looks in, which is
+        // the same convention the park's benches use.
+        hu: 0.3,
+        hv: 0.85,
+        cu: dx / len,
+        su: dz / len,
+      })
     }
   }
 
@@ -729,6 +893,11 @@ export function buildFestivalSolids(): Solid[] {
           return true
         }
         if (inBridgeCorridor(mx, mz, 0.6)) return true
+        // The jetty's forecourt straddles the shoreline: dry land on its
+        // landward half, piled deck over the water on its seaward half, one
+        // level surface across both. A shore wall through the middle of it
+        // would stop the player 2.8 m short of a pier they are standing on.
+        if (inJettyFootprint(mx, mz, 1)) return true
         for (let k = 0; k < WATER_RINGS.length; k += 1) {
           if (k !== r && inRing(WATER_RINGS[k], mx, mz)) return true
         }
@@ -755,6 +924,16 @@ export function festivalPavedRuns(): { from: Vec2; to: Vec2; width: number }[] {
       to: [stations[i + 1].x, stations[i + 1].z],
       width: 12,
     })
+  }
+
+  // The jetty is NOT here: `groundAt` answers for its whole footprint before it
+  // ever reaches this raster, the same way it does for the bridge deck, so a
+  // run laid over it would be measured and never read.
+
+  // The four bridgehead aprons, so a visitor who stops to watch the river
+  // hears stone underfoot rather than grass.
+  for (const run of overlookPavedRuns(BRIDGE_NAV)) {
+    runs.push({ from: [run.from[0], run.from[1]], to: [run.to[0], run.to[1]], width: run.width })
   }
 
   // The park's paths and its entrance apron.

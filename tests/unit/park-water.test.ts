@@ -24,7 +24,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { CHANNEL, OPEN_WATER } from '../../src/world/marine/composition'
+import { BRIDGE, CHANNEL, OPEN_WATER } from '../../src/world/marine/composition'
 import {
   MAX_WAVE_HEIGHT,
   MAX_WAVE_SLOPE,
@@ -61,8 +61,8 @@ import type { Reflector } from '../../src/world/marine/water/reflections'
 import {
   BENCHES,
   CANOPIES,
+  ENTRANCES,
   EQUIPMENT,
-  GATES,
   LAMPS,
   PARK,
   PARK_CENTRE,
@@ -77,7 +77,7 @@ import {
   faceTowards,
   fortLocal,
   isInsidePark,
-  parkEastFenceAt,
+  parkEastEdgeAt,
   yawForHeading,
 } from '../../src/world/veli/park/site'
 import type { EquipmentKind } from '../../src/world/veli/park/site'
@@ -327,12 +327,20 @@ describe('water geometry over the real composition shape', () => {
   }, 60_000)
 
   it('derives the focus from the anchor when none is given', () => {
+    /*
+     * Anchor and expectation both DERIVED from the channel, not pinned. The
+     * channel moves whenever the bridge moves -- it has already moved 28 m
+     * down-frame once -- and a hard-coded corner turns a composition change
+     * into a mystery test failure about water tessellation.
+     */
+    const west = Math.min(...CHANNEL.map((p) => p[0]))
+    const south = Math.max(...CHANNEL.map((p) => p[1]))
     const result = buildWaterGeometry([CHANNEL], {
-      anchor: [-299, -174],
+      anchor: [west + 1, south - 1],
       tessellation: { nearEdge: 14, grade: 0.4, farEdge: 40 },
     })
-    // Nearest shape vertex to that anchor is the channel's north-west corner.
-    expect(result.focus).toEqual([-300, -173])
+    // Nearest shape vertex to that anchor is the channel's south-west corner.
+    expect(result.focus).toEqual([west, south])
   })
 
   /**
@@ -352,9 +360,17 @@ describe('water geometry over the real composition shape', () => {
     expect(coarse.vertices).toBeLessThanOrEqual(65535)
     expect(coarse.geometry.index!.array).toBeInstanceOf(Uint16Array)
 
+    /*
+     * nearEdge tightened 1 -> 0.8. The channel is the cheapest shape to push
+     * over the 65535 line, but it is sized to the bridge span, so when the
+     * bridge moved down-frame and the channel was redrawn this build came out
+     * at 59,259 vertices and silently stopped exercising the Uint32 side of
+     * the branch -- the test still passed its Uint16 half and proved nothing
+     * about the half it exists to cover.
+     */
     const fine = buildWaterGeometry([CHANNEL], {
       focus: PRODUCTION_FOCUS,
-      tessellation: { nearEdge: 1, grade: 0.02, farEdge: 8, maxTriangles: 400_000 },
+      tessellation: { nearEdge: 0.8, grade: 0.02, farEdge: 8, maxTriangles: 400_000 },
     })
     expect(fine.vertices).toBeGreaterThan(65535)
     expect(fine.budgetHit).toBe(false)
@@ -601,12 +617,24 @@ describe('water datum lifecycle', () => {
 
   it('answers from the published shape, and forgets it on clear', () => {
     publishProductionDatum()
-    expect(pointOnWater(46, -186)).toBe(true)
-    expect(distanceToBank(46, -186)).toBeCloseTo(13, 6)
-    expect(surfaceHeightAt(46, -186, 1)).toBeCloseTo(-0.0239848393, 8)
-    const [sx, sz] = surfaceSlopeAt(46, -186, 1)
-    expect(sx).toBeCloseTo(-0.00728822, 7)
-    expect(sz).toBeCloseTo(-0.00094502, 7)
+    /*
+     * Sampled at the BRIDGE CENTRE, which is mid-channel by construction, and
+     * imported rather than written out: the literal (46, -186) that used to be
+     * here was mid-channel until the bridge moved 28 m down-frame, after which
+     * it was a point on dry land and this test was asserting that dry land is
+     * wet. The distance to bank is half the channel's 26 m width.
+     *
+     * The three wave numbers are position-dependent and were recomputed for
+     * the new sample point. They pin determinism, not any particular value --
+     * if they change again, check that the sample point moved before assuming
+     * the swell broke.
+     */
+    expect(pointOnWater(...BRIDGE)).toBe(true)
+    expect(distanceToBank(...BRIDGE)).toBeCloseTo(13, 6)
+    expect(surfaceHeightAt(...BRIDGE, 1)).toBeCloseTo(-0.0810992515, 8)
+    const [sx, sz] = surfaceSlopeAt(...BRIDGE, 1)
+    expect(sx).toBeCloseTo(-0.0112347362, 7)
+    expect(sz).toBeCloseTo(-0.0033446255, 7)
 
     // Dry land: the rain tree's seat in the marine frame, well clear of both
     // polygons.
@@ -614,8 +642,8 @@ describe('water datum lifecycle', () => {
     expect(distanceToBank(-22, -91)).toBeGreaterThan(50)
 
     clearWaterDatum()
-    expect(pointOnWater(46, -186)).toBe(false)
-    expect(distanceToBank(46, -186)).toBe(Number.POSITIVE_INFINITY)
+    expect(pointOnWater(...BRIDGE)).toBe(false)
+    expect(distanceToBank(...BRIDGE)).toBe(Number.POSITIVE_INFINITY)
     expect(waterDatum().level).toBe(0)
     expect(waterDatum().shape).toHaveLength(0)
   })
@@ -639,10 +667,22 @@ describe('water datum lifecycle', () => {
 
   it('flattens the surface to exactly the level at the bank', () => {
     publishProductionDatum()
-    // A point on the channel's north bank: damping is 0, so the surface is
-    // still water. This is what stops the swell riding over the revetment.
-    expect(surfaceHeightAt(0, -173, 12.5)).toBeCloseTo(waterDatum().level, 12)
-    expect(surfaceSlopeAt(0, -173, 12.5)).toEqual([0, 0])
+    /*
+     * A point ON the channel's south bank line: damping is 0 there, so the
+     * surface is still water. This is what stops the swell riding over the
+     * revetment. Taken from CHANNEL rather than written out, because the old
+     * literal -173 WAS the bank until the bridge moved and then quietly became
+     * a point 2 m inland, where the assertion means nothing.
+     */
+    const bankZ = Math.max(...CHANNEL.map((p) => p[1]))
+    expect(surfaceHeightAt(0, bankZ, 12.5)).toBeCloseTo(waterDatum().level, 12)
+    // Compared componentwise, not with toEqual([0, 0]): damping multiplies a
+    // negative gradient by zero, so these come out as -0, and toEqual uses
+    // Object.is, under which Object.is(-0, 0) is false. The surface is flat
+    // either way -- asserting the sign of zero would be asserting nothing.
+    const [bankSx, bankSz] = surfaceSlopeAt(0, bankZ, 12.5)
+    expect(bankSx === 0).toBe(true)
+    expect(bankSz === 0).toBe(true)
   })
 })
 
@@ -740,16 +780,16 @@ describe('park site data integrity', () => {
     expect(EQUIPMENT.filter((piece) => piece.kind === 'structure')).toHaveLength(1)
   })
 
-  it('keeps every piece of equipment inside the fence and clear of the trunk', () => {
+  it('keeps every piece of equipment inside the park and clear of the trunk', () => {
     const outside = EQUIPMENT
       .filter((piece) => !isInsidePark(piece.x, piece.z))
       .map((piece) =>
-        `${piece.id} at (${piece.x}, ${piece.z}); east fence here is ${parkEastFenceAt(piece.z).toFixed(2)}`,
+        `${piece.id} at (${piece.x}, ${piece.z}); east edge here is ${parkEastEdgeAt(piece.z).toFixed(2)}`,
       )
     expect(outside, `equipment outside the park: ${outside.join(', ')}`).toEqual([])
   })
 
-  it('keeps every bench, canopy and lamp inside the fence', () => {
+  it('keeps every bench, canopy and lamp inside the park', () => {
     expect(BENCHES).toHaveLength(16)
     expect(CANOPIES).toHaveLength(6)
     expect(LAMPS).toHaveLength(14)
@@ -792,17 +832,44 @@ describe('park site data integrity', () => {
     expect(selfFacing, `degenerate lookAt: ${selfFacing.join(', ')}`).toEqual([])
   })
 
-  it('has three gates, exactly one of them main, all within the fence line', () => {
-    expect(GATES).toHaveLength(3)
-    expect(GATES.filter((gate) => gate.main)).toHaveLength(1)
-    const seen = new Set<number>()
-    for (const gate of GATES) {
-      expect(gate.z).toBeGreaterThanOrEqual(PARK.north)
-      expect(gate.z).toBeLessThanOrEqual(PARK.south)
-      expect(gate.width).toBeGreaterThan(0)
-      expect(seen.has(gate.z), `two gates at z = ${gate.z}`).toBe(false)
-      seen.add(gate.z)
+  /**
+   * THE PARK IS OPEN. There is no fence and there are no gates, so what used to
+   * be three openings in a west wall is now a set of arrival points on ALL FOUR
+   * sides -- that is the client's "accessible freely from everywhere", and a
+   * regression to west-only would be invisible without this.
+   */
+  it('publishes entrances on every side, exactly one of them main', () => {
+    expect(ENTRANCES.length).toBeGreaterThanOrEqual(8)
+    expect(ENTRANCES.filter((entrance) => entrance.main)).toHaveLength(1)
+
+    const seen = new Set<string>()
+    const sides = new Set<string>()
+    for (const entrance of ENTRANCES) {
+      expect(seen.has(entrance.id), `duplicate entrance id ${entrance.id}`).toBe(false)
+      seen.add(entrance.id)
+      expect(entrance.width, `${entrance.id}.width`).toBeGreaterThan(0)
+      expect(Number.isFinite(entrance.into), `${entrance.id}.into`).toBe(true)
+      // On park ground, so the standing area is not half in the street.
+      expect(
+        isInsidePark(entrance.x, entrance.z),
+        `entrance ${entrance.id} at (${entrance.x}, ${entrance.z}) is outside the park`,
+      ).toBe(true)
+      // `into` must point INTO the park: a step along it stays inside.
+      expect(
+        isInsidePark(entrance.x + Math.cos(entrance.into) * 2, entrance.z + Math.sin(entrance.into) * 2),
+        `entrance ${entrance.id} faces out of the park`,
+      ).toBe(true)
+      sides.add(
+        Math.abs(Math.cos(entrance.into)) > 0.5
+          ? Math.cos(entrance.into) > 0
+            ? 'west'
+            : 'east'
+          : Math.sin(entrance.into) > 0
+            ? 'north'
+            : 'south',
+      )
     }
+    expect([...sides].sort()).toEqual(['east', 'north', 'south', 'west'])
   })
 
   it('has fourteen finite, positive-width path runs', () => {
@@ -818,18 +885,18 @@ describe('park site data integrity', () => {
     }
   })
 
-  it('describes the fence and the park envelope consistently', () => {
-    // The east fence slides eastwards down the ground: that is the whole
+  it('describes the park envelope consistently', () => {
+    // The east edge slides eastwards down the ground: that is the whole
     // reason isInsidePark cannot be a bbox test.
-    expect(parkEastFenceAt(PARK.north)).toBeLessThan(parkEastFenceAt(PARK.south))
-    expect(parkEastFenceAt(1580)).toBeGreaterThan(PARK.west)
+    expect(parkEastEdgeAt(PARK.north)).toBeLessThan(parkEastEdgeAt(PARK.south))
+    expect(parkEastEdgeAt(1580)).toBeGreaterThan(PARK.west)
     expect(isInsidePark(330, 1540)).toBe(true)
     expect(isInsidePark(0, 0)).toBe(false)
     // Just outside each edge.
     expect(isInsidePark(PARK.west - 0.1, 1540)).toBe(false)
     expect(isInsidePark(330, PARK.north - 0.1)).toBe(false)
     expect(isInsidePark(330, PARK.south + 0.1)).toBe(false)
-    expect(isInsidePark(parkEastFenceAt(1540) + 0.1, 1540)).toBe(false)
+    expect(isInsidePark(parkEastEdgeAt(1540) + 0.1, 1540)).toBe(false)
     // The trunk keep-out is a hole in the middle, not part of the rectangle.
     expect(isInsidePark(PARK.west + 2, 1540, 1)).toBe(true)
     expect(isInsidePark(PARK.west + 0.5, 1540, 1)).toBe(false)
@@ -1024,7 +1091,7 @@ describe('PLAY_ZONES crowd contract', () => {
     expect(zoneById('no-such-zone')).toBeUndefined()
     expect(zonesOfKind('queue')).toHaveLength(EQUIPMENT.length)
     expect(zonesOfKind('seat')).toHaveLength(BENCHES.length)
-    expect(zonesOfKind('gate')).toHaveLength(GATES.length)
+    expect(zonesOfKind('gate')).toHaveLength(ENTRANCES.length)
     // Nothing falls outside the four kinds.
     expect(
       zonesOfKind('queue').length + zonesOfKind('watch').length +
@@ -1143,15 +1210,23 @@ describe('PLAY_ZONES crowd contract', () => {
     expect(parkPopulation(0)).toBe(PLAY_ZONES.reduce((sum, zone) => sum + zone.capacity, 0))
   })
 
-  it('derives entrances from the gates', () => {
-    expect(PARK_ENTRANCES).toHaveLength(GATES.length)
+  it('derives entrances from the published arrival points', () => {
+    expect(PARK_ENTRANCES).toHaveLength(ENTRANCES.length)
     expect(PARK_ENTRANCES.filter((entrance) => entrance.main)).toHaveLength(1)
     for (const [i, entrance] of PARK_ENTRANCES.entries()) {
-      expect(entrance.at[0]).toBe(PARK.west)
-      expect(entrance.at[1]).toBe(GATES[i].z)
-      expect(entrance.width).toBe(GATES[i].width)
-      // On the fence line, which isInsidePark accepts as inside.
+      expect(entrance.at[0]).toBe(ENTRANCES[i].x)
+      expect(entrance.at[1]).toBe(ENTRANCES[i].z)
+      expect(entrance.width).toBe(ENTRANCES[i].width)
+      expect(entrance.into).toBe(ENTRANCES[i].into)
       expect(isInsidePark(entrance.at[0], entrance.at[1])).toBe(true)
+    }
+    // Every entrance also has a `gate` zone, and they agree on where it is.
+    for (const entrance of ENTRANCES) {
+      const zone = zoneById(`gate-${entrance.id}`)
+      expect(zone, `no zone for entrance ${entrance.id}`).toBeDefined()
+      expect(zone?.center[0]).toBe(entrance.x)
+      expect(zone?.center[2]).toBe(entrance.z)
+      expect(zone?.facing).toBe(entrance.into)
     }
   })
 })
@@ -1226,28 +1301,33 @@ describe('PARK_WALKWAYS routing contract', () => {
   })
 
   /**
-   * FINDING, pinned. PARK_WALKWAYS[1] carries the main-gate route east as
+   * FIXED, and pinned so it cannot come back. PARK_WALKWAYS[1] used to carry
+   * the west-entrance route east as
    *   (318.6, 1577) -> (327.5, 1577) -> (338, 1575) -> (345, 1575)
-   * but the PATH run it mirrors is a single straight
+   * while the PATH run it mirrors is a single straight
    *   (327.5, 1577) -> (345, 1575), width 2.6.
-   * The extra kink at (338, 1575) sits 0.795 m off that centre line, so only
-   * 0.505 m of paving is left on the near side: the documented 0.8 m corridor
-   * overhangs the grass by up to 0.295 m along roughly 6 m of route. Harmless
-   * visually, wrong against the stated contract, and the cheapest fix is to
-   * drop the (338, 1575) vertex or to move it to z = 1575.8, which is where
-   * the path's own centre line passes.
+   * That kink at (338, 1575) sat 0.795 m off the centre line, leaving 0.505 m
+   * of paving on the near side, so the 0.8 m corridor this module documents
+   * overhung the grass by up to 0.295 m for about 6 m of route. The vertex is
+   * now at z = 1575.8, which is exactly where that centre line passes at
+   * x = 338 -- so all four points are collinear with it and the corridor holds.
    *
-   * Every other walkway clears the corridor with at least 1.0 m of paving.
+   * There is now NO shortfall anywhere, so this asserts zero rather than a
+   * budget: a future reroute that clips a corner fails here instead of being
+   * quietly absorbed.
    */
-  it('has one corridor shortfall, on the main-gate route, and no worse', () => {
+  it('holds the documented 0.8 m corridor on every walkway', () => {
     const CORRIDOR = 0.8
     let worstShortfall = 0
     let worstAt = ''
+    let tightest = Number.POSITIVE_INFINITY
     const lines = new Set<number>()
 
     for (const [li, line] of PARK_WALKWAYS.entries()) {
       for (const [x, z] of samplePolyline(line, 0.5)) {
-        const shortfall = CORRIDOR + distanceOffPaving(x, z)
+        const paving = -distanceOffPaving(x, z)
+        if (paving < tightest) tightest = paving
+        const shortfall = CORRIDOR - paving
         if (shortfall > 0) lines.add(li)
         if (shortfall > worstShortfall) {
           worstShortfall = shortfall
@@ -1255,8 +1335,10 @@ describe('PARK_WALKWAYS routing contract', () => {
         }
       }
     }
-    expect([...lines].sort((a, b) => a - b)).toEqual([1])
-    expect(worstShortfall, `worst corridor shortfall: ${worstAt}`).toBeLessThanOrEqual(0.3)
+    expect([...lines].sort((a, b) => a - b)).toEqual([])
+    expect(worstShortfall, `worst corridor shortfall: ${worstAt}`).toBe(0)
+    // The narrowest paving any walkway rides on, as a fact about the site.
+    expect(tightest).toBeGreaterThanOrEqual(CORRIDOR)
   })
 })
 

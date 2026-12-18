@@ -25,7 +25,9 @@ export const FESTOON_POSTS: readonly { x: number; z: number; height: number }[] 
   { x: 331.5, z: 1562, height: 3.6 },
   { x: 335.5, z: 1553, height: 3.6 },
   { x: 345, z: 1552.5, height: 3.6 },
-  // The arch over the main gate, facing the rain tree.
+  /* The festoon arch over the main approach, facing the rain tree. It is the
+   * only thing left standing on the park's west edge now that the compound
+   * wall and its gate piers are gone, and it still marks the way in. */
   { x: 318.6, z: 1574, height: 4.4 },
   { x: 318.6, z: 1580, height: 4.4 },
   // South lawn.

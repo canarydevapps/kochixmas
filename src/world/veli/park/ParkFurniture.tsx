@@ -17,9 +17,9 @@ import { FESTOON_POSTS, buildLighting, lampBrightness } from './Lighting'
 import {
   BENCHES,
   CANOPIES,
+  ENTRANCES,
   EQUIPMENT,
   FORT,
-  GATES,
   LAMPS,
   PALETTE,
   PARK,
@@ -34,19 +34,26 @@ import {
   distanceToFort,
   faceTowards,
   isInsidePark,
-  parkEastFenceAt,
+  parkEastEdgeAt,
 } from './site'
 import { buildCanopy, buildPalm } from './structures'
 
 /**
  * Everything in the park that is not play equipment: the paving, the lawn, the
- * rubber safety matting, the compound wall and railing, benches, bins, lamp
- * posts, the white shade canopies, ornamental planting and palms — and the
- * festoons and lamp glow from Lighting.
+ * rubber safety matting, the kerb and planting verge that mark its edge,
+ * benches, bins, lamp posts, the white shade canopies, ornamental planting and
+ * palms — and the festoons and lamp glow from Lighting.
+ *
+ * THERE IS NO WALL AND THERE ARE NO GATES. This file used to build 470 m of
+ * plinth, railing and gate piers around the boundary; the client asked for a
+ * park "accessible freely from everywhere", so the enclosure is gone and the
+ * edge is now a 0.6 m kerb band flush with the lawn plus a verge of low
+ * shrubs, broken at every entrance. Nothing on the boundary stands above
+ * 0.9 m, and `navigation/festivalSolids` no longer makes any of it solid.
  *
  * DRAW CALLS: 6.
- *   1 ground (lawn, paths, mats — one merged, vertex-coloured plane set)
- *   1 masonry and fabric (wall plinth, kerbs, benches, canopy roofs)
+ *   1 ground (lawn, paths, mats, edge kerb — one merged, vertex-coloured set)
+ *   1 masonry and fabric (benches, canopy roofs)
  *   1 painted steel (railings, lamps, festoon posts and wire, canopy columns)
  *   1 planting (shrubs, trunks, ashoka crowns, round crowns, palms — baked)
  *   1 bulbs + lenses   1 additive haze
@@ -200,92 +207,56 @@ function distanceToSegment(x: number, z: number, from: Vec2, to: Vec2): number {
 type Parts = PartList
 
 /**
- * A run of compound wall: a low masonry plinth with tubular railing above it,
- * which is how every public park in Kochi is enclosed. `gaps` are distances
- * along the run where a gate interrupts it.
+ * The four corners of the park's extent, clockwise from the north-west.
+ *
+ * The east side is not a bbox edge: the surveyed ground boundary slides ~15 m
+ * eastwards over the park's length, so its two corners have different x.
  */
-function fenceRun(
-  steel: Parts,
-  masonry: Parts,
-  from: Vec2,
-  to: Vec2,
-  gaps: readonly { at: number; width: number }[],
-  rng: () => number,
-): void {
-  const dx = to[0] - from[0]
-  const dz = to[1] - from[1]
-  const length = Math.hypot(dx, dz)
-  const heading = Math.atan2(dz, dx)
-  const yaw = -heading
-  const plinth = 0.45
-  const railTop = 1.5
+const EDGE_CORNERS: readonly Vec2[] = [
+  [PARK.west, PARK.north],
+  [parkEastEdgeAt(PARK.north), PARK.north],
+  [parkEastEdgeAt(PARK.south), PARK.south],
+  [PARK.west, PARK.south],
+]
 
-  const inGap = (distance: number) =>
-    gaps.some((gap) => Math.abs(distance - gap.at) < gap.width / 2 + 0.25)
+/** Unit vector pointing into the park from each edge, in corner order. */
+const EDGE_INWARD: readonly Vec2[] = [
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+  [1, 0],
+]
 
-  // Plinth and rails in 2 m pieces, so a gate can simply skip a few.
-  const pieceLength = 2
-  const pieces = Math.ceil(length / pieceLength)
-  for (let i = 0; i < pieces; i++) {
-    const mid = (i + 0.5) * pieceLength
-    if (mid > length || inGap(mid)) continue
-    const t = mid / length
-    const cx = from[0] + dx * t
-    const cz = from[1] + dz * t
+/** Metres of kerb, measured across the boundary line into the park. */
+const EDGE_KERB_WIDTH = 0.6
 
-    masonry.add(new BoxGeometry(pieceLength, plinth, 0.22), PALETTE.concrete, {
-      position: [cx, plinth / 2, cz],
-      rotation: [0, yaw, 0],
-      shade: 0.84 + rng() * 0.22,
-    })
-    for (const railY of [plinth + 0.45, railTop - 0.05]) {
-      steel.add(new BoxGeometry(pieceLength, 0.05, 0.05), PALETTE.steelGreen, {
-        position: [cx, railY, cz],
-        rotation: [0, yaw, 0],
-        shade: 0.82 + rng() * 0.2,
-      })
-    }
-  }
-
-  // Posts every 2.4 m, plus the balusters between them.
-  const postPitch = 2.4
-  const posts = Math.floor(length / postPitch)
-  for (let i = 0; i <= posts; i++) {
-    const distance = i * postPitch
-    if (inGap(distance)) continue
-    const t = distance / length
-    const cx = from[0] + dx * t
-    const cz = from[1] + dz * t
-    steel.add(
-      new CylinderGeometry(0.04, 0.045, railTop - plinth + 0.1, 6, 1),
-      PALETTE.steelGreen,
-      {
-        position: [cx, plinth + (railTop - plinth) / 2, cz],
-        shade: 0.85 + rng() * 0.2,
-      },
+/**
+ * The park's edge, as a change of ground cover rather than a barrier.
+ *
+ * A flush band of pale kerb paving laid just inside the boundary line. It is
+ * 2 cm proud of the lawn and 1 cm below the paving, which is enough for the eye
+ * to read "the park starts here" from the promenade and not enough for anyone
+ * to notice underfoot — which is the point. Four quads, no posts, no gaps: a
+ * kerb you step over does not need an opening.
+ */
+function edgeKerb(ground: Parts): void {
+  for (let i = 0; i < EDGE_CORNERS.length; i++) {
+    const a = EDGE_CORNERS[i]
+    const b = EDGE_CORNERS[(i + 1) % EDGE_CORNERS.length]
+    const inward = EDGE_INWARD[i]
+    ground.add(
+      flatQuad(
+        [
+          a,
+          b,
+          [b[0] + inward[0] * EDGE_KERB_WIDTH, b[1] + inward[1] * EDGE_KERB_WIDTH],
+          [a[0] + inward[0] * EDGE_KERB_WIDTH, a[1] + inward[1] * EDGE_KERB_WIDTH],
+        ],
+        0.04,
+      ),
+      PALETTE.kerbWhite,
+      { shade: 0.9 },
     )
-    // Three balusters per bay keeps it reading as railing, cheaply.
-    for (let b = 1; b <= 3 && distance + postPitch <= length; b++) {
-      const bt = (distance + (b * postPitch) / 4) / length
-      if (inGap(distance + (b * postPitch) / 4)) continue
-      steel.add(new BoxGeometry(0.035, railTop - plinth - 0.1, 0.035), PALETTE.steelGreen, {
-        position: [from[0] + dx * bt, plinth + (railTop - plinth) / 2 - 0.05, from[1] + dz * bt],
-        rotation: [0, yaw, 0],
-        shade: 0.8 + rng() * 0.22,
-      })
-    }
-  }
-
-  // Gate piers.
-  for (const gap of gaps) {
-    for (const side of [-1, 1]) {
-      const t = (gap.at + (side * gap.width) / 2) / length
-      masonry.add(new BoxGeometry(0.34, 1.75, 0.34), PALETTE.kerbWhite, {
-        position: [from[0] + dx * t, 0.88, from[1] + dz * t],
-        rotation: [0, yaw, 0],
-        shade: 0.9,
-      })
-    }
   }
 }
 
@@ -372,19 +343,7 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
 
     /* --- Lawn: the park footprint as one trapezoid, cut to the real --- *
      * eastern boundary of Veli Ground rather than its bounding box.      */
-    ground.add(
-      flatQuad(
-        [
-          [PARK.west, PARK.north],
-          [parkEastFenceAt(PARK.north), PARK.north],
-          [parkEastFenceAt(PARK.south), PARK.south],
-          [PARK.west, PARK.south],
-        ],
-        0.015,
-      ),
-      PALETTE.grass,
-      { shade: 0.95 },
-    )
+    ground.add(flatQuad(EDGE_CORNERS, 0.015), PALETTE.grass, { shade: 0.95 })
 
     /* --- Paving --- */
     for (const run of PATHS) {
@@ -432,33 +391,8 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       }
     }
 
-    /* --- Compound wall and railing --- */
-    const gates = GATES.map((gate) => ({ at: gate.z - PARK.north, width: gate.width }))
-    fenceRun(steel, masonry, [PARK.west, PARK.north], [PARK.west, PARK.south], gates, rng)
-    fenceRun(
-      steel,
-      masonry,
-      [PARK.west, PARK.north],
-      [parkEastFenceAt(PARK.north), PARK.north],
-      [],
-      rng,
-    )
-    fenceRun(
-      steel,
-      masonry,
-      [parkEastFenceAt(PARK.north), PARK.north],
-      [parkEastFenceAt(PARK.south), PARK.south],
-      [],
-      rng,
-    )
-    fenceRun(
-      steel,
-      masonry,
-      [PARK.west, PARK.south],
-      [parkEastFenceAt(PARK.south), PARK.south],
-      [],
-      rng,
-    )
+    /* --- The edge: a kerb band, not a wall --- */
+    edgeKerb(ground)
 
     /* --- Benches --- */
     for (const bench of BENCHES) {
@@ -523,9 +457,60 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
      */
     const planting = createPartList()
 
-    for (let attempt = 0; attempt < 900 && planting.length < 78; attempt++) {
+    /* --- The planting verge: the other half of the soft edge --- *
+     * A line of low shrubs just inside the kerb, broken at every entrance and
+     * wherever a path reaches the boundary. Knee-high and sampled off the same
+     * four corners the kerb uses, so the green line and the pale line agree.
+     * This is what the railing used to do for the eye, at ankle height.        */
+    for (let edge = 0; edge < EDGE_CORNERS.length; edge++) {
+      const a = EDGE_CORNERS[edge]
+      const b = EDGE_CORNERS[(edge + 1) % EDGE_CORNERS.length]
+      const inward = EDGE_INWARD[edge]
+      const run = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const steps = Math.max(1, Math.round(run / 2.4))
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps
+        const depth = EDGE_KERB_WIDTH + 0.45 + rng() * 0.6
+        const x = a[0] + (b[0] - a[0]) * t + inward[0] * depth
+        const z = a[1] + (b[1] - a[1]) * t + inward[1] * depth
+        // Leave every way in clear, and keep off the paving that reaches it.
+        let blocked = false
+        for (const entrance of ENTRANCES) {
+          if (Math.hypot(x - entrance.x, z - entrance.z) < entrance.width / 2 + 1.6) {
+            blocked = true
+            break
+          }
+        }
+        if (!blocked) {
+          for (const path of PATHS) {
+            if (distanceToSegment(x, z, path.from, path.to) < path.width / 2 + 0.7) {
+              blocked = true
+              break
+            }
+          }
+        }
+        if (blocked) continue
+        const spread = 0.55 + rng() * 0.4
+        planting.add(
+          new IcosahedronGeometry(1, 1),
+          rng() > 0.5 ? PALETTE.shrubDark : PALETTE.shrubLight,
+          {
+            position: [x, spread * 0.42, z],
+            scale: [spread * 1.15, spread * (0.55 + rng() * 0.3), spread],
+            shade: 0.82 + rng() * 0.3,
+          },
+        )
+      }
+    }
+
+    /* The verge is counted as the baseline so the lawn sampler below still
+     * plants its own quota instead of finding the budget already spent. */
+    const vergeParts = planting.length
+
+    const lawnLength = PARK.south - PARK.north - 4
+    for (let attempt = 0; attempt < 900 && planting.length < vergeParts + 64; attempt++) {
       const x = PARK.west + 1 + rng() * 36
-      const z = PARK.north + 2 + rng() * 156
+      const z = PARK.north + 2 + rng() * lawnLength
       if (!isClear(x, z, 0.8)) continue
       const spread = 0.5 + rng() * 0.55
       planting.add(
@@ -539,12 +524,12 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       )
     }
 
-    // Ornamental trees: slim Ashoka columns along the walls and a few
+    // Ornamental trees: slim Ashoka columns along the edges and a few
     // round-crowned ones on the lawn. Never another rain tree.
     let trees = 0
-    for (let attempt = 0; attempt < 600 && trees < 22; attempt++) {
+    for (let attempt = 0; attempt < 600 && trees < 18; attempt++) {
       const x = PARK.west + 2 + rng() * 34
-      const z = PARK.north + 4 + rng() * 150
+      const z = PARK.north + 4 + rng() * (lawnLength - 4)
       if (!isClear(x, z, 2.4)) continue
       const column = rng() > 0.42
       const height = column ? 5.2 + rng() * 2.2 : 3.6 + rng() * 1.6
@@ -573,9 +558,9 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     // Coconut palms. Height-capped against the rain tree's crown, so none of
     // them ever pushes a frond up through its underside.
     let palms = 0
-    for (let attempt = 0; attempt < 700 && palms < 14; attempt++) {
+    for (let attempt = 0; attempt < 700 && palms < 12; attempt++) {
       const x = PARK.west + 3 + rng() * 32
-      const z = PARK.north + 6 + rng() * 148
+      const z = PARK.north + 6 + rng() * (lawnLength - 8)
       if (!isClear(x, z, 3.2)) continue
       const wanted = 6.2 + rng() * 2.8
       const ceiling = canopyClearanceAt(x, z) - 1.4

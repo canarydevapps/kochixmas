@@ -32,6 +32,7 @@ export {
 /** Site geometry, for anything that needs to line up with the park. */
 export {
   CANOPIES,
+  ENTRANCES,
   EQUIPMENT,
   FORT,
   PARK,
@@ -43,9 +44,10 @@ export {
   distanceToCanopy,
   distanceToFort,
   groundEastEdgeAt,
-  parkEastFenceAt,
+  parkEastEdgeAt,
   underCanopy,
   type CanopySpec,
+  type Entrance,
   type EquipmentPiece,
 } from './site'
 
@@ -59,4 +61,16 @@ export {
  * Treat `distanceToFort(x, z) < 0.5` as impassable. `distanceToCanopy` is the
  * same idea for the six shade canopies, whose posts stand on a 0.74 * radius
  * ring — their roofs are overhead and fine to walk under.
+ */
+
+/**
+ * !! THE PARK IS NO LONGER ENCLOSED. The compound wall and its three gates are
+ * gone: the client asked for a park "accessible freely from everywhere", so
+ * the boundary is a flush kerb and a planting verge and NOTHING on it is
+ * solid. Any navigation layer that still treats `PARK` as a wall line, or
+ * funnels agents through an opening, is describing a park that is not there.
+ * `ENTRANCES` (and `PARK_ENTRANCES`) are now simply the points on all four
+ * sides where paving meets the edge — use them to spread arrivals, not to gate
+ * them. `PARK.north` is derived from `marine/composition.PARK_NORTH_LIMIT`, so
+ * it moves whenever the bridge and its channel do.
  */
