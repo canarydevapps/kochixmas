@@ -1,6 +1,6 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import { memo, useEffect, useMemo } from 'react'
+import { memo, useEffect, useMemo, type ComponentProps } from 'react'
 import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { localPose, setLocalPose } from '../player/localPose'
@@ -8,6 +8,7 @@ import RemotePlayers from './RemotePlayers'
 import { PhotoModeRig, SocialLayer } from './social'
 import { EVENT } from '../event'
 import { serverNow } from '../net/serverClock'
+import { useCountdown } from '../hooks/useCountdown'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
@@ -194,28 +195,48 @@ type SceneProps = {
   audio: SpatialAudioApi
   /** 0..1 through the evening. Families early, thinning crowd near midnight. */
   phase: number
-  /**
-   * Seconds until midnight; negative afterwards. Drives the whole burn.
-   *
-   * CAVEAT: this is the visitor's own device clock. On the night it needs a
-   * server offset, or a visitor whose phone is four minutes fast will watch the
-   * Pappanji catch fire while everyone around them is still counting.
-   */
-  secondsToMidnight: number
   /** The room socket. Reports 'offline' and renders nobody with no server. */
   room: RoomApi
   /** Players this visitor has blocked: neither heard nor seen. */
   blockedIds: ReadonlySet<string>
 }
 
-export default function Scene({
+/*
+ * The only two things in the world that need the countdown to the second.
+ * They read it themselves, so the tick re-renders these two small subtrees
+ * and not the whole scene (which cost ~140 ms a second when it lived in App).
+ *
+ * Seconds until midnight; negative afterwards. Drives the whole burn.
+ * CAVEAT: this is the visitor's own device clock. On the night it needs a
+ * server offset, or a visitor whose phone is four minutes fast will watch the
+ * Pappanji catch fire while everyone around them is still counting.
+ */
+function useSecondsToMidnight(): number {
+  const countdown = useCountdown(EVENT.target)
+  return countdown.arrived ? -countdown.elapsed / 1000 : countdown.remaining / 1000
+}
+
+function LivePappanji({ night }: { night: number }) {
+  return <Pappanji night={night} secondsToMidnight={useSecondsToMidnight()} />
+}
+
+function LiveSocialLayer(props: Omit<ComponentProps<typeof SocialLayer>, 'secondsToMidnight'>) {
+  return <SocialLayer {...props} secondsToMidnight={useSecondsToMidnight()} />
+}
+
+/*
+ * Memoised: App re-renders every second for the HUD countdown, and every prop
+ * here is kept stable across that tick (see App), so the world skips it.
+ */
+export default memo(Scene)
+
+function Scene({
   daylight,
   intensity,
   inWorld,
   appearance,
   audio,
   phase,
-  secondsToMidnight,
   room,
   blockedIds,
 }: SceneProps) {
@@ -389,7 +410,7 @@ export default function Scene({
           from Veli Ground -- it exists and burns on time, but you cannot yet
           travel to watch it. That journey is the next thing to build.
         */}
-        <Pappanji night={night} secondsToMidnight={secondsToMidnight} />
+        <LivePappanji night={night} />
 
         {/*
           The stall band. Eleven stalls ring the tree at 19 m -- deliberately
@@ -430,7 +451,7 @@ export default function Scene({
           which has to land on a frame. Up to a second late is exactly what a
           shared moment cannot be.
         */}
-        <SocialLayer
+        <LiveSocialLayer
           active={inWorld}
           selfId={room.selfId}
           getSelf={() => localPose}
@@ -438,7 +459,6 @@ export default function Scene({
           groundHeight={() => 0}
           blockedIds={blockedIds}
           phase={phase}
-          secondsToMidnight={secondsToMidnight}
           getSecondsToMidnight={() => (EVENT.target.getTime() - serverNow()) / 1000}
         />
         <PhotoModeRig getSelf={() => localPose} groundHeight={() => 0} />

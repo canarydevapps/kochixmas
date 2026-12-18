@@ -138,7 +138,32 @@ export default function App() {
   // Third person only: the brief rules out an eye-level view, and the client
   // confirmed the framing against a GTA V screenshot.
   const inWorld = visitor !== null && canRender3D
-  const appearance = appearanceOf(avatarPresetOrDefault(visitor?.avatarId))
+  const avatarId = visitor?.avatarId
+  const appearance = useMemo(() => appearanceOf(avatarPresetOrDefault(avatarId)), [avatarId])
+
+  /*
+   * Scene is memoised and must not re-render on the HUD's once-a-second tick:
+   * a whole-world re-render costs ~140 ms on an integrated GPU laptop. useRoom
+   * returns a fresh object every render, so rebuild it only when a field does.
+   */
+  const {
+    status, roomId, selfId, playerCount, capacity, error, inviteUrl, serverNow,
+    clockOffsetMs, clockAccuracyMs, clockSynced, publish, sample, sendVoice, subscribeVoice,
+  } = room
+  const sceneRoom = useMemo(
+    () => ({
+      status, roomId, selfId, playerCount, capacity, error, inviteUrl, serverNow,
+      clockOffsetMs, clockAccuracyMs, clockSynced, publish, sample, sendVoice, subscribeVoice,
+    }),
+    [
+      status, roomId, selfId, playerCount, capacity, error, inviteUrl, serverNow,
+      clockOffsetMs, clockAccuracyMs, clockSynced, publish, sample, sendVoice, subscribeVoice,
+    ],
+  )
+  // Quantised so they change every couple of minutes, not every second: the
+  // crowd fill and firework density do not need finer steps than this.
+  const phase = Math.round(eveningPhase(daylight.hour, countdown) * 200) / 200
+  const intensity = Math.round(fireworkIntensity(countdown) * 20) / 20
   // Blocked players are neither heard nor seen. The voice layer owns the list;
   // the renderer is told, so a blocked person's body and name tag go too.
   const blockedIds = useMemo(() => new Set(voice.blockedIds), [voice.blockedIds])
@@ -153,18 +178,13 @@ export default function App() {
         >
           <Scene
             daylight={daylight}
-            intensity={fireworkIntensity(countdown)}
+            intensity={intensity}
             inWorld={inWorld}
             appearance={appearance}
             audio={audio}
-            room={room}
+            room={sceneRoom}
             blockedIds={blockedIds}
-            phase={eveningPhase(daylight.hour, countdown)}
-            secondsToMidnight={
-              countdown.arrived
-                ? -countdown.elapsed / 1000
-                : countdown.remaining / 1000
-            }
+            phase={phase}
           />
         </Canvas>
       ) : (
