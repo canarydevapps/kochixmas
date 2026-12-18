@@ -344,7 +344,24 @@ export default function Scene({
         `phase` is what fills the floor -- 38 dancers early, 319 by mid-evening,
         front-biased and facing the decks.
       */}
-      <Crowd night={night} phase={phase} density={1} center={WORLD_CENTER} beat={beat} />
+      <Crowd
+        night={night}
+        phase={phase}
+        density={1}
+        center={WORLD_CENTER}
+        beat={beat}
+        /*
+         * The player as a physical presence: heads turn at 3.4 m, people step
+         * aside at 1.75 m, and a hard radial clamp at 0.62 m that nobody gets
+         * inside. `localPose` is passed as the object, not a copy -- it must
+         * be the same stable mutable reference every frame, which is also why
+         * this cannot be spread or cloned here.
+         *
+         * null in orbit mode on purpose, so a stale pose from a previous
+         * visit does not haunt the crowd while nobody is in the world.
+         */
+        player={inWorld ? localPose : null}
+      />
 
       {/*
         Everything below was written in the old Fort Kochi frame, against Veli
