@@ -22,10 +22,15 @@
  *     mechanism that gets a 0.72 m step out of an 0.85 m leg without the hips
  *     dropping 12 cm at every heel strike.
  *  3. The hips are never placed higher than a planted leg can reach, so the
- *     two-bone solve never has to clamp. The resulting cap IS the body bob:
- *     it appears at the right moments, with the right depth, for free. It is
- *     applied as a SMOOTH minimum, because a hard one has a corner and the
- *     knee turns a corner in the hip height into a snap.
+ *     two-bone solve never has to clamp. The resulting cap is half the body
+ *     bob: it appears at the right moments, with the right depth, for free —
+ *     and in a walk it IS the step-to-step collision, the body falling forward
+ *     off one leg onto the next. It is applied as a SMOOTH minimum, because a
+ *     hard one has a corner and the knee turns a corner in the hip height into
+ *     a snap. WHILE THE BODY IS IN THE AIR IT IS NOT ALLOWED TO DO THIS: see
+ *     `limitSwingReach`. Nothing is touching the ground, so nothing but gravity
+ *     may move the body vertically, and a swinging leg that cannot reach where
+ *     it is going has to bend instead.
  *  4. Turning costs steps. A planted foot is counter-rotated so it holds still
  *     in the world while the body turns over it, but only so far — so the
  *     cycle is advanced by the body's ROTATION as well as by its travel, and a
@@ -49,9 +54,24 @@
  * reads the plants and is in phase by definition, including through the settle,
  * through a pivot on the spot, and through every retune of the stride curve
  * that will ever happen.
+ *
+ * THE BODY OBEYS GRAVITY. See "vertical dynamics" below: the flight phase is a
+ * ballistic arc derived from the airtime the cadence and duty actually imply,
+ * and the stance compression is the vertical trajectory of a body under the
+ * ground reaction a running step really produces, starting from the speed the
+ * body was really falling at. Neither is a curve any more, and `GRAVITY` is
+ * imported from `avatar/physics` rather than written down again.
+ *
+ * TWO FIELDS THE CALLER MAY WRITE, both optional, both doing nothing if left
+ * alone: `rig.landingImpact`, the one-frame `impactSpeed` the physics module
+ * publishes when the body lands from a fall, which the next leg to take the
+ * weight then absorbs; and `rig.grade`, the already-smoothed ground slope from
+ * `speed.stepGrade`, which leans the trunk into a hill.
  */
 
 import { Euler, Quaternion, Vector3 } from 'three'
+import { GRAVITY } from '../physics'
+import { slopeLean } from '../speed'
 import {
   ANKLE_HEIGHT,
   BALL_FORWARD,
@@ -92,22 +112,28 @@ const SPEEDS = [0, 0.4, 0.9, 1.4, 2.2, 3.2, 4.3, 5.4, 7] as const
 
 /** Metres covered by ONE step — half a cycle. */
 const STRIDE = [0.22, 0.38, 0.56, 0.72, 0.92, 1.12, 1.38, 1.6, 1.92] as const
-/** Fraction of the cycle a foot is on the ground. Above 0.5 there is double
- *  support (a walk); below it there is a flight phase (a run). */
-const DUTY = [0.7, 0.68, 0.64, 0.6, 0.55, 0.44, 0.36, 0.3, 0.26] as const
-/** Metres the hips sit below a locked-knee stand. */
-const CROUCH = [0.012, 0.022, 0.034, 0.04, 0.07, 0.12, 0.17, 0.21, 0.24] as const
 /**
- * Extra dip at mid-stance — the knee absorbing the landing. Running only.
+ * Fraction of the cycle a foot is on the ground. Above 0.5 there is double
+ * support (a walk); below it there is a flight phase (a run).
  *
- * Raised through the jog. The hips' total rise and fall is this plus whatever
- * the reach ceiling takes at touchdown, and the ceiling's share GROWS with the
- * stride, so with the old table the body oscillated 63 mm at a fast walk, 44 mm
- * at a jog and 88 mm at a sprint — flattest exactly where a real runner bounces
- * most. A jog is a bouncy gait; the stiffness that takes the bounce back out
- * arrives at a sprint, not before.
+ * THE RUN END OF THIS CURVE IS A CONTACT TIME, not a free parameter, and it was
+ * wrong. It said 0.44 at a jog, which with a 0.70 s cycle is a 0.31 s contact
+ * and a 42 ms flight — and a 42 ms flight is 2 mm of ballistic rise, i.e. not a
+ * run. Force-plate contact times for a 3.2 m/s jog are 0.25-0.28 s with
+ * 80-110 ms of flight, which is duty 0.36-0.40; at 4.3 m/s it is 0.22 s of
+ * contact, duty 0.345. Those are the numbers now, and the airtime, the arc
+ * height and the leg's compression all follow from them (see "vertical
+ * dynamics"), so a wrong contact time can no longer hide behind a flight height
+ * that was tuned to look right.
+ *
+ * It also puts the walk-to-run transition — where this crosses 0.5 — at
+ * 2.49 m/s instead of 2.66, i.e. at Froude 0.69 instead of 0.78 against the
+ * 0.5 the inverted-pendulum argument predicts. Still late, deliberately: see
+ * `FROUDE_TRANSITION`.
  */
-const STANCE_DIP = [0, 0, 0, 0.006, 0.03, 0.085, 0.056, 0.042, 0.04] as const
+const DUTY = [0.7, 0.68, 0.64, 0.6, 0.55, 0.38, 0.345, 0.3, 0.26] as const
+/** Metres the hips sit below a locked-knee stand. */
+const CROUCH = [0.012, 0.022, 0.034, 0.055, 0.09, 0.12, 0.17, 0.21, 0.24] as const
 /** Peak extra ankle height during the swing. */
 const SWING_LIFT = [0.03, 0.05, 0.07, 0.09, 0.13, 0.19, 0.25, 0.31, 0.36] as const
 /** Sole angle at touchdown. Positive is toe-up: a walk lands on the heel, a
@@ -115,25 +141,26 @@ const SWING_LIFT = [0.03, 0.05, 0.07, 0.09, 0.13, 0.19, 0.25, 0.31, 0.36] as con
 const STRIKE_ANGLE = [0.04, 0.16, 0.28, 0.3, 0.26, 0.14, 0.02, -0.08, -0.14] as const
 /** Plantarflexion at toe-off (magnitude; the sole angle is its negative). */
 const TOE_OFF_ANGLE = [0.18, 0.24, 0.32, 0.4, 0.46, 0.52, 0.56, 0.58, 0.6] as const
-/** Ballistic rise of the hips while both feet are off the ground. Small on
- *  purpose: g * t^2 / 8 for a 0.12 s float is 17 mm, not the 10 cm people
- *  expect. The oscillation you see in a run is mostly STANCE_DIP. */
-const FLIGHT_RISE = [0, 0, 0, 0, 0, 0.004, 0.012, 0.018, 0.024] as const
 /** Half the lateral distance between the feet. Runners land near one line. */
 const STANCE_WIDTH = [0.095, 0.092, 0.088, 0.085, 0.078, 0.062, 0.05, 0.042, 0.038] as const
 /** Posture blend, 0 = strolling, 1 = flat out. Drives lean, arm swing and
  *  elbow bend only — never the legs. */
 const STYLE = [0, 0, 0, 0.02, 0.22, 0.55, 0.82, 0.96, 1] as const
 
+/**
+ * The authored half of the gait. NOTE WHAT IS NOT HERE: the flight height and
+ * the stance dip used to be two more curves, and they are now derived from
+ * gravity and from the landing the body actually took. A hand-authored flight
+ * height can disagree with the airtime the duty and the cadence imply — and did,
+ * by a factor of two at a jog — and nothing in a table can tell you that.
+ */
 export type GaitParams = {
   stride: number
   duty: number
   crouch: number
-  stanceDip: number
   lift: number
   strikeAngle: number
   toeOffAngle: number
-  flightRise: number
   width: number
   style: number
 }
@@ -143,11 +170,9 @@ export function createGaitParams(): GaitParams {
     stride: STRIDE[0],
     duty: DUTY[0],
     crouch: CROUCH[0],
-    stanceDip: 0,
     lift: SWING_LIFT[0],
     strikeAngle: STRIKE_ANGLE[0],
     toeOffAngle: TOE_OFF_ANGLE[0],
-    flightRise: 0,
     width: STANCE_WIDTH[0],
     style: 0,
   }
@@ -159,11 +184,9 @@ export function gaitParamsFor(speed: number, out: GaitParams): GaitParams {
   out.stride = sampleCurve(SPEEDS, STRIDE, s)
   out.duty = sampleCurve(SPEEDS, DUTY, s)
   out.crouch = sampleCurve(SPEEDS, CROUCH, s)
-  out.stanceDip = sampleCurve(SPEEDS, STANCE_DIP, s)
   out.lift = sampleCurve(SPEEDS, SWING_LIFT, s)
   out.strikeAngle = sampleCurve(SPEEDS, STRIKE_ANGLE, s)
   out.toeOffAngle = sampleCurve(SPEEDS, TOE_OFF_ANGLE, s)
-  out.flightRise = sampleCurve(SPEEDS, FLIGHT_RISE, s)
   out.width = sampleCurve(SPEEDS, STANCE_WIDTH, s)
   out.style = sampleCurve(SPEEDS, STYLE, s)
   return out
@@ -242,6 +265,233 @@ const LAND_FRACTION = 0.3
 const LAND_SETTLE = 0.2
 
 /* ------------------------------------------------------------------ *
+ * VERTICAL DYNAMICS: gravity, the flight arc, and the leg spring.
+ *
+ * `GRAVITY` is imported from `avatar/physics`, which owns falling and landing
+ * and publishes the one copy. It is NOT redeclared here: this tree has already
+ * had a hand-copied bridge deck height leave the player walking 2.4 m in mid
+ * air for a whole development cycle, and a body that flies at one g and lands
+ * at another is the same bug wearing a different hat.
+ *
+ * TWO THINGS USED TO BE CURVES AND ARE NOW CONSEQUENCES.
+ *
+ *  1. THE FLIGHT WAS A HALF-SINE. `rise * sin(PI * u)` has ZERO vertical
+ *     velocity at both ends: the body left the ground without rising and
+ *     arrived without falling. A thrown body does neither — it leaves at +v0,
+ *     comes back at -v0 and traces a PARABOLA, which is the only shape with
+ *     constant downward acceleration. That is why the old run read as floaty
+ *     however the height was tuned: the height was never the problem, the
+ *     SHAPE was. The arc here is `g t^2 / 2 * u(1 - u)`, whose peak is the
+ *     g t^2 / 8 everyone knows, whose slope at touchdown is the full -g t / 2,
+ *     and which cannot drift out of step with the airtime because it is
+ *     computed FROM the airtime.
+ *
+ *     Measured against the old table: the hand-tuned heights were 1.85x what
+ *     gravity asks at a jog, 1.21x at a run and 1.05x at a sprint — close
+ *     enough at speed that nobody would have found it by looking at the peak,
+ *     and wrong at every instant in between.
+ *
+ *  2. THE STANCE DIP WAS A LOOKUP INDEXED BY SPEED, described in the code as
+ *     "the knee absorbing the landing". An absorption is a RESPONSE: it is
+ *     however much the leg has to give way to stop the body at the rate the
+ *     body is actually arriving. So the dip is now a leg spring's response to
+ *     the measured touchdown speed, which means a landing from a fall and a
+ *     landing from a stride produce different compressions WITHOUT a second
+ *     curve, and a 2.4 m drop (6.86 m/s, per the physics module's contract)
+ *     bottoms the leg out instead of being absorbed by a table that has never
+ *     heard of it.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Longest flight this gait will ever credit, seconds.
+ *
+ * Not a tuning knob: a backstop. The airtime is `(0.5 - duty) / cycleRate`, and
+ * a cycle rate that collapses — the speed yanked to nothing while the duty is
+ * still eased down at a sprint's value — would divide by almost zero and ask
+ * for a long hang time and a metre of rise. 0.2 s is already past the 0.13 s a
+ * flat-out sprint produces and past the 0.25 s the tests call "a bound, not a
+ * run", so nothing legitimate ever reaches it.
+ */
+const MAX_AIRTIME = 0.2
+
+/**
+ * Cycle fraction of DOUBLE SUPPORT past which the landing leg barely flexes.
+ *
+ * A walk does not absorb its landings with the leading leg. Both feet are down
+ * through the transition, the trailing leg is still bearing load and its
+ * push-off redirects the body over the new one: the two legs are a truss, and
+ * the vertical velocity is turned by their GEOMETRY rather than stored in a
+ * spring. That is why a real walker's knee flexes a few degrees at loading
+ * response and a runner's gives way 40 mm — not because walking is gentler, but
+ * because running has no second leg to hand the job to.
+ *
+ * So the spring's share fades out as the double support grows, reaching zero at
+ * 16% of the cycle — a walk at 1.4 m/s has 20%. The crossover sits either side
+ * of duty = 0.5, which is the same place the flight phase appears, because it
+ * is the same event: the second leg leaving.
+ */
+const DOUBLE_SUPPORT_FULL = 0.16
+
+/**
+ * Most the leg spring may ever give way, metres, before the hip drop cap.
+ *
+ * 90 mm is about the limit of a runner's knee-and-ankle yield before it becomes
+ * a crouch and then a collapse. Past this the body has landed from a height no
+ * gait can absorb and the right answer is somebody else's — a stumble, a roll,
+ * a prone — not a deeper dip.
+ */
+const MAX_COMPRESSION = 0.09
+
+/**
+ * Margin, metres, by which a swinging foot is kept inside what the leg can
+ * reach from where the body is. See `limitSwingReach`.
+ *
+ * Wider than it looks like it needs to be, and the width is the point: the hips
+ * are eased onto a reach ceiling over CEILING_SOFTNESS = 40 mm, so a ceiling
+ * that merely CLEARS the ballistic arc is still inside the smoothing band and
+ * still bends it. Measured with a 30 mm margin, the body's descent at touchdown
+ * came out at 0.41 m/s against the 0.58 the arc demands, and wobbled, because
+ * the soft minimum was tracking the swinging leg's reach the whole way down.
+ * 60 mm puts the whole flight outside the band, and the arc is then exactly the
+ * arc.
+ */
+const SWING_REACH_MARGIN = 0.06
+
+/**
+ * THE WALK IS AN INVERTED PENDULUM, and this is the number that says so.
+ *
+ * Froude `v^2 / (g L)` compares the centripetal acceleration the body needs to
+ * arc over a straight stance leg with the gravity available to supply it. At
+ * Fr = 1 a walk is impossible — the body would have to be pulled down harder
+ * than it weighs to stay on the arc — and people in fact give up and run at
+ * about Fr = 0.5, which for this skeleton's 0.92 m hip height is 2.12 m/s.
+ *
+ * This gait's own transition, where DUTY crosses 0.5 and the double support
+ * becomes a flight, is at 2.49 m/s: Fr = 0.69. Late, and deliberately so rather
+ * than by accident — a player holding the walk key expects to keep walking, and
+ * 2.49 m/s is still well under the Fr = 1 wall and inside what a hurrying
+ * person does on a pavement. What it must NOT be is past 1, which would be a
+ * walk no physics allows, and it must not drift there silently; the test pins
+ * both ends of that window.
+ *
+ * The vault itself is not scripted anywhere. It comes out of the leg geometry:
+ * the hips are never placed higher than a planted leg can reach, so they rise
+ * to a maximum when the stance foot is under them and fall as it moves away.
+ * Measured on the drawn body at 1.4 m/s: highest at 73% of the left stance,
+ * lowest at touchdown, 54 mm of travel. That is the pendulum, for free.
+ */
+export const FROUDE_TRANSITION = 0.5
+
+/** Froude number of a ground speed: `v^2 / (g L)`, L the hip height. */
+export function froudeNumber(speed: number): number {
+  return (speed * speed) / (GRAVITY * HIP_HEIGHT)
+}
+
+/**
+ * Seconds the body is in the air, for a duty factor and a cycle rate.
+ *
+ * The flight is the part of the cycle neither foot is in contact for, which is
+ * `(0.5 - duty)` of it twice over, so one flight lasts `(0.5 - duty) / rate`.
+ * Published because the airtime, the flight height and the duty have to be ONE
+ * set of numbers: three independent curves can and did drift apart.
+ */
+export function flightAirtime(duty: number, cycleRate: number): number {
+  const span = 0.5 - duty
+  if (span <= 0 || !(cycleRate > 1e-3)) return 0
+  return Math.min(span / cycleRate, MAX_AIRTIME)
+}
+
+/** Vertical speed a flight of `airtime` leaves the ground at, and lands at. */
+export function flightLaunchSpeed(airtime: number): number {
+  return 0.5 * GRAVITY * airtime
+}
+
+/**
+ * Height of the body above its take-off level, `u` of the way through a flight.
+ *
+ * `g t^2 / 2 * u (1 - u)`: the parabola, written so the peak `g t^2 / 8` falls
+ * out at u = 0.5 and the endpoints are exactly zero.
+ */
+export function flightArc(airtime: number, u: number): number {
+  if (airtime <= 0) return 0
+  const k = clamp(u, 0, 1)
+  return 0.5 * GRAVITY * airtime * airtime * k * (1 - k)
+}
+
+/**
+ * Fraction of a landing the compressing leg has to take on its own.
+ *
+ * 1 in a run, fading to 0 as the double support grows. See DOUBLE_SUPPORT_FULL.
+ */
+export function landingAbsorbShare(duty: number): number {
+  return 1 - smoothstep(Math.max(0, 2 * duty - 1) / DOUBLE_SUPPORT_FULL)
+}
+
+/**
+ * How far the leg gives way at mid-stance, for a landing at `impactSpeed` and a
+ * contact of `seconds` at this duty factor.
+ *
+ * NOT A CURVE AND NOT A SPRING CONSTANT EITHER. It is the vertical trajectory
+ * of a body held up by the ground reaction a running step actually produces,
+ * integrated twice. Two facts fix it completely and leave nothing to tune:
+ *
+ *  1. THE FORCE IS A HALF-SINE over the contact. That is what a force plate
+ *     measures under a runner, and it is the only assumption in here.
+ *  2. ITS AMPLITUDE IS WHATEVER TURNS THIS LANDING AROUND. The body arrives at
+ *     `impactSpeed` and has to leave at the same speed upward, so
+ *     `a0 (2 tc / PI) = 2 v + g tc`. Nothing is chosen.
+ *
+ * Integrating `a0 sin(PI u) - g` twice from `(0, -v)`, with `u = t / tc`:
+ *
+ *     drop(u) = (v tc / PI) sin(PI u)
+ *             + (g tc^2 / 2) (sin(PI u) / PI - u (1 - u))
+ *
+ * and everything worth having falls out of it rather than being asserted:
+ *
+ *  - `drop(0) = drop(1) = 0`: the leg gives the height back by toe-off, so the
+ *    cycle closes and nothing drifts downward stride on stride.
+ *  - The slope is exactly `-v` at touchdown and `+v` at toe-off, so the fall,
+ *    the give-way and the launch are ONE continuous motion. A dip read off a
+ *    table starts from rest, which steps the body's vertical velocity at every
+ *    touchdown — an infinite acceleration — and this skeleton turns a step in
+ *    hip velocity into a snap in a nearly-straight knee.
+ *  - The velocity is zero at mid-stance for any v and any tc, so the deepest
+ *    point is mid-stance and the stance is symmetric about it.
+ *
+ * Peak, at u = 1/2, is `v tc / PI + 0.0342 g tc^2`. The second term is what
+ * gravity does while the force is building and decaying, and it is why a jog
+ * bounces more than a sprint despite landing softer: it goes as the SQUARE of
+ * the contact time, and a jog's contact is nearly twice a sprint's.
+ *
+ * Checked against the hand-tuned table this replaces, which was fitted by eye
+ * to the same body: 52 mm against 85 at a jog, 50 against 56 at a run, 44
+ * against 42 at a sprint. Same shape, same order, and now with a reason.
+ *
+ * Deliberately UNDAMPED. Damping is more honest about one step and less honest
+ * about the gait: a damped leg takes off slower than it landed, so either the
+ * body sinks further every stride or something has to put the energy back. A
+ * real leg does put it back, out of the tendon and the calf; saying so in one
+ * line beats modelling the muscle.
+ */
+export function legCompression(
+  impactSpeed: number,
+  seconds: number,
+  u: number,
+  support = 1,
+): number {
+  if (!(seconds > 0)) return 0
+  const k = clamp(u, 0, 1)
+  const wave = Math.sin(Math.PI * k) / Math.PI
+  const arrest = Math.max(0, impactSpeed) * seconds * wave
+  // `support` is how much of the body's weight this leg is carrying alone; see
+  // `landingAbsorbShare`. It scales the weight term and NOT the arrest, because
+  // a second leg on the ground shares the load but cannot un-fall a body that
+  // is already falling.
+  const weight = support * 0.5 * GRAVITY * seconds * seconds * (wave - k * (1 - k))
+  return arrest + weight
+}
+
+/* ------------------------------------------------------------------ *
  * Per-foot contact state
  * ------------------------------------------------------------------ */
 
@@ -283,6 +533,41 @@ export type FootState = {
   soleAngle: number
   /** Metatarsal break, radians. Positive lifts the toe relative to the foot. */
   toeAngle: number
+  /**
+   * Downward speed this foot's landing had to absorb, m/s, latched at contact.
+   *
+   * The body's REAL vertical speed at that instant — read off the hip height
+   * the solver last drew, not predicted from a curve — plus anything the
+   * physics layer handed over through `rig.landingImpact`.
+   */
+  impactSpeed: number
+  /** Seconds this contact is expected to last, latched with the landing: the
+   *  time the leg has to turn `impactSpeed` around in. */
+  contactSeconds: number
+  /** How much of the body's weight this leg is carrying on its own, 0..1 — 1 in
+   *  a run, falling to 0 as the double support grows. See
+   *  `landingAbsorbShare`. */
+  support: number
+  /**
+   * Scales the whole give-way curve, 1 normally.
+   *
+   * Below 1 for the two reasons a leg is not a free spring: a walk hands the
+   * job to its second leg (see `landingAbsorbShare`), and a landing too hard to
+   * absorb has to be clipped — scaled rather than cut off, so the curve keeps
+   * its shape and its zero ends instead of growing a corner.
+   */
+  compressionScale: number
+  /** Metres the leg gives way at the deepest point of this stance, after the
+   *  scale. Reporting and tests; the pose reads `footCompression`. */
+  compression: number
+  /**
+   * Stance progress the current compression started from.
+   *
+   * 0 for an ordinary touchdown. Non-zero only when a fall lands on a foot that
+   * is already down: the spring restarts from there with whatever is left of
+   * the contact to give the energy back in.
+   */
+  compressionFrom: number
   /** 1 while in contact, 0 while swinging. */
   stance: number
   /** Swing progress 0..1; 0 while in contact. */
@@ -309,10 +594,34 @@ function createFootState(side: 1 | -1): FootState {
     ankleZ: 0,
     soleAngle: 0,
     toeAngle: 0,
+    impactSpeed: 0,
+    contactSeconds: 0,
+    support: 1,
+    compressionScale: 1,
+    compression: 0,
+    compressionFrom: 0,
     stance: 1,
     swing: 0,
     roll: 0,
   }
+}
+
+/**
+ * Metres the leg spring is giving way under this foot right now.
+ *
+ * Zero while it is in the air and at both ends of its contact, so the two feet's
+ * contributions can simply be taken at their maximum without a seam.
+ */
+export function footCompression(foot: FootState): number {
+  if (foot.stance <= 0.5 || foot.compressionScale <= 0) return 0
+  const span = 1 - foot.compressionFrom
+  if (span <= 0) return 0
+  const u = (foot.roll - foot.compressionFrom) / span
+  if (u <= 0 || u >= 1) return 0
+  return (
+    foot.compressionScale *
+    legCompression(foot.impactSpeed, foot.contactSeconds, u, foot.support)
+  )
 }
 
 /**
@@ -395,6 +704,40 @@ export type GaitRig = {
   params: GaitParams
   /** Lightly smoothed ground speed, so posture does not jitter. */
   speed: number
+  /**
+   * Cycles per second the gait is actually advancing at, lightly smoothed.
+   *
+   * Not `speed / (2 * stride)`: that is only one of the things driving the
+   * cycle. Turning on the spot and the settle both advance it too, and the
+   * airtime has to be the airtime of the steps being TAKEN or the body hangs
+   * in the air through a pirouette.
+   */
+  cycleRate: number
+  /** Seconds this cycle spends with both feet off the ground. 0 in a walk. */
+  airtime: number
+  /**
+   * Hip offset the vertical dynamics asked for this frame, metres, negative
+   * down, relative to a locked-knee stand. Crouch, leg-spring compression and
+   * the ballistic arc, before the reach ceiling in `solveFeet` has its say.
+   */
+  hipTarget: number
+  /** Hip offset the last `solveFeet` actually drew, and its rate of change,
+   *  m and m/s. The landing speed a foot plants with is read off these. */
+  hipY: number
+  hipVelY: number
+  /** Internal: previous frame's `hipY`, for differencing. */
+  hipYPrev: number
+  /**
+   * Downward speed, m/s positive, that the PHYSICS layer says the body just
+   * landed from — `BodyVertical.impactSpeed` off `avatar/physics`, which is
+   * published for exactly one frame.
+   *
+   * Set it and the next foot to take the weight compresses under the whole
+   * landing instead of under its stride's share. Left at 0 the gait is
+   * self-contained and absorbs only its own flight. Consumed once: it is zeroed
+   * as soon as a leg has taken it, so one fall is absorbed one time.
+   */
+  landingImpact: number
   /** Seconds of shuffling-into-place still allowed. Bounds the settle. */
   settleCredit: number
   /**
@@ -421,6 +764,17 @@ export type GaitRig = {
    * that is pulling up leans back against it.
    */
   accel: number
+  /**
+   * Grade of the ground under the body, rise over run, as published by
+   * `speed.stepGrade`. Positive uphill. Drives the trunk lean through
+   * `speed.slopeLean` and nothing else.
+   *
+   * ALREADY SMOOTHED when it gets here, and it is not smoothed again: `speed.ts`
+   * publishes exactly one grade per frame on purpose, so the lean and the ground
+   * speed are on the same hill. A second filter here would read as a lag nobody
+   * could find.
+   */
+  grade: number
   /**
    * Foot plants emitted by the LAST `updateGaitRig` call: valid entries are
    * `plants[0 .. plantCount - 1]`. Reused between frames, so copy anything you
@@ -459,12 +813,20 @@ export function createGaitRig(speed = 0): GaitRig {
     odometer: 0,
     params: createGaitParams(),
     speed: Math.abs(speed),
+    cycleRate: 0,
+    airtime: 0,
+    hipTarget: -CROUCH[0],
+    hipY: -CROUCH[0],
+    hipVelY: 0,
+    hipYPrev: -CROUCH[0],
+    landingImpact: 0,
     settleCredit: 0,
     bodyYaw: Number.NaN,
     bodyX: 0,
     bodyZ: 0,
     positioned: false,
     accel: 0,
+    grade: 0,
     plants: [createPlant(), createPlant(), createPlant(), createPlant()],
     plantCount: 0,
     clampedBy: 0,
@@ -615,7 +977,58 @@ function stanceGeometry(params: GaitParams, out: StanceGeometry): StanceGeometry
   return out
 }
 
+/**
+ * Seconds this foot will be in contact for, at the rate the cycle is turning.
+ *
+ * The leg spring's half-period, so it is what sets how far the leg gives way.
+ * Floored, because a cycle rate of almost zero would otherwise hand the spring
+ * an unbounded stance and a metre of travel.
+ */
+function contactSeconds(rig: GaitRig, params: GaitParams): number {
+  if (!(rig.cycleRate > 1e-3)) return 0
+  return Math.min(params.duty / rig.cycleRate, 1.2)
+}
+
+/**
+ * Take the landing on this leg.
+ *
+ * The impact speed is MEASURED — the rate the hips were actually descending at,
+ * off the height the solver last drew — and not predicted, so it already
+ * contains whatever the flight arc, the reach ceiling and the terrain between
+ * them did to the body. `rig.landingImpact` adds the part the gait cannot see:
+ * a fall the physics layer resolved.
+ */
+function absorbLanding(rig: GaitRig, foot: FootState, params: GaitParams, from: number): void {
+  // Whichever is the bigger fall: what this cycle's own airtime arithmetic says
+  // the body must be doing — `g t / 2`, exactly, and available without a frame
+  // of lag — or what the hips were measured doing, which is what catches a
+  // descent the GEOMETRY produced in a gait with no flight at all. Differencing
+  // alone under-reported the run's landing by a fifth, because the only velocity
+  // a frame can difference is the one it has already finished.
+  const share = landingAbsorbShare(params.duty)
+  // The gait's own landing is SHARED with the trailing leg — in a walk, almost
+  // entirely. A fall is not: the physics layer's `impactSpeed` is the body
+  // arriving from a height, and no amount of double support catches that for
+  // you. So the share applies to the gait's descent and to the weight the leg
+  // is holding up, and not to the fall.
+  const descent = Math.max(flightLaunchSpeed(rig.airtime), -rig.hipVelY, 0)
+  foot.impactSpeed = share * descent + rig.landingImpact
+  rig.landingImpact = 0
+  foot.support = share
+  foot.compressionFrom = clamp(from, 0, 0.95)
+  foot.contactSeconds = contactSeconds(rig, params) * (1 - foot.compressionFrom)
+
+  // How deep it is allowed to go. Never so deep that the hip-drop backstop has
+  // to clip it: a clip is a corner, and a corner in the hip height is a snap in
+  // a nearly-straight knee. Scaled rather than cut off, for the same reason.
+  const peak = legCompression(foot.impactSpeed, foot.contactSeconds, 0.5, share)
+  const room = Math.min(MAX_COMPRESSION, Math.max(0, MAX_HIP_DROP - params.crouch - 0.02))
+  foot.compressionScale = peak > room && room > 0 ? room / peak : peak > 0 ? 1 : 0
+  foot.compression = foot.compressionScale * peak
+}
+
 function plantFoot(
+  rig: GaitRig,
   foot: FootState,
   params: GaitParams,
   odometer: number,
@@ -623,6 +1036,7 @@ function plantFoot(
   side: 1 | -1,
 ): void {
   const geometry = stanceGeometry(params, stanceScratch)
+  absorbLanding(rig, foot, params, 0)
   foot.planted = true
   foot.rolled = geometry.pinC < 0
   foot.pinC = geometry.pinC
@@ -697,6 +1111,47 @@ function resolveStance(foot: FootState, roll: number, params: GaitParams, odomet
   foot.roll = roll
 }
 
+/**
+ * Keep a swinging foot inside what the leg can reach from where the body IS.
+ *
+ * The swing's fore-aft curve is a cubic Hermite whose tangent at both ends is
+ * the speed a planted foot moves backwards through the body — that is what makes
+ * the landing skid-free, and it is not negotiable. The price is that the cubic
+ * OVERSHOOTS: measured at a sprint, the ankle reaches 0.60 m ahead of the hips
+ * mid-flight and comes back to 0.36 m by touchdown. That overshoot is real
+ * enough — a sprinter's foot does reach out and paw back — but 0.60 m ahead at
+ * that height is further than a 0.84 m leg can reach from a hip at running
+ * height, and the reach ceiling in `solveFeet` then took over and dragged the
+ * HIPS DOWN 34 mm, in mid air, and let them back up 20 mm before the foot
+ * landed. A body in flight cannot do that to itself: nothing is touching the
+ * ground, so the only thing that may move it vertically is gravity. The knee is
+ * what gives way in that situation, not the pelvis.
+ *
+ * So the foot's forward reach is capped at what the leg can span from the
+ * ballistic hip, softly, a few centimetres short. It bites only in the middle of
+ * the swing, where the overshoot lives; at both ends there is tens of
+ * centimetres of slack, so the skid-free tangents survive untouched.
+ */
+function limitSwingReach(foot: FootState, hipY: number, side: 1 | -1, gate: number): void {
+  if (gate <= 0) return
+  const dx = foot.ankleX - side * HIP_X
+  const dy = HIP_HEIGHT + hipY - foot.ankleY
+  const span = MAX_LEG_REACH * MAX_LEG_REACH - dx * dx - dy * dy
+  if (span <= 0) return
+  // Relaxed to nothing outside the flight window. ON THE GROUND THE CEILING IS
+  // HONEST: a body with a foot down really is lowered when the other leg
+  // reaches out, and that is the step-to-step collision a walk lives by — the
+  // hips drop onto the leading leg at every heel strike, which is where half
+  // the walk's body bob comes from. Clamping there instead pulled the walk's
+  // swing foot 200 mm short of where the stance geometry then pinned it, and
+  // the touchdown frame paid for it with a 0.37 rad jump in both knees.
+  const ahead = Math.sqrt(span) - SWING_REACH_MARGIN + (1 - gate) * MAX_LEG_REACH
+  if (ahead <= 0) return
+  // -z is forward. softMin rounds the corner off over 4 cm and is inert outside
+  // it, so a foot nowhere near the limit is not pulled back a millimetre.
+  foot.ankleZ = -softMin(-foot.ankleZ, ahead, 0.04)
+}
+
 function resolveSwing(foot: FootState, w: number, params: GaitParams): void {
   const geometry = stanceGeometry(params, stanceScratch)
   const strike = params.strikeAngle
@@ -755,7 +1210,7 @@ function solveFoot(
   if (q < duty) {
     const roll = q / duty
     if (!foot.planted) {
-      plantFoot(foot, params, odometer, roll, side)
+      plantFoot(rig, foot, params, odometer, roll, side)
       emitPlant(rig, foot, side, q, cycles, dt, speed, params.strikeAngle)
     }
     resolveStance(foot, roll, params, odometer)
@@ -775,10 +1230,40 @@ function solveFoot(
     foot.planted = false
   }
 
-  resolveSwing(foot, (q - duty) / (1 - duty), params)
+  const w = (q - duty) / (1 - duty)
+  resolveSwing(foot, w, params)
   // A swinging foot tracks the body's current stance width; only a planted one
   // holds a pinned lateral position.
   foot.ankleX = side * params.width
+  foot.impactSpeed = 0
+  foot.contactSeconds = 0
+  foot.support = 1
+  foot.compressionScale = 1
+  foot.compression = 0
+  foot.compressionFrom = 0
+  /*
+   * The limit is gated twice, and both gates are there because a limit that
+   * arrives suddenly is itself a defect.
+   *
+   *  - BY AIRTIME, not by the flight window. The window would switch the limit
+   *    on inside one 40 ms flight at 3.1 m/s; measured, that was a 0.3 rad step
+   *    in the knee. The airtime changes only with the speed, on the parameter
+   *    easing's time constant, so this fades in across tenths of a second. It
+   *    is off below a 50 ms flight, where there is no arc worth protecting.
+   * It is NOT additionally tapered off over the end of the swing, which was
+   * tried: the limit is already inert at touchdown by geometry — 0.49 m of
+   * reach against the 0.36 m the foot asks for at a sprint — so a taper has
+   * nothing left to protect, and releasing one over the last tenth of a 0.4 s
+   * swing walks the ankle 80 mm forward in 40 ms with the leg nearly straight.
+   * Measured, that was a 0.21 rad step in the shin. Letting the limit run to
+   * touchdown, where it does nothing, is both simpler and smoother.
+   */
+  limitSwingReach(
+    foot,
+    rig.hipTarget,
+    side,
+    smoothstep((rig.airtime - 0.05) / 0.03),
+  )
 }
 
 const paramScratch = createGaitParams()
@@ -817,6 +1302,18 @@ export function updateGaitRig(
     rig.accel += (raw - rig.accel) * (1 - Math.exp(-6 * dt))
   }
   rig.speed += (ground - rig.speed) * (1 - Math.exp(-12 * dt))
+
+  // The body's own vertical velocity, differenced off the hip height the LAST
+  // `solveFeet` drew. Read here, at the top, so the value a touchdown later in
+  // this frame latches is the descent the body arrived with and not one
+  // contaminated by the rise that contact is about to produce. Barely filtered:
+  // the hip height is already a smooth function of the phase, and a long filter
+  // here would quietly halve the landing speed of a 0.12 s flight.
+  if (dt > 0) {
+    const raw = (rig.hipY - rig.hipYPrev) / dt
+    rig.hipVelY += (raw - rig.hipVelY) * (1 - Math.exp(-150 * dt))
+    rig.hipYPrev = rig.hipY
+  }
 
   // Turn FIRST, then travel. That is the order the controller works in — it
   // swings the heading round and then walks along the new one — and getting it
@@ -903,17 +1400,45 @@ export function updateGaitRig(
   p.stride += (paramScratch.stride - p.stride) * k
   p.duty += (paramScratch.duty - p.duty) * k
   p.crouch += (paramScratch.crouch - p.crouch) * k
-  p.stanceDip += (paramScratch.stanceDip - p.stanceDip) * k
   p.lift += (paramScratch.lift - p.lift) * k
   p.strikeAngle += (paramScratch.strikeAngle - p.strikeAngle) * k
   p.toeOffAngle += (paramScratch.toeOffAngle - p.toeOffAngle) * k
-  p.flightRise += (paramScratch.flightRise - p.flightRise) * k
   p.width += (paramScratch.width - p.width) * k
   p.style += (paramScratch.style - p.style) * k
+
+  // Cycles per second as actually advanced, which is what the airtime has to be
+  // measured against — see `rig.cycleRate`. Smoothed on the same time constant
+  // as the parameters, because it is used with them.
+  if (dt > 0) rig.cycleRate += (cycles / dt - rig.cycleRate) * k
+  rig.airtime = flightAirtime(p.duty, rig.cycleRate)
+
+  // A fall that lands on a foot already bearing weight. The leg has whatever is
+  // left of this contact to give the energy back in, and the spring restarts
+  // from where the stance has got to rather than pretending it is a touchdown.
+  if (rig.landingImpact > 0) {
+    if (rig.left.planted) absorbLanding(rig, rig.left, p, rig.left.roll)
+    else if (rig.right.planted) absorbLanding(rig, rig.right, p, rig.right.roll)
+  }
 
   const leftPhase = rig.phase >= 0.5 ? rig.phase - 0.5 : rig.phase + 0.5
   solveFoot(rig, 1, rig.phase, p, cycles, dt, ground)
   solveFoot(rig, -1, leftPhase, p, cycles, dt, ground)
+
+  /*
+   * WHERE THE HIPS WANT TO BE, under gravity.
+   *
+   *   crouch       how low the body rides at this speed, authored.
+   *   compression  the leg spring giving way under the landing it measured.
+   *   flight       the ballistic arc, zero at both ends of the flight window.
+   *
+   * Written here rather than in `gaitPose` so that the vertical state is part
+   * of stepping the gait — it needs dt, it has to be latched before the next
+   * swing is resolved against it, and a pose is not allowed to invent it.
+   */
+  rig.hipTarget =
+    -p.crouch -
+    Math.max(footCompression(rig.left), footCompression(rig.right)) +
+    flightArc(rig.airtime, flightProgress(rig.phase, p.duty))
   // Oldest first, so a consumer scheduling sounds walks them in the order they
   // happened. At most two, so this is one compare.
   if (rig.plantCount === 2) {
@@ -963,8 +1488,15 @@ export function resetGaitRig(rig: GaitRig, speed: number): void {
   rig.phase = phase - Math.floor(phase)
 
   // Re-pin the stance foot exactly where it stands, so taking the weight on it
-  // does not move it.
+  // does not move it. It takes the weight at whatever height the body is
+  // already at, so there is no landing to absorb: stepping off is not a drop.
   const angle = stanceSoleAngle(roll, p.strikeAngle, p.toeOffAngle)
+  stance.impactSpeed = 0
+  stance.contactSeconds = 0
+  stance.support = 0
+  stance.compressionScale = 0
+  stance.compression = 0
+  stance.compressionFrom = 0
   stance.planted = true
   stance.rolled = true
   stance.pinC = -BALL_FORWARD
@@ -1197,11 +1729,6 @@ const TOE_OUT = 0.1
  */
 const ACCEL_LEAN = 0.045
 
-/** Half-sine over a foot's stance, 0 at both ends. Drives the mid-stance dip. */
-function stanceBump(foot: FootState): number {
-  return foot.stance > 0.5 ? Math.sin(Math.PI * foot.roll) : 0
-}
-
 /**
  * Metres over which the hips ease onto a reach ceiling instead of hitting it.
  *
@@ -1253,6 +1780,10 @@ export function solveFeet(
   )
   if (hipY < -MAX_HIP_DROP) hipY = -MAX_HIP_DROP
   out.hipsOffsetY = hipY
+  // The height the body is DRAWN at, kept so the next frame can difference it
+  // into a vertical velocity and a foot that lands can be told how hard. Every
+  // pose goes through here, so a landing during an emote is still measured.
+  rig.hipY = hipY
   // Written here, not by the caller, so that a pose which does not think about
   // lateral sway cannot inherit a stale value from the frame before.
   out.hipsOffsetX = hipLateral
@@ -1350,7 +1881,16 @@ export function gaitPose(rig: GaitRig, breath: number, out: AvatarPose): AvatarP
   // without that term a sprint start and a sprint stop are the same posture at
   // different cadences. The pelvis carries a third of the lean: it can, because
   // the leg solve runs in the pelvis frame and therefore cancels it at the feet.
-  const lean = 0.03 + 0.3 * style + clamp(rig.accel * ACCEL_LEAN, -0.1, 0.16)
+  // ...and into the HILL. On a grade the ground reaction is the resultant of
+  // mg sin(phi) and mg cos(phi), which is tilted from the surface normal by
+  // exactly phi — g and the body mass cancel, which is why `speed.ts` needs no
+  // copy of the gravity constant to derive it. `slopeLean` owns that curve, and
+  // it is deliberately asymmetric: a person flexes forward three quarters of the
+  // mechanics
+  // uphill and extends back only a third of it downhill, because a descent is
+  // braked at the knee rather than by hanging the trunk behind the feet.
+  const lean =
+    0.03 + 0.3 * style + clamp(rig.accel * ACCEL_LEAN, -0.1, 0.16) + slopeLean(rig.grade)
   const twist = (0.075 + 0.055 * style) * stridePhase
   out.hipsPitch = lean * 0.3
   // Pelvic obliquity: the swing-side hip drops and the body leans onto the leg
@@ -1362,8 +1902,10 @@ export function gaitPose(rig: GaitRig, breath: number, out: AvatarPose): AvatarP
 
   /* ---- feet ---- */
 
-  const dip = p.stanceDip * Math.max(stanceBump(left), stanceBump(right))
-  const flight = p.flightRise * Math.sin(Math.PI * flightProgress(rig.phase, p.duty))
+  // The hip height is NOT decided here. `updateGaitRig` has already resolved the
+  // crouch, the leg spring's give and the ballistic arc into `rig.hipTarget`,
+  // under gravity and with a dt in hand; a pose only asks for it.
+  //
   // The fourth argument is the pelvis's LATERAL shift: a walking pelvis moves
   // about 24 mm onto whichever leg is carrying it, and that shift is the last
   // piece of weight transfer this gait has. It is safe only because BOTH
@@ -1373,7 +1915,7 @@ export function gaitPose(rig: GaitRig, breath: number, out: AvatarPose): AvatarP
   // legs were solved against, and the whole shift comes out as foot slide.
   // Measured through forward kinematics with both solvers fed: 0.1 mm of travel
   // on a planted sole point, flat and on the 1 : 5.16 gangway alike.
-  solveFeet(rig, -p.crouch - dip + flight, out, (0.024 - 0.014 * style) * sway)
+  solveFeet(rig, rig.hipTarget, out, (0.024 - 0.014 * style) * sway)
 
   /* ---- spine, chest, head ---- */
 

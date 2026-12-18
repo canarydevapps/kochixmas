@@ -21,6 +21,7 @@ import {
   EQUIPMENT,
   faceTowards,
   isInsidePark,
+  placePoint,
 } from './site'
 
 export type Vec2 = readonly [number, number]
@@ -33,10 +34,11 @@ export type PlayZoneKind =
   /** A bench: people arrive, sit, and stay a long time. */
   | 'seat'
   /**
-   * A way in. The park has no gates — nothing is enclosed — but `gate` is the
-   * string `crowd/behaviours` keys its behaviour record by and `crowdFlow`
-   * branches on to build its entry ring, so the NAME stays while the thing it
-   * names is now simply the point where a path meets the park's edge.
+   * A way in. One of them — `gate-main-gate` — now really is a gate: masonry
+   * piers, a lintel and a "Park" sign, facing the bridge. The other nine are
+   * open gaps in the boundary hedge where a path reaches the edge. `gate` is
+   * the string `crowd/behaviours` keys its behaviour record by and `crowdFlow`
+   * branches on to build its entry ring, so the name covers both.
    */
   | 'gate'
 
@@ -84,7 +86,12 @@ type QueueSpec = {
   capacity: number
 }
 
-const QUEUES: readonly QueueSpec[] = [
+/**
+ * IN THE PARK'S LAYOUT FRAME, like every table in `./site`, and placed by
+ * `placePoint` where they are read. The park has moved across the canal; its
+ * layout has not changed, and neither have these.
+ */
+const QUEUES_LAYOUT: readonly QueueSpec[] = [
   { equipment: 'swings-main', at: [345, 1639], radius: 1.7, capacity: 6 },
   { equipment: 'slide-big', at: [341.2, 1533.2], radius: 1.4, capacity: 5 },
   // At the foot of the fort's ladder, on the end of the approach path. The
@@ -101,6 +108,11 @@ const QUEUES: readonly QueueSpec[] = [
   { equipment: 'sandpit', at: [333, 1633.6], radius: 1.7, capacity: 4 },
 ]
 
+const QUEUES: readonly QueueSpec[] = QUEUES_LAYOUT.map((queue) => ({
+  ...queue,
+  at: placePoint(queue.at[0], queue.at[1]),
+}))
+
 /* ------------------------------------------------------------------ *
  * Watching areas — the ring of adults around each court.
  * ------------------------------------------------------------------ */
@@ -113,7 +125,8 @@ type WatchSpec = {
   capacity: number
 }
 
-const WATCHES: readonly WatchSpec[] = [
+/** Also layout-frame; placed below. */
+const WATCHES_LAYOUT: readonly WatchSpec[] = [
   /* The north court is now a 10 m band between the channel bank and the fort's
    * matting, so its two watching areas are smaller and both face the one piece
    * left in it. `watch-north-court` stands on the riverside walk. */
@@ -132,6 +145,12 @@ const WATCHES: readonly WatchSpec[] = [
   { id: 'watch-tot-swings', at: [333.5, 1592.5], lookAt: [330, 1596], radius: 4, capacity: 10 },
   { id: 'watch-lawn', at: [340, 1627], lookAt: [336, 1631], radius: 5, capacity: 12 },
 ]
+
+const WATCHES: readonly WatchSpec[] = WATCHES_LAYOUT.map((watch) => ({
+  ...watch,
+  at: placePoint(watch.at[0], watch.at[1]),
+  lookAt: placePoint(watch.lookAt[0], watch.lookAt[1]),
+}))
 
 /* ------------------------------------------------------------------ *
  * The published zone list
@@ -278,7 +297,7 @@ export function parkPopulation(phase: number): number {
  * freely; they are 2 m or wider, so a 0.8 m corridor either side of the line
  * is safe. The first is the north-south spine every visitor uses.
  */
-export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
+const PARK_WALKWAYS_LAYOUT: readonly (readonly Vec2[])[] = [
   [
     [322.3, 1529],
     [322.3, 1577],
@@ -334,12 +353,24 @@ export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
     [356, 1650],
     [330, 1654],
   ],
+  /* The main gate's apron, from the gate line out to the spine. Mirrors the
+   * `PATHS` run of the same name exactly — agents walk on paving that exists. */
+  [
+    [318.8, 1650],
+    [322.3, 1650],
+  ],
 ]
+
+/** The walkways, placed. */
+export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = PARK_WALKWAYS_LAYOUT.map((line) =>
+  line.map((p) => placePoint(p[0], p[1])),
+)
 
 /**
  * Where crowd agents should enter and leave.
  *
- * All four sides, because the park has no fence: see `ENTRANCES` in ./site.
+ * All four sides still: the boundary hedge is broken at every one of them, and
+ * `main` marks the built gate off the bridge. See `ENTRANCES` in ./site.
  * `into` is the heading a newcomer walks on arrival, so a caller does not have
  * to work out which edge this one is on.
  */

@@ -36,6 +36,7 @@ import {
   getPlayerNav,
   inWater,
   jettyHeightAt,
+  safeSpawn,
   veliToWorld,
 } from '../../src/world/navigation'
 import { BRIDGE, TREE, WALKWAY } from '../../src/world/marine/composition'
@@ -45,7 +46,17 @@ import {
   toJettyFrame,
 } from '../../src/world/marine/jetty/jettySite'
 import { DANCE_ZONE_CENTRE, SPEAKER_STACKS } from '../../src/world/veli/dj/danceZone'
-import { CANOPIES, PARK, equipmentById, parkEastEdgeAt } from '../../src/world/veli/park/site'
+import { maidanLanes } from '../../src/world/veli/maidan/site'
+import {
+  APPROACH_PATHS,
+  CANOPIES,
+  ENTRANCES,
+  GATE,
+  MAIN_ENTRANCE,
+  equipmentById,
+  hedgeRuns,
+  placePoint,
+} from '../../src/world/veli/park/site'
 
 const R = PLAYER_RADIUS
 const nav = getPlayerNav()
@@ -58,6 +69,61 @@ const W = (x: number, z: number): [number, number] => {
   const p = veliToWorld(x, z)
   return [p[0], p[1]]
 }
+/**
+ * A point in the park's LAYOUT frame, in world metres.
+ *
+ * The park has moved across the canal onto Land 2 and every coordinate in its
+ * published tables came with it. The literals below are the layout numbers the
+ * park was DRAWN in — (336.5, 1540.5) is still the fort, wherever the fort
+ * stands — so they go through `placePoint` first. Writing the placed numbers
+ * here instead would be a second copy of the move, which is the one thing this
+ * park's site plan is built not to have.
+ */
+const L = (x: number, z: number): [number, number] => {
+  const p = placePoint(x, z)
+  return W(p[0], p[1])
+}
+/**
+ * One post of shade canopy `index`, in world metres.
+ *
+ * DERIVED from the canopy's published centre and the same 0.74-of-radius ring
+ * `structures.buildCanopy` and `festivalSolids` both lay the posts on. The
+ * literal that used to be here was the post's position in the park's layout
+ * frame, and the posts are NOT carried round by the move the way the canopy
+ * centres are — the ring is built in world space off the placed centre, so a
+ * hexagon's posts end up 30 degrees round from where they were drawn. That is
+ * harmless (the renderer and the collider agree, and a hexagon is a hexagon),
+ * but it means the only honest way to name a post is to ask for one.
+ */
+const canopyPost = (index: number, post: number): [number, number] => {
+  const canopy = CANOPIES[index]
+  const ring = canopy.radius * 0.74
+  const angle = (post / canopy.sides) * Math.PI * 2 + Math.PI / canopy.sides
+  return W(canopy.x + Math.cos(angle) * ring, canopy.z + Math.sin(angle) * ring)
+}
+
+/** The middle of the longest planted run of boundary hedge, survey metres. */
+const hedgeMidpoint = (): [number, number] => {
+  const runs = hedgeRuns()
+  let best = runs[0]
+  let bestLength = 0
+  for (const run of runs) {
+    const length = Math.hypot(run.to[0] - run.from[0], run.to[1] - run.from[1])
+    if (length > bestLength) {
+      bestLength = length
+      best = run
+    }
+  }
+  return [(best.from[0] + best.to[0]) / 2, (best.from[1] + best.to[1]) / 2]
+}
+
+/** One of the park's open ways in, by id, in world metres. */
+const openingAt = (id: string): [number, number] => {
+  const found = ENTRANCES.find((entrance) => entrance.id === id)
+  if (!found) throw new Error(`no entrance '${id}'`)
+  return W(found.x, found.z)
+}
+
 /**
  * One piece of play equipment, in world metres, TAKEN FROM THE SCHEDULE.
  *
@@ -91,19 +157,22 @@ describe('the solid world', () => {
     ['the dance floor', ...W(DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]), true],
     ['the DJ rig deck', ...W(242, 1577), false],
     ['a speaker stack', ...W(SPEAKER_STACKS[0][0], SPEAKER_STACKS[0][1]), false],
-    ['the play fort', ...W(336.5, 1540.5), false],
-    ['a fort tube-slide corridor', ...W(336.5, 1543.1), false],
-    ['under shade canopy c3 — a ROOF, not a wall', ...W(331, 1570), true],
-    ['a canopy post', ...W(333.18, 1571.26), false],
-    ['the park spine walk', ...W(322.3, 1577), true],
-    /* THE PARK IS OPEN ON ALL FOUR SIDES. Its west edge used to be a compound
-     * wall with three gates: on a gate line you could stand, a metre either
-     * side of it you could not. All four edges are now just park ground. */
-    ['the park boundary — there is no wall there any more', ...W(PARK.west, 1540), true],
-    ['the park north edge, on the channel bank', ...W(331, PARK.north), true],
-    ['the park east edge, off the promenade', ...W(parkEastEdgeAt(1600) - 0.2, 1600), true],
-    ['the park south edge', ...W(330, PARK.south), true],
-    ['the sandpit — sand is a surface, not an obstacle', ...W(336, 1631), true],
+    ['the play fort', ...L(336.5, 1540.5), false],
+    ['a fort tube-slide corridor', ...L(336.5, 1543.1), false],
+    ['under shade canopy c3 — a ROOF, not a wall', ...L(331, 1570), true],
+    ['a canopy post', ...canopyPost(2, 0), false],
+    ['the park spine walk', ...L(322.3, 1577), true],
+    /* THE PARK IS ENCLOSED AGAIN, by a hedge, on the client's newer written
+     * instruction — and every one of its ten ways in is still an OPEN gap in
+     * it. Both halves of that are asserted: the hedge is solid, the gaps are
+     * not, and the main gate off the bridge is walked straight through. */
+    ['the boundary hedge', ...W(...hedgeMidpoint()), false],
+    ['the main gate, off the bridge', ...W(MAIN_ENTRANCE.x, MAIN_ENTRANCE.z), true],
+    ['the gate line itself, between the piers', ...W(GATE.at[0], GATE.at[1]), true],
+    ['an opening where the riverside walk meets the edge', ...openingAt('north-court'), true],
+    ['an opening at the park far end', ...openingAt('south-west'), true],
+    ['the old main approach, now a gap in the hedge', ...openingAt('west-main'), true],
+    ['the sandpit — sand is a surface, not an obstacle', ...L(336, 1631), true],
     ['the bridge deck', BRIDGE[0], BRIDGE[1], true],
     ['the channel, clear of the bridge', BRIDGE[0] + 20, BRIDGE[1], false],
     ['the open backwaters', 200, 0, false],
@@ -415,7 +484,7 @@ describe('the fuzz', () => {
 
 describe('recovery', () => {
   it.each([
-    ['the play fort', ...W(336.5, 1540.5)],
+    ['the play fort', ...piece('play-fort')],
     ['the DJ rig deck', ...W(242.1, 1577)],
     ['the rain tree trunk', TREE[0], TREE[1]],
     ['the middle of the channel', BRIDGE[0] + 60, -186],
@@ -428,7 +497,7 @@ describe('recovery', () => {
 
   it('escapes from inside the fort on movement alone, with no explicit call', () => {
     const out = createPlayerMove()
-    const start = W(336.5, 1540.5)
+    const start = piece('play-fort')
     let x = start[0]
     let z = start[1]
     for (let frame = 0; frame < 30; frame += 1) {
@@ -492,15 +561,22 @@ describe('the festival is one connected place', () => {
       return i >= 0 && j >= 0 && i < w && j < h && seen[j * w + i] === 1 && nav.canStand(x, z, R)
     }
     expect(reachable(...W(DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]))).toBe(true)
-    expect(reachable(...W(322.3, 1577))).toBe(true)
-    expect(reachable(...W(336, 1631))).toBe(true)
-    /* All four park edges, because the park is open on all four. The north one
-     * is the new riverside walk on the channel bank, which is the whole reason
-     * the boundary moved; the other three used to be behind a wall. */
-    expect(reachable(...W(PARK.west + 0.4, 1540))).toBe(true)
-    expect(reachable(...W(331, PARK.north + 0.4))).toBe(true)
-    expect(reachable(...W(parkEastEdgeAt(1600) - 0.4, 1600))).toBe(true)
-    expect(reachable(...W(330, PARK.south - 0.4))).toBe(true)
+    expect(reachable(...L(322.3, 1577))).toBe(true)
+    expect(reachable(...L(336, 1631))).toBe(true)
+    /* THE WHOLE POINT OF THE MOVE: the park is on the far bank of the canal
+     * now, so the ONLY way the flood fill can reach any of this is over the
+     * bridge and up the approach walk to the gate. Every one of these was
+     * reachable across open grass before and would be again if the park
+     * silently went back to Land 1, so they are not a weak test — the flood
+     * fill starts at the scene spawn, 160 m away on the other side of the
+     * water. All four edges, because all four still have a way in. */
+    expect(reachable(BRIDGE[0], BRIDGE_APPROACH_FEET.north - 2)).toBe(true)
+    expect(reachable(...W(MAIN_ENTRANCE.x, MAIN_ENTRANCE.z))).toBe(true)
+    expect(reachable(...L(322.3, 1650))).toBe(true)
+    expect(reachable(...openingAt('west-main'))).toBe(true)
+    expect(reachable(...openingAt('north-court'))).toBe(true)
+    expect(reachable(...openingAt('east-court'))).toBe(true)
+    expect(reachable(...openingAt('south-west'))).toBe(true)
     expect(reachable(46.3, -100)).toBe(true)
     /*
      * The promenade's far (down-frame) end, DERIVED from the path. The literal
@@ -525,5 +601,102 @@ describe('the festival is one connected place', () => {
     expect(reachable(...jetty(44, 0))).toBe(true)
     expect(reachable(...jetty(31.2, -10))).toBe(true)
     expect(reachable(...jetty(44, -15.5))).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * The client's own check, walked.
+ * ------------------------------------------------------------------ */
+
+describe("the client's route: tree -> walkway -> bridge -> park gate", () => {
+  /**
+   * Walks the real solver, waypoint to waypoint, and fails if the body ever
+   * stops making progress.
+   *
+   * "Walk tree -> walkway -> bridge -> park gate without getting stuck" is
+   * written out in the change request, and since the park crossed the canal it
+   * is the ONLY way to reach it: the gate is 160 m from the spawn with a 26 m
+   * channel in between. A flood fill proves the ground is connected; this
+   * proves a body that holds the stick down actually gets there, which is a
+   * different question once there is a hedge, a gateway 5.2 m wide and a pair
+   * of masonry piers in the way.
+   */
+  it('walks it end to end, at a sprint, without getting stuck', () => {
+    const out = createPlayerMove()
+    const dt = 1 / 60
+    const speed = 5.4
+    /* The ground between the tree and the water is the open festival maidan
+     * now, with a frontage of food stalls along its east edge and three
+     * published walking lanes through it to the promenade. The route takes the
+     * middle lane, by its own waypoints, rather than a straight line that would
+     * walk into the back of an ice-cream stall — and the promenade's landward
+     * hedge is broken where that lane arrives, which is what the lane is for. */
+    const lane = maidanLanes()[1].map((p) => W(p[0], p[1]))
+
+    const legs: readonly (readonly [string, number, number])[] = [
+      ['the bazaar aisle, east of the tree', ...lane[0]],
+      ['the middle of the festival ground', ...lane[2]],
+      ['the palm walkway kerb', ...lane[3]],
+      ['through the gap in the promenade hedge', ...lane[4]],
+      ['the promenade, level with the ground', 48, -100],
+      ['the bridge approach, south foot', BRIDGE[0], BRIDGE_APPROACH_FEET.south - 2],
+      ['mid-span, over the channel', BRIDGE[0], BRIDGE[1]],
+      ['the far ramp foot, on Land 2', BRIDGE[0], BRIDGE_APPROACH_FEET.north + 1],
+      ['the head of the approach walk', ...W(...APPROACH_PATHS[1].from)],
+      ['the park gate', ...W(GATE.at[0], GATE.at[1])],
+      ['the spine, inside the park', ...L(322.3, 1650)],
+    ]
+
+    // The scene's own spawn: 44 m south of the rain tree.
+    let [x, z] = safeSpawn(TREE[0], TREE[1] + 44)
+    const log: string[] = []
+    for (const [label, tx, tz] of legs) {
+      let frames = 0
+      let stalled = 0
+      let best = Math.hypot(tx - x, tz - z)
+      // 1.4 m: the body's own radius plus the slack a waypoint on a 4 m path
+      // needs. Arriving is standing on it, not hitting it.
+      while (Math.hypot(tx - x, tz - z) > 1.4 && frames < 2400) {
+        const dx = tx - x
+        const dz = tz - z
+        const len = Math.hypot(dx, dz) || 1
+        nav.move(x, z, (dx / len) * speed * dt, (dz / len) * speed * dt, R, out)
+        const moved = Math.hypot(out.x - x, out.z - z)
+        x = out.x
+        z = out.z
+        frames += 1
+        const left = Math.hypot(tx - x, tz - z)
+        // "Stuck" is the real failure mode and it is not the same as "slow":
+        // sliding along the hedge towards the gate is fine, standing against it
+        // is not. 90 consecutive frames (1.5 s) of neither moving nor closing.
+        if (moved < speed * dt * 0.08 && left > best - 1e-4) stalled += 1
+        else stalled = 0
+        best = Math.min(best, left)
+        expect(
+          stalled,
+          `stuck at (${x.toFixed(1)}, ${z.toFixed(1)}) on the way to ${label}`,
+        ).toBeLessThan(90)
+        expect(nav.canStand(x, z, R), `standing in something at (${x.toFixed(1)}, ${z.toFixed(1)})`).toBe(true)
+      }
+      expect(
+        Math.hypot(tx - x, tz - z),
+        `never reached ${label} from (${x.toFixed(1)}, ${z.toFixed(1)}) in ${frames} frames`,
+      ).toBeLessThanOrEqual(1.4)
+      log.push(`${label}: ${frames} frames`)
+    }
+    console.log(`tree -> walkway -> bridge -> park gate -> spine\n  ${log.join('\n  ')}`)
+    // And the walk back out, which is the half that a one-way gate would fail.
+    const gate = W(GATE.at[0], GATE.at[1])
+    let frames = 0
+    while (Math.hypot(gate[0] - x, gate[1] - z) > 1.4 && frames < 2400) {
+      const dx = gate[0] - x
+      const dz = gate[1] - z
+      const len = Math.hypot(dx, dz) || 1
+      nav.move(x, z, (dx / len) * speed * dt, (dz / len) * speed * dt, R, out)
+      x = out.x
+      z = out.z
+      frames += 1
+    }
+    expect(Math.hypot(gate[0] - x, gate[1] - z)).toBeLessThanOrEqual(1.4)
   })
 })

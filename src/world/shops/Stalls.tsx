@@ -129,12 +129,19 @@ export type StallsProps = {
   /**
    * Which rings to build.
    *
-   * DEFAULTS TO VELI ONLY, which is a change. 'parade' puts another sixty-odd
+   * DEFAULTS TO 'veli' AND 'maidan' — the packed bazaar under the rain tree,
+   * and the food frontage along the east edge of the open festival ground that
+   * replaced the children's park. Thirteen pitches of the latter against the
+   * bazaar's twenty-six, food and ice cream only: see `veli/maidan/site` for
+   * why it is a frontage with the walking lanes left through it rather than a
+   * second market.
+   *
+   * 'parade' puts another sixty-odd
    * pitches round the Parade Ground outline 1.6 km north — correct survey, real
    * edges, and nobody can walk to it: it is past the fog, past the city radius,
    * and the scene no longer renders the streets that lead there. Those pitches
    * were 60% of this module's triangles and vendors for a place the visitor
-   * never reaches. Pass `rings={['parade', 'veli']}` to get them back.
+   * never reaches. Pass `rings={['parade', 'veli', 'maidan']}` to get them back.
    */
   rings?: readonly StallRing[]
   seed?: number
@@ -145,7 +152,7 @@ type PersonRuntime = {
   palette: Palette
 }
 
-export default function Stalls({ night, rings = ['veli'], seed = 3112 }: StallsProps) {
+export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 }: StallsProps) {
   const build = useMemo(() => {
     const sites = stallSites(rings, seed)
     const market = buildStalls(sites, seed)

@@ -109,6 +109,23 @@ export interface SpatialAudioApi {
   readonly churchBells: (strikes?: number) => void
   /** Fire one footstep by hand. The gait fires its own; this is for emotes. */
   readonly footstep: (surface?: Surface) => void
+  /**
+   * THE BODY LANDED, at `velocity` metres per second DOWNWARD — the physics
+   * layer's own impact velocity, not anything derived from the ground speed.
+   * Returns the voices fired; 0 means the arrival was no more than a footstep
+   * and the gait's own step is the right sound for it.
+   *
+   * `age` is seconds before the end of this frame that contact happened, as
+   * `FootPlant.age`; pass it if the physics layer resolves the contact instant
+   * sub-frame, leave it out if it does not.
+   */
+  readonly land: (velocity: number, age?: number) => number
+  /**
+   * The body has (or has not) ground under it. While airborne the feet are
+   * silent — see footsteps.ts. Must be set true on take-off; it is cleared for
+   * you by `land`.
+   */
+  readonly setAirborne: (airborne: boolean) => void
   /** A shell burst, seen now, heard distance / 343 seconds from now. */
   readonly firework: (burst: Burst) => void
   /** Ground cover under a point. */
@@ -687,11 +704,35 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         })
       },
 
+      land: (velocity, age) => {
+        // The feet's own position rule: where the BODY is, from the published
+        // pose, so the arrival is placed on the surface it actually hit rather
+        // than on whatever the listener happens to be.
+        return feet.land({ velocity, x: localPose.x, z: localPose.z, age }, localPose, surfaceAt)
+      },
+
+      setAirborne: (flag) => feet.setAirborne(flag),
+
       firework: (burst) => fireworks.burst(burst),
 
       surfaceAt,
 
       tick: (nowMs) => {
+        /*
+         * THE BODY'S VERTICAL STATE, drained FIRST and unconditionally.
+         *
+         * `localPose.impact` is a one-frame mailbox (see localPose.ts) and this
+         * is its only consumer, so it has to be cleared whether or not there is
+         * an engine to play it on. A landing that happens while the mix is
+         * muted — which is every landing until the visitor presses "Turn on
+         * sound" — is DROPPED here rather than queued, because the alternative
+         * is a thud from twenty minutes ago arriving the instant sound is
+         * enabled.
+         */
+        const impactSpeed = localPose.impact
+        if (impactSpeed !== 0) localPose.impact = 0
+        feet.setAirborne(localPose.airborne === true)
+
         if (!engine.running) return
         const s = state.current
         const dt = s.lastTickMs === 0 ? 0 : (nowMs - s.lastTickMs) / 1000
@@ -717,8 +758,21 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         // A plant has to land within a few milliseconds of where the gait put
         // it; quantising footsteps to a 45 ms grid is audible as a limp.
         const inWorld = nowMs - s.avatarSeenMs < 500
-        if (inWorld && dt > 0) {
-          feet.update(dt, localPose, surfaceAt)
+        if (inWorld) {
+          /*
+           * THE ARRIVAL BEFORE THE STRIDE. `land` clears the airborne flag and
+           * opens the mute window that stops the gait's own plant sounding
+           * under it (see footsteps.ts), so doing it in this order means the
+           * landing is heard once whatever the frame order upstream was.
+           */
+          if (impactSpeed > 0) {
+            feet.land(
+              { velocity: impactSpeed, x: localPose.x, z: localPose.z },
+              localPose,
+              surfaceAt,
+            )
+          }
+          if (dt > 0) feet.update(dt, localPose, surfaceAt)
         }
 
         // A clay bell every few seconds while you are under the tree. In the

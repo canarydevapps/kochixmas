@@ -27,6 +27,11 @@
  *    where most of the sensation of speed comes from.
  *  - Collision is a sphere cast from the character to the lens, pulled in HARD
  *    and eased back out slowly after a delay.
+ *  - A LANDING has weight. The rig is bolted to a body, and a body that has
+ *    just fallen 2.4 m off the jetty head arrives at 6.9 m/s; a mount with any
+ *    compliance at all dips and settles. `landFollowCamera` is that channel —
+ *    see the block comment above it for why it is strictly additive and why
+ *    that is what keeps it out of the follow spring's way.
  */
 
 import type { ObstacleSet } from './obstacles'
@@ -102,6 +107,36 @@ export type FollowCameraConfig = {
   minGroundClearance: number
   /** Safety cap on how fast the body of the camera may travel, m/s. */
   maxFollowSpeed: number
+
+  /* ---- the landing channel; see `landFollowCamera` ---- */
+
+  /**
+   * Metres per second of DOWNWARD LENS VELOCITY handed to the settle spring per
+   * metre per second of impact. Dimensionless: it is how much of the body's
+   * arrival the mount passes on rather than absorbs.
+   *
+   * The peak dip that follows is `landingKick * v / (omega * e)` with
+   * `omega = 2 / landingSmoothing` — 0.34 and 0.26 s put a 6.9 m/s arrival
+   * (the 2.4 m jetty head) 112 mm down at its lowest, and a 2.2 m/s hop 36 mm.
+   */
+  landingKick: number
+  /** Settle time of that dip, seconds. ~0.13 s down, ~0.5 s back. */
+  landingSmoothing: number
+  /** Hard ceiling on the dip, metres, whatever arrives. */
+  landingMaxDrop: number
+  /**
+   * Impacts below this are not a landing, m/s. The gait's own flight phase ends
+   * at around 1 m/s and a sprint stride a little above that, so a threshold
+   * here is the difference between a camera with weight and a camera that
+   * shakes once per stride. 2.2 m/s is a 0.25 m drop — a kerb.
+   */
+  landingMinVelocity: number
+  /**
+   * The kick saturates here, m/s. A 10 m fall is already past anything the site
+   * contains; past that the response must stop growing rather than fling the
+   * lens on the frame a teleport or a NaN is read as an arrival.
+   */
+  landingMaxVelocity: number
 }
 
 /**
@@ -145,6 +180,12 @@ export const FOLLOW_CAMERA: FollowCameraConfig = {
 
   minGroundClearance: 0.5,
   maxFollowSpeed: 90,
+
+  landingKick: 0.34,
+  landingSmoothing: 0.26,
+  landingMaxDrop: 0.16,
+  landingMinVelocity: 2.2,
+  landingMaxVelocity: 14,
 }
 
 export type FollowCameraInput = {
@@ -230,6 +271,16 @@ export type FollowCameraState = {
    */
   boomDeficit: number
 
+  /**
+   * The landing settle, metres, NEGATIVE DOWNWARD, with its own velocity.
+   *
+   * Added to the lens AFTER the follow springs rather than folded into their
+   * target — see `landFollowCamera`. Its target is a dead zero, which is what
+   * makes it exact at any timestep: `stepSpring` against a stationary target is
+   * identical bit-for-bit however the interval is cut up.
+   */
+  landing: Spring
+
   /** Set to snap everything into place on the next update. */
   needsSnap: boolean
 
@@ -272,10 +323,23 @@ const MAX_HEADING_RATE = 8
 const MAX_GAIT_RATE = 30
 /** Radians a second of hand-driven orbit that still counts as a real spin. */
 const MAX_ORBIT_RATE = 12
-/** Metres a second of climb that is still a person on a ramp, not a teleport.
- *  The steepest surface in the world is the jetty gangway at 1:5.16, which at a
- *  5.4 m/s sprint is 1.05 m/s; 6 leaves room for whatever is built next. */
-const MAX_RISE_RATE = 6
+/**
+ * Metres a second of climb or FALL that is still a body, not a teleport.
+ *
+ * It was 6, sized off the steepest walkable surface in the world — the jetty
+ * gangway at 1:5.16, which at a 5.4 m/s sprint is 1.05 m/s of climb. That was
+ * the right bound for a world where the feet were glued to the ground, and it
+ * stopped being right the moment the body got gravity: stepping off the 2.4 m
+ * jetty head arrives at sqrt(2 g h) = 6.86 m/s, so the clamp bit on the real
+ * motion and fed the eye 6 m/s while the character fell at 6.9. A feed-forward
+ * velocity that is wrong by W leaves the spring's reconstructed start W*dt out,
+ * and an error proportional to dt is a different camera at every frame rate —
+ * the exact defect class this rig spent nine fixes removing.
+ *
+ * 25 m/s is a 32 m fall, which is past anything the site contains in any
+ * direction, so it is a teleport guard again rather than a working limit.
+ */
+const MAX_RISE_RATE = 25
 /** How far inside its own ball a sphere cast's origin has to be before the cast
  *  is abandoned rather than shrunk. One centimetre. */
 const CAST_MARGIN = 0.01
@@ -310,6 +374,8 @@ export function createFollowCamera(
     clearFor: 0,
     boomDeficit: 0,
 
+    landing: createSpring(0),
+
     needsSnap: true,
     prevHeading: heading,
     prevSpeedTarget: 0,
@@ -337,6 +403,62 @@ export function orbitFollowCamera(
   state.orbitYaw += deltaYaw
   state.orbitPitch = clamp(state.orbitPitch + deltaPitch, cfg.pitchMin, cfg.pitchMax)
   state.lastManualLook = time
+}
+
+/**
+ * THE BODY LANDED. Dip the lens and let it settle.
+ *
+ * `impactVelocity` is the body's DOWNWARD speed at contact in m/s, from the
+ * physics layer — not a guess from the gait, and not a lookup against the
+ * horizontal speed. 2.4 m of jetty freeboard is 6.86 m/s; a kerb is 2.2; the
+ * end of a sprint stride's flight is about 1.2 and is deliberately below the
+ * threshold.
+ *
+ * WHY A VELOCITY KICK AND NOT A SCRIPTED CURVE. A shake is a curve somebody
+ * authored, and it is instantly recognisable as one: the same shape every time,
+ * the same duration whatever happened, and a discontinuity at both ends. What a
+ * real mount does is take the body's velocity through its compliance and give it
+ * back over the next few tenths. So this sets the settle spring's VELOCITY and
+ * lets the spring do the rest — one impulse response, critically damped, whose
+ * amplitude and whose timing are both consequences of how hard you hit rather
+ * than of an animation curve. Position is untouched, so the lens does not jump
+ * on the landing frame: it starts moving, which is what weight looks like.
+ *
+ * WHY IT IS APPLIED AFTER THE FOLLOW SPRINGS AND NOT TO THEIR TARGET. Folding
+ * the dip into `wantY` would put it through a second filter of smoothTime
+ * 0.195 s, which would swallow most of a 0.13 s response and leave the SHAPE
+ * owned by the follow spring instead of by this one — and it would then have to
+ * be fed forward into `camVelY` to keep the rig second order, which is a term
+ * that has to be right at the interval midpoint or the whole frame-rate
+ * independence argument goes. Adding it to the output instead means the follow
+ * spring never sees it at all: the landing channel cannot perturb the lag, the
+ * collision cast, the NaN guard or the 30-vs-60 Hz divergence, and the proof is
+ * that the two channels are literally separate state. What it still passes
+ * through is the final sphere cast and the ground clamp, which are applied
+ * after it — a camera is not allowed to settle into a handrail.
+ *
+ * Returns the metres per second of dip actually handed to the spring (0 when
+ * the impact was below the threshold), so a caller or a test can see whether an
+ * arrival registered.
+ */
+export function landFollowCamera(
+  state: FollowCameraState,
+  cfg: FollowCameraConfig,
+  impactVelocity: number,
+): number {
+  if (!Number.isFinite(impactVelocity)) return 0
+  const v = Math.abs(impactVelocity)
+  if (!(v > cfg.landingMinVelocity)) return 0
+  const kick = cfg.landingKick * Math.min(v, cfg.landingMaxVelocity)
+  state.landing.velocity -= kick
+  /*
+   * Cap the ACCUMULATED velocity, not just this one kick. Two arrivals inside
+   * one settle — a bounce down a flight of steps — must read as a heavier
+   * landing than either alone and still not as a catapult.
+   */
+  const ceiling = cfg.landingKick * cfg.landingMaxVelocity
+  if (state.landing.velocity < -ceiling) state.landing.velocity = -ceiling
+  return kick
 }
 
 /* ------------------------------------------------------------------ *
@@ -596,6 +718,8 @@ export function snapFollowCamera(
   // A snap adopts whatever collision allows, with no deficit carried in from
   // before: a teleport must not arrive with the last wall's boom still pulled.
   state.boomDeficit = 0
+  // And it arrives with no settle still running. A teleport is not a landing.
+  snapSpring(state.landing, 0)
   state.boom = clamp(
     cfg.distance + cfg.sprintDistance * state.speedNorm.value + input.zoom,
     cfg.minDistance,
@@ -745,6 +869,25 @@ export function updateFollowCamera(
     pitchTargetRate,
   )
 
+  /* ---------------- the landing settle ---------------- */
+
+  /*
+   * Towards a dead zero, with no target velocity. That is the one case
+   * `stepSpring` is exact for at ANY step size — see the proof in spring.ts —
+   * so this channel contributes exactly nothing to the rig's frame-rate
+   * divergence, and the test measures that rather than assuming it.
+   */
+  if (state.landing.value !== 0 || state.landing.velocity !== 0) {
+    stepSpring(state.landing, 0, cfg.landingSmoothing, dt)
+    // Settled to inside a tenth of a millimetre: stop, so the rig is EXACTLY
+    // still when the player is still rather than asymptotically nearly still.
+    if (Math.abs(state.landing.value) < 1e-4 && Math.abs(state.landing.velocity) < 1e-4) {
+      state.landing.value = 0
+      state.landing.velocity = 0
+    }
+  }
+  const drop = clamp(state.landing.value, -cfg.landingMaxDrop, cfg.landingMaxDrop)
+
   /* ---------------- where it wants to be ---------------- */
 
   solveDesired(state, cfg, input, obstacles, dt)
@@ -877,7 +1020,9 @@ export function updateFollowCamera(
   stepSpring(state.look.z, aimZ, cfg.lookSmoothing, dt, cfg.maxFollowSpeed, aimVelZ)
 
   let x = state.posX.value
-  let y = state.posY.value
+  // The settle rides ON TOP of the follow spring's answer, so the spring's own
+  // state stays clean: every write-back below removes it again.
+  let y = state.posY.value + drop
   let z = state.posZ.value
 
   /*
@@ -905,9 +1050,11 @@ export function updateFollowCamera(
         y = aimY + dy * hit
         z = aimZ + dz * hit
         // Write back, or the spring integrates from a position it is not at and
-        // the clamp has to fight the same metre of travel every frame.
+        // the clamp has to fight the same metre of travel every frame. MINUS
+        // the settle: the follow spring does not own that offset, and baking it
+        // in would leave the lens permanently low once the settle decayed.
         state.posX.value = x
-        state.posY.value = y
+        state.posY.value = y - drop
         state.posZ.value = z
       }
     }
@@ -919,8 +1066,15 @@ export function updateFollowCamera(
   const floor = floorUnder(cfg, input, x, z)
   if (y < floor) {
     y = floor
-    state.posY.value = floor
+    state.posY.value = floor - drop
     if (state.posY.velocity < 0) state.posY.velocity = 0
+    /*
+     * A settle that has been stopped by the floor must stop PUSHING at it, or
+     * the lens sits pinned to the clearance height for the rest of the decay
+     * and then steps back up when it expires. Killing the downward velocity
+     * leaves the dip to unwind from where it got to.
+     */
+    if (state.landing.velocity < 0) state.landing.velocity = 0
   }
 
   /* ---------------- NaN containment ---------------- */
@@ -967,6 +1121,12 @@ export function updateFollowCamera(
  * is handed instead of for whichever rig was updated last. With one camera in
  * the scene that distinction never bites; with the lobby camera and the follow
  * camera both alive during the entry transition, it does.
+ *
+ * INCLUDES the landing settle, which is a real displacement of the lens from
+ * where the framing asked for it. For the spring lag alone — the v * smoothTime
+ * weight — read `state.posY.value` against `state.wantY` directly; the settle is
+ * deliberately not in either of those, which is the whole point of it being a
+ * separate channel.
  */
 export function followLag(state: FollowCameraState): number {
   const dx = state.x - state.wantX

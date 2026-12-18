@@ -4,7 +4,9 @@ import {
   SPEED_RAMP,
   SPRINT_SPEED,
   WALK_SPEED,
+  holdGain,
   speedForHold,
+  terrainPace,
 } from '../../src/world/avatar/speed'
 import { SPRINT_SPEED as GAIT_SPRINT } from '../../src/world/avatar/body/gait'
 
@@ -75,6 +77,32 @@ describe('progressive walking speed', () => {
      * imports. If this fails, someone has reintroduced a copy.
      */
     expect(SPRINT_SPEED).toBe(GAIT_SPRINT)
+  })
+
+  it('stays terrain-blind, and leaves the hill to the terrain layer', () => {
+    /*
+     * THE DIVISION OF LABOUR, pinned where the ramp lives.
+     *
+     * `speedForHold` is a function of held seconds and nothing else: the stage
+     * boundaries above are a property of the BODY winding up, not of the ground
+     * it is winding up on. A hill reaches the ramp through two doors and only
+     * two -- `holdGain` scaling how fast `heldSeconds` accrues, and
+     * `terrainPace` scaling the speed that comes out -- and keeping them out of
+     * here is what lets every assertion above stay a statement about the curve's
+     * shape. If someone threads a grade argument into `speedForHold`, the
+     * smoothstep boundaries and the no-gear-change test stop meaning anything,
+     * because they would then hold only for level ground.
+     */
+    // Any uphill grade will do here; the real one is measured off the jetty in
+    // slopeCost.test.ts rather than retyped into a second test file.
+    const tax = terrainPace(0.2, 1)
+    expect(tax).toBeLessThan(1)
+    expect(speedForHold(60) * tax).toBeLessThan(SPRINT_SPEED)
+    expect(holdGain(0.2, 1)).toBe(tax)
+    // And on the level both doors are shut, exactly, so nothing above moves.
+    expect(terrainPace(0, 1)).toBe(1)
+    expect(holdGain(0, 1)).toBe(1)
+    expect(speedForHold(60) * terrainPace(0, 1)).toBe(SPRINT_SPEED)
   })
 
   it('survives hostile hold times without producing a non-finite speed', () => {

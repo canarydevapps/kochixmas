@@ -46,6 +46,9 @@ import {
   type Material,
 } from 'three'
 import layoutUrl from '../../../data/marine-drive-layout.json?url'
+// The one gravity constant. A two-wheeler's lean angle is the same 9.81 the
+// player falls under; see src/world/avatar/physics/gravity.ts.
+import { GRAVITY } from '../avatar/physics/gravity'
 import Barricades, { buildBarricades } from './barricades'
 import { TrafficSim, type StaticObstacle } from './driving'
 import { buildParkedVehicles } from './parked'
@@ -709,7 +712,7 @@ function TrafficWorld({
       if (model.klass === 'two-wheeler') {
         const lateral = (agent.speed * agent.speed * Math.tan(agent.steer)) / model.wheelbase
         // Positive steer is left, and leaning left means rolling about -z.
-        roll = -Math.atan2(lateral, 9.81)
+        roll = -Math.atan2(lateral, GRAVITY)
         roll = Math.max(-0.55, Math.min(0.55, roll))
       }
 

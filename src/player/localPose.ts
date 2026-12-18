@@ -19,9 +19,45 @@ export type LocalPose = {
   heading: number
   /** Metres per second. */
   speed: number
+  /**
+   * The body has no ground under it. A LEVEL, written every frame: a reader
+   * that misses a frame still sees the right answer on the next one.
+   */
+  airborne: boolean
+  /**
+   * THE LANDING MAILBOX. Downward speed at contact in m/s, from
+   * `avatar/physics`, written on the one frame the body touches down and
+   * CLEARED BY ITS CONSUMER.
+   *
+   * An EDGE, not a level, which is why it is a mailbox and the field above is
+   * not: `onMove` reports at 10 Hz and a landing is one frame, so a consumer
+   * polling the pose would miss five landings in six. It has exactly one
+   * consumer — spatial audio, which already ticks every frame — and the clear
+   * is part of the contract rather than a liberty: leaving it set would sound
+   * the same arrival on every subsequent frame.
+   */
+  impact: number
 }
 
-export const localPose: LocalPose = { x: 0, z: 0, heading: 0, speed: 0 }
+export const localPose: LocalPose = {
+  x: 0,
+  z: 0,
+  heading: 0,
+  speed: 0,
+  airborne: false,
+  impact: 0,
+}
+
+/**
+ * Publish the body's VERTICAL state. Separate from `setLocalPose` because it
+ * comes from a different place (the physics layer rather than the move solver)
+ * and on a different schedule, and because `impact` is an edge: pass the
+ * arrival speed on the one frame `BodyVertical.landed` is true and 0 otherwise.
+ */
+export function setLocalVertical(airborne: boolean, impact = 0): void {
+  localPose.airborne = airborne
+  if (impact > 0) localPose.impact = impact
+}
 
 export function setLocalPose(x: number, z: number, heading: number, speed: number): void {
   localPose.x = x

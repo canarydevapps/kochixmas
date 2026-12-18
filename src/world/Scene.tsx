@@ -19,6 +19,7 @@ import RainbowBridge from './marine/bridge'
 import BridgeOverlook from './marine/overlook'
 import { Boats } from './marine/boats'
 import JettyPier from './marine/jetty'
+import BoatJetty from './marine/boatjetty'
 import { waterHeightAt } from './marine/water'
 import {
   TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, BOAT_LANES, LANE_HALF_WIDTH, CRUISE_LANE,
@@ -28,6 +29,7 @@ import RainTree from './RainTree'
 import SkyDome from './SkyDome'
 import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
+import { surfaceSpeedFactor } from './avatar/speed'
 import FortKochiCity from './city'
 import Pappanji from './pappanji'
 import Stalls from './shops/Stalls'
@@ -627,6 +629,16 @@ function Scene({
       */}
       <BridgeOverlook night={night} bridge={BRIDGE_NAV} />
 
+      {/*
+        The SECOND jetty: the boat landing at the bridge foot, on the
+        promenade's water side. A flat sibling like everything else marine --
+        it works in world metres and derives its own frame from
+        composition.WALKWAY's last point, so it follows the crossing and the
+        promenade wherever either one moves next. No transform, no geometry
+        props.
+      */}
+      <BoatJetty night={night} />
+
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
         {night > 0.35 && <SkyLanterns />}
         {night > 0.3 ? (
@@ -665,8 +677,16 @@ function Scene({
            * Sand drags, paving does not. The audio engine already classifies
            * every point against the survey, so walking speed and footstep sound
            * come from the same source of truth rather than two guesses.
+           *
+           * The FACTOR is now `speed.ts`'s, not a hand-set 0.65: it is 1/eta
+           * from the terrain coefficients, which puts sand at 0.667 — within
+           * 2.6% of the number that was here, i.e. the hand-set figure
+           * vindicated rather than replaced, and now derived for every other
+           * surface as well instead of only for sand. It is also the ONLY
+           * place the player is charged for the ground; see the long note in
+           * the controller's movement block for the double tax this ended.
            */
-          surfaceSpeedAt={(x, z) => (audio.surfaceAt(x, z) === 'sand' ? 0.65 : 1)}
+          surfaceSpeedAt={(x, z) => surfaceSpeedFactor(audio.surfaceAt(x, z))}
           onMove={(report) => {
             // One report, three consumers. The vector is reused by the
             // controller, so everything here reads it immediately rather

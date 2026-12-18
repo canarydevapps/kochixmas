@@ -15,16 +15,24 @@ import {
 import { createRng } from '../../layout'
 import { FESTOON_POSTS, buildLighting, lampBrightness } from './Lighting'
 import {
+  APPROACH_LAMPS,
+  APPROACH_PATHS,
   BENCHES,
   CANOPIES,
   ENTRANCES,
   EQUIPMENT,
   FORT,
+  GATE,
+  HEDGE,
   LAMPS,
   PALETTE,
-  PARK,
   PARK_CENTRE,
+  PARK_CORNERS,
+  PARK_EDGE_INWARD,
+  PARK_LAYOUT,
+  PARK_LENGTH,
   PATHS,
+  parkToWorld,
   type EquipmentPiece,
   type PartList,
   canopyClearanceAt,
@@ -33,8 +41,9 @@ import {
   distanceToCanopy,
   distanceToFort,
   faceTowards,
+  hedgeRuns,
   isInsidePark,
-  parkEastEdgeAt,
+  placePoint,
 } from './site'
 import { buildCanopy, buildPalm } from './structures'
 
@@ -86,6 +95,23 @@ const DETAIL_RANGE = 650
  * them. Daylight is unaffected: it scales with `night`.
  */
 const LAMP_WASH_COLOR = '#ffb070'
+
+/**
+ * The park's centre in WORLD metres — the frame the camera is in.
+ *
+ * `PARK_CENTRE` is a survey-frame point, because the park is built in the
+ * survey frame and carried onto the composed site by `Scene.tsx`'s one group
+ * offset. The CAMERA is not inside that group, so comparing its position
+ * against `PARK_CENTRE` measured a distance between two different frames: a
+ * constant ~1.7 km, from anywhere, which is past every range below. The result
+ * was silent and total — the festoon bulbs and their haze never drew and the
+ * swings never animated, at any distance, including standing in the park.
+ *
+ * Pre-existing, and it survived the park's move across the canal unchanged
+ * (both frames moved together), but the move is what makes it matter: the park
+ * is now somewhere a visitor walks to on purpose.
+ */
+const PARK_CENTRE_WORLD = parkToWorld(PARK_CENTRE[0], PARK_CENTRE[2])
 
 /**
  * A horizontal quad from four world (x, z) corners. Winding is corrected from
@@ -207,25 +233,17 @@ function distanceToSegment(x: number, z: number, from: Vec2, to: Vec2): number {
 type Parts = PartList
 
 /**
- * The four corners of the park's extent, clockwise from the north-west.
+ * The four corners of the park's extent, and the way in from each edge.
  *
- * The east side is not a bbox edge: the surveyed ground boundary slides ~15 m
- * eastwards over the park's length, so its two corners have different x.
+ * BOTH IMPORTED. They used to be written out here as the layout's own four
+ * edges plus a hand-kept table of axis directions `[0, 1], [-1, 0], ...`. The
+ * park has since taken a quarter turn onto Land 2, which turns every one of
+ * those vectors, and a stale inward normal is the quiet kind of wrong — the
+ * kerb band and the planting verge would simply be laid on the outside of the
+ * boundary. `site.ts` derives both from the placed polygon.
  */
-const EDGE_CORNERS: readonly Vec2[] = [
-  [PARK.west, PARK.north],
-  [parkEastEdgeAt(PARK.north), PARK.north],
-  [parkEastEdgeAt(PARK.south), PARK.south],
-  [PARK.west, PARK.south],
-]
-
-/** Unit vector pointing into the park from each edge, in corner order. */
-const EDGE_INWARD: readonly Vec2[] = [
-  [0, 1],
-  [-1, 0],
-  [0, -1],
-  [1, 0],
-]
+const EDGE_CORNERS: readonly Vec2[] = PARK_CORNERS
+const EDGE_INWARD: readonly Vec2[] = PARK_EDGE_INWARD
 
 /** Metres of kerb, measured across the boundary line into the park. */
 const EDGE_KERB_WIDTH = 0.6
@@ -325,6 +343,120 @@ function buildLampPost(steel: Parts, at: Vec2, height: number, rng: () => number
   })
 }
 
+/**
+ * The boundary hedge, as a row of clipped blocks along every planted run.
+ *
+ * Built into the PLANTING batch, not a mesh of its own: the park's draw-call
+ * budget is six and a hedge is a green thing, so it joins the shrubs, the
+ * ornamental trees and the palms in the one baked geometry. The blocks are
+ * jittered in height and breadth because a municipal hedge is cut by hand.
+ */
+function buildHedge(planting: Parts, rng: () => number): void {
+  for (const run of hedgeRuns()) {
+    const dx = run.to[0] - run.from[0]
+    const dz = run.to[1] - run.from[1]
+    const length = Math.hypot(dx, dz)
+    if (length < 1e-6) continue
+    const heading = Math.atan2(dz, dx)
+    // 1.2 m blocks, so a long run reads as a clipped line and a short return
+    // beside a gateway still gets at least one.
+    const blocks = Math.max(1, Math.round(length / 1.2))
+    for (let i = 0; i < blocks; i += 1) {
+      const t = (i + 0.5) / blocks
+      const height = HEDGE.height * (0.92 + rng() * 0.14)
+      planting.add(
+        new BoxGeometry(length / blocks + 0.06, height, HEDGE.thickness * (0.9 + rng() * 0.2)),
+        rng() > 0.45 ? PALETTE.shrubDark : PALETTE.shrubLight,
+        {
+          position: [run.from[0] + dx * t, height / 2, run.from[1] + dz * t],
+          // Local +x along the run: rotation-y sends +x to (cos y, 0, -sin y).
+          rotation: [0, -heading, 0],
+          shade: 0.8 + rng() * 0.3,
+        },
+      )
+    }
+  }
+}
+
+/**
+ * The main gate: two piers, a lintel, and the signboard the brief asks for.
+ *
+ * Built square to `GATE.into`, so it turns with the gate rather than with the
+ * world. The board itself is two plates — the English name over the Malayalam
+ * — in the pale enamel a municipal park sign is painted in; the lettering is
+ * not modelled, because at the distance this is read from a painted plate IS
+ * the sign, and twelve glyph extrusions would cost more than the whole gate.
+ */
+function buildGate(masonry: Parts, steel: Parts): void {
+  const cos = Math.cos(GATE.into)
+  const sin = Math.sin(GATE.into)
+  // Across the opening: the gate's left-hand direction in plan.
+  const ax = -sin
+  const az = cos
+  const yaw = -GATE.into
+  const half = GATE.width / 2 + GATE.pier / 2
+
+  for (const side of [-1, 1]) {
+    const px = GATE.at[0] + ax * half * side
+    const pz = GATE.at[1] + az * half * side
+    masonry.add(new BoxGeometry(GATE.pier, GATE.pierHeight, GATE.pier), PALETTE.concrete, {
+      position: [px, GATE.pierHeight / 2, pz],
+      rotation: [0, yaw, 0],
+      shade: 0.9,
+    })
+    // A moulded cap, so the pier does not read as a packing crate.
+    masonry.add(new BoxGeometry(GATE.pier + 0.22, 0.16, GATE.pier + 0.22), PALETTE.kerbWhite, {
+      position: [px, GATE.pierHeight + 0.08, pz],
+      rotation: [0, yaw, 0],
+      shade: 0.95,
+    })
+  }
+
+  // The lintel across the opening, at pier height.
+  masonry.add(
+    new BoxGeometry(0.3, GATE.lintelDepth, GATE.width + GATE.pier * 2),
+    PALETTE.concrete,
+    {
+      position: [GATE.at[0], GATE.pierHeight - GATE.lintelDepth / 2, GATE.at[1]],
+      rotation: [0, yaw, 0],
+      shade: 0.86,
+    },
+  )
+
+  // The signboard, standing on the lintel, facing the approach.
+  masonry.add(new BoxGeometry(0.1, GATE.signHeight, GATE.signWidth), PALETTE.steelGreen, {
+    position: [GATE.at[0], GATE.pierHeight + GATE.signHeight / 2, GATE.at[1]],
+    rotation: [0, yaw, 0],
+    shade: 0.95,
+  })
+  // Two pale plates on its face: "Park" over the Malayalam, as asked.
+  for (const [i, y] of [GATE.signHeight * 0.68, GATE.signHeight * 0.3].entries()) {
+    masonry.add(
+      new BoxGeometry(0.04, GATE.signHeight * 0.26, GATE.signWidth * (i === 0 ? 0.5 : 0.72)),
+      PALETTE.canopyWhite,
+      {
+        position: [
+          GATE.at[0] - cos * 0.07,
+          GATE.pierHeight + y,
+          GATE.at[1] - sin * 0.07,
+        ],
+        rotation: [0, yaw, 0],
+      },
+    )
+  }
+
+  // Short railing returns, where the queue lane meets the piers.
+  for (const side of [-1, 1]) {
+    const rootX = GATE.at[0] + ax * (half + GATE.pier / 2) * side
+    const rootZ = GATE.at[1] + az * (half + GATE.pier / 2) * side
+    steel.add(new BoxGeometry(0.06, 0.9, 2.2), PALETTE.steelGreen, {
+      position: [rootX - cos * 1.1, 0.45, rootZ - sin * 1.1],
+      rotation: [0, yaw, 0],
+      shade: 0.88,
+    })
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Component
  * ------------------------------------------------------------------ */
@@ -345,8 +477,9 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
      * eastern boundary of Veli Ground rather than its bounding box.      */
     ground.add(flatQuad(EDGE_CORNERS, 0.015), PALETTE.grass, { shade: 0.95 })
 
-    /* --- Paving --- */
-    for (const run of PATHS) {
+    /* --- Paving. The park's own runs, then the approach walk from the --- *
+     * bridge's Land 2 ramp foot, which is laid in the same stone.           */
+    for (const run of [...PATHS, ...APPROACH_PATHS]) {
       ground.add(flatQuad(strip(run.from, run.to, run.width), 0.05), PALETTE.paver, {
         shade: 0.88 + rng() * 0.2,
       })
@@ -407,8 +540,14 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       buildBin(steel, [bench.x + 1.3, bench.z + 0.4], rng)
     }
 
-    /* --- Lamp posts and festoon posts --- */
-    for (const lamp of LAMPS) buildLampPost(steel, [lamp.x, lamp.z], lamp.height, rng)
+    /* --- The main gate: piers, lintel and the "Park" signboard --- */
+    buildGate(masonry, steel)
+
+    /* --- Lamp posts and festoon posts. The approach's street lamps are --- *
+     * the same fitting on a taller post, so they share the builder.        */
+    for (const lamp of [...LAMPS, ...APPROACH_LAMPS]) {
+      buildLampPost(steel, [lamp.x, lamp.z], lamp.height, rng)
+    }
     for (const post of FESTOON_POSTS) {
       steel.add(new CylinderGeometry(0.05, 0.07, post.height, 7, 1), PALETTE.steelYellow, {
         position: [post.x, post.height / 2, post.z],
@@ -503,14 +642,27 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
       }
     }
 
-    /* The verge is counted as the baseline so the lawn sampler below still
-     * plants its own quota instead of finding the budget already spent. */
+    /* --- The boundary hedge, over the verge it grew out of. --- */
+    buildHedge(planting, rng)
+
+    /* The verge and the hedge are counted as the baseline so the lawn sampler
+     * below still plants its own quota instead of finding the budget already
+     * spent. */
     const vergeParts = planting.length
 
-    const lawnLength = PARK.south - PARK.north - 4
+    /* SAMPLED IN THE PARK'S LAYOUT FRAME and then placed.
+     *
+     * The three samplers below walk a box 36 m across and `lawnLength` long,
+     * which is the park's own shape — a long strip with a narrow waist. Written
+     * against the PLACED bounding box it would be a box 132 m across and 43 m
+     * long with the two axes swapped, and the rejection sampler would spend its
+     * 900 attempts mostly outside the park. Sampling where the park was drawn
+     * and placing the result keeps the planting pattern identical to the one
+     * that was tuned, draw for draw, and keeps the rng sequence identical with
+     * it. */
+    const lawnLength = PARK_LENGTH - 4
     for (let attempt = 0; attempt < 900 && planting.length < vergeParts + 64; attempt++) {
-      const x = PARK.west + 1 + rng() * 36
-      const z = PARK.north + 2 + rng() * lawnLength
+      const [x, z] = placePoint(PARK_LAYOUT.west + 1 + rng() * 36, PARK_LAYOUT.north + 2 + rng() * lawnLength)
       if (!isClear(x, z, 0.8)) continue
       const spread = 0.5 + rng() * 0.55
       planting.add(
@@ -528,8 +680,7 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     // round-crowned ones on the lawn. Never another rain tree.
     let trees = 0
     for (let attempt = 0; attempt < 600 && trees < 18; attempt++) {
-      const x = PARK.west + 2 + rng() * 34
-      const z = PARK.north + 4 + rng() * (lawnLength - 4)
+      const [x, z] = placePoint(PARK_LAYOUT.west + 2 + rng() * 34, PARK_LAYOUT.north + 4 + rng() * (lawnLength - 4))
       if (!isClear(x, z, 2.4)) continue
       const column = rng() > 0.42
       const height = column ? 5.2 + rng() * 2.2 : 3.6 + rng() * 1.6
@@ -559,8 +710,7 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     // them ever pushes a frond up through its underside.
     let palms = 0
     for (let attempt = 0; attempt < 700 && palms < 12; attempt++) {
-      const x = PARK.west + 3 + rng() * 32
-      const z = PARK.north + 6 + rng() * (lawnLength - 8)
+      const [x, z] = placePoint(PARK_LAYOUT.west + 3 + rng() * 32, PARK_LAYOUT.north + 6 + rng() * (lawnLength - 8))
       if (!isClear(x, z, 3.2)) continue
       const wanted = 6.2 + rng() * 2.8
       const ceiling = canopyClearanceAt(x, z) - 1.4
@@ -605,8 +755,8 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
   useFrame((state) => {
     const group = detail.current
     if (!group) return
-    const dx = state.camera.position.x - PARK_CENTRE[0]
-    const dz = state.camera.position.z - PARK_CENTRE[2]
+    const dx = state.camera.position.x - PARK_CENTRE_WORLD[0]
+    const dz = state.camera.position.z - PARK_CENTRE_WORLD[1]
     const visible = dx * dx + dz * dz < DETAIL_RANGE * DETAIL_RANGE
     if (group.visible !== visible) group.visible = visible
   })

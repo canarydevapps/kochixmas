@@ -11,7 +11,17 @@ import {
   updateGaitRig,
 } from '../../src/world/avatar/body/gait'
 import type { FootPose, FootstepSink } from '../../src/audio/footsteps'
-import { FOOTSTEP_LOOKAHEAD, createFootsteps } from '../../src/audio/footsteps'
+import {
+  FOOTSTEP_LOOKAHEAD,
+  LANDING_DOUBLE_VELOCITY,
+  LANDING_FULL_VELOCITY,
+  LANDING_GAIN_AT_THRESHOLD,
+  LANDING_GAIN_EXP,
+  LANDING_GAIN_MAX,
+  LANDING_MIN_VELOCITY,
+  LANDING_STEP_MUTE,
+  createFootsteps,
+} from '../../src/audio/footsteps'
 import { FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS } from '../../src/audio/footstepSynth'
 import { FOOTSTEP_BY_SURFACE, type Surface } from '../../src/audio/sources'
 import { PLACES, surfaceAt, toVeli } from '../../src/audio/site'
@@ -32,6 +42,7 @@ import {
   fromJettyFrame,
   inJettyFootprint,
 } from '../../src/world/marine/jetty/jettySite'
+import { GRAVITY, IMPACT_REFERENCE_SPEED, impactEnergyScale } from '../../src/world/avatar/physics'
 import { EQUIPMENT, PATHS, isInsidePark } from '../../src/world/veli/park/site'
 
 /**
@@ -59,6 +70,7 @@ type Shot = {
   readonly delay: number | undefined
   readonly x: number | undefined
   readonly z: number | undefined
+  readonly echo: number | undefined
 }
 
 /** A stand-in for the engine. Records, never throws, never needs a context. */
@@ -75,6 +87,7 @@ function recorder(accept = true): { sink: FootstepSink; shots: Shot[] } {
         delay: opts.delay,
         x: opts.x,
         z: opts.z,
+        echo: opts.echo,
       })
       return accept
     },
@@ -618,5 +631,484 @@ describe('the feet respect the audio engine contract', () => {
     )
     expect(src).not.toMatch(/const BASE_HEIGHT\s*=/)
     expect(src).toMatch(/import \{ BASE_HEIGHT \} from '\.\.\/world\/avatar\/body\/skeleton'/)
+  })
+})
+
+
+/* ------------------------------------------------------------------ *
+ * 6. ARRIVING. A fall is not a walk.
+ *
+ * The body has gravity now. The jetty head stands 2.40 m over the water and the
+ * fixed deck stands 1.55 m over the floating pontoon beside it, so walking off
+ * either is a real fall: sqrt(2 g h) is 6.86 m/s and 5.51 m/s. Before this the
+ * audio layer had no concept of arriving at all — the only thing it knew about
+ * a foot was how fast the body was going ALONG the ground, which is exactly the
+ * quantity a fall is independent of.
+ * ------------------------------------------------------------------ */
+
+/**
+ * A drop height turned into an arrival speed, using the BODY'S OWN GRAVITY —
+ * `avatar/physics` publishes the one copy of it, and a hand-written 9.81 here
+ * would be the same defect this file already pins three times over (the
+ * re-derived gait phase, the hand-measured bridge, the duplicated sprint
+ * speed). If the body ever falls at a different rate, this measurement moves
+ * with it instead of quietly testing the wrong world.
+ */
+const fallVelocity = (height: number) => Math.sqrt(2 * GRAVITY * height)
+const JETTY_HEAD_FALL = 2.4
+const DECK_TO_PONTOON_FALL = 1.55
+
+/** The gain the footstep law gives for a plant of hardness `impact`, without
+ *  the per-step jitter or the left/right trim. The curve this hands over from. */
+const footstepGain = (impact: number) => 0.34 + 0.82 * impact
+
+describe('a landing is not a footstep', () => {
+  it('a fall off the 2.40 m jetty head sounds nothing like a walking step', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    const pontoon = (): Surface => 'pontoon'
+
+    // A walking step on the same boards, for the comparison.
+    const rig = createGaitRig(0)
+    for (let i = 0; i < 400 && shots.length === 0; i++) {
+      updateGaitRig(rig, WALK_SPEED, 1 / 60, 0)
+      feet.update(1 / 60, POSE(WALK_SPEED), pontoon)
+    }
+    const step = shots[0]
+    expect(step, 'no walking step to compare against').toBeDefined()
+
+    shots.length = 0
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const voices = feet.land({ velocity: v, x: 0, z: 0 }, POSE(0), pontoon)
+    const strike = shots[0]
+
+    const db = (a: number, b: number) => 20 * Math.log10(a / b)
+    console.log(
+      `  2.40 m fall -> ${v.toFixed(2)} m/s on the pontoon: ${voices} voices, ` +
+        `gain ${strike.gain!.toFixed(3)} vs a walking step's ${step.gain!.toFixed(3)} ` +
+        `(+${db(strike.gain!, step.gain!).toFixed(1)} dB), ` +
+        `rate ${strike.rate!.toFixed(3)} vs ${step.rate!.toFixed(3)} ` +
+        `(${((1 / strike.rate! - 1) * 100).toFixed(0)} % longer), ` +
+        `echo ${strike.echo!.toFixed(2)} vs ${(step.echo ?? 0).toFixed(2)}`,
+    )
+
+    // Two voices: the body, and the trailing foot behind it.
+    expect(voices).toBe(2)
+    // Louder, and by a real amount rather than a nudge.
+    expect(db(strike.gain!, step.gain!)).toBeGreaterThan(6)
+    // LONGER AND LOWER, which is the half that does not cost headroom.
+    expect(strike.rate!).toBeLessThan(0.8)
+    expect(strike.rate!).toBeLessThan(step.rate! - 0.15)
+    // Both feet under your own body, not one of them off to the side.
+    expect(strike.pan).toBe(0)
+    expect(Math.abs(step.pan!)).toBeGreaterThan(0)
+    // And it is the SURFACE's own rendering, not a generic thud.
+    expect(strike.id).toBe(FOOTSTEP_BY_SURFACE.pontoon)
+  })
+
+  it('scales with impact velocity and not with ground speed', () => {
+    /*
+     * THE NEGATIVE CONTROL for the whole change. The old world had one dial —
+     * how fast you were moving along the ground — and a fall is precisely the
+     * event that dial cannot see. So: the same arrival at a standstill and at a
+     * sprint must sound IDENTICAL, and two different arrivals at the same
+     * ground speed must not. Revert `land` to a speed lookup and the first pair
+     * diverges and the second pair collapses.
+     */
+    const at = (velocity: number, speed: number) => {
+      const { sink, shots } = recorder()
+      const feet = createFootsteps(sink)
+      feet.land({ velocity, x: 0, z: 0 }, POSE(speed), GRASS)
+      return shots[0].gain!
+    }
+
+    const still = at(fallVelocity(JETTY_HEAD_FALL), 0)
+    const sprinting = at(fallVelocity(JETTY_HEAD_FALL), SPRINT_SPEED)
+    const gentler = at(fallVelocity(DECK_TO_PONTOON_FALL), 0)
+
+    console.log(
+      `  6.86 m/s at a standstill ${still.toFixed(4)}, at a sprint ${sprinting.toFixed(4)}; ` +
+        `5.51 m/s at a standstill ${gentler.toFixed(4)}`,
+    )
+    expect(sprinting).toBe(still)
+    expect(gentler).toBeLessThan(still * 0.95)
+  })
+
+  it('follows the published law exactly, with the ceiling the limiter forces', () => {
+    const gainFor = (velocity: number) => {
+      const { sink, shots } = recorder()
+      createFootsteps(sink).land({ velocity, x: 0, z: 0 }, POSE(0), GRASS)
+      return shots[0]?.gain
+    }
+    for (const v of [2, 3, 5, fallVelocity(JETTY_HEAD_FALL), 11]) {
+      const want = Math.min(
+        LANDING_GAIN_AT_THRESHOLD * Math.pow(v / LANDING_MIN_VELOCITY, LANDING_GAIN_EXP),
+        LANDING_GAIN_MAX,
+      )
+      expect(gainFor(v)).toBeCloseTo(want, 12)
+    }
+    // A 40 m/s arrival — nothing in the world can produce one — must saturate,
+    // not scream. The master chain ends in a limiter and asking it for ten
+    // times the level of a footstep would duck the entire mix to pay for it.
+    expect(gainFor(40)).toBe(LANDING_GAIN_MAX)
+    console.log(
+      `  gain law: ${LANDING_MIN_VELOCITY} m/s -> ${LANDING_GAIN_AT_THRESHOLD}, ` +
+        `6.86 -> ${gainFor(6.86)!.toFixed(3)}, saturates at ${LANDING_GAIN_MAX}`,
+    )
+  })
+
+  it('is an energy law already, which is why the exponent is not 2', () => {
+    /*
+     * The physics layer publishes `impactEnergyScale(v) = (v / 6.86)^2` and asks
+     * audio to scale by it, because the work the legs absorb goes as v^2. The
+     * work does. The GAIN does not, and the two are not the same quantity:
+     * `gain` is a linear amplitude multiplier and acoustic energy goes as
+     * amplitude squared, so an amplitude proportional to v is ALREADY an energy
+     * proportional to v^2.
+     *
+     * This test measures both halves of that: that the radiated energy really
+     * does rise as a power of v, and what the squared law would cost if it were
+     * applied to the gain instead — every arrival in the world pinned to the
+     * ceiling and indistinguishable from every other.
+     */
+    const gainFor = (velocity: number) => {
+      const { sink, shots } = recorder()
+      createFootsteps(sink).land({ velocity, x: 0, z: 0 }, POSE(0), GRASS)
+      return shots[0].gain!
+    }
+    const pontoon = fallVelocity(DECK_TO_PONTOON_FALL)
+    const head = fallVelocity(JETTY_HEAD_FALL)
+
+    // The reference speed the physics layer normalises to IS this fall: the
+    // same 2.40 m, so the two modules are talking about the same event.
+    expect(head).toBeCloseTo(IMPACT_REFERENCE_SPEED, 9)
+
+    // Energy, which is amplitude squared, rises as v^(2 * exponent).
+    const energyRatio = (gainFor(head) / gainFor(pontoon)) ** 2
+    expect(energyRatio).toBeCloseTo((head / pontoon) ** (2 * LANDING_GAIN_EXP), 6)
+
+    /*
+     * And the counterfactual, as a number rather than an opinion: a squared law
+     * normalised to hand over at LANDING_MIN_VELOCITY puts BOTH falls — and
+     * anything over a 0.44 m drop — hard against the ceiling, where they are
+     * all the same sound.
+     */
+    const squared = (v: number) =>
+      Math.min(
+        (LANDING_GAIN_AT_THRESHOLD * impactEnergyScale(v)) / impactEnergyScale(LANDING_MIN_VELOCITY),
+        LANDING_GAIN_MAX,
+      )
+    console.log(
+      `  1.55 m vs 2.40 m fall: published law ${gainFor(pontoon).toFixed(3)} vs ` +
+        `${gainFor(head).toFixed(3)} (${(20 * Math.log10(gainFor(head) / gainFor(pontoon))).toFixed(1)} dB apart, ` +
+        `radiated energy x${energyRatio.toFixed(2)}); a squared gain law would give ` +
+        `${squared(pontoon).toFixed(3)} vs ${squared(head).toFixed(3)} — both clamped, 0.0 dB apart`,
+    )
+    expect(squared(pontoon)).toBe(LANDING_GAIN_MAX)
+    expect(squared(head)).toBe(LANDING_GAIN_MAX)
+    expect(squared(fallVelocity(0.45))).toBe(LANDING_GAIN_MAX)
+    // The published law keeps them apart, and keeps both off the ceiling.
+    expect(gainFor(head)).toBeLessThan(LANDING_GAIN_MAX)
+    expect(20 * Math.log10(gainFor(head) / gainFor(pontoon))).toBeGreaterThan(1)
+  })
+
+  it('hands over from the footstep without a step in loudness', () => {
+    // At the threshold the two systems meet. A kerb must not be louder than a
+    // sprint or quieter than a stroll, or the hand-over is audible as a glitch.
+    const { sink, shots } = recorder()
+    createFootsteps(sink).land({ velocity: LANDING_MIN_VELOCITY + 1e-6, x: 0, z: 0 }, POSE(0), GRASS)
+    const landing = shots[0].gain!
+    const walk = footstepGain(0.45)
+    console.log(
+      `  hand-over: landing ${landing.toFixed(3)} vs a walking footstep ${walk.toFixed(3)}`,
+    )
+    expect(landing).toBeGreaterThan(walk * 0.85)
+    expect(landing).toBeLessThan(walk * 1.15)
+  })
+
+  it('leaves a soft arrival to the footstep that is already sounding', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    // The end of a sprint stride's own flight phase, which is NOT a landing.
+    expect(feet.land({ velocity: 1.2, x: 0, z: 0 }, POSE(SPRINT_SPEED), GRASS)).toBe(0)
+    expect(feet.land({ velocity: LANDING_MIN_VELOCITY, x: 0, z: 0 }, POSE(0), GRASS)).toBe(0)
+    expect(shots).toHaveLength(0)
+    expect(feet.stats().landings).toBe(0)
+  })
+
+  it('lays the trailing foot in behind the body, and only above a real drop', () => {
+    const drop = (velocity: number) => {
+      const { sink, shots } = recorder()
+      createFootsteps(sink).land({ velocity, x: 0, z: 0 }, POSE(0), GRASS)
+      return shots
+    }
+    // A kerb is one foot. A fall is two, and they are not simultaneous.
+    expect(drop(LANDING_DOUBLE_VELOCITY - 0.2)).toHaveLength(1)
+    const hard = drop(fallVelocity(JETTY_HEAD_FALL))
+    expect(hard).toHaveLength(2)
+    const gap = hard[1].delay! - hard[0].delay!
+    console.log(`  trailing foot lands ${(gap * 1000).toFixed(1)} ms behind the first`)
+    expect(gap).toBeGreaterThan(0.005)
+    expect(gap).toBeLessThan(0.06)
+    // Quieter than the first, and it is the second foot rather than a copy.
+    expect(hard[1].gain!).toBeLessThan(hard[0].gain! * 0.8)
+    expect(hard[1].variant).not.toBe(hard[0].variant)
+  })
+
+  it('rings on the hollow decks and does not on the ground', () => {
+    const echoOn = (surface: Surface) => {
+      const { sink, shots } = recorder()
+      createFootsteps(sink).land(
+        { velocity: fallVelocity(JETTY_HEAD_FALL), x: 0, z: 0 },
+        POSE(0),
+        () => surface,
+      )
+      return shots[0].echo ?? 0
+    }
+    // The jetty's timber, its floating dock and the bridge's hollow box deck are
+    // structures over water. Grass, sand, stone and rubber matting are not.
+    for (const surface of ['wood', 'pontoon', 'bridge'] as const) {
+      expect(echoOn(surface), surface).toBeGreaterThan(0.2)
+    }
+    for (const surface of ['grass', 'sand', 'stone', 'matting', 'tar'] as const) {
+      expect(echoOn(surface), surface).toBe(0)
+    }
+    console.log(
+      `  echo send: pontoon ${echoOn('pontoon').toFixed(2)}, bridge ${echoOn('bridge').toFixed(2)}, ` +
+        `matting ${echoOn('matting').toFixed(2)}, grass ${echoOn('grass').toFixed(2)}`,
+    )
+  })
+
+  it('asks only for renderings that exist, and never the same one twice running', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    for (let i = 0; i < 200; i++) {
+      feet.land({ velocity: 2 + (i % 9), x: 0, z: 0 }, POSE(0), GRASS)
+      feet.update(1 / 60, POSE(WALK_SPEED), GRASS)
+    }
+    expect(shots.length).toBeGreaterThan(200)
+    for (const shot of shots) {
+      expect(shot.variant).toBeGreaterThanOrEqual(0)
+      expect(shot.variant).toBeLessThan(FOOTSTEP_VARIANTS)
+    }
+    for (let i = 1; i < shots.length; i++) {
+      expect(shots[i].variant, `shot ${i} repeated the last rendering`).not.toBe(
+        shots[i - 1].variant,
+      )
+    }
+  })
+
+  it('is scuffier than a footstep, because an arrival is not a placed foot', () => {
+    const scuffRate = (fire: (feet: ReturnType<typeof createFootsteps>) => void) => {
+      const { sink, shots } = recorder()
+      const feet = createFootsteps(sink)
+      for (let i = 0; i < 600; i++) fire(feet)
+      const scuffs = shots.filter((s) => (s.variant ?? 0) >= FOOTSTEP_SCUFF_FIRST).length
+      return scuffs / shots.length
+    }
+    const walking = scuffRate((feet) => feet.update(1 / 60, POSE(WALK_SPEED), GRASS))
+    const landing = scuffRate((feet) =>
+      feet.land({ velocity: fallVelocity(JETTY_HEAD_FALL), x: 0, z: 0 }, POSE(0), GRASS),
+    )
+    console.log(
+      `  scuffed renderings: walking ${(walking * 100).toFixed(0)} %, ` +
+        `landing ${(landing * 100).toFixed(0)} %`,
+    )
+    expect(landing).toBeGreaterThan(walking + 0.2)
+  })
+
+  it('counts, places and times the arrival the way a plant is counted', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const age = 0.004
+    feet.land({ velocity: v, x: 12.5, z: -3.25, age }, POSE(0), GRASS)
+    expect(shots[0].x).toBe(12.5)
+    expect(shots[0].z).toBe(-3.25)
+    // The same sub-frame correction the feet use: scheduled a lookahead out,
+    // less however long before the end of the frame the contact happened.
+    expect(shots[0].delay).toBeCloseTo(FOOTSTEP_LOOKAHEAD - age, 12)
+    const stats = feet.stats()
+    expect(stats.landings).toBe(1)
+    expect(stats.lastImpact).toBeCloseTo(v, 12)
+    // Position defaults to the body when the physics layer does not supply one.
+    feet.land({ velocity: v }, { x: 7, z: 8, heading: 0, speed: 0 }, GRASS)
+    expect(shots[2].x).toBe(7)
+    expect(shots[2].z).toBe(8)
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * 7. Nothing sounds while there is no ground under you
+ * ------------------------------------------------------------------ */
+
+describe('the feet are silent in the air', () => {
+  it('does not walk on the way down', () => {
+    /*
+     * The first thing gravity bought, before this gate existed: footsteps all
+     * the way down a 2.4 m fall. `update` steps the gait from the GROUND SPEED,
+     * and a body flying off the end of the jetty still has one.
+     */
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    feet.setAirborne(true)
+    for (let i = 0; i < 180; i++) feet.update(1 / 60, POSE(SPRINT_SPEED), GRASS)
+    const stats = feet.stats()
+    console.log(
+      `  3 s airborne at a sprint: ${shots.length} sounds, ${stats.suppressed} plants suppressed`,
+    )
+    expect(shots).toHaveLength(0)
+    expect(stats.steps).toBe(0)
+    // ...and the plants really were happening, so the gate is doing work.
+    expect(stats.suppressed).toBeGreaterThan(5)
+    expect(stats.airborne).toBe(true)
+  })
+
+  it('keeps the gait in lockstep while it is silent, so it lands in phase', () => {
+    /*
+     * Suppressing the SOUND must not suppress the integration: the audio rig is
+     * the renderer's own solver stepped a second time (see the module header),
+     * and if it stopped while the body was in the air it would come down a
+     * different distance through the stride than the legs on screen.
+     */
+    const reference = createGaitRig(0)
+    const { sink } = recorder()
+    const feet = createFootsteps(sink)
+    feet.setAirborne(true)
+    for (let i = 0; i < 180; i++) {
+      updateGaitRig(reference, SPRINT_SPEED, 1 / 60, 0)
+      feet.update(1 / 60, POSE(SPRINT_SPEED), GRASS)
+    }
+    console.log(
+      `  phase after 3 s in the air: gait ${reference.phase.toFixed(9)}, ` +
+        `feet ${feet.stats().phase.toFixed(9)}`,
+    )
+    expect(feet.stats().phase).toBeCloseTo(reference.phase, 12)
+  })
+
+  it('walks again the moment the ground comes back', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    feet.setAirborne(true)
+    for (let i = 0; i < 60; i++) feet.update(1 / 60, POSE(WALK_SPEED), GRASS)
+    expect(shots).toHaveLength(0)
+    feet.setAirborne(false)
+    for (let i = 0; i < 120; i++) feet.update(1 / 60, POSE(WALK_SPEED), GRASS)
+    expect(shots.length).toBeGreaterThan(0)
+    expect(feet.stats().airborne).toBe(false)
+  })
+
+  it('does not flam: a landing and the plant under it are one sound, not two', () => {
+    /*
+     * The frame the body arrives, the gait plants a foot too — correctly, a
+     * foot really did hit the ground. Sounding both is a flam, and a flam under
+     * a landing reads as a stumble. Whichever order the controller calls them
+     * in, exactly the landing is heard.
+     */
+    const run = (landFirst: boolean) => {
+      const { sink, shots } = recorder()
+      const feet = createFootsteps(sink)
+      feet.setAirborne(true)
+      // Wind the gait up to where it is about to plant.
+      for (let i = 0; i < 90; i++) feet.update(1 / 60, POSE(SPRINT_SPEED), GRASS)
+      shots.length = 0
+      const v = fallVelocity(JETTY_HEAD_FALL)
+      if (landFirst) {
+        feet.land({ velocity: v, x: 0, z: 0 }, POSE(SPRINT_SPEED), GRASS)
+        feet.update(1 / 60, POSE(SPRINT_SPEED), GRASS)
+      } else {
+        feet.update(1 / 60, POSE(SPRINT_SPEED), GRASS)
+        feet.land({ velocity: v, x: 0, z: 0 }, POSE(SPRINT_SPEED), GRASS)
+      }
+      return { shots, stats: feet.stats() }
+    }
+    for (const landFirst of [true, false]) {
+      const { shots, stats } = run(landFirst)
+      expect(shots, `land ${landFirst ? 'before' : 'after'} update`).toHaveLength(2)
+      expect(stats.landings).toBe(1)
+      expect(stats.steps).toBe(0)
+    }
+  })
+
+  it('opens the mute window and closes it again, within one stride', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    feet.land({ velocity: fallVelocity(JETTY_HEAD_FALL), x: 0, z: 0 }, POSE(WALK_SPEED), GRASS)
+    shots.length = 0
+    // Run just past the mute window, then well past it.
+    let muted = 0
+    for (let t = 0; t < LANDING_STEP_MUTE - 1 / 60; t += 1 / 60) {
+      feet.update(1 / 60, POSE(WALK_SPEED), GRASS)
+      muted = feet.stats().suppressed
+    }
+    expect(shots).toHaveLength(0)
+    for (let i = 0; i < 180; i++) feet.update(1 / 60, POSE(WALK_SPEED), GRASS)
+    console.log(
+      `  after the ${(LANDING_STEP_MUTE * 1000).toFixed(0)} ms mute: ${shots.length} steps ` +
+        `sounded, ${muted} swallowed during it`,
+    )
+    expect(shots.length).toBeGreaterThan(2)
+  })
+
+  it('does not throw, or stop counting, when the engine refuses an arrival', () => {
+    const { sink, shots } = recorder(false)
+    const feet = createFootsteps(sink)
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    expect(() => feet.land({ velocity: v, x: 0, z: 0 }, POSE(0), GRASS)).not.toThrow()
+    expect(feet.land({ velocity: v, x: 0, z: 0 }, POSE(0), GRASS)).toBe(0)
+    expect(shots.length).toBe(4)
+    expect(feet.stats().landings).toBe(0)
+    expect(feet.stats().dropped).toBe(4)
+  })
+
+  it('is wired to the body, and drops a muted arrival rather than queuing it', () => {
+    /*
+     * The two halves of the wiring, asserted against the source because neither
+     * can be driven from a unit test: one is a React frame callback and the
+     * other needs an AudioContext.
+     *
+     * The ORDER in `tick` is the part that matters. `localPose.impact` is a
+     * one-frame mailbox with exactly one consumer, so it has to be drained
+     * before the `engine.running` early return — otherwise every landing taken
+     * before the visitor presses "Turn on sound" stays in the box, and the
+     * first thing they hear when they enable sound is a thud from twenty
+     * minutes ago. The world ships muted (see audioDefaults.test.ts), so that
+     * is not an edge case: it is the default path.
+     */
+    const read = (rel: string) =>
+      readFileSync(join(import.meta.dirname, '..', '..', rel), 'utf8')
+
+    const controller = read('src/world/avatar/ThirdPersonController.tsx')
+    expect(controller).toMatch(
+      /setLocalVertical\(!vertical\.grounded, vertical\.landed \? vertical\.impactSpeed : 0\)/,
+    )
+
+    const hook = read('src/audio/useSpatialAudio.ts')
+    const drain = hook.indexOf('localPose.impact = 0')
+    const guard = hook.indexOf('if (!engine.running) return')
+    expect(drain, 'the impact mailbox is never cleared').toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(-1)
+    expect(drain, 'the mailbox is drained AFTER the muted early return').toBeLessThan(guard)
+    // And it really does reach the feet.
+    expect(hook).toMatch(/feet\.land\(/)
+    expect(hook).toMatch(/feet\.setAirborne\(/)
+  })
+
+  it('survives a hostile arrival without firing anything mad', () => {
+    const { sink, shots } = recorder()
+    const feet = createFootsteps(sink)
+    for (const velocity of [Number.NaN, Number.POSITIVE_INFINITY, -0, -9.5, 1e9]) {
+      expect(() => feet.land({ velocity, x: 0, z: 0 }, POSE(0), GRASS)).not.toThrow()
+    }
+    for (const shot of shots) {
+      expect(Number.isFinite(shot.gain!)).toBe(true)
+      expect(shot.gain!).toBeLessThanOrEqual(LANDING_GAIN_MAX)
+      expect(shot.rate!).toBeGreaterThan(0.5)
+      expect(shot.delay!).toBeGreaterThanOrEqual(0)
+    }
+    // A NaN or an infinity is not an arrival; a negative one is (sign is just a
+    // convention), and 1e9 saturates.
+    expect(feet.stats().landings).toBeGreaterThan(0)
+    void LANDING_FULL_VELOCITY
   })
 })

@@ -67,6 +67,19 @@ import {
   inJettyFootprint,
   jettyHeightAt,
 } from '../marine/jetty/jettySite'
+import {
+  BOAT_JETTY_BENCHES,
+  BOAT_JETTY_BOLLARDS,
+  BOAT_JETTY_RAILS,
+  FERRY_RAILS,
+  KERB_CLOSURE,
+  QUEUE_RAIL as BOAT_JETTY_QUEUE_RAIL,
+  RAIL_RADIUS as BOAT_JETTY_RAIL_RADIUS,
+  TICKET_HUT,
+  boatJettyHeightAt,
+  fromBoatJettyFrame,
+  inBoatJettyFootprint,
+} from '../marine/boatjetty/boatJettySite'
 import { buildRibbon, ribbonPoint } from '../marine/walkway/paving'
 import { buildFurniture } from '../marine/walkway/furniture'
 import { stallSites } from '../shops'
@@ -76,14 +89,20 @@ import {
   SPEAKER_STACKS,
 } from '../veli/dj/danceZone'
 import {
+  APPROACH_LAMPS,
+  APPROACH_PATHS,
   BENCHES,
   CANOPIES,
   EQUIPMENT,
   FORT,
+  GATE,
+  HEDGE,
   LAMPS,
+  PARK,
   PATHS,
   TREE,
   equipmentById,
+  hedgeRuns,
 } from '../veli/park/site'
 import type { EquipmentPiece } from '../veli/park/site'
 import type { Vec2 } from './layoutSource'
@@ -161,20 +180,50 @@ const APPROACH_RUN = APPROACH_LENGTH
 /** The far side of the bridge: the north approach's foot, world z. */
 const NORTH_APPROACH_FOOT = BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - APPROACH_RUN
 
+/**
+ * The park's placed footprint in WORLD metres, as a box.
+ *
+ * `PARK` is published in the Veli survey frame, so this is that box carried
+ * over by the same single offset everything else in this file uses. It exists
+ * because `PLAY_BOUNDS` below has to reach far enough up-frame to hold a park
+ * that is now on the FAR bank of the canal.
+ */
+const PARK_WORLD_BOX = (() => {
+  const near = veliToWorld(PARK.west, PARK.north)
+  const far = veliToWorld(PARK.eastApprox, PARK.south)
+  return {
+    minX: Math.min(near[0], far[0]),
+    maxX: Math.max(near[0], far[0]),
+    minZ: Math.min(near[1], far[1]),
+    maxZ: Math.max(near[1], far[1]),
+  }
+})()
+
 export const PLAY_BOUNDS = {
   /** 22 m clear west of the DJ rig's west face at x = -77.3. */
   minX: -100,
   /** Past the water's edge; the water itself stops you sooner. */
   maxX: 136,
   /**
-   * 12 m clear of the bridge's north approach foot.
+   * The far side of the crossing — far enough to hold the park, which is now
+   * ON IT.
    *
-   * DERIVED, because it was previously the hard-coded -226 that went with a
-   * approach foot at -213.55, and the bridge has since moved 28 m down-frame. A
-   * stale limit here lets the player walk 40 m past the end of the bridge into
-   * terrain that holds nothing.
+   * This used to be "12 m clear of the bridge's north approach foot", which
+   * was right while Land 2 held nothing but a ramp. The play park has since
+   * moved across the canal and reaches about 65 m further up-frame than that
+   * line, so the old limit would have stopped the player dead a dozen metres
+   * past the bridge with the park's gate still ahead of them.
+   *
+   * DERIVED three ways and the furthest wins, clamped to ground that exists:
+   * the old approach-foot margin, the park's own footprint plus 4 m of
+   * walking room outside its hedge, and `LAND_SQUARE` less the same 8 m of
+   * margin `maxZ` keeps at the other end. Nothing here is a copied literal —
+   * that is the whole reason the move did not have to touch this number twice.
    */
-  minZ: NORTH_APPROACH_FOOT - 12,
+  minZ: Math.min(
+    NORTH_APPROACH_FOOT - 12,
+    Math.max(PARK_WORLD_BOX.minZ - 4, LAND_SQUARE.minZ + 8),
+  ),
   /** `LAND_SQUARE.maxZ` less 8 m. */
   maxZ: LAND_SQUARE.maxZ - 8,
 } as const
@@ -334,6 +383,23 @@ export const JETTY_NAV = {
 } as const
 
 export { inJettyFootprint, jettyHeightAt }
+
+/* ----------------------------------------------------- boat jetty --- */
+
+/**
+ * THE SECOND JETTY — the small landing at the bridge foot (`marine/boatjetty`).
+ *
+ * It needs no contract table of its own: unlike the bridge and the pier there
+ * is nothing about it another module has to re-derive, so navigation only has
+ * to know the two functions. They come straight from the module that draws it.
+ *
+ * ORDER MATTERS IN `groundAt`, and only in one direction: every surface here
+ * but the court's landward strip is over the backwaters, so the land test has
+ * to come AFTER this one. It cannot clash with the other two structures — the
+ * bridge corridor is 1.9 m either side of x = 46 and this starts at x = 52, the
+ * pier is 160 m down the promenade — so nothing can mask anything.
+ */
+export { boatJettyHeightAt, inBoatJettyFootprint }
 
 /* --------------------------------------------------------------- water --- */
 
@@ -531,15 +597,49 @@ function pieceBox(
 /* ------------------------------------------------------------ the park --- */
 
 /*
- * THERE IS NO PARK WALL ANY MORE, and that is the client's instruction, not a
- * regression: "park is accessible freely from everywhere". `park/site.ts` has
- * dropped its compound wall and its three gates (`parkEastFenceAt` is now
- * `parkEastEdgeAt`: an extent, not a face), so the capsule chain that used to
- * be built here is gone too. `ENTRANCES` and
- * `PATHS` are where paths MEET the boundary, not openings in anything, so
- * nothing replaces it — the park's solids are now its equipment, its canopy
- * posts, its lamps, its benches and the fort, and nothing else.
+ * THE PARK HAS A BOUNDARY AGAIN — a clipped hedge, on the client's newer
+ * written request for a "boundary wall or hedge" with a main gate facing the
+ * bridge. The compound wall that was deleted on "accessible freely from
+ * everywhere" is NOT coming back wholesale: the hedge is broken at every one
+ * of the ten places a path meets the edge, so the park is still enterable from
+ * all four sides.
+ *
+ * NOTHING HERE DECIDES WHERE THE GAPS ARE. `park/site.hedgeRuns()` returns the
+ * runs that are actually planted, and the renderer builds its hedge from the
+ * same call, so a gap in the planting and a gap in the collision are the same
+ * gap by construction. That is the one invariant worth having here: the park
+ * spent a cycle with a wall the renderer drew and the raster did not know
+ * about, and then a cycle with the reverse.
  */
+function hedgeSolids(out: Solid[]): void {
+  for (const run of hedgeRuns()) {
+    const a = veliToWorld(run.from[0], run.from[1])
+    const b = veliToWorld(run.to[0], run.to[1])
+    pushRun(out, 'wall', a[0], a[1], b[0], b[1], HEDGE.thickness / 2)
+  }
+
+  // The gate's two piers. The opening between them is clear: a 5.2 m gateway
+  // with a 0.35 m body walking through it has 2.2 m either side.
+  const cos = Math.cos(GATE.into)
+  const sin = Math.sin(GATE.into)
+  const half = GATE.width / 2 + GATE.pier / 2
+  for (const side of [-1, 1]) {
+    const pier = veliToWorld(
+      GATE.at[0] - sin * half * side,
+      GATE.at[1] + cos * half * side,
+    )
+    out.push({
+      kind: 'box',
+      tag: 'wall',
+      x: pier[0],
+      z: pier[1],
+      hu: GATE.pier / 2,
+      hv: GATE.pier / 2,
+      cu: cos,
+      su: sin,
+    })
+  }
+}
 
 /**
  * Plan footprint of one piece of play equipment.
@@ -647,8 +747,9 @@ export function buildFestivalSolids(): Solid[] {
   out.push({ kind: 'circle', tag: 'trunk', x: TREE_SITE[0], z: TREE_SITE[1], r: TREE.trunkKeepOut })
 
   /* --- the park ------------------------------------------------------- */
-  // No boundary: see the note above `equipmentSolids`. Only what stands on the
-  // ground inside it is solid.
+  // The boundary hedge and its gate piers, then everything that stands on the
+  // ground inside them.
+  hedgeSolids(out)
   for (const piece of EQUIPMENT) equipmentSolids(out, piece)
   for (const canopy of CANOPIES) {
     // Posts stand on a 0.74 x radius ring, `sides` of them, the first half a
@@ -661,7 +762,8 @@ export function buildFestivalSolids(): Solid[] {
       out.push({ kind: 'circle', tag: 'canopy-post', x: world[0], z: world[1], r: 0.14 })
     }
   }
-  for (const lamp of LAMPS) {
+  // The park's own posts and the street lamps on the walk up from the bridge.
+  for (const lamp of [...LAMPS, ...APPROACH_LAMPS]) {
     const world = veliToWorld(lamp.x, lamp.z)
     out.push({ kind: 'circle', tag: 'lamp', x: world[0], z: world[1], r: 0.16 })
   }
@@ -766,15 +868,23 @@ export function buildFestivalSolids(): Solid[] {
     // The sea-wall railing, as a chain along the water edge of the ribbon.
     // `waterSide` is 'right', so the water edge is `ribbon.right`.
     //
-    // GAPPED AT THE JETTY. The railing runs the whole length of the promenade
-    // and the jetty's root meets that edge head on, so without this the pier
-    // was fenced off from the only path that reaches it. The gate is the
-    // forecourt's full width and the forecourt behind it is at the same y, so
-    // this is an opening in a wall, not a hole in a floor.
+    // GAPPED AT BOTH JETTIES. The railing runs the whole length of the
+    // promenade and each jetty's root meets that edge head on, so without this
+    // the pier was fenced off from the only path that reaches it. Each gate is
+    // its forecourt's full width and the deck behind it is at the same y, so
+    // these are openings in a wall, not holes in a floor.
+    //
+    // THE GATE IS COARSER THAN THE OPENING, which matters: `pushRun` chops
+    // this edge into runs of up to MAX_RUN and drops a whole run when its
+    // MIDPOINT lands inside a footprint, so the railing opens up to 3 m
+    // further than either gate needs. The pier's forecourt is 12 m wide and
+    // absorbs it; the bridge-foot jetty's court is 7 m and does not, so that
+    // module publishes `KERB_CLOSURE` to put the missing handrail back. Do not
+    // narrow this pad without reading that constant's note.
     const edge = ribbon.right
     for (let i = 0; i + 1 < edge.length; i += 1) {
       pushRun(out, 'railing', edge[i][0], edge[i][1], edge[i + 1][0], edge[i + 1][1], 0.1, (mx, mz) =>
-        inJettyFootprint(mx, mz, 1),
+        inJettyFootprint(mx, mz, 1) || inBoatJettyFootprint(mx, mz, 1),
       )
     }
     // The clipped hedge on the land side, WITH its gaps. `buildFurniture`
@@ -883,6 +993,94 @@ export function buildFestivalSolids(): Solid[] {
     }
   }
 
+  /* --- the boat jetty at the bridge foot -------------------------------- */
+  {
+    /*
+     * Railings down every open edge, from the module's own (a, b) runs — and
+     * they are load-bearing. `playerNav` refuses to put a body on water, so a
+     * missing rail used to read as an invisible wall; since `avatar/physics`
+     * gave the body real gravity it reads as a fall. The deliberate openings —
+     * the gate on the promenade, the ramp mouth, and the brow onto the boat —
+     * are ABSENCES from `BOAT_JETTY_RAILS`, not special cases here.
+     *
+     * `KERB_CLOSURE` is the run that is not an edge of this structure at all:
+     * it puts back the stretch of the promenade's own sea-wall railing that
+     * the midpoint rule above opens wider than the gate. `FERRY_RAILS` is the
+     * guard rail round the moored launch a passenger stands on, which has a
+     * 5 cm coaming and nothing else between her sole and the water.
+     */
+    const rails: (readonly [number, number, number, number])[] = [
+      ...BOAT_JETTY_RAILS,
+      ...FERRY_RAILS,
+      KERB_CLOSURE,
+    ]
+    for (const [a0, b0, a1, b1] of rails) {
+      const a = fromBoatJettyFrame(a0, b0)
+      const b = fromBoatJettyFrame(a1, b1)
+      pushRun(out, 'railing', a[0], a[1], b[0], b[1], BOAT_JETTY_RAIL_RADIUS)
+    }
+
+    // The ticket hut. Tagged `stall` because that is what it is: a counter
+    // with a person behind it, and it should sound underfoot like the others.
+    {
+      const centre = fromBoatJettyFrame(TICKET_HUT.a, TICKET_HUT.b)
+      const along = fromBoatJettyFrame(1, 0)
+      const origin = fromBoatJettyFrame(0, 0)
+      out.push({
+        kind: 'box',
+        tag: 'stall',
+        x: centre[0],
+        z: centre[1],
+        hu: TICKET_HUT.length / 2,
+        hv: TICKET_HUT.depth / 2,
+        cu: along[0] - origin[0],
+        su: along[1] - origin[1],
+      })
+    }
+
+    // The queue rail in front of the window.
+    {
+      const a = fromBoatJettyFrame(BOAT_JETTY_QUEUE_RAIL[0], BOAT_JETTY_QUEUE_RAIL[1])
+      const b = fromBoatJettyFrame(BOAT_JETTY_QUEUE_RAIL[2], BOAT_JETTY_QUEUE_RAIL[3])
+      pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.06)
+    }
+
+    // Bollards. The pier's are inside its railing capsules; these stand 0.45 m
+    // inboard of the quay face, which is far enough out of the rail that a
+    // shoulder catches them, so they are published rather than assumed away.
+    for (const bollard of BOAT_JETTY_BOLLARDS) {
+      const at = fromBoatJettyFrame(bollard.a, bollard.b)
+      out.push({ kind: 'circle', tag: 'lamp', x: at[0], z: at[1], r: 0.14 })
+    }
+
+    for (const bench of BOAT_JETTY_BENCHES) {
+      const at = fromBoatJettyFrame(bench.a, bench.b)
+      const look = fromBoatJettyFrame(bench.a, bench.b + bench.faceB)
+      const dx = look[0] - at[0]
+      const dz = look[1] - at[1]
+      const len = Math.hypot(dx, dz) || 1
+      out.push({
+        kind: 'box',
+        tag: 'bench',
+        x: at[0],
+        z: at[1],
+        // 1.7 m of seat across the direction it looks in, the same convention
+        // the park's and the pier's benches use.
+        hu: 0.3,
+        hv: 0.85,
+        cu: dx / len,
+        su: dz / len,
+      })
+    }
+
+    // NOTHING FOR THE GATEWAY'S LEGS, THE LAMPS, THE LIFE RINGS OR THE
+    // FENDERS, and that is deliberate rather than forgotten: every one of them
+    // is mounted ON a railing line, so it is already inside a railing capsule.
+    // A lamp post published half a metre inboard of its rail is a bollard in
+    // the walking lane that a shoulder catches on, which is why the site module
+    // puts them on the line in the first place.
+  }
+
   /* --- the water's edge ----------------------------------------------- */
   // The shore is a wall like any other, which is what gives walking into the
   // channel the same slide as walking into the park fence instead of a dead
@@ -910,6 +1108,10 @@ export function buildFestivalSolids(): Solid[] {
         // level surface across both. A shore wall through the middle of it
         // would stop the player 2.8 m short of a pier they are standing on.
         if (inJettyFootprint(mx, mz, 1)) return true
+        // Same for the bridge-foot jetty's gate court, whose landward strip is
+        // on the bank and whose seaward half is piled deck over the water, one
+        // level surface across both.
+        if (inBoatJettyFootprint(mx, mz, 1)) return true
         for (let k = 0; k < WATER_RINGS.length; k += 1) {
           if (k !== r && inRing(WATER_RINGS[k], mx, mz)) return true
         }
@@ -948,8 +1150,9 @@ export function festivalPavedRuns(): { from: Vec2; to: Vec2; width: number }[] {
     runs.push({ from: [run.from[0], run.from[1]], to: [run.to[0], run.to[1]], width: run.width })
   }
 
-  // The park's paths and its entrance apron.
-  for (const path of PATHS) {
+  // The park's paths, its entrance apron, and the approach walk from the
+  // bridge's Land 2 ramp foot up to the gate.
+  for (const path of [...PATHS, ...APPROACH_PATHS]) {
     runs.push({
       from: veliToWorld(path.from[0], path.from[1]),
       to: veliToWorld(path.to[0], path.to[1]),

@@ -22,6 +22,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  FROUDE_TRANSITION,
   GAIT_START_PHASE,
   JOG_SPEED,
   RUN_SPEED,
@@ -29,15 +30,24 @@ import {
   WALK_SPEED,
   cadenceFor,
   createGaitRig,
+  flightAirtime,
+  flightArc,
+  flightLaunchSpeed,
   flightProgress,
+  footCompression,
+  froudeNumber,
   gaitParamsFor,
+  gaitPose,
   createGaitParams,
+  legCompression,
   strideLengthFor,
   updateGaitRig,
 } from '../../src/world/avatar/body/gait'
+import { GRAVITY } from '../../src/world/avatar/physics'
+import { HIP_HEIGHT } from '../../src/world/avatar/body/skeleton'
 import type { FootPlant } from '../../src/world/avatar/body/gait'
 import { POSE_KEYS } from '../../src/world/avatar/body/pose'
-import type { PoseKey } from '../../src/world/avatar/body/pose'
+import type { AvatarPose, PoseKey } from '../../src/world/avatar/body/pose'
 import {
   createAnimator,
   evaluatePose,
@@ -326,6 +336,292 @@ describe('flight phase', () => {
   })
 })
 
+
+/* ===================================================================== *
+ * 3b. Gravity
+ *
+ * The run used to float, and tuning the flight HEIGHT could never fix it,
+ * because the height was never what was wrong: the arc was a half-sine, which
+ * leaves the ground with no vertical speed and arrives with none either. These
+ * tests are about the SHAPE of the body's vertical motion and about where the
+ * numbers in it come from, which is gravity and the landing the body measured,
+ * not a curve somebody fitted by eye.
+ * ===================================================================== */
+
+describe('gravity', () => {
+  it('traces a parabola through the flight, not a half-sine', () => {
+    const t = 0.12
+    const peak = (GRAVITY * t * t) / 8
+    expect(flightArc(t, 0.5)).toBeCloseTo(peak, 12)
+    expect(flightArc(t, 0)).toBe(0)
+    expect(flightArc(t, 1)).toBe(0)
+
+    // THE DISCRIMINATOR. A parabola and a half-sine of the same height differ by
+    // only 6% at the quarter point, which is why the old one survived for so
+    // long, and by EVERYTHING at the ends: the parabola lands at -g t / 2 and
+    // the sine lands at zero. A test on the peak alone cannot tell them apart,
+    // so this one asks for the slope.
+    expect(flightArc(t, 0.25) / peak).toBeCloseTo(0.75, 9)
+    expect(Math.abs(flightArc(t, 0.25) / peak - Math.sin(Math.PI * 0.25))).toBeGreaterThan(0.04)
+
+    const h = 1e-7
+    const landing = (flightArc(t, 1) - flightArc(t, 1 - h)) / (h * t)
+    const launch = (flightArc(t, h) - flightArc(t, 0)) / (h * t)
+    expect(landing).toBeCloseTo(-flightLaunchSpeed(t), 5)
+    expect(launch).toBeCloseTo(flightLaunchSpeed(t), 5)
+    expect(flightLaunchSpeed(t)).toBeCloseTo((GRAVITY * t) / 2, 12)
+  })
+
+  it('takes gravity from the physics module and keeps no copy of it', () => {
+    /*
+     * The negative control for the one mistake this tree has made three times:
+     * a constant copied by hand into a second file and then left behind. These
+     * identities hold ONLY if `gait.ts` is reading the same `GRAVITY` the
+     * physics module publishes — re-declare 9.81 locally and they survive, but
+     * the moment either number moves, this fails and says so.
+     */
+    for (const t of [0.05, 0.09, 0.12, 0.2]) {
+      expect(flightArc(t, 0.5)).toBeCloseTo((GRAVITY * t * t) / 8, 12)
+      expect(flightLaunchSpeed(t)).toBeCloseTo((GRAVITY * t) / 2, 12)
+      // The leg spring's own weight term is in the same units of the same g.
+      expect(legCompression(0, t, 0.5)).toBeCloseTo(
+        0.5 * GRAVITY * t * t * (1 / Math.PI - 0.25),
+        12,
+      )
+    }
+  })
+
+  it('keeps airtime, flight height and duty factor one consistent set', () => {
+    /*
+     * They used to be three independent curves, and they had drifted: the
+     * authored flight height was 1.85x what gravity asks for the airtime the
+     * duty and the cadence imply at a jog. Now the height is COMPUTED from the
+     * airtime, so the only thing left to check is that the airtime the gait
+     * publishes is the airtime the body actually spends off the ground.
+     */
+    const report: string[] = []
+    for (const speed of [JOG_SPEED, 3.8, RUN_SPEED, 4.9, SPRINT_SPEED]) {
+      const samples = steady(speed)
+      const flight = measureFlight(samples)
+      const rig = createGaitRig(speed)
+      for (let i = 0; i < 600; i += 1) updateGaitRig(rig, speed, 1 / 60, 0)
+
+      // The published airtime, against the airtime measured frame by frame on
+      // the drawn body. One frame of quantisation either way at 60 Hz.
+      expect(rig.airtime).toBeGreaterThan(0)
+      expect(Math.abs(rig.airtime - flight.longestSeconds)).toBeLessThan(1 / 50)
+      // And against the definition, from the cadence rather than from the rig.
+      expect(rig.airtime).toBeCloseTo(
+        flightAirtime(rig.params.duty, cadenceFor(speed) / 2),
+        2,
+      )
+      report.push(
+        `${speed} m/s: duty ${rig.params.duty.toFixed(3)}, airtime ${(rig.airtime * 1000).toFixed(0)} ms ` +
+          `(measured ${(flight.longestSeconds * 1000).toFixed(0)} ms), rise ${(flightArc(rig.airtime, 0.5) * 1000).toFixed(1)} mm, ` +
+          `lands at ${flightLaunchSpeed(rig.airtime).toFixed(2)} m/s`,
+      )
+    }
+    console.log('ballistics:\n  ' + report.join('\n  '))
+  })
+
+  it('gives every run a contact time a force plate would recognise', () => {
+    // The duty factor at a run IS a contact time, and it was wrong: 0.44 at a
+    // jog is a 0.31 s contact and a 42 ms flight, which is not a run. Measured
+    // ground contact for a 3.2 m/s jog is 0.25-0.28 s, falling to about 0.16 s
+    // flat out, with 80-140 ms of flight throughout.
+    for (const [speed, lo, hi] of [
+      [JOG_SPEED, 0.22, 0.3],
+      [RUN_SPEED, 0.18, 0.25],
+      [SPRINT_SPEED, 0.14, 0.21],
+    ] as const) {
+      const rig = createGaitRig(speed)
+      for (let i = 0; i < 600; i += 1) updateGaitRig(rig, speed, 1 / 60, 0)
+      const contact = rig.params.duty / rig.cycleRate
+      expect(contact).toBeGreaterThan(lo)
+      expect(contact).toBeLessThan(hi)
+      expect(rig.airtime).toBeGreaterThan(0.07)
+      expect(rig.airtime).toBeLessThan(0.14)
+    }
+  })
+
+  it('compresses the leg by what it lands with, not by what speed it is going', () => {
+    /*
+     * THE NEGATIVE CONTROL FOR THE STANCE DIP. The old dip was a lookup indexed
+     * by speed, so the same stride always produced the same dip whatever the
+     * body arrived with. Hand the gait a real landing — the physics module's
+     * `impactSpeed`, which is what a fall publishes — and the leg has to give
+     * way further. Put a table back and both of these collapse to one number.
+     */
+    const dipAfterImpact = (impact: number): number => {
+      const rig = createGaitRig(WALK_SPEED)
+      const pose = createPose()
+      for (let i = 0; i < 400; i += 1) {
+        updateGaitRig(rig, WALK_SPEED, 1 / 60, 0)
+        gaitPose(rig, i / 60, pose)
+      }
+      rig.landingImpact = impact
+      let deepest = 0
+      for (let i = 0; i < 40; i += 1) {
+        updateGaitRig(rig, WALK_SPEED, 1 / 60, 0)
+        gaitPose(rig, i / 60, pose)
+        deepest = Math.max(deepest, footCompression(rig.left), footCompression(rig.right))
+      }
+      return deepest
+    }
+
+    const stride = dipAfterImpact(0)
+    const gentle = dipAfterImpact(0.3)
+    const firmer = dipAfterImpact(0.6)
+    const bridge = dipAfterImpact(6.86) // the bridge deck, 2.40 m
+    expect(gentle).toBeGreaterThan(stride + 0.01)
+    expect(firmer).toBeGreaterThan(gentle + 0.01)
+    expect(bridge).toBeGreaterThan(firmer)
+    // And it is BOUNDED. A 2.40 m drop asks the leg for more travel than a leg
+    // has — v tc / PI is 1.3 m at a walking contact time — so the leg bottoms
+    // out instead of driving the pelvis through the floor. What happens next is
+    // a stumble, and a stumble belongs to whoever owns stumbling, not here.
+    expect(bridge).toBeLessThanOrEqual(0.09)
+    console.log(
+      `leg give-way at a walk: stride ${(stride * 1000).toFixed(1)} mm, ` +
+        `0.3 m/s ${(gentle * 1000).toFixed(1)} mm, 0.6 m/s ${(firmer * 1000).toFixed(1)} mm, ` +
+        `2.40 m drop ${(bridge * 1000).toFixed(1)} mm (bottomed out)`,
+    )
+  })
+
+  it('walks as an inverted pendulum: highest at mid-stance, lowest at the step', () => {
+    /*
+     * The vault is not scripted. It is what the leg geometry does when the hips
+     * are never put higher than a planted leg can reach — so the only honest way
+     * to check it is to go and look at the drawn pelvis.
+     */
+    const samples = steady(WALK_SPEED, 10)
+    // Folded onto the HALF cycle, because the two steps are the same event: one
+    // touchdown and one vault each. `u` is 0 at a touchdown and `duty` at the
+    // mid-stance of the foot that just landed.
+    const bins = 24
+    const sum = new Array<number>(bins).fill(0)
+    const count = new Array<number>(bins).fill(0)
+    for (const sample of samples) {
+      const u = (sample.phase % 0.5) * 2
+      const bin = Math.min(bins - 1, Math.floor(u * bins))
+      sum[bin] = (sum[bin] as number) + sample.hipsY
+      count[bin] = (count[bin] as number) + 1
+    }
+    const profile = sum.map((v, i) => v / Math.max(1, count[i] as number))
+    let high = 0
+    let low = 0
+    for (let i = 0; i < bins; i += 1) {
+      if ((profile[i] as number) > (profile[high] as number)) high = i
+      if ((profile[i] as number) < (profile[low] as number)) low = i
+    }
+    const duty = samples[0]!.duty
+    // Highest where the body is directly over the foot it is vaulting on.
+    // Asked as "mid-stance is at the top", not as "the top is at mid-stance":
+    // the top is a PLATEAU — the leg is nearly straight for a third of the
+    // stance — so the argmax inside it is arbitrary and only its height means
+    // anything.
+    const atMidStance = profile[Math.min(bins - 1, Math.floor(duty * bins))] as number
+    expect((profile[high] as number) - atMidStance).toBeLessThan(0.002)
+    // ...and lowest at the step-to-step transition, where it falls forward onto
+    // the next leg. That is double support in a walk, and the test above
+    // ("never lets a walk leave the ground") has already proved there is some.
+    expect(Math.min(low / bins, 1 - low / bins)).toBeLessThan(1 / 6)
+    // A real walk's pelvis rises and falls about 50 mm at this speed.
+    expect(peakToPeak(profile)).toBeGreaterThan(0.025)
+    expect(peakToPeak(profile)).toBeLessThan(0.07)
+    console.log(
+      `walk vault: pelvis highest at ${(high / bins).toFixed(2)} of the step ` +
+        `(mid-stance ${duty.toFixed(2)}), lowest at ${(low / bins).toFixed(2)}, ` +
+        `${(peakToPeak(profile) * 1000).toFixed(0)} mm of travel`,
+    )
+  })
+
+  it('leans the trunk into a hill, and not at all on the flat', () => {
+    /*
+     * The grade lean comes from `speed.slopeLean`, which owns the asymmetry (a
+     * person flexes forward uphill much more than they extend back downhill).
+     * What is checked here is the WIRING: that the gait reads the grade the
+     * controller hands it, that it reads the published one rather than
+     * smoothing its own, and that level ground is untouched.
+     */
+    const feet: number[][] = []
+    const poseAt = (grade: number): AvatarPose => {
+      const rig = createGaitRig(WALK_SPEED)
+      rig.grade = grade
+      const pose = createPose()
+      for (let i = 0; i < 300; i += 1) {
+        updateGaitRig(rig, WALK_SPEED, 1 / 60, 0)
+        rig.grade = grade
+        gaitPose(rig, 1.5, pose)
+      }
+      feet.push([
+        rig.left.ankleX, rig.left.ankleY, rig.left.ankleZ,
+        rig.right.ankleX, rig.right.ankleY, rig.right.ankleZ,
+      ])
+      return { ...pose }
+    }
+    const flat = poseAt(0)
+    const up = poseAt(0.1938) // the jetty gangway, 1 : 5.16
+    const down = poseAt(-0.1938)
+
+    // Level ground is byte-identical to no grade at all.
+    expect(flat.torsoPitch).toBe(poseAt(0).torsoPitch)
+    expect(up.torsoPitch).toBeGreaterThan(flat.torsoPitch)
+    expect(down.torsoPitch).toBeLessThan(flat.torsoPitch)
+    // Uphill is the bigger effect by about two and a half times: descent is
+    // braked at the knee, not by hanging the trunk behind the feet.
+    const upLean = up.torsoPitch - flat.torsoPitch
+    const downLean = flat.torsoPitch - down.torsoPitch
+    expect(upLean).toBeGreaterThan(downLean * 2)
+    expect(upLean).toBeLessThan(downLean * 3.5)
+    // And it does not move a FOOT. The joint angles do change — they have to,
+    // because the pelvis has rotated and the leg solve compensates for it
+    // exactly — but the ankle the gait is asking for is identical, which is what
+    // stops a lean from becoming foot slide on every ramp in the world.
+    for (let i = 0; i < 6; i += 1) {
+      expect((feet[1] as number[])[i]).toBeCloseTo((feet[0] as number[])[i] as number, 12)
+      expect((feet[2] as number[])[i]).toBeCloseTo((feet[0] as number[])[i] as number, 12)
+    }
+    console.log(
+      `trunk lean on the gangway: ${((upLean * 180) / Math.PI).toFixed(2)} degrees up, ` +
+        `${((downLean * 180) / Math.PI).toFixed(2)} degrees down`,
+    )
+  })
+
+  it('gives up walking at a Froude number a body could still walk at', () => {
+    /*
+     * Fr = v^2 / (g L) is the ratio of the centripetal acceleration needed to
+     * arc over a straight stance leg to the gravity available to supply it.
+     * Above Fr = 1 a walk is impossible. People in fact change gait at about
+     * 0.5; this gait holds the walk a little longer, which a player holding a
+     * walk key expects. What it must never be is past 1.
+     */
+    const params = createGaitParams()
+    let transition = Number.NaN
+    for (let v = 0.5; v <= 7; v += 0.001) {
+      if (gaitParamsFor(v, params).duty <= 0.5) {
+        transition = v
+        break
+      }
+    }
+    expect(Number.isFinite(transition)).toBe(true)
+    const froude = froudeNumber(transition)
+    expect(froude).toBeGreaterThan(FROUDE_TRANSITION * 0.8)
+    expect(froude).toBeLessThan(1)
+    expect(froudeNumber(transition)).toBeCloseTo(
+      (transition * transition) / (GRAVITY * HIP_HEIGHT),
+      12,
+    )
+    // Below it, no flight; above it, flight. That is what the number MEANS.
+    expect(gaitParamsFor(transition - 0.1, params).duty).toBeGreaterThan(0.5)
+    expect(gaitParamsFor(transition + 0.1, params).duty).toBeLessThan(0.5)
+    console.log(
+      `walk-to-run at ${transition.toFixed(2)} m/s: Froude ${froude.toFixed(3)} ` +
+        `(the pendulum limit is 1, people change gait near ${FROUDE_TRANSITION})`,
+    )
+  })
+})
+
 /* ===================================================================== *
  * 4. The gear boundaries
  * ===================================================================== */
@@ -436,7 +732,10 @@ describe('walk / jog / sprint boundaries', () => {
   it('is continuous in speed either side of every gear boundary', () => {
     /*
      * Everything the pose depends on, as a function of speed, is one of these
-     * ten numbers. If each of them is continuous at the boundary then so is the
+     * eight numbers — it was ten, until the flight height and the stance dip
+     * stopped being authored at all and became consequences of gravity and of
+     * the landing the body measured. If each of them is continuous at the
+     * boundary then so is the
      * body, because the rest of the gait is a composition of continuous
      * functions of them and of the PHASE — which does not care what gear it is
      * in.
@@ -450,8 +749,8 @@ describe('walk / jog / sprint boundaries', () => {
     const read = (speed: number): number[] => {
       const p = gaitParamsFor(speed, createGaitParams())
       return [
-        p.stride, p.duty, p.crouch, p.stanceDip, p.lift,
-        p.strikeAngle, p.toeOffAngle, p.flightRise, p.width, p.style,
+        p.stride, p.duty, p.crouch, p.lift,
+        p.strikeAngle, p.toeOffAngle, p.width, p.style,
       ]
     }
     for (const boundary of BOUNDARIES) {

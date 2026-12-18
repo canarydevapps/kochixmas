@@ -5,8 +5,9 @@
  * WHY A TEXTURE AND NOT A SHADER. Everything in here is a distance field --
  * how far to the promenade kerb, to the waterline, to a desire line people
  * have worn across the lawn. Evaluated honestly in GLSL that is ~50 segment
- * tests per fragment (8 walkway segments, 9 desire lines, 14 park paths, 15
- * shoreline edges), call it 500 ALU on every pixel of ground in the frame. The
+ * tests per fragment (the walkway, the desire lines and the festival ground's
+ * walking lanes, the park's paths and matting, the shoreline edges) plus two
+ * area tests, call it 500 ALU on every pixel of ground in the frame. The
  * ground is most of the lower half of the screen at eye height, so on a
  * mid-range Android that is the whole frame budget spent on arithmetic whose
  * answer never changes. Baked once into a 256x256 RGBA texture it is ONE
@@ -44,7 +45,15 @@ import {
 import { CHANNEL, OPEN_WATER, TREE, WALKWAY } from '../marine/composition'
 import { VELI_RING_RADIUS } from '../shops/stallLayout'
 import { DANCE_ZONE_POLYGON } from '../veli/dj/danceZone'
-import { EQUIPMENT, PARK, PATHS, TREE as PARK_TREE } from '../veli/park/site'
+import {
+  LANE_CORE_HALF,
+  LANE_WEAR,
+  MAIDAN_WEAR,
+  MAIDAN_WEAR_FEATHER,
+  maidanApron,
+  maidanLanes,
+} from '../veli/maidan/site'
+import { EQUIPMENT, PATHS, TREE as PARK_TREE } from '../veli/park/site'
 
 export type Vec2 = readonly [number, number]
 
@@ -210,8 +219,21 @@ function desireLines(): DesireLine[] {
     { points: [tree, [2, -86], [20, -80], [38, -76]], core: 2.4, weight: 0.95 },
     // Tree to the DJ rig and its dance floor.
     { points: [tree, [-36, -92], [-50, -92]], core: 2.0, weight: 0.9 },
-    // Tree to the park's west entrance, which looks straight back at the trunk.
-    { points: [tree, toWorld([PARK.west - 2, 1577])], core: 1.8, weight: 0.85 },
+    // The three walking lanes across the open festival ground, from the
+    // bazaar's east aisle out to the promenade. These REPLACE the single line
+    // that used to run from the trunk to the park's west entrance: the park has
+    // moved to Land 2 and that line, being anchored on `PARK.west`, would have
+    // followed it and worn a path across the open water. The lanes are the
+    // festival ground's own and are anchored on the trunk and on the ground's
+    // east edge -- see `veli/maidan/site.maidanLanes`.
+    //
+    // Bare earth rather than merely trodden: a lane you cannot see is not a
+    // lane, and the contrast against the apron below is what reads as one.
+    ...maidanLanes().map((lane) => ({
+      points: lane.map(toWorld),
+      core: LANE_CORE_HALF,
+      weight: LANE_WEAR,
+    })),
     // DJ rig to the promenade, round the south of the dance floor.
     { points: [[-52, -74], [-20, -66], [10, -64], [36, -66]], core: 1.9, weight: 0.8 },
     // The bank walk along the channel, down to the bridge approach.
@@ -340,6 +362,12 @@ export function bakeGroundField(): GroundFieldData {
     WALK_VERGE - WALK_HALF,
   )
   const dance = packRing(DANCE_ZONE_POLYGON.map(toWorld))
+  // The open festival ground east of the tree -- 5 200 m2 of it, which is an
+  // AREA and not a line, the same argument the dance floor makes above. One
+  // ring with an AABB reject costs the bake a point-in-polygon and an edge
+  // distance over four edges for the texels near it, against the ~70 segment
+  // tests a hatching of parallel desire lines would have cost every texel.
+  const maidan = packRing(maidanApron().map(toWorld))
   const waters = [
     packRing(CHANNEL.map((p) => [p[0], p[1]] as Vec2)),
     packRing(OPEN_WATER.map((p) => [p[0], p[1]] as Vec2)),
@@ -375,6 +403,22 @@ export function bakeGroundField(): GroundFieldData {
       }
       // The dance floor is not a line, it is 473 m2 of packed earth.
       if (ringContains(dance, x, z)) wear = Math.max(wear, 0.92)
+      // The festival ground: dry December grass over packed earth, which is
+      // the same surface recipe as the maidan around the tree and is what was
+      // asked for in the park's place. Full value right to the edge and a
+      // feather OUTSIDE it, so the ground does not announce a boundary that
+      // nothing stands on.
+      if (
+        x >= maidan.minX - MAIDAN_WEAR_FEATHER &&
+        x <= maidan.maxX + MAIDAN_WEAR_FEATHER &&
+        z >= maidan.minZ - MAIDAN_WEAR_FEATHER &&
+        z <= maidan.maxZ + MAIDAN_WEAR_FEATHER
+      ) {
+        const fade = ringContains(maidan, x, z)
+          ? 1
+          : smoothstep(MAIDAN_WEAR_FEATHER, 0, ringEdgeDistance(maidan, x, z))
+        if (fade > 0) wear = Math.max(wear, MAIDAN_WEAR * fade)
+      }
       const dTree = Math.sqrt((x - treeX) * (x - treeX) + (z - treeZ) * (z - treeZ))
       // Bare ground and surface roots inside the trunk's buttress.
       if (dTree < 9.5) wear = Math.max(wear, 0.9 * smoothstep(9.5, 4.0, dTree))

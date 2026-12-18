@@ -21,6 +21,7 @@
 
 import { GROUND_EDGE, GROUND_EDGES, isBlocked, isOnParadeGround, type Vec2 } from '../stage/audienceZones'
 import { createRng } from '../layout'
+import { FRONTAGE_YAW, maidanStallRuns } from '../veli/maidan/site'
 
 export type StallKind =
   | 'tea'
@@ -112,10 +113,16 @@ export const VELI_TREE_CENTRE: Vec2 = { x: 294.9, z: 1576.8 }
 
 /**
  * 17.5 m from the trunk, down from 19. Pulling the ring IN only increases every
- * clearance the old comment vouched for: the park's compound wall is 23.1 m
- * east of the trunk and the dance floor's near edge is at x = 268, so the
- * nearest stall on this ring is now 9.3 m clear of the floor rather than 7.9.
- * It also puts the stalls deeper under the crown, where the warm light is.
+ * clearance the old comment vouched for: the dance floor's near edge is at
+ * x = 268, so the nearest stall on this ring is now 9.3 m clear of the floor
+ * rather than 7.9, and the festival ground's west edge is 23.1 m east of the
+ * trunk, 5.6 m clear of the easternmost pitch. It also puts the stalls deeper
+ * under the crown, where the warm light is.
+ *
+ * (The old note measured that eastern clearance to "the park's compound wall".
+ * There has been no wall since the park was opened up, and since the park moved
+ * to Land 2 there is no park on that side either — the line is now simply where
+ * the open festival ground starts. The number is unchanged.)
  */
 /**
  * Radius of the packed stall ring around the trunk. EXPORTED because the audio
@@ -125,7 +132,16 @@ export const VELI_TREE_CENTRE: Vec2 = { x: 294.9, z: 1576.8 }
  */
 export const VELI_RING_RADIUS = 17.5
 
-/** The arc the ring does NOT cover: +-38 degrees about due east, the park gate. */
+/**
+ * The arc the ring does NOT cover: +-38 degrees about due east.
+ *
+ * It used to be left open for the park gate. The park has moved to Land 2 and
+ * the open festival ground is east of the tree now, so this 29.7 m gap is the
+ * mouth of that ground — `veli/maidan/site.maidanLanes()` starts its three
+ * lanes inside it, which is why they are reachable from under the tree without
+ * threading the market. Narrowing this arc would wall the maidan off from the
+ * tree; the geometry is unchanged for exactly that reason.
+ */
 const VELI_ARC_START = (38 * Math.PI) / 180
 const VELI_ARC_SWEEP = ((360 - 76) * Math.PI) / 180
 
@@ -345,14 +361,76 @@ function paradeGroundSites(rng: () => number, runIdFrom: number): StallSite[] {
   return sites
 }
 
-export type StallRing = 'parade' | 'veli'
+/**
+ * The food frontage along the east edge of the open festival ground.
+ *
+ * WHERE THE NUMBERS LIVE. The pitches, their setback, their yaw and the gaps
+ * the walking lanes pass through are all `veli/maidan/site`'s, because they are
+ * properties of that ground and have to stay with it. What belongs HERE is
+ * everything about a pitch as a pitch: the 3.2 m packing, the few centimetres a
+ * hand-erected frame wanders, which end of a run has room for a push cart, and
+ * the run bookkeeping the festoon wire is strung along. So this function
+ * translates and does not decide.
+ *
+ * Two differences from the bazaar ring, both asked for:
+ *   - FOOD AND ICE CREAM ONLY. The maidan is crowd space between the tree and
+ *     the walkway, not a second market, so the toy and balloon trades stay on
+ *     the ring under the tree.
+ *   - COUNTERS FACE WEST, into the open ground, with their backs to the
+ *     promenade. A vendor faces the crowd; the crowd is on the maidan.
+ */
+function maidanSites(rng: () => number, runIdFrom: number): StallSite[] {
+  const sites: StallSite[] = []
+  let runId = runIdFrom
+  for (const run of maidanStallRuns()) {
+    const length = run.pitches.length
+    run.pitches.forEach((pitch, i) => {
+      // Each pitch is pegged out by hand. Kept to a few centimetres: a bigger
+      // jitter opens gaps in a packed run, which is the mistake the ring made.
+      const jitter = (rng() - 0.5) * 0.18
+      const cartSide: -1 | 0 | 1 = i === 0 ? -1 : i === length - 1 ? 1 : 0
+      sites.push(
+        siteAt(
+          pitch.kind,
+          pitch.x + jitter,
+          pitch.z,
+          FRONTAGE_YAW + (rng() - 0.5) * 0.03,
+          'veli-maidan',
+          runId,
+          i,
+          length,
+          cartSide,
+        ),
+      )
+    })
+    runId += 1
+    if (run.van) {
+      sites.push(
+        siteAt('icecream', run.van.x, run.van.z, FRONTAGE_YAW, 'veli-maidan-van', runId, 0, 1, 0, true),
+      )
+      runId += 1
+    }
+  }
+  return sites
+}
+
+export type StallRing = 'parade' | 'veli' | 'maidan'
 
 /**
  * Where every stall stands. Deterministic for a seed: same seed, same metres,
  * to the last decimal, which is asserted in Node.
+ *
+ * THE DEFAULT IS NOW THE BAZAAR PLUS THE FESTIVAL GROUND'S FRONTAGE, which is a
+ * change. It is what `Stalls` draws and therefore what `festivalSolids` must
+ * collide: the two read the default from here precisely so they cannot drift
+ * apart, and a frontage that is drawn but not collided is a stall you walk
+ * through. 'maidan' is appended LAST and draws from the shared rng after the
+ * ring and the lane, so `stallSites(['veli'])` is unchanged to the last
+ * decimal — every caller that asks for the bazaar alone gets exactly the
+ * bazaar it got before.
  */
 export function stallSites(
-  rings: readonly StallRing[] = ['veli'],
+  rings: readonly StallRing[] = ['veli', 'maidan'],
   seed = 3112,
 ): StallSite[] {
   const rng = createRng(seed)
@@ -362,6 +440,10 @@ export function stallSites(
     sites.push(...veliRingSites(rng, 0))
     sites.push(...veliLaneSites(rng, 10))
   }
+  // Run ids from 20: the ring takes 0-2, the lane and its van 10-12, and the
+  // frontage is four runs and a van, so 20-24. Separate blocks so a festoon is
+  // never strung between a pitch at the tree and a pitch 60 m away on the edge.
+  if (rings.includes('maidan')) sites.push(...maidanSites(rng, 20))
   return sites
 }
 

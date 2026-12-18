@@ -51,6 +51,47 @@
  * millimetre. If the gait grows an explicit foot-plant event, nothing here
  * needs to change: the fields above are what the grounding needs and they are
  * already published.
+ *
+ * Only the WINDOW is taken from `flightProgress`, never its shape: the gait is
+ * free to make its flight arc ballistic or anything else, and all this layer
+ * asks is that the function stay zero at both ends of the window so the
+ * hand-over has no step in it.
+ *
+ * THE PHYSICS CONTRACT IT CONSUMES: `FootIKContext.airborne`.
+ * A STRIDE'S FLIGHT PHASE AND A FALLING BODY ARE NOT THE SAME THING and the one
+ * must never be used for the other. Flight is a window inside a stride: the
+ * body's own y is still a surface, the feet are a few centimetres up, and the
+ * next thing that happens is a foot landing on the plane the gait is walking
+ * on. A body that has walked off the jetty head is airborne for reasons the
+ * stride knows nothing about: its y is a free-fall trajectory and NOT a surface
+ * height, the ground is metres below, and the gait will happily keep calling a
+ * foot planted all the way down. Conflating the two breaks in both directions —
+ * read a fall off the phase and nothing is airborne until the stride says so;
+ * let the phase's own weight stand during a fall and the planted foot is
+ * dragged toward a surface 2.4 m below, which `MAX_FOOT_LIFT` turns into both
+ * legs reaching 0.55 m down and the pelvis riding 0.55 m below the hips all the
+ * way to the water. So the ladder in `trackFoot` takes airborne FIRST, and while
+ * it is set the ground has no claim on a foot at all, above or below, and the
+ * body's own vertical motion is cancelled out of the tracking rather than
+ * chased. `FootGrounding.claim` carries the whole ladder, and the measurements
+ * behind letting a fall outrank even the one-sided push-up above.
+ *
+ * `airborne` is optional, and absent it this layer behaves exactly as it did
+ * before there was any physics — which is also what keeps the measured figures
+ * in `tests/unit/footIK.test.ts` comparable across the change.
+ *
+ * The wiring is one line in the controller, against `physics/gravity.ts`'s
+ * published `BodyVertical`:
+ *
+ *     ground.airborne = !vertical.grounded
+ *
+ * and that is ALL this layer takes from the physics module. Not `impactSpeed`:
+ * the answer to a hard landing is stance compression, which is the gait's
+ * spring, and a second opinion about it from here would fight it rather than add
+ * to it. Not `landed` either — the touchdown is the edge of `grounded` and is
+ * derived here, so there is one field to get right instead of two that can
+ * disagree. `state.landed` is then this module's own view of the same event and
+ * should agree with `vertical.landed` frame for frame.
  */
 
 import { Euler, Quaternion } from 'three'
@@ -85,6 +126,21 @@ export interface FootIKContext {
   /** Uniform rig scale from `avatarScaleFor`. Rig-local metres x scale = world. */
   scale: number
   probe: SurfaceProbe
+  /**
+   * TRUE WHILE THE BODY IS NOT BEING HELD UP BY A SURFACE — a fall off an edge,
+   * a jump, anything the physics layer is integrating under gravity rather than
+   * resting on the ground. From `avatar/physics`, through the controller.
+   *
+   * This is the one thing this layer cannot work out for itself and must not
+   * try to: `originY` is the body's y, and once there is gravity that is a
+   * trajectory on the way down and a surface height the rest of the time, with
+   * nothing in the value itself to tell the two apart. See the physics contract
+   * at the top of this file for what changes while it is set.
+   *
+   * Optional. Absent or false means supported, which is how every caller
+   * behaved before the physics layer existed.
+   */
+  airborne?: boolean
 }
 
 /* ------------------------------------------------------------------ *
@@ -111,6 +167,31 @@ export const FOOT_IK_TILT = 14
 
 /** Largest terrain correction one foot will take, rig-local metres. */
 export const MAX_FOOT_LIFT = 0.55
+
+/**
+ * Deepest a surface under a foot may be, below the body's own plane, and still
+ * be something the foot is STEPPING ONTO. Rig-local metres.
+ *
+ * Past it the surface is a DROP the body is walking off, and the claim fades to
+ * nothing by `MAX_FOOT_LIFT`, where the correction would have been clamped
+ * anyway — so the far end of the fade is not a second opinion about how far a
+ * leg reaches, it is the same figure.
+ *
+ * This exists because of what a ledge looks like without it. Walking off the
+ * jetty head, the leading foot swings out over the edge several frames before
+ * the body's own centre crosses it; the surface under that foot is the pontoon,
+ * 1.55 m down, and a layer that treats every surface as a step to be taken
+ * reaches the leg toward it — measured, 477 mm of it, the whole of the clamp,
+ * with the body still standing level on the deck and nothing yet falling. A
+ * person walking off a quay does not feel for the water with one foot first.
+ *
+ * 0.3 m is chosen to be past anything in the world that is really a step: the
+ * jetty publishes 0.18 m as the biggest step on the structure, the park's kerbs
+ * are 0.12 m, and the terrain is continuous. It is deliberately NOT a height of
+ * anything — see the note at the top of this file about surface constants — it
+ * is how far a leg will reach down, which is this module's own business.
+ */
+export const MAX_FOOT_DROP = 0.3
 /** Largest surface tilt a sole will match, radians. 30 deg, well past 1 : 5.16. */
 export const MAX_SURFACE_TILT = 0.52
 
@@ -164,17 +245,58 @@ export interface FootGrounding {
    */
   weight: number
   /**
-   * How much of the surface this foot is actually given, which is `weight` for
-   * a surface BELOW the body's plane and 1 for one above it.
+   * How much of the surface this foot is actually given. The ladder, in the
+   * order it is tested, is the whole policy of this module:
    *
-   * One-sided on purpose. "Do not ground a foot in flight" means do not DRAG IT
-   * DOWN: during flight both feet are legitimately in the air and a surface
-   * under them has no claim at all. A surface ABOVE the body's own plane is the
-   * opposite problem — it is in the way. Running UP the 1 : 5.16 gangway the
-   * planking rises into the swing arc from in front of the foot, and handing
-   * the whole flight phase back to a gait that walks on a plane put a toe 90 mm
+   *   1. the body is AIRBORNE                      -> 0
+   *   2. a surface ABOVE the body's plane          -> 1
+   *   3. the gait says this foot is PLANTED        -> 1, x the step-down fade
+   *   4. otherwise                                 -> `weight`, the gait's own
+   *                                                   flight-window view,
+   *                                                   x the step-down fade
+   *
+   * The step-down fade is `MAX_FOOT_DROP`: a surface below the body is only a
+   * step the foot is taking while it is within a long step, and a drop the body
+   * is walking off past that.
+   *
+   * (2) and (4) together are the one-sided hand-back, and it is the oldest rule
+   * in here. "Do not ground a foot in flight" means do not DRAG IT DOWN: during
+   * a stride's flight both feet are legitimately in the air and a surface under
+   * them has no claim at all. A surface ABOVE the body's own walking plane is
+   * the opposite problem — it is in the way. Running UP the 1 : 5.16 gangway the
+   * planking rises into the swing arc from in front of the foot, and handing the
+   * whole flight phase back to a gait that walks on a plane put a toe 90 mm
    * through the deck at 4.5 m/s. Letting the surface push a foot up but never
-   * pull it down answers both.
+   * pull it down answers both. Nothing below has weakened it.
+   *
+   * (1) is a FALL, and it outranks even that, which is the one judgement call in
+   * this module and was measured before it was made. The argument for pushing a
+   * foot up out of a surface is that the body is walking over that surface and
+   * its swing arc has clipped it. A body in free fall is walking over nothing:
+   * its y is a trajectory, the deck it stepped off is simply above it now, and
+   * for as long as the trailing foot is still horizontally over that deck,
+   * clause (2) reads the deck as something in the way and welds the foot to it.
+   * Measured walking off the jetty head at 1.4 m/s that is 180 mm of leg, and
+   * off a 1.55 m ledge 330 mm — one foot stuck on the lip, the leg stretching,
+   * for the length of the fall, which is a far worse thing to look at than a
+   * shoe that clips an edge for the three frames it takes to clear it. So while
+   * the body is airborne the ground has NO say, above or below, and the feet are
+   * exactly the gait's.
+   *
+   * THIS MAKES THE MEANING OF `ctx.airborne` LOAD-BEARING. It must mean the body
+   * is not being held up by the ground at all. It must NOT be set for the flight
+   * phase of an ordinary run — the body is still walking over the planking then,
+   * and that is precisely the case clause (2) was added for. The two are told
+   * apart in `tests/unit/footIK.test.ts` by a pair of tests that are each
+   * other's negative control, and the uphill swing-clearance figures are the
+   * number to watch if that ever changes.
+   *
+   * (3) is contact, and it outranks the phase because a body can land in the
+   * middle of a stride's flight window: physics decides when the ground is
+   * reached, the stride only decides what the legs were doing when it was. In
+   * the gait's own model the two never disagree — a planted foot is provably
+   * outside the flight windows — so this clause changes nothing without physics
+   * and is what keeps a landing honest with it.
    */
   claim: number
   /** False when the probe found no surface under this foot's contact point. */
@@ -198,6 +320,19 @@ export interface FootIKState {
   clamps: number
   /** True while either probe returned `null` this frame. */
   offSurface: boolean
+  /** The physics layer's airborne flag as of this frame. Reported. */
+  airborne: boolean
+  /**
+   * True on the ONE frame the body stopped being airborne: the touchdown.
+   *
+   * Reported because it is a real event a caller may want (a scuff, a puff of
+   * dust), and used here for exactly one thing — see `trackFoot`.
+   */
+  landed: boolean
+  /** The body's world y last frame, for cancelling its own fall. Internal. */
+  lastOriginY: number
+  /** False until the first frame that was not degenerate. Internal. */
+  tracking: boolean
 }
 
 function createFootGrounding(): FootGrounding {
@@ -223,6 +358,10 @@ export function createFootIKState(): FootIKState {
     clampedBy: 0,
     clamps: 0,
     offSurface: false,
+    airborne: false,
+    landed: false,
+    lastOriginY: 0,
+    tracking: false,
   }
 }
 
@@ -244,6 +383,12 @@ export function resetFootIK(state: FootIKState): void {
   state.clampedBy = 0
   state.clamps = 0
   state.offSurface = false
+  state.airborne = false
+  state.landed = false
+  state.lastOriginY = 0
+  // A teleport moves the body without falling: forget the last y rather than
+  // book the jump as motion the tracking should cancel.
+  state.tracking = false
 }
 
 /* ------------------------------------------------------------------ *
@@ -523,6 +668,12 @@ function resolveFoot(foot: FootState, grounding: FootGrounding, ctx: FootIKConte
   const cos = Math.cos(ctx.yaw)
   let clamped = false
   for (const c of SOLE_POINTS) {
+    // No claim at all — a falling body, or the dead centre of a flight phase —
+    // is no claim here either. Weighted, the floor below collapses to the body's
+    // own plane, and while the body is airborne that plane is a trajectory and
+    // not a surface: nothing about it is a floor. Two probes a foot saved on the
+    // way down, as well.
+    if (grounding.claim <= 0) break
     const localZ = resolved.ankleZ - pinReach(sole, c)
     const under = ctx.probe(
       ctx.originX + ctx.scale * (foot.ankleX * cos + localZ * sin),
@@ -642,6 +793,13 @@ function trail(current: number, goal: number, rate: number, dt: number, primed: 
   return goal + residual * Math.exp(-rate * dt)
 }
 
+/**
+ * What the BODY is doing this frame, as opposed to what either foot is: set
+ * once per `applyFootIK` and read by both feet. Module-scope: allocates
+ * nothing, like every other scratch in here.
+ */
+const bodyFrame = { aloft: false, landed: false, rose: 0 }
+
 /** Track one foot's grounding for this frame. */
 function trackFoot(
   foot: FootState,
@@ -651,15 +809,48 @@ function trackFoot(
   dt: number,
   state: FootIKState,
 ): void {
+  /*
+   * A LANDING IS AN ARRIVAL, AND AN ARRIVAL IS NOT SOMETHING TO EASE INTO.
+   *
+   * The easing in this module exists for a surface that changes UNDER a foot
+   * that is already in contact — a kerb crossing under the shoe, the seam at
+   * the top of the gangway — where a jump in the target is not a jump in the
+   * world and a slow settle is what being lowered onto something looks like.
+   * A body that has just fallen 1.55 m is the other case entirely: it is ON the
+   * surface this frame, by definition, because the surface is what stopped it.
+   * Dropping the priming here snaps the height AND the sole angle to the plane
+   * actually under each foot, so the foot lands on the slope at the slope's own
+   * angle instead of landing flat and rolling onto it over the next 70 ms.
+   *
+   * What it deliberately does NOT do is absorb anything. The knee flexion that
+   * swallows a 6 m/s impact is stance compression, which is the gait's, and a
+   * second opinion about it from here would fight the gait's spring rather than
+   * add to it. This layer's whole job on the frame of touchdown is to put the
+   * soles exactly on the surface and then get out of the way.
+   */
+  if (bodyFrame.landed) grounding.primed = false
+
   measureSurface(foot, grounding, ctx)
   grounding.grounded = measured.grounded
   if (!measured.grounded) state.offSurface = true
 
-  // Weighted by contact, toward the body's own plane — but only downward. See
-  // `FootGrounding.claim`: a surface below the body in a flight phase has no
-  // claim on a foot, a surface above it is in the way whatever the phase.
-  // Continuous at the crossing, where both expressions are `originY`.
-  const claim = measured.height > ctx.originY ? 1 : weight
+  // How much of a surface BELOW the body is a step the foot is taking, and how
+  // much of it is a drop the body is walking off. 1 down to `MAX_FOOT_DROP`,
+  // fading to 0 at `MAX_FOOT_LIFT`, where `measureSurface` has already clamped
+  // the probe — so the fade is exactly spent when the clamp takes over, and a
+  // surface the leg could not have reached anyway is left alone instead of
+  // reached at.
+  const span = (MAX_FOOT_LIFT - MAX_FOOT_DROP) * ctx.scale
+  const stepDown = clamp((MAX_FOOT_LIFT * ctx.scale - (ctx.originY - measured.height)) / span, 0, 1)
+
+  // The claim ladder. Documented in full on `FootGrounding.claim`; the order of
+  // these four is the policy and is not arbitrary. Continuous at the crossing of
+  // the surface test, where both expressions are `originY`.
+  const claim = bodyFrame.aloft
+    ? 0
+    : measured.height > ctx.originY
+      ? 1
+      : (foot.planted || bodyFrame.landed ? 1 : weight) * stepDown
   const goal = ctx.originY + (measured.height - ctx.originY) * claim
   const pitchGoal = measured.pitch * claim
   const bankGoal = measured.bank * claim
@@ -667,6 +858,32 @@ function trackFoot(
   // Carry the tracked height along with the foot's own travel across the fitted
   // plane first, so the easing below never has to chase that part of the motion.
   if (grounding.primed) grounding.surfaceY += measured.drift * claim
+
+  /*
+   * And carry it along with the BODY, while the body is falling.
+   *
+   * Same argument as `measured.drift` and the same arithmetic: an exponential
+   * approach lags a MOVING goal by velocity/rate, and with no claim on the
+   * ground the goal is `originY`, which during a fall is moving at whatever
+   * gravity has reached. At the 6.8 m/s a 2.4 m drop ends at, 11 e-folds a
+   * second is 0.62 m of lag — past `MAX_FOOT_LIFT`, so the whole of the clamp,
+   * for the whole of the fall: both feet pinned half a metre above the body's
+   * own plane, up around its knees. Cancelling the body's own motion leaves the
+   * goal stationary in the frame the easing works in, so a falling body's feet
+   * come out exactly where the gait put them.
+   *
+   * Weighted by `1 - claim` because that is how much of the goal `originY` is,
+   * which makes it zero for a surface that has a full claim — a real surface
+   * does not move just because the body does. With the ladder as it stands that
+   * weight is always 1 here, since airborne means no claim at all; it is written
+   * this way so it stays right, and continuous, if a surface ever keeps part of
+   * a claim through a fall.
+   *
+   * Only while airborne: a SUPPORTED body's y is a surface height, and its
+   * motion is already answered by `measured.drift`, which tracks the foot's own
+   * travel across the same surface the body is standing on.
+   */
+  if (grounding.primed && bodyFrame.aloft) grounding.surfaceY += bodyFrame.rose * (1 - claim)
 
   // Rising is faster than falling: a foot going UP onto something has to be
   // there before it lands, and the clamp below would be doing the work anyway;
@@ -683,7 +900,12 @@ function trackFoot(
   // The one hard rule: a foot in contact is never under the surface. Smoothing
   // may lag a foot being lowered; it may not leave a planted sole inside the
   // planking while it catches up.
-  if (foot.planted && measured.grounded && grounding.surfaceY < goal) {
+  //
+  // Not while airborne, where `planted` is the gait still walking on its own
+  // plane with nothing under it: there is no contact to protect, the goal is the
+  // body's own y, and forcing the tracked height up to it would be undoing the
+  // cancellation above a frame after making it.
+  if (foot.planted && !bodyFrame.aloft && measured.grounded && grounding.surfaceY < goal) {
     grounding.surfaceY = goal
     state.clamps += 1
   }
@@ -720,11 +942,35 @@ export function applyFootIK(
   if (!(ctx.scale > 1e-4) || !Number.isFinite(dt) || dt <= 0) return state
   if (!Number.isFinite(ctx.originY) || !Number.isFinite(ctx.yaw)) return state
 
+  /* ---- what the body is doing ---- */
+
+  /*
+   * Airborne, and the frame it stopped being airborne, which this layer works
+   * out itself from the edge rather than asking for a second field: physics
+   * owns whether the body is supported, and "it was not and now it is" is the
+   * landing, whatever velocity it arrived with. That makes the landing honest
+   * even if the body only left the ground for two frames stepping off a kerb,
+   * and it means this layer needs nothing from the physics module but the one
+   * boolean. The impact velocity is deliberately not consumed — the response to
+   * it is stance compression and that is the gait's.
+   */
+  const aloft = ctx.airborne === true
+  bodyFrame.aloft = aloft
+  bodyFrame.landed = state.tracking && state.airborne && !aloft
+  bodyFrame.rose = state.tracking ? ctx.originY - state.lastOriginY : 0
+  state.airborne = aloft
+  state.landed = bodyFrame.landed
+  state.lastOriginY = ctx.originY
+  state.tracking = true
+
   /* ---- how much claim the ground has on each foot ---- */
 
   // The gait owns the flight window; `flightProgress` is its published view of
   // it. Shaped by a half sine so the hand-over is zero-velocity at both
-  // boundaries, exactly as the gait shapes its own ballistic rise.
+  // boundaries. The shape is this layer's, not a copy of the gait's arc: all
+  // that is read from the gait is WHEN the window is, which is why a ballistic
+  // flight arc changes nothing here. This is a stride's flight and has nothing
+  // to do with `ctx.airborne` — see the physics contract at the top.
   const flight = Math.sin(Math.PI * clamp(flightProgress(rig.phase, rig.params.duty), 0, 1))
   const weight = clamp(1 - flight, 0, 1)
 

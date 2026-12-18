@@ -48,10 +48,12 @@ import {
   LAND_SQUARE,
   PLAY_BOUNDS,
   SOLID_TAGS,
+  boatJettyHeightAt,
   bridgeHeightAt,
   buildFestivalSolids,
   festivalPavedRuns,
   festivalSandDiscs,
+  inBoatJettyFootprint,
   inBridgeCorridor,
   inJettyFootprint,
   inWater,
@@ -600,6 +602,32 @@ export function buildPlayerNav(): PlayerNav {
       out.onJetty = true
       return out
     }
+    /*
+     * The SECOND jetty — the landing at the bridge foot. Tested before the
+     * water for exactly the same reason: its court straddles the shoreline and
+     * its ramp, platform, brow and the moored ferry's sole are all over the
+     * backwaters, so the land test below would condemn every one of them.
+     *
+     * It cannot overlap either of the structures above. The bridge corridor is
+     * 1.9 m either side of x = 46 and this begins at the promenade's east kerb,
+     * x = 52; the pier is 160 m down the promenade. So the order of these three
+     * blocks is arbitrary and none of them can mask another — which is a claim
+     * `boatJetty.test.ts` checks rather than asserts.
+     *
+     * `onJetty` is reported true here as well. It is the flag the controller
+     * and the footstep layer read to mean "on a timber deck over water", and
+     * that is what this is; nothing downstream needs to tell the two apart.
+     */
+    const landing = boatJettyHeightAt(x, z)
+    if (landing !== null) {
+      out.y = landing
+      out.standable = true
+      out.surface = 'paving'
+      out.speedScale = 1
+      out.onBridge = false
+      out.onJetty = true
+      return out
+    }
     out.y = 0
     out.onBridge = false
     out.onJetty = false
@@ -905,7 +933,9 @@ export {
   BRIDGE_APPROACH_FEET,
   JETTY_NAV,
   PLAY_BOUNDS,
+  boatJettyHeightAt,
   bridgeHeightAt,
+  inBoatJettyFootprint,
   inBridgeCorridor,
   inJettyFootprint,
   inWater,

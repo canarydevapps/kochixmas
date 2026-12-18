@@ -37,6 +37,7 @@ import {
 } from '../../src/world/avatar/body/skeleton'
 import type { FootPointName, JointMap } from '../../src/world/avatar/body/skeleton'
 import {
+  MAX_FOOT_DROP,
   MAX_FOOT_LIFT,
   applyFootIK,
   createFootIKState,
@@ -50,7 +51,7 @@ import {
   createGroundSample,
   getPlayerNav,
 } from '../../src/world/navigation'
-import { PONTOON_Y, fromJettyFrame } from '../../src/world/marine/jetty/jettySite'
+import { DECK_Y, PONTOON_Y, fromJettyFrame } from '../../src/world/marine/jetty/jettySite'
 
 /* ------------------------------------------------------------------ *
  * The world, as the controller sees it
@@ -106,6 +107,8 @@ type FootFrame = {
   lift: number
   weight: number
   claim: number
+  /** Surface pitch this sole is being held at, radians, toe-up positive. */
+  pitch: number
 }
 
 type Frame = {
@@ -120,6 +123,14 @@ type Frame = {
   pelvis: number
   clampedBy: number
   offSurface: boolean
+  /** What the physics stand-in said this frame. */
+  airborne: boolean
+  /** True on the single frame the body arrived back on a surface. */
+  landed: boolean
+  /** Vertical velocity, m/s. Negative is falling. */
+  vy: number
+  /** Speed the body arrived at the surface with on a landing frame, m/s. */
+  impact: number
   left: FootFrame
   right: FootFrame
 }
@@ -133,7 +144,45 @@ type RunOptions = {
   scale?: number
   /** Seconds of warm-up to drop, so the easing has settled. */
   warmup?: number
+  /**
+   * Give the body GRAVITY instead of pinning its y to the surface under it.
+   *
+   * Stands in for `avatar/physics`, which owns the real integration: the four
+   * lines in `walk` are the whole of what this layer can see of it — a y that
+   * falls, a landing, and the airborne flag that says which of the two the y
+   * currently means. Off, the body's y is the surface under its centre, which
+   * is what the controller did before there was any physics at all.
+   */
+  fall?: boolean
+  /**
+   * Fall, but do not TELL the grounding layer the body is airborne.
+   *
+   * The negative control for the whole airborne gate: with physics integrating
+   * and `ctx.airborne` never set, this layer reads contact off the stride phase
+   * alone, which is the bug the gate exists to prevent.
+   */
+  hidePhysics?: boolean
+  /**
+   * Metres to pull the pelvis down by, every frame, after the gait has posed it
+   * and before grounding sees it.
+   *
+   * Stands in for the stance compression the gait is growing into a real
+   * spring-damper. The figure this layer cares about is not the curve but the
+   * depth: grounding re-solves both legs against `pose.hipsOffsetY`, so a
+   * pelvis somebody else has pulled 0.18 m down is a reach the leg solver has
+   * to find without clamping.
+   */
+  crouch?: number
 }
+
+/**
+ * Gravity for the harness, m/s^2.
+ *
+ * `avatar/physics` owns the real one. Nothing here depends on its value — the
+ * tests measure where the feet are for a body that is falling, not how fast it
+ * falls — so this is a plain g and not a copy of anybody's constant.
+ */
+const GRAVITY = 9.81
 
 const scratch = new Vector3()
 const hipScratch = new Vector3()
@@ -202,6 +251,7 @@ function footFrame(
     lift: grounding.lift,
     weight: grounding.weight,
     claim: grounding.claim,
+    pitch: grounding.pitch,
   }
 }
 
@@ -257,6 +307,12 @@ function walk(options: RunOptions): Frame[] {
   let yaw = Number.NaN
   let t = 0
   const frames: Frame[] = []
+  // The physics stand-in's own state. `bodyY` starts on the surface, so a run
+  // that never leaves it is identical to a run with no physics at all.
+  let bodyY = ctx.originY
+  let vy = 0
+  let airborne = false
+  let impact = 0
 
   // Whole steps only, for the same reason: the last, partial step would be one
   // more frame where the body travelled less than the odometer did.
@@ -286,8 +342,34 @@ function walk(options: RunOptions): Frame[] {
 
     ctx.originX = x
     ctx.originZ = z
-    ctx.originY = probe(x, z) ?? ctx.originY
     ctx.yaw = yaw
+    if (options.fall) {
+      /*
+       * `avatar/physics` in four lines: gravity, integrate, and stop at the
+       * surface if the step crossed it. A body resting on the ground runs this
+       * too and comes straight back to the surface every frame with `airborne`
+       * false, which is how a real character controller behaves and why the
+       * figures for a run that never leaves the ground do not move.
+       */
+      const ground = probe(x, z)
+      vy -= GRAVITY * dt
+      bodyY += vy * dt
+      airborne = true
+      impact = 0
+      if (ground !== null && Number.isFinite(ground) && bodyY <= ground) {
+        bodyY = ground
+        // Kept before it is zeroed: the speed it ARRIVED with is the only
+        // interesting thing about a landing and it is gone a line later.
+        impact = airborne ? -vy : 0
+        vy = 0
+        airborne = false
+      }
+      ctx.originY = bodyY
+      ctx.airborne = options.hidePhysics ? undefined : airborne
+    } else {
+      ctx.originY = probe(x, z) ?? ctx.originY
+    }
+    if (options.crouch) pose.hipsOffsetY -= options.crouch
     applyFootIK(pose, rig, ctx, state, dt)
 
     applyPoseToJoints(joints, pose)
@@ -309,6 +391,13 @@ function walk(options: RunOptions): Frame[] {
       pelvis: state.pelvis,
       clampedBy: state.clampedBy,
       offSurface: state.offSurface,
+      // The physics stand-in's own truth, not what the layer was told: the
+      // blind control is told nothing and still has to be compared frame for
+      // frame against the run that was.
+      airborne,
+      landed: state.landed,
+      vy,
+      impact,
       left: footFrame(rig.left, rig, state, ctx, 'left', pose, joints),
       right: footFrame(rig.right, rig, state, ctx, 'right', pose, joints),
     })
@@ -413,10 +502,21 @@ function worstSlip(frames: readonly Frame[]): { mm: number; where: string; conta
   return report
 }
 
-/** Deepest a planted sole point got BELOW the surface under it, in mm. */
+/**
+ * Deepest a planted sole point got BELOW the surface under it, in mm.
+ *
+ * AIRBORNE FRAMES ARE NOT COUNTED, and that is not a loophole: `planted` is the
+ * gait's word, the gait has no idea the body has walked off an edge, and it goes
+ * on calling a foot planted all the way down. The pin then sits on the body's
+ * own plane, which is a few millimetres under the deck it just left on the first
+ * frames of a fall and metres under it later — measured against a surface the
+ * foot is no longer standing on. There is no contact in an airborne frame to
+ * protect, which is the whole of why this layer hands the feet back.
+ */
 function worstSink(frames: readonly Frame[]): number {
   let mm = 0
   for (const frame of frames) {
+    if (frame.airborne) continue
     for (const side of SIDES) {
       const foot = frame[side]
       if (!foot.planted || foot.surfaceY === null) continue
@@ -725,6 +825,28 @@ describe('a step', () => {
  * Flight
  * ------------------------------------------------------------------ */
 
+/** A rig stopped dead in the middle of a flight window. */
+const midFlight = (): { rig: GaitRig; pose: AvatarPose; state: FootIKState } => {
+  const rig = createGaitRig(4.3)
+  rig.params.duty = 0.36
+  rig.phase = (0.36 + 0.5) / 2
+  rig.left.planted = false
+  rig.right.planted = false
+  const pose = createPose()
+  gaitPose(rig, 0, pose)
+  return { rig, pose, state: createFootIKState() }
+}
+
+/** Flat ground at `height`, with the body's own plane at 0. */
+const flightCtx = (height: number): FootIKContext => ({
+  originX: 0,
+  originY: 0,
+  originZ: 0,
+  yaw: 0,
+  scale: 1,
+  probe: () => height,
+})
+
 describe('the flight phase', () => {
   it('hands the feet back to the gait while both are off the ground', () => {
     const frames = walk({ route: JETTY_ROUTE, speed: 4.3, dt: 1 / 60, warmup: 0.8 })
@@ -738,27 +860,6 @@ describe('the flight phase', () => {
     for (const frame of flying) {
       expect(frame.left.planted || frame.right.planted).toBe(false)
     }
-  })
-
-  /** A rig stopped dead in the middle of a flight window. */
-  const midFlight = (): { rig: GaitRig; pose: AvatarPose; state: FootIKState } => {
-    const rig = createGaitRig(4.3)
-    rig.params.duty = 0.36
-    rig.phase = (0.36 + 0.5) / 2
-    rig.left.planted = false
-    rig.right.planted = false
-    const pose = createPose()
-    gaitPose(rig, 0, pose)
-    return { rig, pose, state: createFootIKState() }
-  }
-
-  const flightCtx = (height: number): FootIKContext => ({
-    originX: 0,
-    originY: 0,
-    originZ: 0,
-    yaw: 0,
-    scale: 1,
-    probe: () => height,
   })
 
   it('never pulls a foot DOWN onto a surface below it during flight', () => {
@@ -790,6 +891,339 @@ describe('the flight phase', () => {
     expect(state.left.claim).toBe(1)
     // And it is a lift, not a drag: the raw contact weight still says flight.
     expect(state.left.weight).toBeLessThan(0.05)
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * A fall
+ * ------------------------------------------------------------------ */
+
+/**
+ * WALKING OFF AN EDGE, which is a different thing from a stride's flight phase
+ * and is the case the airborne gate exists for.
+ *
+ * The drop is the jetty's OWN freeboard — `DECK_Y` to `PONTOON_Y`, as the
+ * structure publishes them, 1.55 m — but the layout is synthetic: a single edge
+ * at z = 0 with the deck behind it and the pontoon below. The real jetty does
+ * not put the pontoon under the head (it hangs off the gangway's foot, 8 m
+ * further out) so there is nowhere on it to fall 1.55 m and land, and a fall off
+ * the head's own edge is a fall into the channel with no surface at all. Both
+ * are tested; this is the one with a landing in it.
+ */
+const ledgeProbe: SurfaceProbe = (_x, z) => (z >= 0 ? DECK_Y : PONTOON_Y)
+
+/**
+ * The gangway's grade, 1 : 5.16, MEASURED off the published surface rather than
+ * restated — two probes 4 m apart on the real slope. Used below to land a
+ * falling body on a grade instead of on the flat, because a landing on the flat
+ * cannot show whether the sole arrived at the surface's own angle.
+ */
+const GANGWAY_GRADE = (() => {
+  const high = J(31.2, -8)
+  const low = J(31.2, -12)
+  const a = navProbe(high[0], high[1])
+  const b = navProbe(low[0], low[1])
+  return a === null || b === null ? 0 : (a - b) / 4
+})()
+
+/**
+ * The same edge, with the surface below it rising at the gangway's grade as the
+ * body walks on: a landing on a slope rather than on the flat.
+ */
+const slopedLedgeProbe: SurfaceProbe = (_x, z) =>
+  z >= 0 ? DECK_Y : PONTOON_Y - GANGWAY_GRADE * z
+
+/** Straight at the edge and over it. */
+const LEDGE_ROUTE: readonly (readonly [number, number])[] = [
+  [0, 4],
+  [0, -5],
+]
+
+/** Worst |lift| either foot was given over these frames, in mm. */
+function worstLift(frames: readonly Frame[]): number {
+  let mm = 0
+  for (const frame of frames) {
+    for (const side of SIDES) mm = Math.max(mm, Math.abs(frame[side].lift) * 1000)
+  }
+  return mm
+}
+
+describe('a fall', () => {
+  it('leaves the feet exactly where the gait put them all the way down', () => {
+    const frames = walk({
+      route: LEDGE_ROUTE,
+      speed: 1.4,
+      dt: 1 / 60,
+      probe: ledgeProbe,
+      fall: true,
+    })
+    const falling = frames.filter((f) => f.airborne)
+    // 1.55 m is 0.56 s of fall, which is 33 frames at 60 Hz.
+    expect(falling.length).toBeGreaterThan(25)
+    expect(frames.filter((f) => f.landed)).toHaveLength(1)
+
+    /*
+     * The contract: while the body is genuinely airborne the surface below it
+     * has NO claim, so this layer contributes nothing at all and the feet are
+     * the gait's own flight pose, whatever the stride phase happens to be. At
+     * 1.4 m/s the stride has no flight window at all — `duty` is above 0.5, both
+     * feet are "planted" by the gait the whole way down — so the phase is of no
+     * help here and everything rests on the airborne flag.
+     */
+    expect(worstLift(falling)).toBeLessThan(0.001)
+    for (const frame of falling) expect(Math.abs(frame.pelvis)).toBeLessThan(1e-9)
+    // And nothing is ever inside the planking, on the way down or after.
+    expect(worstSink(frames)).toBeLessThan(0.5)
+
+    /*
+     * The negative control, frame for frame — not second for second, because the
+     * two runs only share a stride phase if they share a frame index.
+     *
+     * Told nothing, the layer reads contact off the stride phase, which says
+     * both feet are down, so it drags them toward a surface 1.55 m below and
+     * `MAX_FOOT_LIFT` turns that into the whole of the clamp: the legs reach
+     * 0.55 m down and the pelvis rides 0.55 m below the hips for the length of
+     * the fall. That is the artefact the gate removes.
+     */
+    const blind = walk({
+      route: LEDGE_ROUTE,
+      speed: 1.4,
+      dt: 1 / 60,
+      probe: ledgeProbe,
+      fall: true,
+      hidePhysics: true,
+    })
+    expect(blind).toHaveLength(frames.length)
+    const blindFalling = blind.filter((_f, i) => frames[i]!.airborne)
+    const dragged = worstLift(blindFalling)
+    // 293 mm, and the only reason it is not the whole 550 mm of `MAX_FOOT_LIFT`
+    // is that `MAX_FOOT_DROP` has already taken the deepest part of the fall out
+    // of it — a different guard, in the same module, working on the same
+    // artefact from the other end. What is left is what the airborne flag
+    // removes, and it is a third of a metre of leg.
+    expect(dragged).toBeGreaterThan(200)
+    console.log(
+      `fall ${(DECK_Y - PONTOON_Y).toFixed(2)} m: ${falling.length} airborne frames, ` +
+        `lift ${worstLift(falling).toFixed(4)} mm, sink ${worstSink(frames).toFixed(2)} mm; ` +
+        `blind to the physics it would be ${dragged.toFixed(0)} mm`,
+    )
+  })
+
+  it('puts both soles on the surface on the frame it touches down, grade and all', () => {
+    const frames = walk({
+      route: LEDGE_ROUTE,
+      speed: 1.4,
+      dt: 1 / 60,
+      probe: slopedLedgeProbe,
+      fall: true,
+    })
+    const touchdown = frames.findIndex((f) => f.landed)
+    expect(touchdown).toBeGreaterThan(10)
+    const landing = frames[touchdown]!
+    // It arrives with real speed. Less than the 5.5 m/s a full 1.55 m drop ends
+    // at, because the slope comes up to meet it sooner than the flat pontoon
+    // would, which is the point: a landing is wherever the surface is.
+    expect(landing.impact).toBeGreaterThan(1)
+
+    /*
+     * A landing is an ARRIVAL, and this is the frame it arrives on. Two things
+     * have to be true of it and they are different questions.
+     *
+     * The PINNED point has to be on the surface under itself — not on the
+     * surface under the body's centre, and not somewhere between the two while
+     * the easing catches up. That is `worstError` of the one frame.
+     *
+     * And the SOLE has to be at the surface's own angle, which is the part the
+     * easing would have got wrong: `FOOT_IK_TILT` is 14 e-folds a second, so one
+     * frame of easing from flat gets 21% of the way to a 1 : 5.16 grade and the
+     * foot lands nearly flat and rolls onto the slope over the next 70 ms. The
+     * tilt is dropped straight onto the measured plane on a touchdown instead.
+     * Nothing is asserted about the gap at the heel and the ball here: at a heel
+     * strike the sole is toe-up on purpose and the ball is 68 mm in the air,
+     * which is the gait being right, not this layer being wrong. `worstSink`
+     * over the whole run is what says nothing went through the planking.
+     */
+    const grade = Math.atan(GANGWAY_GRADE)
+    let worstTilt = 0
+    for (const side of SIDES) {
+      if (!landing[side].planted) continue
+      worstTilt = Math.max(worstTilt, Math.abs(landing[side].pitch - grade))
+    }
+    expect(worstError([landing]).mm).toBeLessThan(6)
+    expect(worstTilt).toBeLessThan(0.01)
+
+    // And it stays there: the frames after touchdown are an ordinary stance.
+    const after = frames.slice(touchdown, touchdown + 40)
+    expect(after.filter((f) => f.airborne)).toHaveLength(0)
+    expect(worstError(after).mm).toBeLessThan(6)
+    expect(worstSink(frames)).toBeLessThan(0.5)
+    console.log(
+      `landing at ${landing.impact.toFixed(1)} m/s on 1 : ${(1 / GANGWAY_GRADE).toFixed(2)}: ` +
+        `pin ${worstError([landing]).mm.toFixed(2)} mm from the surface and the sole within ` +
+        `${(worstTilt * 1000).toFixed(2)} mrad of its grade on the touchdown frame, ` +
+        `settled ${worstError(after).mm.toFixed(1)} mm, sink ${worstSink(frames).toFixed(2)} mm`,
+    )
+  })
+
+  it('takes the landing crouch the gait is growing without clamping a leg', () => {
+    /*
+     * The gait's stance compression is becoming a spring-damper answer to a real
+     * impact, which means a pelvis pulled further down than any scheduled curve
+     * ever pulled it. Grounding re-solves BOTH legs against `pose.hipsOffsetY`,
+     * so the question this asks is whether the leg solver can still reach the
+     * ankle targets from 0.18 m lower — on a grade, where the two feet are
+     * already at different heights and the pelvis has gone down with the lower
+     * one on top of the crouch.
+     */
+    for (const crouch of [0.09, 0.18]) {
+      const frames = walk({
+        route: LEDGE_ROUTE,
+        speed: 1.4,
+        dt: 1 / 60,
+        probe: slopedLedgeProbe,
+        fall: true,
+        crouch,
+      })
+      /*
+       * Measured from the touchdown on, not over every supported frame: before
+       * the body goes over the edge its feet reach the void, where the surface
+       * under a foot is 1.55 m below the plane the body is still standing on and
+       * `MAX_FOOT_DROP` leaves the foot on that plane on purpose. Scoring that
+       * as error would be scoring the step-down fade as a defect.
+       */
+      const touchdown = frames.findIndex((f) => f.landed)
+      expect(touchdown).toBeGreaterThan(10)
+      const after = frames.slice(touchdown, touchdown + 60)
+      expect(after.filter((f) => f.airborne)).toHaveLength(0)
+      let maxReach = 0
+      for (const frame of frames) {
+        expect(frame.clampedBy).toBeLessThan(1e-4)
+        for (const side of SIDES) maxReach = Math.max(maxReach, frame[side].reach)
+      }
+      expect(maxReach).toBeLessThanOrEqual(LEG_LENGTH + 1e-6)
+      expect(worstSink(frames)).toBeLessThan(0.5)
+      expect(worstError(after).mm).toBeLessThan(6)
+      console.log(
+        `crouched ${(crouch * 1000).toFixed(0)} mm: worst ${worstError(after).mm.toFixed(1)} mm, ` +
+          `reach ${(maxReach * 1000).toFixed(1)} mm of ${(LEG_LENGTH * 1000).toFixed(0)}`,
+      )
+    }
+  })
+
+  it('does not weld a falling body to the surface it fell past', () => {
+    /*
+     * The pair to 'still lifts a foot OVER a surface above it during flight',
+     * and each is the other's control. THE SAME GEOMETRY, THE SAME POSE, ONE
+     * FLAG DIFFERENT.
+     *
+     * Supported, a surface above the body's plane is in the way and must push
+     * the feet up — that is the fix for the 90 mm of toe through the deck
+     * running up the gangway, and it still holds. Airborne, the same surface is
+     * the deck the body has just fallen past, and holding the feet up to it
+     * welds one foot to the lip while the body drops away from it: 330 mm of
+     * leg off a 1.55 m ledge, 180 mm off the real jetty head.
+     *
+     * So `ctx.airborne` must never be set for the flight phase of an ordinary
+     * run. If it ever is, this test and that one are the two that disagree.
+     */
+    const { rig, pose, state } = midFlight()
+    const ctx = { ...flightCtx(0.3), airborne: true }
+    for (let i = 0; i < 20; i += 1) applyFootIK(pose, rig, ctx, state, 1 / 60)
+    expect(state.left.claim).toBe(0)
+    expect(Math.abs(state.left.lift)).toBeLessThan(1e-9)
+    expect(Math.abs(state.right.lift)).toBeLessThan(1e-9)
+    expect(Math.abs(state.pelvis)).toBeLessThan(1e-9)
+    expect(state.airborne).toBe(true)
+    expect(state.landed).toBe(false)
+
+    // And the landing is the one frame the flag goes out, whatever the stride
+    // phase is doing — here it is the dead centre of a flight window.
+    ctx.airborne = false
+    applyFootIK(pose, rig, ctx, state, 1 / 60)
+    expect(state.landed).toBe(true)
+    expect(state.left.claim).toBe(1)
+    applyFootIK(pose, rig, ctx, state, 1 / 60)
+    expect(state.landed).toBe(false)
+  })
+
+  it('reaches for a step down but not into a drop', () => {
+    /*
+     * `MAX_FOOT_DROP`, directly: a standing body, both feet planted, and nothing
+     * moving — only the depth of the surface under it changes between runs.
+     *
+     * Within a long step the foot is lowered onto it, which is what every kerb
+     * in the park needs. Past `MAX_FOOT_LIFT` the claim has faded out and the
+     * foot stays on the plane the body is standing on, because a surface that
+     * far down is a drop the body is about to fall off and not a step it is
+     * taking. The fade between them is monotonic, so there is no depth at which
+     * the foot suddenly lets go.
+     */
+    const depths = [0.05, 0.12, 0.18, MAX_FOOT_DROP, 0.4, 0.5, MAX_FOOT_LIFT, 0.9]
+    const lifts = depths.map((depth) => {
+      const rig = createGaitRig(0)
+      const state = createFootIKState()
+      const pose = createPose()
+      gaitPose(rig, 0, pose)
+      const ctx: FootIKContext = {
+        originX: 0,
+        originY: 0,
+        originZ: 0,
+        yaw: 0,
+        scale: 1,
+        probe: () => -depth,
+      }
+      for (let i = 0; i < 60; i += 1) applyFootIK(pose, rig, ctx, state, 1 / 60)
+      return -state.left.lift
+    })
+    // A step is taken in full, to the millimetre.
+    for (let i = 0; i < depths.length; i += 1) {
+      if (depths[i]! > MAX_FOOT_DROP) break
+      expect(lifts[i]!).toBeCloseTo(depths[i]!, 4)
+    }
+    // A drop is not reached into at all.
+    expect(lifts[depths.length - 1]!).toBeCloseTo(0, 9)
+    expect(lifts[depths.indexOf(MAX_FOOT_LIFT)]!).toBeCloseTo(0, 9)
+    // And the reach only ever falls off in between, never jumps.
+    for (let i = depths.indexOf(MAX_FOOT_DROP); i < depths.length - 1; i += 1) {
+      expect(lifts[i + 1]!).toBeLessThanOrEqual(lifts[i]! + 1e-9)
+    }
+    console.log(
+      `reach down: ${depths.map((d, i) => `${(d * 1000).toFixed(0)}->${(lifts[i]! * 1000).toFixed(0)}`).join(' ')} mm`,
+    )
+  })
+
+  it('walks off the real jetty head into the channel without inventing a surface', () => {
+    /*
+     * The real structure, and the fall it actually affords: off the head's
+     * down-frame edge at t = -6, where there is nothing below for 8 m until the
+     * pontoon — which the body is long past by the time it gets there. The
+     * probe answers `null` the whole way down, which is the normal answer over
+     * the channel and not an error, and the only correct response to it is to
+     * leave the feet to the gait.
+     */
+    const frames = walk({
+      route: [J(35, -2), J(35, -12)],
+      speed: 1.4,
+      dt: 1 / 60,
+      probe: navProbe,
+      fall: true,
+    })
+    const falling = frames.filter((f) => f.airborne)
+    expect(falling.length).toBeGreaterThan(60)
+    expect(falling.some((f) => f.offSurface)).toBe(true)
+    expect(worstLift(falling)).toBeLessThan(0.001)
+    for (const frame of falling) {
+      expect(Math.abs(frame.pelvis)).toBeLessThan(1e-9)
+      expect(Number.isFinite(frame.left.pinY)).toBe(true)
+      expect(Number.isFinite(frame.right.pinY)).toBe(true)
+    }
+    // It really did go over the edge and really did keep going.
+    const deepest = Math.min(...frames.map((f) => f.y))
+    expect(deepest).toBeLessThan(PONTOON_Y - 1)
+    console.log(
+      `off the head: ${falling.length} airborne frames, down to y = ${deepest.toFixed(1)} m, ` +
+        `lift ${worstLift(falling).toFixed(4)} mm`,
+    )
   })
 })
 
@@ -906,6 +1340,39 @@ describe('frame rate', () => {
       expect(slow[side].bank).toBeCloseTo(fast[side].bank, 9)
     }
     expect(slow.pelvis).toBeCloseTo(fast.pelvis, 9)
+  })
+
+  it('lands a fall as well at 30 Hz as at 60 Hz', () => {
+    /*
+     * The body-motion cancellation is the one piece of new arithmetic in the
+     * airborne path, and an easing term that is not frame-rate independent shows
+     * up exactly here: at 30 Hz the body falls twice as far between frames, so a
+     * term that is per-frame rather than per-second would leave twice the error
+     * at the feet. It leaves none at either rate, because the feet are handed
+     * straight back to the gait and there is nothing for the easing to lag.
+     */
+    for (const dt of [1 / 30, 1 / 60]) {
+      const frames = walk({
+        route: LEDGE_ROUTE,
+        speed: 1.4,
+        dt,
+        probe: slopedLedgeProbe,
+        fall: true,
+      })
+      const touchdown = frames.findIndex((f) => f.landed)
+      expect(touchdown).toBeGreaterThan(5)
+      const falling = frames.filter((f) => f.airborne)
+      expect(falling.length).toBeGreaterThan(10)
+      expect(worstLift(falling)).toBeLessThan(0.001)
+      const after = frames.slice(touchdown, touchdown + Math.round(0.7 / dt))
+      expect(worstError(after).mm).toBeLessThan(6)
+      expect(worstSink(frames)).toBeLessThan(0.5)
+      console.log(
+        `fall at ${Math.round(1 / dt)} Hz: ${falling.length} airborne frames, ` +
+          `landed ${worstError([frames[touchdown]!]).mm.toFixed(2)} mm from the surface, ` +
+          `settled ${worstError(after).mm.toFixed(1)} mm`,
+      )
+    }
   })
 
   it('puts the feet in the same place down the gangway at 30 Hz as at 60 Hz', () => {

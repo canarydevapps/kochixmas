@@ -23,6 +23,7 @@ import {
   EQUIPMENT,
   PALETTE,
   PARK_CENTRE,
+  parkToWorld,
   type EquipmentPiece,
   type Vec3,
   coverPark,
@@ -552,6 +553,23 @@ type PlayEquipmentProps = {
 /** Beyond this the moving parts are a pixel wide; stop paying for them. */
 const ANIMATION_RANGE = 320
 
+/**
+ * The park's centre in WORLD metres — the frame the camera is in.
+ *
+ * `PARK_CENTRE` is a survey-frame point, because the park is built in the
+ * survey frame and carried onto the composed site by `Scene.tsx`'s one group
+ * offset. The CAMERA is not inside that group, so subtracting one from the
+ * other measured a distance between two different frames: a constant ~1.7 km,
+ * from anywhere, which is well past `ANIMATION_RANGE`. The effect was silent
+ * and total — nothing in this park ever moved after its first pose, including
+ * while standing underneath it. (`ParkFurniture` had the same bug, switching
+ * off the festoon bulbs at all distances; see the note there.)
+ *
+ * Pre-existing, and it survived the park's move across the canal unchanged —
+ * both frames moved together — but the move is what makes it matter.
+ */
+const PARK_CENTRE_WORLD = parkToWorld(PARK_CENTRE[0], PARK_CENTRE[2])
+
 /** Sodium-lamp warmth, the colour the park's own lamps throw. */
 const LAMP_WASH_COLOR = '#ffb070'
 
@@ -672,8 +690,8 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
   useFrame((state) => {
     // LOD: the park is 1.5 km from the Parade Ground. Don't animate a speck.
     const camera = state.camera
-    const dx = camera.position.x - PARK_CENTRE[0]
-    const dz = camera.position.z - PARK_CENTRE[2]
+    const dx = camera.position.x - PARK_CENTRE_WORLD[0]
+    const dz = camera.position.z - PARK_CENTRE_WORLD[1]
     const tooFar = dx * dx + dz * dz > ANIMATION_RANGE * ANIMATION_RANGE
     if (tooFar && posed.current) return
     posed.current = true

@@ -92,7 +92,6 @@ import {
   BENCH_SEAT_Y,
   BRIDGE_WALK,
   JETTY_WALK,
-  PARK_NORTH_LIMIT,
   bayViewSpots,
   bridgeParapetSpots,
   isStandableWithMargin,
@@ -2304,26 +2303,25 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
     if (want <= 0) continue
 
     /**
-     * ...UNLESS IT IS IN THE RIVER.
+     * ...UNLESS THERE IS NOTHING TO STAND ON.
      *
-     * The bridge moved 28 m down-frame and the park owes that ground back. Until
-     * it has, some of its published zones still reach past `PARK_NORTH_LIMIT`
-     * into the channel: measured at the shipping seed, ELEVEN people were
-     * standing in the water on swings that are not there any more, plus four on
-     * a path that goes with them. A zone the composition has flooded is skipped
-     * rather than clamped — moving a queue 20 m south puts it inside the
-     * roundabout — and the head-count it would have taken goes to the zones that
-     * are still on dry land.
+     * The `zz < PARK_NORTH_LIMIT` guard that used to sit here is GONE, and the
+     * comment it carried said to delete it the day the park's own site file
+     * held the line. That day has come: the park has moved across the canal
+     * onto Land 2 and is nowhere near the water the bridge's move flooded. The
+     * guard was also a one-way test — "anything up-frame of the channel's south
+     * bank is in the river" — which on the far bank condemns the WHOLE park,
+     * every zone of it, and would have emptied it silently.
      *
-     * Delete this the day the park's own site file holds the line, and not
-     * before: the crowd owns where its people stand whoever's numbers put them
-     * there.
+     * What is left is the general test, which was always the better one: the
+     * surface. `isStandableWithMargin` asks the composed world — terrain square
+     * and water polygons — whether a person fits here, so a zone over water is
+     * still skipped wherever the water is, and the head-count it would have
+     * taken goes to the zones that are on dry land.
      */
     const zx = zone.center[0] + offsetX
     const zz = zone.center[2] + offsetZ
-    if (zz < PARK_NORTH_LIMIT || !isStandableWithMargin(zx, zz, Math.max(0.6, zone.radius))) {
-      continue
-    }
+    if (!isStandableWithMargin(zx, zz, Math.max(0.6, zone.radius))) continue
 
     addGroup(build, {
       zone: 'play',

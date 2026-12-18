@@ -24,7 +24,22 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { BRIDGE, CHANNEL, OPEN_WATER } from '../../src/world/marine/composition'
+import {
+  BRIDGE,
+  CHANNEL,
+  OPEN_WATER,
+  PARK_NORTH_LIMIT,
+  TREE as TREE_WORLD,
+} from '../../src/world/marine/composition'
+import {
+  APPROACH_LENGTH,
+  DEFAULT_SPAN,
+  deckLength,
+} from '../../src/world/marine/bridge/bridgeGeometry'
+import { LAND_SQUARE, PLAY_BOUNDS } from '../../src/world/navigation/festivalSolids'
+import { safeSpawn } from '../../src/world/navigation/playerNav'
+import { standingSurfaceY } from '../../src/world/crowd/sites'
+import { FESTOON_POSTS } from '../../src/world/veli/park/Lighting'
 import {
   MAX_WAVE_HEIGHT,
   MAX_WAVE_SLOPE,
@@ -68,6 +83,7 @@ import {
   PARK_CENTRE,
   PARK_RADIUS,
   PATHS,
+  TREE,
   bezier2,
   chuteHeight,
   coverPark,
@@ -77,8 +93,22 @@ import {
   faceTowards,
   fortLocal,
   isInsidePark,
-  parkEastEdgeAt,
+  parkNorthEdgeAt,
+  placePoint,
   yawForHeading,
+  APPROACH_LAMPS,
+  APPROACH_PATHS,
+  BRIDGE_FOOT_WORLD,
+  GATE,
+  LAND2_WATER_EDGE_X,
+  PARK_CORNERS,
+  PARK_LENGTH,
+  PARK_TURN,
+  hedgeRuns,
+  isHedgeOpening,
+  layoutPoint,
+  parkToWorld,
+  worldToPark,
 } from '../../src/world/veli/park/site'
 import type { EquipmentKind } from '../../src/world/veli/park/site'
 import {
@@ -784,7 +814,7 @@ describe('park site data integrity', () => {
     const outside = EQUIPMENT
       .filter((piece) => !isInsidePark(piece.x, piece.z))
       .map((piece) =>
-        `${piece.id} at (${piece.x}, ${piece.z}); east edge here is ${parkEastEdgeAt(piece.z).toFixed(2)}`,
+        `${piece.id} at (${piece.x}, ${piece.z}); north edge here is ${parkNorthEdgeAt(piece.x).toFixed(2)}`,
       )
     expect(outside, `equipment outside the park: ${outside.join(', ')}`).toEqual([])
   })
@@ -872,8 +902,9 @@ describe('park site data integrity', () => {
     expect([...sides].sort()).toEqual(['east', 'north', 'south', 'west'])
   })
 
-  it('has fourteen finite, positive-width path runs', () => {
-    expect(PATHS).toHaveLength(14)
+  it('has fifteen finite, positive-width path runs', () => {
+    // Fourteen, plus the main gate's apron — the way in off the bridge.
+    expect(PATHS).toHaveLength(15)
     for (const [i, run] of PATHS.entries()) {
       expectAllFinite([run.from[0], run.from[1], run.to[0], run.to[1]], `PATHS[${i}] endpoints`)
       expect(run.width, `PATHS[${i}].width`).toBeGreaterThan(0)
@@ -886,20 +917,36 @@ describe('park site data integrity', () => {
   })
 
   it('describes the park envelope consistently', () => {
-    // The east edge slides eastwards down the ground: that is the whole
-    // reason isInsidePark cannot be a bbox test.
-    expect(parkEastEdgeAt(PARK.north)).toBeLessThan(parkEastEdgeAt(PARK.south))
-    expect(parkEastEdgeAt(1580)).toBeGreaterThan(PARK.west)
-    expect(isInsidePark(330, 1540)).toBe(true)
+    // The sliding edge slides: that is the whole reason isInsidePark cannot be
+    // a bbox test. It is the NORTH edge now — the park took a quarter turn on
+    // its way to Land 2 — and it runs away from the water as x grows.
+    expect(parkNorthEdgeAt(PARK.west)).toBeGreaterThan(parkNorthEdgeAt(PARK.eastApprox))
+    expect(parkNorthEdgeAt((PARK.west + PARK.eastApprox) / 2)).toBeLessThan(PARK.south)
+    // Well inside, by way of the layout frame the park is still drawn in.
+    expect(isInsidePark(...placePoint(330, 1540))).toBe(true)
     expect(isInsidePark(0, 0)).toBe(false)
-    // Just outside each edge.
-    expect(isInsidePark(PARK.west - 0.1, 1540)).toBe(false)
-    expect(isInsidePark(330, PARK.north - 0.1)).toBe(false)
-    expect(isInsidePark(330, PARK.south + 0.1)).toBe(false)
-    expect(isInsidePark(parkEastEdgeAt(1540) + 0.1, 1540)).toBe(false)
-    // The trunk keep-out is a hole in the middle, not part of the rectangle.
-    expect(isInsidePark(PARK.west + 2, 1540, 1)).toBe(true)
-    expect(isInsidePark(PARK.west + 0.5, 1540, 1)).toBe(false)
+    // Just outside each of the four edges, named in the layout frame so the
+    // four are unambiguous whichever compass direction they now face.
+    const outside: readonly (readonly [string, number, number])[] = [
+      ['past the spine side', ...placePoint(318 - 0.1, 1540)],
+      ['past the near end', ...placePoint(330, 1528 - 0.1)],
+      ['past the far end', ...placePoint(330, 1660 + 0.1)],
+      [
+        'past the sliding edge',
+        (PARK.west + PARK.eastApprox) / 2,
+        parkNorthEdgeAt((PARK.west + PARK.eastApprox) / 2) - 0.2,
+      ],
+    ] as const
+    for (const [label, x, z] of outside) {
+      expect(isInsidePark(x, z), `${label} at (${x.toFixed(2)}, ${z.toFixed(2)})`).toBe(false)
+    }
+    // `margin` bites from every side.
+    expect(isInsidePark(...placePoint(320, 1540), 1)).toBe(true)
+    expect(isInsidePark(...placePoint(318.5, 1540), 1)).toBe(false)
+    // The rain tree is 200 m away on Land 1 now, so its keep-out is no longer
+    // a hole in this park. Measured, not assumed: the client listed the tree
+    // first under "do not touch" and the park has to be clear of it.
+    expect(Math.hypot(PARK_CENTRE[0] - TREE.x, PARK_CENTRE[2] - TREE.z)).toBeGreaterThan(100)
 
     // Everything the park publishes fits in the sphere used to cull it.
     const points: readonly (readonly [number, number])[] = [
@@ -923,8 +970,14 @@ describe('park site data integrity', () => {
     expect(fortLocal(fort.x, fort.z)[1]).toBeCloseTo(0, 9)
     // Under the fort reads as zero distance.
     expect(distanceToFort(fort.x, fort.z)).toBe(0)
-    expect(distanceToFort(320, 1540)).toBeCloseTo(9.9246200805, 8)
-    expect(distanceToFort(356, 1650)).toBeGreaterThan(50)
+    /* Both probes are LAYOUT points put through `placePoint`: the park has
+     * moved to Land 2 and the fort with it, so a world literal here measures
+     * the distance from the fort to a patch of the festival ground it used to
+     * stand on. The VALUE is unchanged to eight places, which is the thing
+     * worth pinning — the move is rigid, so every distance inside the park is
+     * exactly what it was. */
+    expect(distanceToFort(...placePoint(320, 1540))).toBeCloseTo(9.9246200805, 8)
+    expect(distanceToFort(...placePoint(356, 1650))).toBeGreaterThan(50)
     expect(Number.isFinite(distanceToFort(0, 0))).toBe(true)
 
     // fortLocal is the inverse of toWorld, which is the only reason the
@@ -1693,5 +1746,387 @@ describe('park structure builders', () => {
     expectAllFinite(cylinder.getAttribute('position').array, 'pipe position', 3)
     expectUnitNormals(cylinder.getAttribute('normal').array, 'pipe normals', 2e-3)
     cylinder.dispose()
+  })
+})
+
+/* ================================================================== *
+ * 10. THE PARK HAS CROSSED THE CANAL
+ *
+ * The client asked for the whole park to be moved as one unit onto Land 2,
+ * close to the far foot of the arch bridge, keeping the same size and layout.
+ * These tests MEASURE that rather than trusting it: where every placed object
+ * ended up, how far the gate is from the bridge, that the move is rigid to the
+ * millimetre, and — the negative control — that the park has not quietly
+ * drifted back to Land 1.
+ * ================================================================== */
+
+describe('the park is on Land 2, across the canal', () => {
+  /** Every placed point the park puts on the ground, in WORLD metres. */
+  const placedPoints = (): { what: string; x: number; z: number }[] => {
+    const out: { what: string; x: number; z: number }[] = []
+    const add = (what: string, x: number, z: number) => {
+      const [wx, wz] = parkToWorld(x, z)
+      out.push({ what, x: wx, z: wz })
+    }
+    for (const piece of EQUIPMENT) add(`equipment ${piece.id}`, piece.x, piece.z)
+    for (const bench of BENCHES) add(`bench ${bench.id}`, bench.x, bench.z)
+    for (const canopy of CANOPIES) add(`canopy ${canopy.id}`, canopy.x, canopy.z)
+    for (const [i, lamp] of LAMPS.entries()) add(`lamp ${i}`, lamp.x, lamp.z)
+    for (const [i, lamp] of APPROACH_LAMPS.entries()) add(`approach lamp ${i}`, lamp.x, lamp.z)
+    for (const [i, post] of FESTOON_POSTS.entries()) add(`festoon post ${i}`, post.x, post.z)
+    for (const entrance of ENTRANCES) add(`entrance ${entrance.id}`, entrance.x, entrance.z)
+    for (const [i, run] of PATHS.entries()) {
+      add(`path ${i} from`, run.from[0], run.from[1])
+      add(`path ${i} to`, run.to[0], run.to[1])
+    }
+    for (const [i, run] of APPROACH_PATHS.entries()) {
+      add(`approach ${i} from`, run.from[0], run.from[1])
+      add(`approach ${i} to`, run.to[0], run.to[1])
+    }
+    for (const [i, run] of hedgeRuns().entries()) {
+      add(`hedge ${i} from`, run.from[0], run.from[1])
+      add(`hedge ${i} to`, run.to[0], run.to[1])
+    }
+    for (const zone of PLAY_ZONES) add(`zone ${zone.id}`, zone.center[0], zone.center[2])
+    for (const [i, line] of PARK_WALKWAYS.entries()) {
+      for (const [j, p] of line.entries()) add(`walkway ${i}.${j}`, p[0], p[1])
+    }
+    add('gate', GATE.at[0], GATE.at[1])
+    for (const [i, corner] of PARK_CORNERS.entries()) add(`corner ${i}`, corner[0], corner[1])
+    return out
+  }
+
+  it('reports where the park now stands', () => {
+    const points = placedPoints()
+    const xs = points.map((p) => p.x)
+    const zs = points.map((p) => p.z)
+    const corners = PARK_CORNERS.map((c) => parkToWorld(c[0], c[1]))
+    const gate = parkToWorld(GATE.at[0], GATE.at[1])
+    console.log(
+      `park footprint, world metres: x ${Math.min(...xs).toFixed(1)}..${Math.max(...xs).toFixed(1)}, ` +
+        `z ${Math.min(...zs).toFixed(1)}..${Math.max(...zs).toFixed(1)} over ${points.length} placed points\n` +
+        `corners ${corners.map((c) => `(${c[0].toFixed(1)}, ${c[1].toFixed(1)})`).join(' ')}\n` +
+        `gate at (${gate[0].toFixed(1)}, ${gate[1].toFixed(1)}), bridge foot at ` +
+        `(${BRIDGE_FOOT_WORLD[0]}, ${BRIDGE_FOOT_WORLD[1]}), ` +
+        `${hedgeRuns().length} planted hedge runs`,
+    )
+    expect(points.length).toBeGreaterThan(200)
+  })
+
+  /**
+   * THE NEGATIVE CONTROL. Everything else in this block is an invariant a park
+   * standing in the wrong place could still satisfy; this one cannot be
+   * satisfied from Land 1 at all. The channel spans a fixed band of z, Land 1
+   * is down-frame of it and Land 2 up-frame, so "every placed point is at
+   * least 20 m up-frame of the channel's far bank" fails on the first object
+   * if the park reverts — and it would also fail if the park were left
+   * straddling the water, which is the other way this could go wrong.
+   */
+  it('has every single placed object across the water, not on Land 1', () => {
+    const channelFar = Math.min(...CHANNEL.map((p) => p[1]))
+    const channelNear = Math.max(...CHANNEL.map((p) => p[1]))
+    expect(channelFar).toBeLessThan(channelNear)
+    const points = placedPoints()
+    // The approach walk and its lamps REACH BACK to the bridge foot on purpose
+    // — that is the whole job of them — so they are held to the weaker test of
+    // being on the far bank at all. Everything else is the park itself.
+    const approach = points.filter((p) => p.what.startsWith('approach'))
+    const park = points.filter((p) => !p.what.startsWith('approach'))
+    expect(approach.length).toBeGreaterThan(5)
+    const strays = park
+      .filter((p) => p.z > channelFar - 20)
+      .map((p) => `${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`)
+    expect(
+      strays.slice(0, 10),
+      `${strays.length} object(s) still on or beside Land 1 (the canal's far bank is z = ${channelFar})`,
+    ).toEqual([])
+    const wading = approach
+      .filter((p) => p.z > channelFar)
+      .map((p) => `${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`)
+    expect(wading, `approach object(s) over the canal: ${wading.join(', ')}`).toEqual([])
+    // And the park's own box agrees, which is what every other module reads.
+    expect(parkToWorld(PARK.west, PARK.south)[1]).toBeLessThan(channelFar - 20)
+  })
+
+  it('keeps every placed object on dry land, west of the water', () => {
+    // The open water's west edge beyond the channel: the park's own derivation,
+    // re-derived here from the polygon so the test does not trust the module.
+    const channelFar = Math.min(...CHANNEL.map((p) => p[1]))
+    const waterEdge = Math.min(
+      ...OPEN_WATER.filter((p) => p[1] <= channelFar).map((p) => p[0]),
+    )
+    expect(waterEdge).toBe(LAND2_WATER_EDGE_X)
+
+    const wet: string[] = []
+    const floating: string[] = []
+    for (const p of placedPoints()) {
+      if (p.x > waterEdge - 1) wet.push(`${p.what} at x ${p.x.toFixed(1)} (water at ${waterEdge})`)
+      const surface = standingSurfaceY(p.x, p.z)
+      if (surface === null) wet.push(`${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)}) has no ground`)
+      else if (Math.abs(surface) > 1e-9) floating.push(`${p.what} at y ${surface}`)
+    }
+    expect(wet.slice(0, 10), `${wet.length} object(s) in or over the water`).toEqual([])
+    // "Level the ground under it. No floating or sunk objects." Land 2 is flat
+    // at y = 0, and every object is measured against the same surface sampler
+    // the crowd and the player stand on rather than against an assumption.
+    expect(floating.slice(0, 10), `${floating.length} object(s) off the ground`).toEqual([])
+  })
+
+  it('reaches the park gate within 20-30 m of the bridge foot', () => {
+    // The foot is re-derived from the composition and the bridge's own
+    // geometry, not read from the park, so this measures the two independently.
+    const foot: readonly [number, number] = [
+      BRIDGE[0],
+      BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - APPROACH_LENGTH,
+    ]
+    expect(BRIDGE_FOOT_WORLD[0]).toBeCloseTo(foot[0], 9)
+    expect(BRIDGE_FOOT_WORLD[1]).toBeCloseTo(foot[1], 9)
+
+    const main = ENTRANCES.filter((entrance) => entrance.main)
+    expect(main).toHaveLength(1)
+    const gate = parkToWorld(main[0].x, main[0].z)
+    const walk = Math.hypot(gate[0] - foot[0], gate[1] - foot[1])
+    console.log(`bridge foot to park gate: ${walk.toFixed(2)} m`)
+    expect(walk).toBeGreaterThanOrEqual(20)
+    expect(walk).toBeLessThanOrEqual(30)
+
+    // And the gate faces the bridge: a step out through it heads back towards
+    // the foot rather than along the hedge or into the park.
+    const outward = main[0].into + Math.PI
+    const towardsFoot = Math.atan2(foot[1] - gate[1], foot[0] - gate[0])
+    let turn = Math.abs(outward - towardsFoot) % (Math.PI * 2)
+    if (turn > Math.PI) turn = Math.PI * 2 - turn
+    expect(turn, `gate faces ${(turn * 57.2958).toFixed(1)} degrees off the bridge`).toBeLessThan(0.6)
+  })
+
+  it('moved as one rigid unit: same size, same layout, one quarter turn', () => {
+    // The park was DRAWN at these layout coordinates and the client asked for
+    // the layout to be kept. Mapping the published positions back through
+    // `layoutPoint` has to return the drawing.
+    const drawn: readonly (readonly [string, number, number])[] = [
+      ['play-fort', 336.5, 1540.5],
+      ['swings-main', 345, 1644],
+      ['slide-big', 343.5, 1533],
+      ['sandpit', 336, 1631],
+      ['roundabout', 342.5, 1557],
+    ]
+    for (const [id, lx, lz] of drawn) {
+      const piece = equipmentById(id)!
+      const back = layoutPoint(piece.x, piece.z)
+      expect(back[0], `${id} layout x`).toBeCloseTo(lx, 9)
+      expect(back[1], `${id} layout z`).toBeCloseTo(lz, 9)
+      // ...and the round trip is exact, which is what makes the two frames safe
+      // to work in at once.
+      const there = placePoint(back[0], back[1])
+      expect(there[0]).toBeCloseTo(piece.x, 9)
+      expect(there[1]).toBeCloseTo(piece.z, 9)
+    }
+
+    // Every pairwise distance in the park is untouched: that is "same size".
+    for (let i = 0; i < EQUIPMENT.length; i += 1) {
+      for (let j = i + 1; j < EQUIPMENT.length; j += 1) {
+        const a = EQUIPMENT[i]
+        const b = EQUIPMENT[j]
+        const la = layoutPoint(a.x, a.z)
+        const lb = layoutPoint(b.x, b.z)
+        expect(
+          Math.hypot(a.x - b.x, a.z - b.z),
+          `${a.id} to ${b.id} changed length`,
+        ).toBeCloseTo(Math.hypot(la[0] - lb[0], la[1] - lb[1]), 9)
+      }
+    }
+
+    // And every bearing turned by exactly the same angle: that is "as one
+    // unit". A per-piece sign error in `placeYaw` survives every distance test
+    // ever written and points the slides the wrong way.
+    for (const piece of EQUIPMENT) {
+      // A piece's local +x points along world heading -yaw (see `toWorld`), so
+      // take a step along it IN THE LAYOUT FRAME, place the result, and the
+      // bearing it comes out on must be the placed piece's own -yaw.
+      const layoutYaw = piece.yaw + PARK_TURN
+      const local = layoutPoint(piece.x, piece.z)
+      const nose = placePoint(local[0] + Math.cos(-layoutYaw), local[1] + Math.sin(-layoutYaw))
+      const bearing = Math.atan2(nose[1] - piece.z, nose[0] - piece.x)
+      expect(Math.cos(bearing + piece.yaw), `${piece.id} yaw`).toBeCloseTo(1, 9)
+    }
+
+    // The quarter turn itself, measured off the footprint: the park's long side
+    // now runs along the canal (east-west) and its short side across it.
+    const corners = PARK_CORNERS.map((c) => parkToWorld(c[0], c[1]))
+    const longSide = Math.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1])
+    const shortSide = Math.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1])
+    expect(longSide).toBeCloseTo(PARK_LENGTH, 9)
+    expect(Math.abs(corners[3][1] - corners[0][1]), 'long side is not level with the canal')
+      .toBeLessThan(0.01)
+    expect(shortSide).toBeGreaterThan(30)
+    expect(shortSide).toBeLessThan(PARK_LENGTH)
+  })
+
+  it('leaves no path cut off: every run joins the network, and the gate joins the bridge', () => {
+    // Union-find over every paved run the park and its approach publish. A run
+    // whose ends touch no other run is a path to nowhere, which is exactly what
+    // "no paths cut off" means.
+    const runs = [...PATHS, ...APPROACH_PATHS]
+    const parent = runs.map((_, i) => i)
+    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+    const join = (a: number, b: number) => {
+      const ra = find(a)
+      const rb = find(b)
+      if (ra !== rb) parent[ra] = rb
+    }
+    const touches = (a: (typeof runs)[number], b: (typeof runs)[number]): boolean => {
+      const reach = (a.width + b.width) / 2
+      for (const p of [a.from, a.to]) {
+        if (segmentDistance(p[0], p[1], b.from[0], b.from[1], b.to[0], b.to[1]) <= reach) {
+          return true
+        }
+      }
+      for (const p of [b.from, b.to]) {
+        if (segmentDistance(p[0], p[1], a.from[0], a.from[1], a.to[0], a.to[1]) <= reach) {
+          return true
+        }
+      }
+      return false
+    }
+    for (let i = 0; i < runs.length; i += 1) {
+      for (let j = i + 1; j < runs.length; j += 1) {
+        if (touches(runs[i], runs[j])) join(i, j)
+      }
+    }
+    const islands = new Set(runs.map((_, i) => find(i)))
+    const orphans = runs
+      .map((run, i) => ({ run, i }))
+      .filter(({ i }) => runs.filter((_, j) => j !== i && touches(runs[i], runs[j])).length === 0)
+      .map(({ run }) => `(${run.from[0].toFixed(1)}, ${run.from[1].toFixed(1)})`)
+    expect(orphans, `path runs joined to nothing: ${orphans.join(', ')}`).toEqual([])
+    expect(islands.size, `${islands.size} disconnected paved islands`).toBe(1)
+
+    // The approach is a continuous chain from the bridge foot to the gate.
+    const foot = APPROACH_PATHS[0].from
+    expect(Math.hypot(...parkToWorld(foot[0], foot[1]).map(
+      (v, i) => v - BRIDGE_FOOT_WORLD[i],
+    ) as [number, number])).toBeLessThan(0.01)
+    for (let i = 0; i + 1 < APPROACH_PATHS.length; i += 1) {
+      expect(
+        Math.hypot(
+          APPROACH_PATHS[i].to[0] - APPROACH_PATHS[i + 1].from[0],
+          APPROACH_PATHS[i].to[1] - APPROACH_PATHS[i + 1].from[1],
+        ),
+        `approach run ${i} does not meet run ${i + 1}`,
+      ).toBeLessThan(1e-9)
+    }
+    const last = APPROACH_PATHS[APPROACH_PATHS.length - 1].to
+    expect(Math.hypot(last[0] - GATE.at[0], last[1] - GATE.at[1])).toBeLessThan(1e-9)
+    expect(APPROACH_LAMPS.length, 'the approach has street lamps').toBeGreaterThanOrEqual(3)
+  })
+
+  it('hedges the boundary and leaves a gap at every way in', () => {
+    const runs = hedgeRuns()
+    expect(runs.length).toBeGreaterThanOrEqual(8)
+    const planted = runs.reduce(
+      (total, run) => total + Math.hypot(run.to[0] - run.from[0], run.to[1] - run.from[1]),
+      0,
+    )
+    let perimeter = 0
+    for (let i = 0; i < PARK_CORNERS.length; i += 1) {
+      const a = PARK_CORNERS[i]
+      const b = PARK_CORNERS[(i + 1) % PARK_CORNERS.length]
+      perimeter += Math.hypot(b[0] - a[0], b[1] - a[1])
+    }
+    console.log(
+      `boundary: ${perimeter.toFixed(0)} m, ${planted.toFixed(0)} m planted in ${runs.length} runs, ` +
+        `${(perimeter - planted).toFixed(0)} m of openings for ${ENTRANCES.length} ways in`,
+    )
+    // A boundary, not a fortification: most of it is hedge, and a real share
+    // of it is open.
+    expect(planted / perimeter).toBeGreaterThan(0.5)
+    expect(planted / perimeter).toBeLessThan(0.95)
+
+    // No run crosses an entrance. This is the invariant that keeps the park
+    // enterable: the renderer and `festivalSolids` both build from this list,
+    // so a hedge across a gateway would be a wall you can see AND walk into.
+    const blocked: string[] = []
+    for (const entrance of ENTRANCES) {
+      for (const run of runs) {
+        const gap = segmentDistance(
+          entrance.x, entrance.z, run.from[0], run.from[1], run.to[0], run.to[1],
+        )
+        if (gap < entrance.width / 2) blocked.push(`${entrance.id} (hedge ${gap.toFixed(2)} m away)`)
+      }
+    }
+    expect(blocked, `hedge across: ${blocked.join(', ')}`).toEqual([])
+
+    // And a step in through every entrance clears the hedge line entirely.
+    for (const entrance of ENTRANCES) {
+      const x = entrance.x + Math.cos(entrance.into) * 1.5
+      const z = entrance.z + Math.sin(entrance.into) * 1.5
+      expect(isInsidePark(x, z), `${entrance.id} does not lead inside`).toBe(true)
+      expect(isHedgeOpening(entrance.x, entrance.z), `${entrance.id} is not an opening`).toBe(true)
+    }
+  })
+
+  it('leaves nothing of the park behind on Land 1, spawn points included', () => {
+    // The ground the park vacated, in world metres — its OWN last Land 1
+    // extent, rebuilt here from the two primary sources it was derived from
+    // rather than from anything the park still publishes.
+    const oldNorth = PARK_NORTH_LIMIT
+    const oldSouth = oldNorth + PARK_LENGTH
+    const oldWest = parkToWorld(TREE.x + 23.1, 0)[0]
+    const oldEast = parkToWorld(368.2, 0)[0]
+    const onOldGround = (x: number, z: number) =>
+      x >= oldWest && x <= oldEast && z >= oldNorth && z <= oldSouth
+
+    const left = placedPoints()
+      .filter((p) => onOldGround(p.x, p.z))
+      .map((p) => `${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`)
+    expect(left.slice(0, 10), `${left.length} park piece(s) left on Land 1`).toEqual([])
+
+    // The scene's spawn and the player solver's recovery anchor are both at the
+    // rain tree, which was never inside the park — asserted, because a spawn
+    // inside the old footprint would now be a spawn in a stall.
+    const spawn = safeSpawn(TREE_WORLD[0], TREE_WORLD[1] + 44)
+    expect(onOldGround(spawn[0], spawn[1])).toBe(false)
+    expect(standingSurfaceY(spawn[0], spawn[1])).toBe(0)
+    expect(isInsidePark(...worldToPark(spawn[0], spawn[1]))).toBe(false)
+
+    // And the play bounds reach the park, which is the one shared navigation
+    // number the move had to change.
+    const corners = PARK_CORNERS.map((c) => parkToWorld(c[0], c[1]))
+    for (const corner of corners) {
+      expect(corner[0], 'park corner west of the play bounds').toBeGreaterThan(PLAY_BOUNDS.minX)
+      expect(corner[0], 'park corner east of the play bounds').toBeLessThan(PLAY_BOUNDS.maxX)
+      expect(corner[1], 'park corner beyond the play bounds').toBeGreaterThan(PLAY_BOUNDS.minZ)
+      expect(corner[1]).toBeLessThan(PLAY_BOUNDS.maxZ)
+    }
+    expect(PLAY_BOUNDS.minZ).toBeGreaterThanOrEqual(LAND_SQUARE.minZ)
+  })
+
+  /**
+   * The park's LOD cut-offs compare the CAMERA's position against
+   * `PARK_CENTRE`, and the camera is not inside the group that carries the
+   * Veli cluster onto the site. `parkToWorld` is the conversion both renderers
+   * now apply before that comparison; without it the distance came out as a
+   * constant ~1.7 km from anywhere, past both the 650 m detail range and the
+   * 320 m animation range, so the festoon bulbs never drew and the swings
+   * never moved — including while standing in the park.
+   *
+   * This pins the conversion, not the ranges: a visitor at the gate is a few
+   * dozen metres from the centre, and nothing but a frame mix-up can make that
+   * a kilometre.
+   */
+  it('measures its own LOD distances in the frame the camera is in', () => {
+    const centre = parkToWorld(PARK_CENTRE[0], PARK_CENTRE[2])
+    const gate = parkToWorld(GATE.at[0], GATE.at[1])
+    const fromGate = Math.hypot(gate[0] - centre[0], gate[1] - centre[1])
+    const fromSpawn = Math.hypot(
+      TREE_WORLD[0] - centre[0],
+      TREE_WORLD[1] + 44 - centre[1],
+    )
+    console.log(
+      `park centre to the gate: ${fromGate.toFixed(1)} m; to the scene spawn: ${fromSpawn.toFixed(1)} m`,
+    )
+    expect(fromGate).toBeLessThan(PARK_RADIUS)
+    // The spawn is across the water and genuinely far, but not 1.7 km far.
+    expect(fromSpawn).toBeLessThan(400)
   })
 })

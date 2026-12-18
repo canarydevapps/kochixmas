@@ -31,24 +31,44 @@ export {
 
 /** Site geometry, for anything that needs to line up with the park. */
 export {
+  APPROACH_LAMPS,
+  APPROACH_PATHS,
+  BRIDGE_FOOT_WORLD,
   CANOPIES,
   ENTRANCES,
   EQUIPMENT,
   FORT,
+  GATE,
+  GATE_APPROACH,
+  HEDGE,
+  MAIN_ENTRANCE,
   PARK,
   PARK_CENTRE,
+  PARK_CORNERS,
+  PARK_EDGE_INWARD,
+  PARK_LENGTH,
   PARK_RADIUS,
+  PARK_SPINE,
+  PARK_TURN,
   TREE,
   UNDER_CANOPY_HEIGHT_LIMIT,
   canopyClearanceAt,
   distanceToCanopy,
   distanceToFort,
   groundEastEdgeAt,
-  parkEastEdgeAt,
+  hedgeRuns,
+  layoutPoint,
+  parkNorthEdgeAt,
+  parkToWorld,
+  placeHeading,
+  placePoint,
+  placeYaw,
   underCanopy,
+  worldToPark,
   type CanopySpec,
   type Entrance,
   type EquipmentPiece,
+  type HedgeRun,
 } from './site'
 
 /**
@@ -64,13 +84,26 @@ export {
  */
 
 /**
- * !! THE PARK IS NO LONGER ENCLOSED. The compound wall and its three gates are
- * gone: the client asked for a park "accessible freely from everywhere", so
- * the boundary is a flush kerb and a planting verge and NOTHING on it is
- * solid. Any navigation layer that still treats `PARK` as a wall line, or
- * funnels agents through an opening, is describing a park that is not there.
- * `ENTRANCES` (and `PARK_ENTRANCES`) are now simply the points on all four
- * sides where paving meets the edge — use them to spread arrivals, not to gate
- * them. `PARK.north` is derived from `marine/composition.PARK_NORTH_LIMIT`, so
- * it moves whenever the bridge and its channel do.
+ * !! THE PARK HAS MOVED ACROSS THE CANAL, to Land 2, close to the far foot of
+ * the arch bridge. Its LAYOUT is untouched — same size, same pieces, same
+ * spacing — and the move is one rigid transform published as `placePoint`,
+ * `placeHeading` and `placeYaw`. Everything this module exports is ALREADY
+ * PLACED, so any module that reads `PARK`, `PATHS`, `EQUIPMENT`, `ENTRANCES`
+ * or `PLAY_ZONES` and converts with the scene's one Veli offset followed the
+ * park over for free. Anything holding its own copy of a park coordinate did
+ * not, and is now pointing at bare festival ground on Land 1.
+ *
+ * !! THE PARK IS ENCLOSED AGAIN — a 1.15 m clipped hedge (`HEDGE`,
+ * `hedgeRuns`), solid, with a built main gate facing the bridge (`GATE`,
+ * `MAIN_ENTRANCE`) carrying a "Park" signboard. This REVERSES the earlier
+ * "accessible freely from everywhere", on the client's newer written request,
+ * but only as far as that request goes: all nine of the old arrival points
+ * survive as OPEN gaps in the hedge, so the park is still enterable from every
+ * side. `hedgeRuns()` is the single source for where the hedge actually
+ * stands; a navigation layer must make those runs solid and must not invent a
+ * barrier anywhere else on the boundary.
+ *
+ * !! `APPROACH_PATHS` and `APPROACH_LAMPS` are OUTSIDE the park: the paved
+ * walk and its street lamps from the bridge's Land 2 ramp foot to the gate.
+ * They are not in `PATHS`/`LAMPS` on purpose — see the comments on each.
  */

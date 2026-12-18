@@ -27,13 +27,18 @@
  * itself frame-rate dependent and the comparison meaningless.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import {
   FOLLOW_CAMERA,
   createFollowCamera,
   followLag,
+  landFollowCamera,
   orbitFollowCamera,
+  snapFollowCamera,
   updateFollowCamera,
 } from '../../src/world/avatar/camera/followCamera'
 import type {
@@ -48,6 +53,7 @@ import {
 import { stepSpring } from '../../src/world/avatar/camera/spring'
 import type { ObstacleIndex } from '../../src/world/avatar/camera/obstacles'
 import { buildWorldCameraObstacles } from '../../src/world/avatar/camera/worldObstacles'
+import { GRAVITY } from '../../src/world/avatar/physics'
 import { SPRINT_SPEED } from '../../src/world/avatar/speed'
 import {
   BRIDGE_APPROACH_FEET,
@@ -1174,5 +1180,617 @@ describe('framing', () => {
     // being dragged along behind on a rope.
     expect(lag).toBeGreaterThan(expected * 0.9)
     expect(lag).toBeLessThan(expected * 1.1)
+  })
+})
+
+
+/* ------------------------------------------------------------------ *
+ * 7. Weight: the camera answers an impact
+ *
+ * The body has gravity now, so it can ARRIVE. A rig that is perfectly
+ * frame-rate independent and collision-free and that does not move when the
+ * character hits the ground at 6.9 m/s is a rig bolted to a body with no mass
+ * — which is the whole complaint this work came from.
+ *
+ * Everything below is measured against the closed form of a critically damped
+ * impulse response, because that is what the channel IS: velocity v0 into a
+ * spring of omega = 2 / smoothTime gives
+ *
+ *   peak displacement = v0 / (omega * e)   at   t = 1 / omega
+ *
+ * so the dip's size and its timing are both predictions, not tuning.
+ * ------------------------------------------------------------------ */
+
+/**
+ * A drop height turned into an arrival speed, using the BODY'S OWN GRAVITY.
+ * `avatar/physics` publishes the one copy; a second 9.81 written here would be
+ * a camera tested against a world that falls at a different rate from the one
+ * the player is in.
+ */
+const fallVelocity = (height: number) => Math.sqrt(2 * GRAVITY * height)
+
+/** The 2.40 m jetty head, the 1.55 m step from its deck onto the pontoon, and
+ *  a kerb. The three arrivals the site actually contains. */
+const JETTY_HEAD_FALL = 2.4
+const DECK_TO_PONTOON_FALL = 1.55
+
+/** Local clamp, so the scripts below stay closed form and readable. */
+const clampTo = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x)
+
+/** A body standing still on flat ground: the clean case for an impulse. */
+const STILL: Script = (_t, out) => {
+  out.x = 0
+  out.z = 0
+  out.y = 0
+  out.heading = 0
+  out.speed = 0
+  return out
+}
+
+type Frame = {
+  t: number
+  x: number
+  y: number
+  z: number
+  lookY: number
+  springY: number
+  aimY: number
+}
+
+/**
+ * Drive the rig and land the body at `landAt` seconds — at a FRAME BOUNDARY,
+ * which every step list here shares, so two frame rates can be compared
+ * without the landing itself falling at different instants.
+ */
+function driveLanding(
+  script: Script,
+  steps: readonly number[],
+  options: {
+    landAt?: number
+    velocity?: number
+    cfg?: FollowCameraConfig
+    index?: ObstacleIndex
+    groundAt?: (x: number, z: number) => number
+    groundY?: (avatar: Avatar) => number
+    start?: Avatar
+  } = {},
+): { frames: Frame[]; state: FollowCameraState } {
+  const cfg = options.cfg ?? FOLLOW_CAMERA
+  const obstacles = options.index?.active ?? EMPTY_OBSTACLES
+  const avatar: Avatar = options.start
+    ? { ...options.start }
+    : { x: 0, z: 0, y: 0, heading: 0, speed: 0 }
+
+  script(0, avatar)
+  const input = freshInput(avatar)
+  if (options.groundAt) input.groundAt = options.groundAt
+  if (options.groundY) input.groundY = options.groundY(avatar)
+  const state = createFollowCamera(cfg, avatar.heading)
+  state.orbitYaw = avatar.heading
+  options.index?.refresh(avatar.x, avatar.z, OBSTACLE_WINDOW)
+  updateFollowCamera(state, cfg, input, 0, obstacles)
+
+  const frames: Frame[] = []
+  let t = 0
+  let landed = options.landAt === undefined
+  for (const dt of steps) {
+    t += dt
+    script(t, avatar)
+    input.x = avatar.x
+    input.y = avatar.y
+    input.z = avatar.z
+    input.groundY = options.groundY ? options.groundY(avatar) : avatar.y
+    input.heading = avatar.heading
+    input.speed = avatar.speed
+    input.time = t
+
+    options.index?.refresh(avatar.x, avatar.z, OBSTACLE_WINDOW)
+    updateFollowCamera(state, cfg, input, dt, obstacles)
+    /*
+     * The arrival is injected AFTER the update of the frame that reaches
+     * `landAt`, so the impulse starts at exactly that instant in every run.
+     * Injecting it before the update instead starts it one frame earlier — and
+     * "one frame" is 33 ms at 30 Hz and 7 ms at 144 Hz, which is 26 mm of
+     * difference in the dip and is the test measuring its own harness.
+     */
+    if (!landed && options.landAt !== undefined && t > options.landAt - 1e-9) {
+      landFollowCamera(state, cfg, options.velocity ?? 0)
+      landed = true
+    }
+    frames.push({
+      t,
+      x: state.x,
+      y: state.y,
+      z: state.z,
+      lookY: state.lookY,
+      springY: state.posY.value,
+      aimY: input.y + cfg.aimHeight - cfg.sprintAimDrop * state.speedNorm.value,
+    })
+  }
+  return { frames, state }
+}
+
+/** Seconds of even steps at a given rate, totalling `seconds`. */
+const evenRun = (seconds: number, hz: number) =>
+  Array.from({ length: Math.round(seconds * hz) }, () => 1 / hz)
+
+describe('the camera has weight when the body lands', () => {
+  const cfg = FOLLOW_CAMERA
+  const omega = 2 / cfg.landingSmoothing
+  /** Closed-form peak dip for an arrival at `v` m/s. */
+  const predictedDip = (v: number) =>
+    (cfg.landingKick * Math.min(v, cfg.landingMaxVelocity)) / (omega * Math.E)
+
+  it('dips and settles after the 2.40 m jetty head, on the curve it predicts', () => {
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const { frames } = driveLanding(STILL, evenRun(3, 240), { landAt: 0.5, velocity: v })
+    const rest = frames[0].y
+
+    let deepest = 0
+    let deepestAt = 0
+    for (const f of frames) {
+      const drop = rest - f.y
+      if (drop > deepest) {
+        deepest = drop
+        deepestAt = f.t - 0.5
+      }
+    }
+
+    /*
+     * Where it has got back to, at a few milestones. `v0 t e^(-wt)` has a long
+     * thin tail by construction, so "settled" is stated as a shape rather than
+     * as one number: most of it gone in half a second, a millimetre by one
+     * second, and EXACTLY zero — the dead zone in `updateFollowCamera` — well
+     * before the rig would be asked whether it is still.
+     */
+    const at = (dt: number) => {
+      const f = frames.find((g) => g.t > 0.5 + dt - 1e-9)
+      return rest - (f?.y ?? rest)
+    }
+    const residual = (dt: number) => at(dt) / deepest
+
+    console.log(
+      `  2.40 m fall -> ${v.toFixed(2)} m/s: lens dips ${(deepest * 1000).toFixed(1)} mm ` +
+        `(closed form ${(predictedDip(v) * 1000).toFixed(1)} mm) at t+${deepestAt.toFixed(3)} s ` +
+        `(1/omega = ${(1 / omega).toFixed(3)} s); ` +
+        `${(residual(0.5) * 100).toFixed(0)} % of it left at t+0.5 s, ` +
+        `${(at(1) * 1000).toFixed(2)} mm at t+1.0 s, ` +
+        `${(at(1.2) * 1000).toFixed(2)} mm at t+1.2 s, ` +
+        `${(at(1.6) * 1e6).toFixed(0)} nm at t+1.6 s, exactly 0 from t+` +
+        `${((frames.find((g) => g.t > 0.6 && g.y === rest)?.t ?? 9) - 0.5).toFixed(2)} s`,
+    )
+
+    expect(deepest).toBeGreaterThan(0.09)
+    expect(deepest).toBeCloseTo(predictedDip(v), 3)
+    // Within one frame of the closed-form peak time. It cannot be closer than
+    // that: the peak falls between two samples.
+    expect(Math.abs(deepestAt - 1 / omega)).toBeLessThan(1 / 120)
+    // Most of the dip is gone within half a second of the impact...
+    expect(residual(0.5)).toBeLessThan(0.25)
+    expect(at(1.2)).toBeLessThan(1e-3)
+    /*
+     * ...and the rig is EXACTLY at rest again, not asymptotically nearly so.
+     * The dead zone needs BOTH the displacement and the velocity under 0.1 mm
+     * (and per second), which for `v0 t e^(-wt)` is the velocity's call: it is
+     * the slower of the two to arrive. The velocity half is not optional —
+     * without it the channel would snap itself dead on the landing frame, where
+     * the displacement is still exactly zero and only the velocity is not.
+     */
+    for (const f of frames.filter((g) => g.t > 2.4)) expect(f.y).toBe(rest)
+  })
+
+  it('never rings: the lens comes back up to rest and does not pass it', () => {
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const { frames } = driveLanding(STILL, evenRun(3, 240), { landAt: 0.5, velocity: v })
+    const rest = frames[0].y
+    // Critically damped from a pure velocity kick: x(t) = v0 t e^(-wt), which is
+    // one-signed for all t > 0. So the lens must never go ABOVE its rest height,
+    // not by a micron, on any frame.
+    let highest = 0
+    for (const f of frames) highest = Math.max(highest, f.y - rest)
+    console.log(`  overshoot above rest after the settle: ${(highest * 1e6).toFixed(2)} microns`)
+    expect(highest).toBeLessThan(1e-6)
+  })
+
+  it('scales with the impact velocity, linearly, as the physics is linear', () => {
+    const cases = [2.5, fallVelocity(DECK_TO_PONTOON_FALL), fallVelocity(JETTY_HEAD_FALL)]
+    const dips = cases.map((v) => {
+      const { frames } = driveLanding(STILL, evenRun(2, 240), { landAt: 0.5, velocity: v })
+      const rest = frames[0].y
+      return Math.max(...frames.map((f) => rest - f.y))
+    })
+    for (let i = 0; i < cases.length; i++) {
+      console.log(`  ${cases[i].toFixed(2)} m/s -> ${(dips[i] * 1000).toFixed(1)} mm dip`)
+      expect(dips[i]).toBeCloseTo(predictedDip(cases[i]), 3)
+    }
+    // Strictly increasing, and in proportion: a harder arrival is a bigger dip.
+    expect(dips[1] / dips[0]).toBeCloseTo(cases[1] / cases[0], 2)
+    expect(dips[2] / dips[1]).toBeCloseTo(cases[2] / cases[1], 2)
+  })
+
+  it('ignores the end of a running stride, which is not a landing', () => {
+    // A sprint stride's flight phase ends around 1.2 m/s. If that moved the
+    // lens, the camera would shake twice a stride for the whole run.
+    const { frames: quiet } = driveLanding(STILL, evenRun(1, 120))
+    const { frames: hopped } = driveLanding(STILL, evenRun(1, 120), {
+      landAt: 0.25,
+      velocity: 1.2,
+    })
+    for (let i = 0; i < quiet.length; i++) expect(hopped[i].y).toBe(quiet[i].y)
+  })
+
+  it('cannot perturb the follow spring, the eye, or the horizontal axes', () => {
+    /*
+     * THE STRUCTURAL CLAIM, and the negative control for the whole channel.
+     *
+     * The settle is added to the OUTPUT, after the follow springs, so the
+     * springs' own state must be bit-for-bit identical with and without a
+     * landing — as must the look-at, which is a separate spring, and x and z,
+     * which the channel does not touch at all. Fold the dip into `wantY`
+     * instead (the obvious implementation, and the one that would need a
+     * midpoint velocity feed-forward to stay second order) and this fails on
+     * the first frame after the landing.
+     */
+    const run = (velocity: number) =>
+      driveLanding(arcRun(0, 0, 18), evenRun(4, 120), { landAt: 1, velocity }).frames
+
+    const quiet = run(0)
+    const landed = run(fallVelocity(JETTY_HEAD_FALL))
+    let movedY = 0
+    for (let i = 0; i < quiet.length; i++) {
+      expect(landed[i].x).toBe(quiet[i].x)
+      expect(landed[i].z).toBe(quiet[i].z)
+      expect(landed[i].springY).toBe(quiet[i].springY)
+      expect(landed[i].lookY).toBe(quiet[i].lookY)
+      movedY = Math.max(movedY, Math.abs(landed[i].y - quiet[i].y))
+    }
+    // ...and it must actually have DONE something, or the test above passes
+    // trivially for a channel that was deleted.
+    console.log(`  landing moved the lens ${(movedY * 1000).toFixed(1)} mm and nothing else`)
+    expect(movedY).toBeGreaterThan(0.09)
+  })
+
+  it('settles identically at 30, 60, 144 Hz and under a hostile timestep', () => {
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    /*
+     * Sampled every 1/6 s, which is the coarsest boundary 30, 60 and 144 Hz all
+     * land on exactly (5, 10 and 24 frames) — 144 Hz has no frame at 0.1 s at
+     * all, and comparing a frame 3 ms either side of one would be measuring the
+     * sampling, not the camera. The landing is at 0.5 s, which is a boundary at
+     * every rate here, so all four runs see the impact at the same instant.
+     */
+    const BEAT = 1 / 6
+    const sampleAt = (frames: readonly Frame[]) => {
+      const out: number[] = []
+      for (let k = 1; k <= 12; k++) {
+        const want = k * BEAT
+        const f = frames.find((g) => Math.abs(g.t - want) < 1e-9)
+        expect(f, `no frame at t = ${want}`).toBeDefined()
+        out.push(f!.y)
+      }
+      return out
+    }
+
+    const runs = [30, 60, 144].map((hz) =>
+      sampleAt(driveLanding(STILL, evenRun(2, hz), { landAt: 0.5, velocity: v }).frames),
+    )
+    // The jitter list keeps every boundary exact while swinging the frame time
+    // between 4 ms and 50 ms inside each block.
+    const jitter = sampleAt(
+      driveLanding(STILL, jitterSteps(12, BEAT), { landAt: 0.5, velocity: v }).frames,
+    )
+
+    const worst = (a: readonly number[], b: readonly number[]) =>
+      Math.max(...a.map((y, i) => Math.abs(y - b[i])))
+
+    console.log(
+      `  settle divergence: 30 vs 60 Hz ${(worst(runs[0], runs[1]) * 1e6).toFixed(3)} microns, ` +
+        `60 vs 144 Hz ${(worst(runs[1], runs[2]) * 1e6).toFixed(3)} microns, ` +
+        `jitter vs 144 Hz ${(worst(jitter, runs[2]) * 1e6).toFixed(3)} microns`,
+    )
+    // A stationary target makes `stepSpring` exact at any step size, so this is
+    // floating-point noise and nothing else — microns, not the millimetre the
+    // rest of the rig is allowed.
+    expect(worst(runs[0], runs[1])).toBeLessThan(1e-6)
+    expect(worst(runs[1], runs[2])).toBeLessThan(1e-6)
+    expect(worst(jitter, runs[2])).toBeLessThan(1e-6)
+  })
+
+  it('does not settle into the deck, or into the jetty railings', () => {
+    /*
+     * The dip is applied BEFORE the final sphere cast and before the ground
+     * clamp, so an arrival next to a handrail still cannot put the lens inside
+     * it — which is the one way this channel could have broken the 0.0 mm
+     * penetration the rig already holds.
+     */
+    const solids = buildFestivalSolids()
+    const bands = bandsFor(solids)
+    const world = buildWorldCameraObstacles(solids, { baseAt: surfaceAt })
+    const index = createObstacleIndex(world)
+    const nav = JETTY_NAV
+    // The head of the pier, where the 2.40 m of freeboard is and where the
+    // railings are: the exact spot the complaint is about.
+    const headX = nav.x + nav.ux * (nav.length - 1.2)
+    const headZ = nav.z + nav.uz * (nav.length - 1.2)
+    const start: Avatar = {
+      x: headX,
+      z: headZ,
+      y: jettyHeightAt(headX, headZ) ?? 0,
+      heading: Math.atan2(-nav.ux, -nav.uz),
+      speed: 0,
+    }
+    const held: Script = (_t, out) => {
+      out.x = start.x
+      out.z = start.z
+      out.y = start.y
+      out.heading = start.heading
+      out.speed = 0
+      return out
+    }
+    const { frames } = driveLanding(held, evenRun(2, 120), {
+      landAt: 0.4,
+      velocity: fallVelocity(JETTY_HEAD_FALL),
+      index,
+      groundAt: surfaceAt,
+    })
+    let worstDepth = 0
+    let lowest = Number.POSITIVE_INFINITY
+    for (const f of frames) {
+      const probe = penetration(bands, f.x, f.y, f.z)
+      worstDepth = Math.max(worstDepth, probe.depth)
+      const floor = Math.max(surfaceAt(f.x, f.z), start.y) + FOLLOW_CAMERA.minGroundClearance
+      lowest = Math.min(lowest, f.y - floor)
+    }
+    console.log(
+      `  landing on the jetty head: worst penetration ${(worstDepth * 1000).toFixed(2)} mm, ` +
+        `least ground clearance margin ${(lowest * 1000).toFixed(1)} mm`,
+    )
+    expect(worstDepth).toBeLessThan(1e-6)
+    expect(lowest).toBeGreaterThan(-1e-6)
+  })
+
+  it('a flight of steps is heavier than one step, and still not a catapult', () => {
+    // Fifty arrivals inside one settle. Each must add, and the total must stay
+    // inside the published ceiling rather than flinging the lens.
+    const cfgLocal = FOLLOW_CAMERA
+    const state = createFollowCamera(cfgLocal, 0)
+    const avatar: Avatar = { x: 0, z: 0, y: 0, heading: 0, speed: 0 }
+    const input = freshInput(avatar)
+    updateFollowCamera(state, cfgLocal, input, 0)
+    const rest = state.y
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    let deepest = 0
+    for (let i = 0; i < 400; i++) {
+      if (i % 8 === 0) landFollowCamera(state, cfgLocal, v)
+      input.time = i / 120
+      updateFollowCamera(state, cfgLocal, input, 1 / 120)
+      deepest = Math.max(deepest, rest - state.y)
+    }
+    console.log(
+      `  50 arrivals at ${v.toFixed(2)} m/s, one every 67 ms: deepest dip ` +
+        `${(deepest * 1000).toFixed(1)} mm (one of them alone is ` +
+        `${(predictedDip(v) * 1000).toFixed(1)} mm, ceiling ` +
+        `${(cfgLocal.landingMaxDrop * 1000).toFixed(0)} mm)`,
+    )
+    // Heavier than any one of them...
+    expect(deepest).toBeGreaterThan(predictedDip(v))
+    // ...and still inside the published ceiling.
+    expect(deepest).toBeLessThanOrEqual(cfgLocal.landingMaxDrop + 1e-9)
+  })
+
+  it('a teleport is not a landing', () => {
+    const cfgLocal = FOLLOW_CAMERA
+    const state = createFollowCamera(cfgLocal, 0)
+    const avatar: Avatar = { x: 0, z: 0, y: 0, heading: 0, speed: 0 }
+    const input = freshInput(avatar)
+    updateFollowCamera(state, cfgLocal, input, 0)
+    landFollowCamera(state, cfgLocal, 12)
+    expect(state.landing.velocity).toBeLessThan(0)
+    snapFollowCamera(state, cfgLocal, input)
+    expect(state.landing.value).toBe(0)
+    expect(state.landing.velocity).toBe(0)
+  })
+
+  it('is an impulse, so the call site has to be edge-triggered', () => {
+    /*
+     * `landFollowCamera` ADDS velocity. That is what makes a flight of steps
+     * heavier than one step, and it is also what makes a double call a dip
+     * twice as deep — so the contract is that it is called on the one frame
+     * `BodyVertical.landed` is true and not off `grounded` going true, which is
+     * the same event reported as a level, or off a change in height, which is a
+     * fall, a ramp and a step all at once.
+     *
+     * Measured here rather than asserted in prose, because the failure mode of
+     * getting it wrong is a camera that lurches twice as far as it should and
+     * looks exactly like a tuning problem.
+     */
+    const dipFor = (calls: number) => {
+      const cfgLocal = FOLLOW_CAMERA
+      const state = createFollowCamera(cfgLocal, 0)
+      const avatar: Avatar = { x: 0, z: 0, y: 0, heading: 0, speed: 0 }
+      const input = freshInput(avatar)
+      updateFollowCamera(state, cfgLocal, input, 0)
+      const rest = state.y
+      // The 0.25 m step, 2.2147 m/s: small enough that a doubled kick is still
+      // inside `landingMaxDrop`, so the error shows up as the exact factor of
+      // two it is rather than being hidden by the ceiling.
+      for (let i = 0; i < calls; i++) landFollowCamera(state, cfgLocal, 2.2147)
+      let deepest = 0
+      for (let i = 0; i < 480; i++) {
+        input.time = i / 240
+        updateFollowCamera(state, cfgLocal, input, 1 / 240)
+        deepest = Math.max(deepest, rest - state.y)
+      }
+      return deepest
+    }
+    const once = dipFor(1)
+    const twice = dipFor(2)
+    console.log(
+      `  one call ${(once * 1000).toFixed(1)} mm, two calls for the same landing ` +
+        `${(twice * 1000).toFixed(1)} mm`,
+    )
+    expect(twice).toBeCloseTo(once * 2, 6)
+  })
+
+  it('is wired to the one-frame landing edge in the controller', () => {
+    /*
+     * The call site itself, asserted against the source. A unit test cannot
+     * drive a React component, and this is the half of the contract that lives
+     * there: `vertical.landed` is true for exactly one frame, and nothing else
+     * in `BodyVertical` is.
+     */
+    const src = readFileSync(
+      join(import.meta.dirname, '..', '..', 'src/world/avatar/ThirdPersonController.tsx'),
+      'utf8',
+    )
+    expect(src).toMatch(/if \(vertical\.landed\) landFollowCamera\(rigCamera, settings, vertical\.impactSpeed\)/)
+    // And exactly one call site, so a second one cannot be added quietly.
+    expect(src.match(/landFollowCamera\(/g)).toHaveLength(1)
+  })
+
+  it('keeps the lens off the deck it fell from, with the floor under the BODY', () => {
+    /*
+     * `FollowCameraInput.groundY` is the floor under the character, and once
+     * gravity existed that stopped being the character's own y: mid-fall off
+     * the 2.40 m freeboard the two are the whole fall apart. The controller now
+     * feeds the physics layer's sampled surface, and the clamp takes the HIGHER
+     * of that and the terrain under the lens — so a lens trailing back over the
+     * deck the body just stepped off is held above the DECK, not dropped to the
+     * water the body is falling towards.
+     *
+     * A fall is a far bigger excursion than the 1:5.16 grade that found this
+     * bug the first time (0.70 m of terrain difference over a 3.6 m boom, which
+     * put the lens 175 mm inside the deck), so it is worth measuring on a step.
+     */
+    const DECK = 0
+    const WATER = -2.4
+    // The body walks north off the edge at z = 0 and falls to the water.
+    const terrain = (_x: number, z: number) => (z > 0 ? DECK : WATER)
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const duration = v / GRAVITY
+    const script: Script = (t, out) => {
+      out.x = 0
+      // 2 m of deck, then over the edge and no further forward.
+      out.z = Math.max(-0.001, 2 - 3 * t)
+      const u = clampTo(t - 2 / 3, 0, duration)
+      out.y = Math.max(WATER, DECK - 0.5 * GRAVITY * u * u)
+      out.heading = Math.PI
+      out.speed = out.z > 0 ? 3 : 0
+      return out
+    }
+    const { frames } = driveLanding(script, evenRun(2, 120), {
+      landAt: 2 / 3 + duration,
+      velocity: v,
+      groundAt: terrain,
+      // What the physics layer publishes: the surface it sampled under the
+      // body, which over the edge is the water and not the body's own height.
+      groundY: (avatar) => terrain(avatar.x, avatar.z),
+    })
+    let worst = Number.POSITIVE_INFINITY
+    for (const f of frames) {
+      const floor = terrain(f.x, f.z) + FOLLOW_CAMERA.minGroundClearance
+      worst = Math.min(worst, f.y - floor)
+    }
+    console.log(
+      `  2.40 m step-off: least clearance over the surface under the LENS ` +
+        `${(worst * 1000).toFixed(1)} mm`,
+    )
+    expect(worst).toBeGreaterThan(-1e-6)
+  })
+
+  it('refuses a NaN arrival rather than poisoning the rig', () => {
+    const cfgLocal = FOLLOW_CAMERA
+    const state = createFollowCamera(cfgLocal, 0)
+    const avatar: Avatar = { x: 0, z: 0, y: 0, heading: 0, speed: 0 }
+    const input = freshInput(avatar)
+    updateFollowCamera(state, cfgLocal, input, 0)
+    expect(landFollowCamera(state, cfgLocal, Number.NaN)).toBe(0)
+    expect(landFollowCamera(state, cfgLocal, Number.POSITIVE_INFINITY)).toBe(0)
+    expect(state.landing.velocity).toBe(0)
+    updateFollowCamera(state, cfgLocal, input, 1 / 60)
+    expect(Number.isFinite(state.y)).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * 8. Falling is motion too
+ *
+ * The eye's vertical feed-forward was sized for a person on a ramp — 6 m/s,
+ * against a jetty gangway that tops out at 1.05 m/s. A body that falls off the
+ * 2.40 m jetty head arrives at 6.86 m/s, so the clamp bit on real motion, and a
+ * feed-forward that is short by a constant is a first-order error: the camera
+ * becomes a different camera at every frame rate exactly when it is being
+ * watched hardest.
+ * ------------------------------------------------------------------ */
+
+describe('a falling body is tracked as motion, not clamped as a teleport', () => {
+  const cfg = FOLLOW_CAMERA
+
+  it('the eye lags a free fall by v * lookSmoothing and no more', () => {
+    // Terminal-ish steady fall: constant 6.86 m/s, so the spring reaches its
+    // closed-form steady state and the lag is a prediction, not a measurement.
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const script: Script = (t, out) => {
+      out.x = 0
+      out.z = 0
+      out.y = 40 - v * t
+      out.heading = 0
+      out.speed = 0
+      return out
+    }
+    const { frames } = driveLanding(script, evenRun(2, 120), {
+      groundY: () => -5,
+      groundAt: () => -5,
+    })
+    const late = frames.filter((f) => f.t > 1)
+    /*
+     * The target is falling, so the spring trails it UPWARD: spring.ts's
+     * particular solution is `target - V * smoothTime` for a target moving at V,
+     * and V here is -v. So the eye sits v * lookSmoothing ABOVE the aim point,
+     * exactly, once the transient has gone.
+     */
+    let worst = 0
+    for (const f of late) worst = Math.max(worst, Math.abs(f.lookY - f.aimY - v * cfg.lookSmoothing))
+    console.log(
+      `  free fall at ${v.toFixed(2)} m/s: eye lag error vs v * lookSmoothing ` +
+        `(${(v * cfg.lookSmoothing * 1000).toFixed(0)} mm) = ${(worst * 1000).toFixed(3)} mm`,
+    )
+    // If MAX_RISE_RATE is put back to 6, the fed-forward rate is short by
+    // 0.86 m/s and this error jumps by two orders of magnitude.
+    expect(worst).toBeLessThan(1e-3)
+  })
+
+  it('traces the same fall at 30, 60 and 144 Hz', () => {
+    const v = fallVelocity(JETTY_HEAD_FALL)
+    const script: Script = (t, out) => {
+      out.x = 0
+      out.z = 0
+      out.y = 40 - v * t
+      out.heading = 0
+      out.speed = 0
+      return out
+    }
+    // 1/6 s again: the coarsest grid 30, 60 and 144 Hz share exactly.
+    const sampleAt = (frames: readonly Frame[]) => {
+      const out: { x: number; y: number; z: number }[] = []
+      for (let k = 1; k <= 6; k++) {
+        const f = frames.find((g) => Math.abs(g.t - k / 6) < 1e-9)
+        expect(f, `no frame at t = ${k / 6}`).toBeDefined()
+        out.push({ x: f!.x, y: f!.y, z: f!.z })
+      }
+      return out
+    }
+    const runs = [30, 60, 144].map((hz) =>
+      sampleAt(
+        driveLanding(script, evenRun(1, hz), { groundY: () => -5, groundAt: () => -5 }).frames,
+      ),
+    )
+    const a = maxDivergence(runs[0], runs[1])
+    const b = maxDivergence(runs[1], runs[2])
+    console.log(
+      `  falling: 30 vs 60 Hz ${(a * 1000).toFixed(4)} mm, 60 vs 144 Hz ${(b * 1000).toFixed(4)} mm`,
+    )
+    expect(a).toBeLessThan(1e-3)
+    expect(b).toBeLessThan(1e-3)
   })
 })

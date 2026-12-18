@@ -4,7 +4,23 @@ import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
 import type { InstancedMesh, Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
 import AvatarRig, { AVATAR_BASE_HEIGHT, avatarScaleFor } from './AvatarRig'
-import { SPEED_RAMP, SPRINT_SPEED, speedForHold, stepSpeed } from './speed'
+import {
+  SPEED_RAMP,
+  SPRINT_SPEED,
+  alongGrade,
+  holdGain,
+  speedForHold,
+  stepGrade,
+  stepSpeed,
+  terrainPace,
+} from './speed'
+import {
+  createBodyVertical,
+  resetBodyVertical,
+  stepBodyVertical,
+} from './physics'
+import { setLocalVertical } from '../../player/localPose'
+import type { BodyVertical } from './physics'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
 import {
   JOG_SPEED,
@@ -19,6 +35,7 @@ import type { FootIKContext, SurfaceProbe } from './body/footIK'
 import { pollGamepad, useAvatarInput } from '../../avatar/useAvatarInput'
 import {
   FOLLOW_CAMERA,
+  landFollowCamera,
   createFollowCamera,
   orbitFollowCamera,
   updateFollowCamera,
@@ -155,6 +172,16 @@ export type AvatarMoveReport = {
 export type ThirdPersonHandle = {
   /** Live feet position. Do not mutate. */
   position: Vector3
+  /**
+   * Live vertical state — grounded, velocity, and the one-frame landing
+   * impact. Do not mutate; it is the simulation's own record. This is the
+   * channel for anything that should respond to a REAL landing rather than to
+   * a scheduled curve: `impactSpeed` is metres per second at contact and is
+   * non-zero only on the frame `landed` is true. The full contract, including
+   * why a landing is not a footstep and why gain should scale by energy, is in
+   * the header of `./physics/gravity`.
+   */
+  vertical: BodyVertical
   getHeading: () => number
   getSpeed: () => number
   /** Kick the camera. `intensity` is metres of displacement (0.05 distant
@@ -369,6 +396,30 @@ export default function ThirdPersonController({
   // allocate nothing themselves.
   const playerMove = useMemo(() => createPlayerMove(), [])
   const groundSample = useMemo(() => createGroundSample(), [])
+  /**
+   * The body's vertical state: height, velocity, grounded, and the one-frame
+   * impact a landing publishes. See `./physics/gravity`. Before this existed
+   * `position.y` was assigned the ground height every frame, which meant
+   * walking off anything was a teleport rather than a fall.
+   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const vertical = useMemo(() => createBodyVertical(spawn[1]), [])
+  /** Whether the vertical state has met the real surface yet. See the frame. */
+  const verticalSeeded = useRef(false)
+  /**
+   * THE ONE SMOOTHED GRADE FOR THE FRAME, as a signed tangent: positive
+   * uphill, along the direction of travel. `speed.ts` owns the smoothing
+   * (`stepGrade`) and is explicit that there must be exactly one of these —
+   * the speed tax and the trunk lean have to be on the same hill, and two
+   * low-passes with two time constants would put them on different ones.
+   * Anything else that wants the grade reads this, and does not filter it
+   * again.
+   */
+  const grade = useRef(0)
+  /** Ground height under the feet last frame, for the rise half of the grade. */
+  const lastGroundY = useRef(spawn[1])
+  /** Horizontal metres actually travelled last frame — the run half. */
+  const lastStep = useRef(0)
   const snapRig = useRef(false)
   const speed = useRef(0)
   /** Seconds of sustained movement. Drives the walk -> jog -> run build-up. */
@@ -525,6 +576,7 @@ export default function ThirdPersonController({
     ref,
     () => ({
       position,
+      vertical,
       getHeading: () => heading.value,
       getSpeed: () => speed.current,
       shake: shakeCamera,
@@ -536,10 +588,13 @@ export default function ThirdPersonController({
         }
         speed.current = 0
         held.current = 0
+        // Arrive standing, not mid-fall: a teleport is not a drop, and the
+        // velocity the body had at the far end is not its velocity here.
+        resetBodyVertical(vertical, y)
         rigCamera.needsSnap = true
       },
     }),
-    [position, heading, rigCamera],
+    [position, heading, rigCamera, vertical],
   )
 
   /* ---------------- field of view ---------------- */
@@ -652,6 +707,42 @@ export default function ThirdPersonController({
       )
     }
 
+    /* ---------------- the ground underfoot ---------------- */
+
+    /*
+     * Sampled BEFORE the body moves, so it describes the ground the feet are
+     * ON rather than ground they have not reached. Two things read it: the
+     * surface, which taxes the speed the input is about to ask for, and the
+     * grade, which needs this height against last frame's over the distance
+     * actually walked between them.
+     */
+    if (nav) nav.groundAt(position.x, position.z, groundSample)
+    const standingY = nav
+      ? groundSample.y
+      : groundHeightAt
+        ? groundHeightAt(position.x, position.z)
+        : spawn[1]
+
+    /*
+     * The grade is UPDATED ONLY WHEN THERE IS A MEASUREMENT TO UPDATE IT WITH.
+     * `alongGrade` returns 0 for a zero run and its own comment says why — the
+     * grade under a stationary body is unmeasurable from two heights — and
+     * "unmeasurable" fed into a low-pass as though it meant "level" is the
+     * classic sensor-dropout bug: stop halfway down the gangway and the lean
+     * straightens over half a second, set off again and it comes back. So a
+     * frame with no run HOLDS the last grade instead of decaying toward zero.
+     * Likewise a frame in the air: the surface under a falling body can change
+     * by metres over a few centimetres of run, which is not a hill.
+     */
+    if (vertical.grounded && lastStep.current > 1e-6) {
+      grade.current = stepGrade(
+        grade.current,
+        alongGrade(standingY - lastGroundY.current, lastStep.current),
+        dt,
+      )
+    }
+    lastGroundY.current = standingY
+
     /* ---------------- movement ---------------- */
 
     const forwardInput = enabled ? input.forward : 0
@@ -686,9 +777,18 @@ export default function ThirdPersonController({
       // Momentum builds while you keep going. Shift accrues it faster, which
       // means running is something you wind up into rather than a switch.
       idleFor.current = 0
-      held.current += dt * (input.running ? SPEED_RAMP.runMultiplier : 1)
-      const base = speedForHold(held.current, walkSpeed, jogSpeed, SPRINT_SPEED)
+      /*
+       * The wind-up accrues more slowly on hard ground, by the SAME factor
+       * that taxes the output — see `holdGain`. Scale only the output and you
+       * still arrive at the sprint stage after the same 5.4 s on an 11-degree
+       * ramp as on the flat and then get quietly halved, which reads as the
+       * game holding you back while the body runs a full sprint cycle at
+       * 2.7 m/s. Progress toward a run is distance, not time.
+       */
       const surface = surfaceSpeedAt ? surfaceSpeedAt(position.x, position.z) : 1
+      held.current +=
+        dt * (input.running ? SPEED_RAMP.runMultiplier : 1) * holdGain(grade.current, surface)
+      const base = speedForHold(held.current, walkSpeed, jogSpeed, SPRINT_SPEED)
       // Ease off while swinging round a hard turn, so the body does not slide
       // crabwise through the corner.
       const alignment = Math.sqrt(
@@ -698,7 +798,13 @@ export default function ThirdPersonController({
       // can sprint round a right angle, which reads as a vehicle, not a person.
       held.current *= 0.4 + 0.6 * alignment
 
-      targetSpeed = base * inputMagnitude * Math.max(0, surface) * alignment
+      /*
+       * The whole terrain tax, ONCE: Tobler's curve for the grade times the
+       * surface's own factor. `terrainPace` clamps a negative or non-finite
+       * surface factor itself, so the `Math.max(0, surface)` that used to be
+       * here would now be a second guard on a number that is already guarded.
+       */
+      targetSpeed = base * inputMagnitude * terrainPace(grade.current, surface) * alignment
     } else {
       // Bleed the turn spring's velocity when the stick is released, or the
       // body keeps rotating after you have let go.
@@ -719,12 +825,36 @@ export default function ThirdPersonController({
     if (speed.current < 0.02) speed.current = 0
 
     // Travel along the BODY's forward vector — never sideways.
+    //
+    // XZ is the navigation layer's; `surfaceY` is the height IT reports under
+    // the feet after the step. The body's own y is then integrated from that
+    // by `./physics/gravity` — the surface is where the ground is, not where
+    // the body is, and the two are only the same number while it is standing
+    // on it. Assigning one to the other was the whole bug.
+    let surfaceY = standingY
     if (nav) {
-      // Surface speed comes from the ground you are standing ON, before the
-      // step: sand and grass slow you, paving and the bridge deck do not.
-      nav.groundAt(position.x, position.z, groundSample)
       if (speed.current > 0) {
-        const step = speed.current * dt * groundSample.speedScale
+        /*
+         * THE SURFACE IS TAXED ONCE, AND IT IS TAXED UPSTREAM.
+         *
+         * This line used to read `speed.current * dt * groundSample.speedScale`
+         * while `Scene.tsx` was ALSO handing the controller a 0.65 sand factor
+         * through `surfaceSpeedAt`. Both were applied, so the player crossed
+         * sand at 0.65 x 0.82 = 0.533 of base while the camera framing, the
+         * footstep cadence and `onMove`'s reported speed all believed 0.65 —
+         * the body moved at one speed and everything that watches it was told
+         * another. Three copies of one table (here via `playerNav`'s
+         * `SURFACE_SPEED`, `speed.ts`'s `TERRAIN_COEFFICIENT`, and
+         * `walkable.ts`'s for the crowd) and two of them were charging.
+         *
+         * The tax now lives entirely in `targetSpeed` above, which is the only
+         * place it can live and still be visible: `speed.current` is what the
+         * camera, the gait, the footsteps and the network all read, so a factor
+         * applied AFTER it is a factor none of them can see. `speedScale` is
+         * still published by `playerNav` and is still right; the player simply
+         * is not charged twice for it.
+         */
+        const step = speed.current * dt
         nav.move(
           position.x,
           position.z,
@@ -733,18 +863,34 @@ export default function ThirdPersonController({
           PLAYER_RADIUS,
           playerMove,
         )
-        position.set(playerMove.x, playerMove.y, playerMove.z)
+        // The run for next frame's grade is the distance ACTUALLY covered,
+        // after sliding and after any rolled-back substep — not the distance
+        // asked for. A body pressed into a wall on a ramp has travelled no
+        // ground and has no measurable grade.
+        lastStep.current = Math.hypot(playerMove.x - position.x, playerMove.z - position.z)
+        position.x = playerMove.x
+        position.z = playerMove.z
+        // `move` guarantees its result is on standable ground — the standable
+        // gate is the last thing it applies and it rolls the substep back
+        // otherwise — so `playerMove.y` is a real surface, never the phantom
+        // y = 0 that `groundAt` reports over open water.
+        surfaceY = playerMove.y
         if (playerMove.recovered) {
           // The body was pushed out of geometry it had no business inside.
-          // Snap the camera rather than letting it interpolate through a wall.
+          // Snap the camera rather than letting it interpolate through a wall,
+          // and give it the vertical state of where it now IS: a recovery that
+          // moves the body 6 m is not a 6 m fall that somebody took.
           snapRig.current = true
+          resetBodyVertical(vertical, surfaceY)
         }
       } else {
-        position.y = groundSample.y
+        lastStep.current = 0
       }
     } else {
       if (speed.current > 0) {
         const step = speed.current * dt
+        const fromX = position.x
+        const fromZ = position.z
         position.x += -Math.sin(heading.value) * step
         position.z += -Math.cos(heading.value) * step
 
@@ -752,9 +898,31 @@ export default function ThirdPersonController({
           position.x = clamp(position.x, bounds.minX, bounds.maxX)
           position.z = clamp(position.z, bounds.minZ, bounds.maxZ)
         }
+        lastStep.current = Math.hypot(position.x - fromX, position.z - fromZ)
+      } else {
+        lastStep.current = 0
       }
-      position.y = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1]
+      surfaceY = groundHeightAt ? groundHeightAt(position.x, position.z) : spawn[1]
     }
+
+    // The body starts STANDING, on the surface the navigation layer reports,
+    // not at whatever y the `spawn` prop happened to carry. The two agree
+    // today (Scene snaps the spawn onto standable ground and passes y = 0) but
+    // a spawn 0.20 m above its own surface would otherwise open the session
+    // with a fall, which is a thing nobody would think to look for.
+    if (!verticalSeeded.current) {
+      verticalSeeded.current = true
+      resetBodyVertical(vertical, surfaceY)
+    }
+    stepBodyVertical(vertical, surfaceY, true, dt)
+    if (vertical.voided) {
+      // Fell out of the world. Unreachable by design — the nav never moves a
+      // body off standable ground — but a body at -50 m is a lost session, so
+      // it is put back on the surface under it rather than left to fall.
+      resetBodyVertical(vertical, surfaceY)
+      snapRig.current = true
+    }
+    position.y = vertical.y
 
     /* ---------------- pose ---------------- */
 
@@ -772,6 +940,26 @@ export default function ThirdPersonController({
     // The last two arguments are the body's world origin, and they are what
     // make `animator.gait.plants` carry world positions: the footstep audio
     // needs to know WHERE a foot landed, not only that one did.
+    /*
+     * Hand the gait the two things it cannot see for itself. BOTH of these
+     * were published by their owners and then written by nobody, which is the
+     * failure mode this project keeps hitting -- `audio.firework()` and the
+     * emote relay are on the same list. A hook that exists and is never
+     * called is indistinguishable from a feature that works, right up until
+     * someone looks.
+     *
+     * `landingImpact` is a one-frame value and `updateGaitRig` zeroes it as it
+     * consumes it, so it MUST be set immediately before the call, not beside
+     * the other `vertical.*` reads further down. Left at 0 the leg simply does
+     * not compress, which is exactly what a 2.4 m fall looked like until now.
+     *
+     * `grade` is already smoothed by `stepGrade` above. Do not filter it
+     * again: speed.ts publishes exactly one grade per frame so that the trunk
+     * lean and the ground speed are never on different hills.
+     */
+    animator.gait.landingImpact = vertical.landed ? vertical.impactSpeed : 0
+    animator.gait.grade = grade.current
+
     const pose = updateAnimator(
       animator, nextState, speed.current / rigScale, dt, time, undefined, heading.value,
       position.x, position.z,
@@ -788,6 +976,22 @@ export default function ThirdPersonController({
     ground.yaw = heading.value
     ground.scale = rigScale
     ground.probe = probeGround
+    /*
+     * THE PHYSICS -> FOOT IK HANDOFF. `footIK.ts` asks for this by name and
+     * says where it comes from: "From `avatar/physics`, through the
+     * controller." It is the one thing that layer cannot derive, because
+     * `originY` is a free-fall trajectory during a fall and a surface height
+     * the rest of the time and there is nothing in the number to tell them
+     * apart. Without it the feet reach for the water all the way down.
+     */
+    ground.airborne = !vertical.grounded
+    /*
+     * And the same two facts to everyone outside the Canvas, through the
+     * published pose — which for spatial audio is the only channel there is.
+     * `onMove` below reports at 10 Hz and a landing lasts one frame, so the
+     * arrival cannot travel that way; see `setLocalVertical`.
+     */
+    setLocalVertical(!vertical.grounded, vertical.landed ? vertical.impactSpeed : 0)
     applyFootIK(pose, animator.gait, ground, footIK, dt)
 
     const rigHandle = rig.current
@@ -811,13 +1015,38 @@ export default function ThirdPersonController({
     cameraInput.x = position.x
     cameraInput.y = position.y
     cameraInput.z = position.z
-    cameraInput.groundY = position.y
+    /*
+     * `y` is the BODY and `groundY` is the FLOOR UNDER IT, which is what
+     * `FollowCameraInput` asks for. They were the same expression until there
+     * was gravity, and during a fall they are 1.55 m apart: feeding the body's
+     * height as the floor would clamp the lens to a floor that is not there
+     * and lift it with the fall. The physics layer publishes the surface it
+     * sampled, so take it from there.
+     */
+    cameraInput.groundY = vertical.groundY
     cameraInput.heading = heading.value
     cameraInput.speed = speed.current
     cameraInput.topSpeed = SPRINT_SPEED
     cameraInput.zoom = zoom.current
     cameraInput.time = time
     cameraInput.groundAt = lensGround
+
+    /*
+     * THE ARRIVAL, handed to the camera as a one-shot impulse.
+     *
+     * `landed` is true on EXACTLY ONE FRAME — that is the contract that makes
+     * this safe, because `landFollowCamera` is not idempotent: it adds velocity
+     * to a settle spring, so calling it twice for one landing is a dip twice as
+     * deep. Do not also trigger off `grounded` going true (which is the same
+     * event, reported as a level rather than an edge) or off a change in
+     * height (which is a fall, a ramp and a step all at once).
+     *
+     * `impactSpeed` is metres per second downward at contact and is non-zero
+     * only on this frame. It is the real arrival speed, so the dip is 36 mm for
+     * a 0.25 m step and 112 mm off the bridge's 2.40 m freeboard, with nothing
+     * scripted in between.
+     */
+    if (vertical.landed) landFollowCamera(rigCamera, settings, vertical.impactSpeed)
 
     updateFollowCamera(rigCamera, settings, cameraInput, dt, obstacleIndex.active)
 

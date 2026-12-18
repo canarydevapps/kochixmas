@@ -8,9 +8,9 @@
  *   - `../veli/dj/danceZone` publishes the dance floor, the rig, the speaker
  *     stacks, the barricade, the crowd-count curve and `danceIntensityAt`.
  *   - `../veli/park` publishes 54 play zones, the walkways, its arrival points
- *     on all four open sides and `activityAt`, the one busyness curve the
- *     park's equipment animation and its crowd must share. It no longer
- *     publishes a wall: there isn't one.
+ *     on all four sides and `activityAt`, the one busyness curve the park's
+ *     equipment animation and its crowd must share. It publishes a boundary
+ *     hedge again, as `hedgeRuns()`, broken at every one of those sides.
  *
  * Everything here either forwards those numbers or converts them into this
  * layer's conventions. Nothing re-derives them. Two conversions matter and are
@@ -43,7 +43,9 @@ import {
   isOnDanceFloor,
   suggestedCrowdCount,
 } from '../veli/dj/danceZone'
-import { SPINE_X, TREE } from '../veli/park/site'
+import { stallKeepOut, stallSites } from '../shops'
+import { maidanLanes } from '../veli/maidan/site'
+import { APPROACH_PATHS, GATE, PARK, TREE, hedgeRuns } from '../veli/park/site'
 import {
   PARK_WALKWAYS,
   PLAY_ZONES,
@@ -58,8 +60,9 @@ import type { Barrier, PavedRun, WalkableField, WalkableOptions } from './walkab
  * The raster rectangle for this core.
  *
  * Sized to the published geometry and nothing more: Veli Ground's surveyed
- * polygon is x 220.5…368.2, z 1490.6…1752.0, the park's east edge reaches
- * x 361 at its southern end, the DJ rig's west face is at x 239.6, and the
+ * polygon is x 220.5…368.2, z 1490.6…1752.0, the open festival ground's east
+ * edge reaches x 361 at its southern end, the DJ rig's west face is at x 239.6,
+ * and the
  * nearest surveyed road node is (230.3, 1598). A 190…395 by 1460…1775 box
  * holds all of it with ~25 m of approach on every side: 205 × 315 = 64 575
  * cells, about 11 % on top of the peninsula's 607 200. Widening it to the
@@ -67,9 +70,17 @@ import type { Barrier, PavedRun, WalkableField, WalkableOptions } from './walkab
  * another 24 000 cells, so it stops here.
  */
 export const VELI_REGION = {
-  minX: 190,
-  maxX: 395,
-  minZ: 1460,
+  minX: Math.min(190, Math.floor(PARK.west - 25)),
+  maxX: Math.max(395, Math.ceil(PARK.eastApprox + 25)),
+  /**
+   * EXTENDED UP-FRAME FOR THE PARK, which has crossed the canal onto Land 2
+   * and now sits about 70 m up-frame of where the box used to stop. A raster
+   * that does not contain the park is a raster in which the park's own paved
+   * runs — which this module hands to `buildWalkableField` — are clipped away
+   * without a word. Derived from the park's published box rather than widened
+   * by hand, so the next time it moves this follows.
+   */
+  minZ: Math.min(1460, Math.floor(PARK.north - 25)),
   maxZ: 1775,
 } as const
 
@@ -90,18 +101,21 @@ export const VELI_CORE = {
 /**
  * Everything solid at Veli that OSM never surveyed.
  *
- * THE PARK HAS NO BOUNDARY ANY MORE. It used to carry a compound wall with
- * three gates, and that wall mattered to the raster — without it the crowd
- * read open grass from the dance floor straight through to the east edge and
- * walked through a wall the park rendered. `park/site.ts` has now dropped the
- * wall and the gates on the client's instruction that the park be "accessible
- * freely from everywhere" — what used to be `parkEastFenceAt` is now
- * `parkEastEdgeAt`, an extent rather than a face — so there is nothing left to
- * carve: `ENTRANCES` and `PATHS` mark where paths MEET the edge, not openings.
+ * THE PARK IS NOT HERE ANY MORE, and before that it had no boundary. It has
+ * moved across the canal to Land 2 and the ground it stood on is now the open
+ * festival maidan, whose only solid thing is the food frontage along its east
+ * edge (added at the end of this function). Nothing else on those 5 200 m2 is
+ * carved, which is the whole point of the change.
  *
- * What is left here is the three things at Veli that are genuinely solid and
- * that OSM does not know about: the rain tree's trunk, the DJ rig, and the
- * barricade across the front of the dance floor.
+ * Its BOUNDARY is carved here again, over on Land 2 — see the note at the end
+ * of this function. It is a hedge now, not the 1.5 m compound wall this file
+ * once carved and then stopped carving, and it is taken run by run from
+ * `park/site.hedgeRuns()` so that its ten openings are openings in the raster
+ * too.
+ *
+ * Besides that, the three things at Veli that are genuinely solid and that OSM
+ * does not know about: the rain tree's trunk, the DJ rig, and the barricade
+ * across the front of the dance floor.
  */
 export function veliBarriers(): Barrier[] {
   const barriers: Barrier[] = []
@@ -123,6 +137,42 @@ export function veliBarriers(): Barrier[] {
   }
   barriers.push({ kind: 'wall', from: BARRIER_LINE[0], to: BARRIER_LINE[1], thickness: 0.2 })
 
+  // The festival ground's food frontage, which IS solid and is the only solid
+  // thing on the 5 200 m2 that replaced the park. Taken as the stall kit's own
+  // published footprints rather than rebuilt from the run geometry, so a pitch
+  // the crowd walks round is a pitch `Stalls` actually draws.
+  //
+  // NOT A WALL, and the test sweeps for it: the four runs are three pitches
+  // long with the three walking lanes between them, leaving 4.5 m of clear
+  // ground at each lane once the raster has grown these by the body margin.
+  for (const site of stallSites(['maidan'])) {
+    const keepOut = stallKeepOut(site)
+    barriers.push({ kind: 'disc', at: [keepOut.x, keepOut.z], radius: keepOut.radius })
+  }
+
+  /*
+   * THE PARK HAS A BOUNDARY AGAIN, over on Land 2, and it is carved here again
+   * — but from the park's own `hedgeRuns()`, never from its extent.
+   *
+   * The history is worth three lines. This file once carved a compound wall,
+   * because without it the crowd read open grass straight through a wall the
+   * park rendered; the wall was deleted on the client's "accessible freely from
+   * everywhere" and the carving went with it; the client has now asked, in
+   * writing, for a "boundary wall or hedge" and a main gate facing the bridge.
+   * The hedge is solid and its ten openings are not, and `hedgeRuns()` is the
+   * one source for which is which — so a gap cannot exist in the planting and
+   * not in the raster, which is the failure this park has had in both
+   * directions already.
+   */
+  for (const run of hedgeRuns()) {
+    barriers.push({
+      kind: 'wall',
+      from: [run.from[0], run.from[1]],
+      to: [run.to[0], run.to[1]],
+      thickness: 0.8,
+    })
+  }
+
   return barriers
 }
 
@@ -134,6 +184,11 @@ export function veliPavedRuns(): PavedRun[] {
       runs.push({ from: line[i], to: line[i + 1], width: 2.4 })
     }
   }
+  // And the walk up from the bridge's Land 2 ramp foot to the gate, which is
+  // the park's only connection to the rest of the site now.
+  for (const run of APPROACH_PATHS) {
+    runs.push({ from: run.from, to: run.to, width: run.width })
+  }
   return runs
 }
 
@@ -144,27 +199,60 @@ export function veliPavedRuns(): PavedRun[] {
  * park's planting and equipment is connected only where its nodes happen to
  * miss both, so the paths the park publishes are the paths the crowd gets.
  *
- * THE GATE STUBS ARE GONE with the compound wall — there is no longer an
- * opening to line a way up with, and a stub west of nothing is just a way that
- * claims the crowd must funnel where it need not.
+ * THE PARK HAS A GATE AGAIN, so there IS an opening to line a way up with: the
+ * approach way at the end of this function runs from the bridge's Land 2 ramp
+ * foot straight to it. The park's other nine ways in are open gaps in the
+ * hedge, and the walkway ends that reach them are stub enough.
  */
 export function veliExtraWays(): { points: Vec2[]; kind: 'footway'; width: number }[] {
   const ways: { points: Vec2[]; kind: 'footway'; width: number }[] = []
   for (const line of PARK_WALKWAYS) {
     ways.push({ points: line.map((p) => [p[0], p[1]] as Vec2), kind: 'footway', width: 2.4 })
   }
-  // The approach from the rain tree and the dance floor into the park. It now
-  // ends on the park's own spine rather than at a gate, because the boundary
-  // it used to pass through is not there.
+  // The approach from the dance floor, past the rain tree, out onto the OPEN
+  // FESTIVAL GROUND east of it.
+  //
+  // IT USED TO END ON THE PARK'S OWN SPINE (`SPINE_X`). The park has moved to
+  // Land 2, across the canal, and a terminus imported from its site plan would
+  // have gone with it -- this way would have claimed a 4 m footway running from
+  // the dance floor out over the open water, and nothing in the type system
+  // would have noticed. It now runs into the festival ground's centre walking
+  // lane, which is anchored on the trunk and on the ground's own east edge.
+  const lanes = maidanLanes()
   ways.push({
     points: [
       [DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]],
       [TREE.x - 12, TREE.z],
       [TREE.x + 14, TREE.z],
-      [SPINE_X, TREE.z],
+      ...lanes[1].map((p) => [p[0], p[1]] as Vec2),
     ],
     kind: 'footway',
     width: 4,
+  })
+  // The other two lanes across the festival ground, each from the bazaar's east
+  // aisle to the promenade. Real edges rather than a lattice, for the same
+  // reason the park's walkways are: a lattice over open ground that a frontage
+  // of stalls stands on one edge of is connected only where its nodes happen to
+  // miss them.
+  for (const lane of [lanes[0], lanes[2]]) {
+    ways.push({
+      points: lane.map((p) => [p[0], p[1]] as Vec2),
+      kind: 'footway',
+      width: 4,
+    })
+  }
+  /* The walk from the bridge's Land 2 ramp foot up to the park gate — the
+   * park's only connection to the rest of the site now that it is across the
+   * water. A real edge, not a lattice: the router otherwise has to find a way
+   * across 22 m of plain ground between the crossing and the gate, and this is
+   * the route the client asked to be walkable end to end. */
+  ways.push({
+    points: [
+      ...APPROACH_PATHS.map((run) => [run.from[0], run.from[1]] as Vec2),
+      [GATE.at[0], GATE.at[1]] as Vec2,
+    ],
+    kind: 'footway',
+    width: APPROACH_PATHS[0].width,
   })
   return ways
 }

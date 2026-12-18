@@ -1,0 +1,236 @@
+import {
+  createPose,
+  writeFigure,
+  type FigureParts,
+  type Palette,
+} from '../stage/humanRig'
+import type { StallBuild } from './stallBuild'
+import { STALL_STATIONS, type StallSite } from './stallLayout'
+import {
+  createVendorFrame,
+  drawCustomerProps,
+  drawVendorProps,
+  phoneIsOut,
+  poseCustomer,
+  poseVendor,
+  type CustomerRole,
+} from './vendorWork'
+
+/**
+ * WHO IS AT THE STALLS THIS FRAME, and the pick of nearest pitches that decides
+ * it.
+ *
+ * Pulled out of `Stalls.tsx` for one reason: until this was a plain function
+ * with no React and no three.js scene around it, the only way to find out
+ * whether anybody was actually being drawn was to look at the screen — and for
+ * the whole life of the module, nobody was. See `drawStallPeople` for the bug.
+ *
+ * THE FRAME. Every coordinate in here is VELI SURVEY METRES, the frame
+ * `stallLayout` authors in and the frame the stalls are drawn in. The camera
+ * position handed in must already have been brought into it; `Stalls.tsx` does
+ * that through the scene graph, which is the only transform that cannot go
+ * stale. Nothing in this file knows the offset and nothing in it should.
+ */
+
+/**
+ * How far away a stall still gets its vendor posed with full IK, and how many
+ * stalls at a time. Posing is 24 matrix composes a figure, so this is the knob.
+ *
+ * Nine is chosen against the bazaar's own geometry rather than plucked: standing
+ * in the lane you can see the four pitches on each side of you plus the van at
+ * the end, and standing at the ring you can see about five of a six-pitch run.
+ * Nine therefore covers everything a person can actually look at, and the
+ * remaining pitches cost nothing until you walk to them.
+ */
+export const VENDOR_STALLS = 9
+/**
+ * Customers are three bodies a pitch, so they are capped harder. Five pitches
+ * of queue is still fifteen people, which at a counter is a crowd.
+ */
+export const CUSTOMER_STALLS = 5
+/**
+ * Past this, nobody at a stall is posed at all. Metres.
+ *
+ * MEASURED AGAINST THE PLACED MARKET, which it never was before: this was
+ * compared against a camera in the wrong frame, so every distance came out
+ * around 1700 m and the radius had never once admitted anybody. The numbers it
+ * is kept at, from `tests/unit/stallPeople.test.ts`:
+ *
+ *   under the rain tree   nearest pitch 17.4 m, ninth 17.6 m — the cap of nine
+ *                         binds, not this radius
+ *   promenade at z = -100 nearest 9.5 m (a maidan pitch), ninth 50.1 m — the
+ *                         cap binds here too, with 1.9 m to spare
+ *   promenade at z = -50  ninth 43.3 m — cap binds
+ *   bridge, south foot    five pitches inside the radius, the ninth at 71.7 m:
+ *                         here the radius binds, and it should
+ *   Land 2, bridge foot   nothing inside it. The nearest pitch is 77.5 m back
+ *                         across the canal, and a vendor there would be 15 px
+ *                         tall through a wall of bridge.
+ *
+ * So it binds only where the market is thinning out anyway. At the far edge a
+ * 1.7 m figure subtends about 23 px at 1080 lines through a 75-degree lens,
+ * which is the smallest a body can be and still read as one; cutting much
+ * nearer would pop vendors out of pitches you can plainly see, and much further
+ * buys pixels nobody can resolve.
+ */
+export const PEOPLE_CUT = 52
+
+/** Figures the rig has to have room for, worst case. */
+export const FIGURE_BUDGET = VENDOR_STALLS + CUSTOMER_STALLS * STALL_STATIONS.length
+
+/**
+ * Every third pitch has somebody walking away from it with what they bought,
+ * on a slow circuit in front of the counter. A queue where nobody ever leaves
+ * is a waxwork; this is the cheapest possible fix for it.
+ */
+const LEAVER_EVERY = 3
+const LEAVER_PERIOD = 9.4
+const LEAVER_CENTRE_OUT = 3.6
+const LEAVER_RADIUS_ALONG = 2.0
+const LEAVER_RADIUS_OUT = 1.3
+
+export type PersonRuntime = {
+  pose: ReturnType<typeof createPose>
+  palette: Palette
+}
+
+/** Only the parts of the memoised build the posing below touches. */
+export type StallPeople = {
+  sites: readonly StallSite[]
+  market: StallBuild
+  figureParts: FigureParts
+  vendorRuntime: PersonRuntime[]
+  customerRuntime: PersonRuntime[]
+  customersByStall: Map<number, number[]>
+  vendorByStall: number[]
+  /** Scratch, owned by the caller so a frame allocates nothing. */
+  order: number[]
+  distances: Float64Array
+}
+
+/** What a frame actually put in the instance buffers. */
+export type PeopleDrawn = {
+  /** Pitches whose vendor was posed. */
+  stalls: number
+  vendors: number
+  customers: number
+}
+
+/**
+ * Rank the pitches by distance from the camera and pose the people at the
+ * nearest few. Returns what it drew, which is the only honest way to check it
+ * from a test.
+ *
+ * `camX` / `camZ` are in the SAME FRAME as `sites[i].position` — Veli survey
+ * metres. That sentence is the whole bug this function exists to have fixed:
+ * the loop below used to subtract `state.camera.position`, which is composed
+ * world metres, from a survey-frame pitch. The two frames are 1.70 km apart, so
+ * every pitch came out ~1700 m away, `distances[stall] > cut` fired at rank 0,
+ * and not one vendor and not one customer was ever drawn at any pitch in the
+ * market — through the whole life of the module, at every camera position.
+ *
+ * It is compared in the SURVEY frame rather than the world one because there is
+ * one camera and up to thirty-eight pitches: converting the camera once is two
+ * subtractions a frame, converting every pitch is seventy-six, and the pitch
+ * positions are the authored survey numbers that the colliders, the audio knots
+ * and the lantern strings all read. The offset is a pure translation, so
+ * distances — and therefore `PEOPLE_CUT`'s units — are identical either way.
+ */
+export function drawStallPeople(
+  people: StallPeople,
+  camX: number,
+  camZ: number,
+  time: number,
+  frame: ReturnType<typeof createVendorFrame>,
+): PeopleDrawn {
+  const { sites, order, distances, figureParts } = people
+  for (let i = 0; i < sites.length; i++) {
+    const dx = sites[i].position.x - camX
+    const dz = sites[i].position.z - camZ
+    distances[i] = dx * dx + dz * dz
+  }
+  order.sort((a, b) => distances[a] - distances[b])
+
+  const drawn: PeopleDrawn = { stalls: 0, vendors: 0, customers: 0 }
+  figureParts.begin()
+  const cut = PEOPLE_CUT * PEOPLE_CUT
+  const vendorLimit = Math.min(VENDOR_STALLS, order.length)
+  for (let rank = 0; rank < vendorLimit; rank++) {
+    const stall = order[rank]
+    if (distances[stall] > cut) break
+    drawn.stalls++
+    drawn.vendors += poseStallVendor(people, stall, time, frame)
+    if (rank < CUSTOMER_STALLS) drawn.customers += poseStallQueue(people, stall, time)
+  }
+  figureParts.end()
+  return drawn
+}
+
+/** Pose and draw the vendor behind one counter. Returns how many bodies. */
+function poseStallVendor(
+  people: StallPeople,
+  stall: number,
+  time: number,
+  frame: ReturnType<typeof createVendorFrame>,
+): number {
+  const which = people.vendorByStall[stall]
+  if (which === undefined) return 0
+  const vendor = people.market.vendors[which]
+  const runtime = people.vendorRuntime[which]
+  const site = people.sites[vendor.stall]
+  people.figureParts.sink.setPlacement(vendor.x, 0, vendor.z, vendor.yaw)
+  poseVendor(runtime.pose, site.craft, time, vendor.phase, frame)
+  writeFigure(people.figureParts.sink, runtime.pose, runtime.palette)
+  drawVendorProps(people.figureParts.sink, runtime.pose, site.craft, frame)
+  return 1
+}
+
+/** Pose and draw everybody queueing at one counter. Returns how many bodies. */
+function poseStallQueue(people: StallPeople, stall: number, time: number): number {
+  const indices = people.customersByStall.get(stall)
+  if (!indices) return 0
+  const site = people.sites[stall]
+  const forwardX = Math.sin(site.yaw)
+  const forwardZ = Math.cos(site.yaw)
+  const rightX = forwardZ
+  const rightZ = -forwardX
+
+  for (const index of indices) {
+    const customer = people.market.customers[index]
+    const runtime = people.customerRuntime[index]
+    const station = STALL_STATIONS[customer.station]
+    let role: CustomerRole = station.role
+    // Every third pitch sends the back of its queue away with what they bought,
+    // on a slow circuit in front of the counter.
+    const leaves = customer.station === 2 && stall % LEAVER_EVERY === 0
+    let x = customer.x
+    let z = customer.z
+    let yaw = customer.yaw
+    let walk = 0
+
+    if (leaves) {
+      role = 'leaving'
+      const t = ((time + customer.phase * (LEAVER_PERIOD / (Math.PI * 2))) % LEAVER_PERIOD) /
+        LEAVER_PERIOD
+      const angle = t * Math.PI * 2
+      const along = Math.sin(angle) * LEAVER_RADIUS_ALONG
+      const out = LEAVER_CENTRE_OUT - Math.cos(angle) * LEAVER_RADIUS_OUT
+      x = site.position.x + rightX * along + forwardX * out
+      z = site.position.z + rightZ * along + forwardZ * out
+      // Face the way they are going: the tangent of the circuit.
+      const dAlong = Math.cos(angle) * LEAVER_RADIUS_ALONG
+      const dOut = Math.sin(angle) * LEAVER_RADIUS_OUT
+      yaw = Math.atan2(rightX * dAlong + forwardX * dOut, rightZ * dAlong + forwardZ * dOut)
+      // Stride at roughly 1.05 m/s: the circuit is 10.5 m and takes 9.4 s.
+      walk = (time * 0.95 + customer.phase) % 1
+    }
+
+    const carries = role === 'leaving' || customer.station === 0
+    const phone = phoneIsOut(role, time, customer.phase)
+    people.figureParts.sink.setPlacement(x, 0, z, yaw)
+    poseCustomer(runtime.pose, role, time, customer.phase, walk, carries)
+    writeFigure(people.figureParts.sink, runtime.pose, runtime.palette)
+    drawCustomerProps(people.figureParts.sink, runtime.pose, role, carries, phone)
+  }
+  return indices.length
+}

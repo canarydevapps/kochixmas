@@ -11,7 +11,15 @@
  */
 
 export const TAU = Math.PI * 2
-export const GRAVITY = 9.81
+
+/*
+ * Gravity is the body's constant, re-exported rather than written down a
+ * second time. A swing's period and a player's fall are the same 9.81 and they
+ * must not be allowed to drift apart. `physics/gravity` has no imports of its
+ * own, so this costs nothing and cannot cycle.
+ */
+import { GRAVITY } from '../../avatar/physics/gravity'
+export { GRAVITY }
 
 /** Widest arc a child on a well-pumped swing reaches: about 45 degrees. */
 const MAX_SWING_ARC = 0.78

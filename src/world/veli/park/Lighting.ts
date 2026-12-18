@@ -14,10 +14,16 @@
 import { BoxGeometry, BufferGeometry, Color, Float32BufferAttribute } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { FESTIVE_COLORS, createRng } from '../../layout'
-import { CANOPIES, LAMPS, type Vec3 } from './site'
+import { APPROACH_LAMPS, CANOPIES, LAMPS, placePoint, type Vec3 } from './site'
 
-/** Short posts that exist only to carry festoon strings. */
-export const FESTOON_POSTS: readonly { x: number; z: number; height: number }[] = [
+type Post = { x: number; z: number; height: number }
+
+/**
+ * Short posts that exist only to carry festoon strings, in the park's LAYOUT
+ * frame. `FESTOON_POSTS` below is this list placed on Land 2 — see the two
+ * frames described in `site.ts`.
+ */
+const FESTOON_POSTS_LAYOUT: readonly Post[] = [
   // Ring around the central court.
   { x: 350, z: 1562, height: 3.6 },
   { x: 345.5, z: 1571, height: 3.6 },
@@ -36,6 +42,12 @@ export const FESTOON_POSTS: readonly { x: number; z: number; height: number }[] 
   { x: 346, z: 1636, height: 3.4 },
   { x: 332, z: 1642, height: 3.4 },
 ]
+
+/** The festoon posts, placed. */
+export const FESTOON_POSTS: readonly Post[] = FESTOON_POSTS_LAYOUT.map((post) => {
+  const [x, z] = placePoint(post.x, post.z)
+  return { ...post, x, z }
+})
 
 /** Spans, as index pairs into FESTOON_POSTS. */
 const POST_SPANS: readonly (readonly [number, number])[] = [
@@ -216,8 +228,12 @@ export function buildLighting(seed = 31207): LightingBuild {
     }
   }
 
-  // Lamp lenses: one glowing disc under each shade.
-  const lenses: FestoonBulb[] = LAMPS.map((lamp) => ({
+  /* Lamp lenses: one glowing disc under each shade — the park's own posts and
+   * the approach walk's street lamps alike. The approach lamps are deliberately
+   * NOT in `LAMPS` (they would join the festoon chain above and string bulbs out
+   * over the open ground between the park and the canal), so they are added
+   * here, where a lens is just a lens. */
+  const lenses: FestoonBulb[] = [...LAMPS, ...APPROACH_LAMPS].map((lamp) => ({
     position: [lamp.x, lamp.height - 0.22, lamp.z] as Vec3,
     // Sodium-tinted, the way municipal lamps in Kochi still read at night.
     color: new Color('#ffcb78'),

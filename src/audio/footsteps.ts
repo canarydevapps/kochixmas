@@ -70,6 +70,53 @@ import { clamp } from './spatial'
  * over a 17 ms range is exactly what a limp sounds like.
  *
  * -------------------------------------------------------------------------
+ * LANDINGS, AND WHY THEY LIVE HERE RATHER THAN IN A SOUND OF THEIR OWN.
+ *
+ * The body now has gravity, so it can arrive. Walking off the jetty head is
+ * 2.40 m of freeboard, which is sqrt(2 g h) = 6.86 m/s at the water; stepping
+ * off the fixed deck onto the floating pontoon is 1.55 m and 5.51 m/s; a kerb
+ * is about 2.2. None of those is a footstep, and a footstep is what they used
+ * to sound like, because the only thing the audio layer knew about a foot was
+ * how fast the body was moving ALONG the ground.
+ *
+ * `land(event, ...)` takes the physics layer's own IMPACT VELOCITY in m/s and
+ * scales off that. Not off speed — a fall is the case where horizontal speed
+ * and arrival energy have nothing to do with each other, which is the whole
+ * reason a lookup cannot express it.
+ *
+ * It is an EXTENSION OF THE FOOTSTEP SYSTEM, not a new sound, and that is a
+ * deliberate call:
+ *
+ *   - What makes a landing sound like a landing ON SOMETHING is the surface.
+ *     Rubber safety matting absorbs a 6 m/s arrival almost silently; the
+ *     bridge's hollow box deck answers it for half a second; the pontoon is a
+ *     drum with water against its skin. Those differences are LARGER than the
+ *     difference between a step and a drop, and the eight per-surface
+ *     renderings in footstepSynth.ts are the only surface-identified material
+ *     in the project. A single `land_thud` source would land identically on
+ *     rubber and on a hollow deck, which is wrong in the one dimension the
+ *     player can actually hear.
+ *   - Eight new per-surface landing sources would be eight more `url: null`
+ *     entries waiting on recordings that do not exist, in a project that
+ *     already has twelve silent placeholders.
+ *
+ * So the surface's own rendering is struck HARDER, LONGER and LOWER (a rate
+ * below 1 stretches the buffer, which is what a bigger mass does to the same
+ * structure), the trailing foot is laid in behind it as a second voice because
+ * two feet never arrive together, and the hollow surfaces get an echo send.
+ * What is NOT claimed: 20*log10(6.86/1.1) is 16 dB, and 16 dB above a walking
+ * step is not available — the master limiter sits at -6 dBFS and would simply
+ * duck the rest of the mix to pay for it. The gain law is proportional in
+ * velocity with a 0.7 knee and a ceiling, and the rest of the weight is carried
+ * by duration, pitch and the double strike. See LANDING_GAIN_MAX.
+ *
+ * -------------------------------------------------------------------------
+ * AND NOTHING SOUNDS WHILE THERE IS NO GROUND UNDER YOU. `setAirborne(true)`
+ * stops plants dead. Without it the first thing gravity bought was six
+ * footsteps on the way down, because `update` steps the gait from the ground
+ * speed and the gait does not know the ground has gone.
+ *
+ * -------------------------------------------------------------------------
  * THE MIX SHIPS MUTED. Nothing here tries to start or unmute anything: a step
  * fired before the visitor presses "Turn on sound" is refused by the engine,
  * counted in `stats().dropped`, and that is correct behaviour, not a bug to
@@ -87,6 +134,108 @@ import { clamp } from './spatial'
  */
 export const FOOTSTEP_LOOKAHEAD = 1 / 30
 
+/**
+ * Impact velocity, m/s, below which an arrival is just a footstep.
+ *
+ * A running stride's own flight phase ends at around 1.0 - 1.4 m/s, so the
+ * threshold has to sit above that or every stride at speed would fire a landing
+ * on top of its own footstep. 1.8 m/s is a 0.17 m drop — a deep kerb — and is
+ * the point at which the two systems hand over.
+ *
+ * Deliberately NOT shared with the camera's `landingMinVelocity`, which is
+ * higher (2.2): one is "is this audibly more than a step", the other is "is this
+ * worth moving the lens for", and they are allowed to differ. What would be a
+ * bug is two copies of a constant that have to AGREE; these do not.
+ */
+export const LANDING_MIN_VELOCITY = 1.8
+
+/** Impact velocity, m/s, at which the landing is at its full weight. A 3.3 m
+ *  fall; the 2.40 m jetty head arrives at 6.86, i.e. 78 % of the way. */
+export const LANDING_FULL_VELOCITY = 8
+
+/**
+ * Gain at exactly `LANDING_MIN_VELOCITY`, where the landing takes over from the
+ * footstep. Chosen to MATCH a brisk walking step (the footstep law gives about
+ * 0.34 + 0.82 * 0.45 = 0.71 at a walk) so the hand-over is not a step in
+ * loudness: hopping off a kerb must not be louder than running, and must not be
+ * quieter than walking.
+ */
+export const LANDING_GAIN_AT_THRESHOLD = 0.71
+
+/**
+ * Exponent on VELOCITY — and it is velocity on purpose, not energy.
+ *
+ * `avatar/physics` publishes `impactEnergyScale(v) = (v / 6.86)^2`, with the
+ * note that footstep gain should use it because "the work goes as v^2". That is
+ * right about the WORK, which is what the legs absorb and what stance
+ * compression is a function of, and it is the wrong currency for this number:
+ *
+ *   `gain` here is a linear AMPLITUDE multiplier on a GainNode, and acoustic
+ *   energy goes as amplitude SQUARED. So amplitude proportional to impact
+ *   velocity already IS energy proportional to v^2 — the square is in the
+ *   mapping from amplitude to energy, not in the gain. Writing gain = v^2 would
+ *   be energy proportional to v^4, which between the 1.8 m/s hand-over and the
+ *   6.86 m/s bridge freeboard is +46 dB.
+ *
+ * What that costs is not theoretical. Normalised to hand over correctly at
+ * 1.8 m/s, a squared law reaches LANDING_GAIN_MAX at 2.95 m/s — a 0.44 m drop —
+ * so every arrival the world will ever contain above a low kerb saturates at
+ * the same value: the 1.55 m step onto the pontoon and the 2.40 m fall off the
+ * bridge come out at exactly the same loudness. The test `is an energy law
+ * already` measures that and pins it.
+ *
+ * WHY 0.7 AND NOT A FLAT 1.0, which is the honest amplitude law: the ceiling.
+ * Holding the hand-over at 0.71, the largest exponent that still keeps the
+ * 2.40 m fall off LANDING_GAIN_MAX is ln(1.9 / 0.71) / ln(6.86 / 1.8) = 0.735;
+ * above that the biggest fall in the world clamps and stops being
+ * distinguishable from the 1.55 m one, which is the single comparison a landing
+ * sound exists to make. 0.7 sits just under that bound (it leaves the two falls
+ * 1.3 dB apart against a theoretical best of 1.4) and is a number a person can
+ * read. At a flat 1.0 the clamp arrives at 4.8 m/s and both falls are clamped.
+ *
+ * No reference speed is duplicated from the physics layer here: this curve is
+ * referenced to its own hand-over point, which is an audio threshold, not a
+ * copy of IMPACT_REFERENCE_SPEED.
+ */
+export const LANDING_GAIN_EXP = 0.7
+
+/**
+ * Ceiling on landing gain.
+ *
+ * The honest number for a 6.86 m/s arrival against a 1.1 m/s walking contact is
+ * about +16 dB, and it is not available: `AudioEngine` ends in a safety limiter
+ * at -6 dBFS with a 20:1 ratio, so a one-shot that asks for six times the level
+ * of a footstep does not get six times the level — it gets the limiter, and the
+ * limiter takes the DJ set, the crowd and the sea down with it for a quarter of
+ * a second. Which is audibly worse than a landing that is 8 dB up instead of 16.
+ *
+ * 1.9 against the 0.71 hand-over is +8.5 dB, and against the loudest sprint
+ * footstep (1.16) is +4.3 dB. The remaining weight is bought with duration and
+ * pitch (`rate` down to 0.70, which is 39 % longer and 6 semitones lower) and
+ * with the second voice, neither of which costs headroom.
+ */
+export const LANDING_GAIN_MAX = 1.9
+
+/** Above this impact, m/s, the trailing foot is laid in as a second voice. */
+export const LANDING_DOUBLE_VELOCITY = 3.2
+
+/**
+ * Seconds of gait plants swallowed after a landing.
+ *
+ * The frame a landing happens, the gait plants a foot too — correctly; a foot
+ * really did just hit the ground. Sounding both is a flam, and a flam under a
+ * landing reads as a stumble. One stride at a sprint is 0.34 s, so 0.18 s eats
+ * the colliding step and never the one after it.
+ */
+export const LANDING_STEP_MUTE = 0.18
+
+/**
+ * Surfaces that are a hollow structure over water, and therefore ring. The
+ * three the jetty and the bridge are made of; the ground does not ring, and
+ * rubber matting positively refuses to.
+ */
+const RINGING_SURFACES: ReadonlySet<Surface> = new Set<Surface>(['wood', 'pontoon', 'bridge'])
+
 export interface FootPose {
   readonly x: number
   readonly z: number
@@ -94,6 +243,31 @@ export interface FootPose {
   readonly heading: number
   /** Ground speed in m/s. */
   readonly speed: number
+}
+
+/**
+ * THE BODY ARRIVED. The audio half of the physics layer's landing contract.
+ *
+ * `velocity` is the only field that must be supplied, and it is the only one
+ * that carries the weight: everything the landing does is a function of it.
+ */
+export interface LandingEvent {
+  /**
+   * Downward speed of the body at contact, m/s. Sign is ignored — an arrival is
+   * an arrival — but it is published positive-down by convention.
+   */
+  readonly velocity: number
+  /** Where the body landed, WORLD metres. Defaults to the pose's own position. */
+  readonly x?: number
+  readonly z?: number
+  /** Ground speed at contact, m/s. Unused today; carried so the contract is
+   *  complete and a forward scrape can be added without changing the shape. */
+  readonly speed?: number
+  /**
+   * Seconds BEFORE the end of this frame that contact happened, exactly as
+   * `FootPlant.age`. Same sub-frame correction, same reason.
+   */
+  readonly age?: number
 }
 
 /** All this module needs of the engine, so a test can stand in for it. */
@@ -107,6 +281,18 @@ export interface FootstepStats {
   readonly steps: number
   /** Steps the engine refused (muted, no buffer, or the one-shot budget). */
   readonly dropped: number
+  /** Landings sounded. */
+  readonly landings: number
+  /**
+   * Plants deliberately NOT sounded: the body was in the air, or a landing had
+   * just taken the same contact. Counted separately from `dropped` because
+   * `dropped` means the engine said no and this means we did.
+   */
+  readonly suppressed: number
+  /** Impact velocity of the last landing, m/s. 0 until one happens. */
+  readonly lastImpact: number
+  /** Whether the body currently has no ground under it. */
+  readonly airborne: boolean
   /** Cycle phase of the stand-alone rig, or of the last plant consumed. */
   readonly phase: number
   readonly stride: number
@@ -135,6 +321,25 @@ export interface Footsteps {
    * plants it fired.
    */
   readonly update: (dt: number, pose: FootPose, surfaceAt: SurfaceProbe) => number
+  /**
+   * Sound a LANDING: the body arrived at `event.velocity` m/s. Returns the
+   * number of voices fired — 0 when the arrival was softer than
+   * `LANDING_MIN_VELOCITY`, in which case the gait's own footstep is the right
+   * sound and is left to do its job.
+   *
+   * Clears the airborne flag, because a landing IS ground contact. That is not
+   * a convenience: it makes the wiring order-independent. Call `update` first
+   * on the landing frame and the plant is swallowed because the body is still
+   * flagged airborne; call `land` first and it is swallowed by the mute window.
+   * Either way the landing is heard once and the footstep under it is not.
+   */
+  readonly land: (event: LandingEvent, world: FootPose, surfaceAt: SurfaceProbe) => number
+  /**
+   * The body has no ground under it (or has it again). While airborne nothing
+   * plants: the gait keeps being integrated so its phase stays in lockstep with
+   * the renderer's, but its plants are counted into `suppressed` and dropped.
+   */
+  readonly setAirborne: (airborne: boolean) => void
   /** Short or tall avatars take shorter or longer strides. Metres. */
   readonly setAvatarHeight: (metres: number) => void
   /** Start the next stride from a standstill. */
@@ -151,6 +356,12 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
   let scale = 1
   let steps = 0
   let dropped = 0
+  let landings = 0
+  let suppressed = 0
+  let lastImpact = 0
+  let airborne = false
+  /** Seconds of gait plants still being swallowed after a landing. */
+  let stepMute = 0
   let lastSurface: Surface = 'grass'
   let lastFoot: 'left' | 'right' = 'left'
   let lastPhase = rig.phase
@@ -177,6 +388,12 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
   }
 
   const fire = (event: FootPlant, world: FootPose, surfaceAt: SurfaceProbe): boolean => {
+    // Nothing underfoot, or a landing already spoke for this contact. One gate,
+    // on the one path all three entry points go through.
+    if (airborne || stepMute > 0) {
+      suppressed++
+      return false
+    }
     const right = event.foot === 'right'
     const side = right ? 1 : -1
 
@@ -252,6 +469,107 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
     return ok
   }
 
+  /**
+   * Sound an arrival. Two voices at most: the surface, struck hard, and the
+   * trailing foot behind it.
+   */
+  const impact = (event: LandingEvent, world: FootPose, surfaceAt: SurfaceProbe): number => {
+    airborne = false
+    const v = Math.abs(event.velocity)
+    if (!Number.isFinite(v) || v <= LANDING_MIN_VELOCITY) return 0
+
+    lastImpact = v
+    stepMute = LANDING_STEP_MUTE
+
+    const x = Number.isFinite(event.x) ? (event.x as number) : world.x
+    const z = Number.isFinite(event.z) ? (event.z as number) : world.z
+    const surface = surfaceAt(x, z)
+    lastSurface = surface
+
+    /** 0 at the hand-over from a footstep, 1 at full weight. */
+    const hard = clamp(
+      (v - LANDING_MIN_VELOCITY) / (LANDING_FULL_VELOCITY - LANDING_MIN_VELOCITY),
+      0,
+      1,
+    )
+
+    const gain = Math.min(
+      LANDING_GAIN_AT_THRESHOLD * Math.pow(v / LANDING_MIN_VELOCITY, LANDING_GAIN_EXP),
+      LANDING_GAIN_MAX,
+    )
+
+    /*
+     * LOWER AND LONGER, which is most of what makes it not a step. The same
+     * structure struck by a bigger effective mass rings lower and decays
+     * slower; stretching the buffer is exactly that transform. 1.00 at the
+     * hand-over so there is no discontinuity there, down to 0.70 — six
+     * semitones and 43 % longer — at full weight.
+     */
+    const rate = (1 - 0.3 * hard) * (0.99 + Math.random() * 0.02)
+
+    // The hollow decks answer a hard arrival. The ground does not.
+    const echo = RINGING_SURFACES.has(surface) ? 0.08 + 0.34 * hard : 0
+
+    const delay = Math.max(0, FOOTSTEP_LOOKAHEAD - (event.age && event.age > 0 ? event.age : 0))
+
+    // Scuffier than any footstep: an arrival is not a placed foot. The band
+    // choice still goes through `pickVariant`, so "never the same rendering
+    // twice in a row" holds across landings and footsteps together.
+    const variant = pickVariant(0.55 + 0.45 * hard)
+    lastVariant = variant
+
+    let voices = 0
+    if (
+      engine.playOneShot(FOOTSTEP_BY_SURFACE[surface], {
+        x,
+        z,
+        gain,
+        rate,
+        variant,
+        delay,
+        echo,
+        // Both feet, under your own body: dead centre, unlike a step.
+        pan: 0,
+      })
+    ) {
+      voices++
+      landings++
+    } else {
+      dropped++
+    }
+
+    /*
+     * THE TRAILING FOOT. Nobody lands on two feet simultaneously; the gap is
+     * tens of milliseconds and it is the single most recognisable thing about
+     * the sound of a person arriving, as against an object being dropped. It
+     * closes as the arrival gets harder, because a hard landing is a body
+     * giving up on placing its feet at all.
+     */
+    if (v >= LANDING_DOUBLE_VELOCITY) {
+      const second = pickVariant(0.55 + 0.45 * hard)
+      lastVariant = second
+      const side = Math.random() < 0.5 ? -1 : 1
+      if (
+        engine.playOneShot(FOOTSTEP_BY_SURFACE[surface], {
+          x,
+          z,
+          gain: gain * (0.42 + 0.18 * hard),
+          rate: rate * (1.02 + Math.random() * 0.05),
+          variant: second,
+          delay: delay + 0.014 + 0.03 * (1 - hard),
+          echo: echo * 0.6,
+          pan: side * 0.12,
+        })
+      ) {
+        voices++
+      } else {
+        dropped++
+      }
+    }
+
+    return voices
+  }
+
   const drain = (source: GaitRig, world: FootPose, surfaceAt: SurfaceProbe): number => {
     const count = Math.min(source.plantCount, source.plants.length)
     for (let i = 0; i < count; i++) {
@@ -270,11 +588,20 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
       return drain(source, world, surfaceAt)
     },
 
+    land(event, world, surfaceAt) {
+      return impact(event, world, surfaceAt)
+    },
+
+    setAirborne(flag) {
+      airborne = flag === true
+    },
+
     update(dt, pose, surfaceAt) {
       if (!(dt > 0) || !Number.isFinite(dt)) return 0
       // A GC hitch must not fire six steps. The gait's own plant buffer caps
       // at four for the same reason; this stops it ever being asked for more.
       const step = Math.min(dt, 0.1)
+      if (stepMute > 0) stepMute = Math.max(0, stepMute - step)
       const speed = Number.isFinite(pose.speed) ? Math.abs(pose.speed) : 0
       // The animator is fed RIG-LOCAL speed — `AvatarRig` divides ground speed
       // by the body's scale — so a 1.62 m avatar covers less ground per local
@@ -296,11 +623,17 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
       rig = createGaitRig(0)
       lastPhase = rig.phase
       lastVariant = -1
+      stepMute = 0
+      airborne = false
     },
 
     stats: () => ({
       steps,
       dropped,
+      landings,
+      suppressed,
+      lastImpact,
+      airborne,
       phase: lastPhase,
       stride: rig.params.stride,
       lastSurface,

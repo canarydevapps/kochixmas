@@ -419,15 +419,15 @@ export function classifyArea(
 }
 
 /**
- * The park's own southern limit, re-exported so the crowd's placement can
- * respect it without a second copy.
+ * The CANAL BANK on Land 1, re-exported.
  *
- * The bridge moved 28 m down-frame and the park owes that ground back; until it
- * has given it, its published play zones still reach to z = -158, which is
- * inside the channel. Eleven people were standing in the river at the shipping
- * seed because of it — measured, not guessed. The crowd clamps to this line on
- * its own account rather than waiting for the park, because a person in the
- * water is this module's bug whoever's numbers put them there.
+ * It was the park's southern limit, and `behaviours.ts` clamped the park's play
+ * zones to it after eleven people were measured standing in the river at the
+ * shipping seed. The park has since moved to the FAR bank, where that clamp
+ * condemns the whole park rather than the flooded strip of it, so the clamp is
+ * gone (see the note where it used to be) and this is now simply what
+ * `composition.ts` says it is: the ground the open festival maidan on Land 1
+ * runs up to. Still re-exported, because the maidan reads it.
  */
 export { PARK_NORTH_LIMIT }
 
