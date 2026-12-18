@@ -87,27 +87,39 @@ No third-party assets added. All new geometry (star lanterns, sky dome) and shad
 procedural code in this repository. Existing data remains © OpenStreetMap contributors
 (ODbL), credit unchanged and kept visible everywhere, including photo mode.
 
-### Not done, and recommended next
+### Not done, and recommended next (updated end of 2026-12-18)
 
-1. **Ground shader: investigated, owner chose to keep the look.** GPU timer queries on
-   the main pass (24.0 ms): the land's PBR lighting costs ~3.6 ms, its detail code ~1.5 ms.
-   Lambert land (detail kept) measured 20.2 ms / ~32.6 FPS, but a same-frame comparison
-   showed it loses the glossy wet sheen in front of the stalls and the lamp glow on the field
-   (screenshots 40 PBR / 41 Lambert / 42 difference x4). **Decision (owner): keep PBR.** An
-   untuned Blinn-Phong variant gave harsh white glare. A cheap single-light sheen on Lambert
-   remains an untried option.
-2. **Measure on a real mid-range Android phone.** Nothing here has run on one.
-3. **Opening camera and tree canopy** (creative director's top two): lower, closer, slowly
-   orbiting lobby shot; darker canopy base so the bulbs carry the light. Both touch
-   client-approved choices, so left for an owner decision. Evidence: screenshots 21–23.
-4. **The "08" ground mark**: drawn by the ground material at grazing angles only; read
+**Needs testing on real devices**
+1. **A real mid-range Android phone.** Nothing has run on one: frame rate, heat and battery
+   are unknown.
+2. **Touch behaviour.** 44 px touch targets, the thumbstick's new position and the
+   double-tap zoom fix were only checked in code/CSS, never on a touchscreen.
+3. **Reduced motion.** The strobe switching off and the soft photo flash were not seen live
+   (the flash needs a capture, which downloads a file).
+4. **Test suites.** `npm test` (unit and browser) was not run.
+
+**Visual**
+5. **Tree canopy contrast.** From the overview the rain tree reads as a flat yellow dome;
+   suggestion: darker canopy base so the bulbs carry the light. Needs owner sign-off (the
+   tree was traced from photographs). The opening camera half of this item was reframed by
+   upstream (`09d9233`) and is closed.
+6. **The "08" ground mark.** Drawn by the ground's own shader at grazing angles only; read
    `src/world/detail/groundShader.ts`.
-5. **Landscape phones**: the voice panel's touch lift (`pointer-coarse:mb-44`) can exceed a
-   390 px-tall screen when its roster is open.
-6. **Text sizes** of 8.8–10.9 px on phones; a 30 fps cap or battery saver for long sessions;
-   mount the prepared `LazyScene` and stop inlining the survey JSON (vite.config.ts notes).
-7. **GPU budget** (P2b): the stalls/stage group is the lead; draw-call merging per the
-   code review (Stage meshes, update ranges on per-frame instance uploads).
+
+**Phone layout and loading**
+7. **Landscape phones.** With "Near you" open, the voice panel's touch lift
+   (`pointer-coarse:mb-44`) can exceed a 390 px-tall screen.
+8. **Small text**: 8.8–10.9 px on phones.
+9. **Battery saver**, e.g. a 30 FPS cap for long sessions.
+10. **Faster first load.** Mount the prepared `LazyScene` and stop bundling the survey JSON
+    twice (see `vite.config.ts` notes).
+
+**Performance**
+11. **Draw calls in the stalls/stage group (P2b).** Merge the stage's separate meshes; add
+    update ranges to per-frame instance uploads (per the code review).
+12. **Cheaper ground sheen (untried).** Lambert land plus a hand-made sheen from the rain
+    tree's light only, to win back ~3.8 ms of GPU time while keeping the wet look. Plain
+    Lambert is decided against (owner kept the PBR look; screenshots 40–42).
 
 ## Decisions (from the owner, 2026-12-18)
 
