@@ -1,5 +1,6 @@
 import { useFrame } from '@react-three/fiber'
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
+import type { Points } from 'three'
 import {
   BufferAttribute,
   BufferGeometry,
@@ -11,6 +12,14 @@ import {
 import { createRng } from '../layout'
 import { EFFIGY_HEIGHT, SMOKE_EMISSION_END, burnStateAt } from './burn'
 import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
+
+/*
+ * Before the burn these points are fully transparent, yet drawing them still
+ * costs a vertex shader per point every frame. They hide while there is
+ * nothing to see -- but only after WARM_FRAMES real draws, so the shader is
+ * compiled on load and not at the exact second of midnight.
+ */
+const WARM_FRAMES = 3
 
 /**
  * Smoke.tsx — what is left over Parade Ground for the rest of the night.
@@ -245,11 +254,20 @@ export default function Smoke({ wind = INLAND_WIND, burnSeconds = IDLE_T }: Smok
     return { geometry: geom, material: mat, uniforms: shaderUniforms }
   }, [])
 
+  const points = useRef<Points>(null)
+  const drawn = useRef(0)
+
   useFrame(() => {
     // useFrame always invokes the latest closure, so the props read here are
     // the current ones.
     const live = liveSequenceSeconds()
     const t = live <= IDLE_T / 2 ? burnSeconds : live
+
+    // Smoke is first emitted at ignition (t = 0); before that there is none.
+    if (points.current) {
+      drawn.current = Math.min(drawn.current + 1, WARM_FRAMES)
+      points.current.visible = drawn.current < WARM_FRAMES || t >= 0
+    }
     uniforms.uTime.value = t
     uniforms.uWind.value.set(wind[0], wind[1], wind[2])
 
@@ -257,5 +275,5 @@ export default function Smoke({ wind = INLAND_WIND, burnSeconds = IDLE_T }: Smok
     uniforms.uGlow.value = Math.max(burn.fireIntensity, burn.emberGlow * 0.6)
   })
 
-  return <points geometry={geometry} material={material} frustumCulled={false} />
+  return <points ref={points} geometry={geometry} material={material} frustumCulled={false} />
 }
