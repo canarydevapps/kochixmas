@@ -38,12 +38,18 @@ type AudioControlsProps = {
    * a sixth of a phone's view of the scene, and it has already been read.
    */
   inWorld?: boolean
+  /**
+   * 'icon': a single round icon for the in-world identity chip. Off, it turns
+   * sound on; on, it opens the mixer as a popover under the chip.
+   */
+  variant?: 'full' | 'icon'
 }
 
 export default function AudioControls({
   className = '',
   onEnable,
   inWorld = false,
+  variant = 'full',
 }: AudioControlsProps) {
   const { mix, engine } = useAudioMix()
   const [running, setRunning] = useState(engine.running)
@@ -78,6 +84,70 @@ export default function AudioControls({
     setOpen(ok)
     dismissHint()
   }, [engine, onEnable, dismissHint])
+
+  const mixer = (
+    <div className="w-56 rounded-lg border border-white/15 bg-slate-950/75 p-3 text-xs text-white shadow-xl backdrop-blur-md motion-safe:animate-rise">
+      <Slider
+        label="Music"
+        hint="Stage PA, chenda"
+        value={mix.music}
+        disabled={mix.muted}
+        onChange={(v) => engine.setVolume('music', v)}
+      />
+      <Slider
+        label="Ambience"
+        hint="Sea, bells, streets"
+        value={mix.ambience}
+        disabled={mix.muted}
+        onChange={(v) => engine.setVolume('ambience', v)}
+      />
+      <Slider
+        label="Voices"
+        hint="Crowd, vendors, chat"
+        value={mix.voice}
+        disabled={mix.muted}
+        onChange={(v) => engine.setVolume('voice', v)}
+      />
+      <button
+        type="button"
+        onClick={() => engine.setMuted(!mix.muted)}
+        className="mt-1 flex min-h-9 w-full items-center justify-center rounded-md border border-white/20 px-2 text-[0.7rem] text-white/80 transition hover:bg-white/10 hover:text-white pointer-coarse:min-h-11"
+      >
+        {mix.muted ? 'Unmute everything' : 'Mute everything'}
+      </button>
+      {!hintSeen && (
+        <p className="mt-2 border-t border-white/10 pt-2 text-[0.62rem] leading-relaxed text-white/60">
+          Headphones recommended — sound is placed around your avatar, not
+          the camera.{' '}
+          <button type="button" onClick={dismissHint} className="underline underline-offset-2 hover:text-white/80">
+            Got it
+          </button>
+        </p>
+      )}
+    </div>
+  )
+
+  if (variant === 'icon') {
+    const iconClass =
+      'flex h-8 w-8 items-center justify-center rounded-full border border-white/15 text-white/75 transition hover:bg-white/10 hover:text-white pointer-coarse:h-11 pointer-coarse:w-11'
+    return (
+      <div className={`relative ${className}`}>
+        <button
+          type="button"
+          onClick={() => (running ? setOpen((v) => !v) : void enable())}
+          aria-expanded={running ? open : undefined}
+          aria-label={!running ? 'Turn on sound' : open ? 'Hide sound settings' : 'Sound settings'}
+          title={!running ? 'Turn on sound' : 'Sound'}
+          className={iconClass}
+        >
+          <SpeakerIcon muted={!running || mix.muted} />
+        </button>
+        {running && open && (
+          <div className="absolute top-full right-0 z-30 mt-3">{mixer}</div>
+        )}
+      </div>
+    )
+  }
 
   if (!running) {
     return (
@@ -114,47 +184,7 @@ export default function AudioControls({
         <span className="text-white/80">Sound</span>
       </button>
 
-      {open && (
-        <div className="w-56 rounded-lg border border-white/15 bg-slate-950/75 p-3 text-xs text-white shadow-xl backdrop-blur-md motion-safe:animate-rise">
-          <Slider
-            label="Music"
-            hint="Stage PA, chenda"
-            value={mix.music}
-            disabled={mix.muted}
-            onChange={(v) => engine.setVolume('music', v)}
-          />
-          <Slider
-            label="Ambience"
-            hint="Sea, bells, streets"
-            value={mix.ambience}
-            disabled={mix.muted}
-            onChange={(v) => engine.setVolume('ambience', v)}
-          />
-          <Slider
-            label="Voices"
-            hint="Crowd, vendors, chat"
-            value={mix.voice}
-            disabled={mix.muted}
-            onChange={(v) => engine.setVolume('voice', v)}
-          />
-          <button
-            type="button"
-            onClick={() => engine.setMuted(!mix.muted)}
-            className="mt-1 flex min-h-9 w-full items-center justify-center rounded-md border border-white/20 px-2 text-[0.7rem] text-white/80 transition hover:bg-white/10 hover:text-white pointer-coarse:min-h-11"
-          >
-            {mix.muted ? 'Unmute everything' : 'Mute everything'}
-          </button>
-          {!hintSeen && (
-            <p className="mt-2 border-t border-white/10 pt-2 text-[0.62rem] leading-relaxed text-white/60">
-              Headphones recommended — sound is placed around your avatar, not
-              the camera.{' '}
-              <button type="button" onClick={dismissHint} className="underline underline-offset-2 hover:text-white/80">
-                Got it
-              </button>
-            </p>
-          )}
-        </div>
-      )}
+      {open && mixer}
     </div>
   )
 }

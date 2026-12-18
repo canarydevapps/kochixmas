@@ -78,29 +78,13 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
 
   if (!available) return null
 
-  if (!readout.photoActive) {
-    return (
-      /*
-        Below `sm` the bottom-right belongs to the voice panel, which this
-        overlapped, so the pill moves top-left under the controls button.
-        From `sm` up it sits just above the voice panel, using the height the
-        panel publishes (`--voice-clear`, already including the safe area):
-        a fixed 5.4rem left it on top of the panel's mic and roster buttons.
-        Capped at the viewport height so a panel taller than a landscape phone
-        cannot push the pill off the top of the screen.
-      */
-      <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(4.6rem+env(safe-area-inset-bottom))] max-sm:top-[calc(5.4rem+env(safe-area-inset-top))] max-sm:right-auto max-sm:bottom-auto max-sm:left-0 max-sm:justify-start max-sm:pr-0 max-sm:pb-0 max-sm:pl-[calc(0.75rem+env(safe-area-inset-left))] max-sm:pointer-coarse:top-[calc(6.4rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(min(var(--voice-clear,5.4rem),100dvh-4.5rem)+0.5rem)]">
-        <button
-          type="button"
-          onClick={() => socialBus.openPhoto()}
-          aria-keyshortcuts="P"
-          className="pointer-events-auto rounded-full bg-black/45 px-3 py-1.5 text-[0.68rem] font-semibold pointer-coarse:min-h-11 pointer-coarse:px-4 tracking-wide text-stone-200 ring-1 ring-white/10 backdrop-blur-sm transition hover:bg-black/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
-        >
-          Photo
-        </button>
-      </div>
-    )
-  }
+  /*
+   * Outside photo mode there is nothing to draw: the way in is the camera
+   * icon in the identity chip (components/PhotoButton) and the P key. The
+   * floating pill this used to draw collided with the voice panel at every
+   * width it was placed at.
+   */
+  if (!readout.photoActive) return null
 
   const ratio = aspectRatioFor(aspect)
   const crop = cropRect(viewport.width, viewport.height, ratio)

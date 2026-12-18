@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { useFirstMove } from '../hooks/useFirstMove'
 
 /**
  * "How do I move?" — answered without being asked, once, then put away.
@@ -6,9 +7,9 @@ import { useEffect, useId, useRef, useState } from 'react'
  * WHY it opens itself on arrival: the single most common failure of a 3D page
  * is a visitor standing still because nothing told them W A S D does anything.
  * So the panel shows itself the first time someone enters the world and closes
- * itself eight seconds later, which is long enough to read four lines and short
- * enough not to be furniture. After that it is a `?` button, and the fact that
- * it has been seen is remembered — a returning visitor is not lectured again.
+ * itself on their first step, once they evidently have it. After that it is a
+ * `?` inside the clock pill, and the fact that it has been seen is remembered —
+ * a returning visitor is not lectured again.
  *
  * WHY the keyboard and touch lists are separate: telling a phone about Shift to
  * run, or a laptop about dragging with two thumbs, is worse than saying nothing.
@@ -33,8 +34,6 @@ function markSeen(): void {
   }
 }
 
-/** Long enough to read, short enough not to be in the way while walking. */
-const AUTO_CLOSE_MS = 8000
 
 type Row = { keys: readonly string[]; what: string }
 
@@ -61,89 +60,94 @@ function Key({ children }: { children: string }) {
   )
 }
 
-export default function ControlsHelp({ coarsePointer }: { coarsePointer: boolean }) {
-  // One read of storage, before first paint, so a returning visitor never sees
-  // the panel flash open and shut.
-  const [open, setOpen] = useState(() => !alreadySeen())
+export type ControlsHelpState = {
+  open: boolean
+  toggle: () => void
+  panelId: string
+  rows: readonly Row[]
+}
+
+/**
+ * The controls card's state, split from its two pieces so the toggle can sit
+ * inside the clock pill while the card drops below it.
+ *
+ * On a first visit the card opens by itself and closes on the visitor's first
+ * step: once they are walking they have the controls. It used to close on an
+ * 8 s timer, which could run out while the mic dialog was covering it, leaving
+ * a first-timer who never saw it marked as having seen it.
+ */
+export function useControlsHelp(coarsePointer: boolean, active: boolean): ControlsHelpState {
+  // Opened by itself on a first visit; closes itself on the first step.
+  const [autoOpened] = useState(() => !alreadySeen())
+  // Once the visitor uses the toggle, their choice wins.
+  const [chosen, setChosen] = useState<boolean | null>(null)
   const panelId = useId()
-  const closeTimer = useRef<number | null>(null)
-  /*
-   * Whether we opened ourselves, captured once at mount. The auto-close must
-   * arm for THAT open and no other — re-running it on every toggle would snatch
-   * the panel away from someone who deliberately opened it eight seconds ago.
-   * A ref rather than a dependency so the effect can honestly run once.
-   */
-  const selfOpened = useRef(open)
+  const moved = useFirstMove(active)
+  const open = chosen ?? (autoOpened && !moved)
 
   useEffect(() => {
-    if (!selfOpened.current) return
-    closeTimer.current = window.setTimeout(() => {
-      setOpen(false)
-      markSeen()
-    }, AUTO_CLOSE_MS)
-    return () => {
-      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
-      closeTimer.current = null
-    }
-  }, [])
+    if (autoOpened && moved) markSeen()
+  }, [autoOpened, moved])
 
-  // Escape closes it, like every other transient panel on the page.
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      setOpen(false)
+      setChosen(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open])
 
-  const rows = coarsePointer ? TOUCH_ROWS : KEYBOARD_ROWS
-
   const toggle = () => {
-    if (closeTimer.current !== null) {
-      window.clearTimeout(closeTimer.current)
-      closeTimer.current = null
-    }
     markSeen()
-    setOpen((v) => !v)
+    setChosen(!open)
   }
 
-  return (
-    <div className="pointer-events-auto flex flex-col items-start gap-1.5">
-      <button
-        type="button"
-        onClick={toggle}
-        aria-expanded={open}
-        aria-controls={panelId}
-        aria-label={open ? 'Hide the controls' : 'Show the controls'}
-        className="flex h-7 min-w-7 items-center justify-center gap-1 rounded-md border border-white/15 bg-slate-950/55 px-2 text-[0.65rem] text-white/70 shadow-sm backdrop-blur-md transition outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-amber-300/80 pointer-coarse:h-11 pointer-coarse:min-w-11"
-      >
-        <span aria-hidden="true" className="font-semibold">
-          ?
-        </span>
-        <span aria-hidden="true" className="hidden sm:inline">
-          Controls
-        </span>
-      </button>
+  return { open, toggle, panelId, rows: coarsePointer ? TOUCH_ROWS : KEYBOARD_ROWS }
+}
 
-      {open && (
-        <dl
-          id={panelId}
-          className="grid grid-cols-[auto_1fr] items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2.5 text-white shadow-lg backdrop-blur-md motion-safe:animate-rise"
-        >
-          {rows.map((row) => (
-            <div key={row.what} className="contents">
-              <dt className="flex gap-1">
-                {row.keys.map((key) => (
-                  <Key key={key}>{key}</Key>
-                ))}
-              </dt>
-              <dd className="text-[0.68rem] leading-tight text-white/70">{row.what}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </div>
+/** The "?" toggle. Sized to sit inside the clock pill. */
+export function ControlsHelpButton({
+  state,
+  className = '',
+}: {
+  state: ControlsHelpState
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      onClick={state.toggle}
+      aria-expanded={state.open}
+      aria-controls={state.panelId}
+      aria-label={state.open ? 'Hide the controls' : 'Show the controls'}
+      title="Controls"
+      className={`pointer-events-auto -my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/15 text-[0.65rem] font-semibold text-white/70 transition outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-amber-300/80 pointer-coarse:-my-2.5 pointer-coarse:h-11 pointer-coarse:w-11 ${className}`}
+    >
+      <span aria-hidden="true">?</span>
+    </button>
+  )
+}
+
+/** The card itself, below the pill. */
+export function ControlsHelpCard({ state }: { state: ControlsHelpState }) {
+  if (!state.open) return null
+  return (
+    <dl
+      id={state.panelId}
+      className="pointer-events-auto grid grid-cols-[auto_1fr] items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2.5 text-white shadow-lg backdrop-blur-md motion-safe:animate-rise"
+    >
+      {state.rows.map((row) => (
+        <div key={row.what} className="contents">
+          <dt className="flex gap-1">
+            {row.keys.map((key) => (
+              <Key key={key}>{key}</Key>
+            ))}
+          </dt>
+          <dd className="text-[0.68rem] leading-tight text-white/70">{row.what}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }

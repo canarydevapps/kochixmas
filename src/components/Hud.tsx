@@ -1,6 +1,6 @@
 import { EVENT } from '../event'
 import type { Countdown as CountdownValue } from '../hooks/useCountdown'
-import ControlsHelp from './ControlsHelp'
+import { ControlsHelpButton, ControlsHelpCard, useControlsHelp } from './ControlsHelp'
 import Countdown, { CountdownStrip } from './Countdown'
 
 /**
@@ -53,6 +53,10 @@ function Wordmark() {
 }
 
 export default function Hud({ value, inWorld, canRender3D, coarsePointer }: HudProps) {
+  // Called before the early return below, as hooks must be; it only counts
+  // steps taken in the world.
+  const help = useControlsHelp(coarsePointer, inWorld && canRender3D)
+
   /* ---------------- in the world ---------------- */
 
   if (inWorld) {
@@ -85,9 +89,27 @@ export default function Hud({ value, inWorld, canRender3D, coarsePointer }: HudP
           </h1>
           <span aria-hidden="true" className="hidden h-3 w-px bg-white/15 sm:block" />
           <CountdownStrip value={value} />
+          {/* The controls live in this pill rather than as a second button
+              under it: one anchored cluster per corner. */}
+          {/* Below `sm` there is no room in this pill beside the identity chip
+              (measured at 360px: the chip covered it), so the button sits
+              under the pill there instead. One state, two placements, only
+              one ever displayed. */}
+          {canRender3D && (
+            <>
+              <span aria-hidden="true" className="hidden h-3 w-px bg-white/15 sm:block" />
+              <ControlsHelpButton state={help} className="max-sm:hidden" />
+            </>
+          )}
         </div>
 
-        {canRender3D && <ControlsHelp coarsePointer={coarsePointer} />}
+        {canRender3D && (
+          <ControlsHelpButton
+            state={help}
+            className="my-0 border-white/15 bg-slate-950/55 backdrop-blur-md sm:hidden pointer-coarse:my-0"
+          />
+        )}
+        {canRender3D && <ControlsHelpCard state={help} />}
       </div>
     )
   }

@@ -5,7 +5,9 @@ import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
 import EntryPanel from './components/EntryPanel'
 import HideInPhotoMode from './components/HideInPhotoMode'
+import HintLine from './components/HintLine'
 import Hud from './components/Hud'
+import PhotoButton from './components/PhotoButton'
 import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
 import VoiceConsent from './components/VoiceConsent'
@@ -100,6 +102,12 @@ export default function App() {
   // Checked once on mount; a device does not grow a GPU mid-session.
   const [canRender3D] = useState(supportsWebGL)
   const [visitor, setVisitor] = useState<PlayerProfile | null>(null)
+  /*
+   * The mic consent dialog waits for the first tap on Talk instead of opening
+   * the moment you arrive. Hearing other people does not wait for it: the
+   * Enter click starts voice playback (see onEnter below).
+   */
+  const [talkRequested, setTalkRequested] = useState(false)
   /*
    * Lives up here, not in Scene, because the mixer UI sits outside the Canvas
    * while the per-frame listener update has to happen inside it. One engine,
@@ -228,11 +236,28 @@ export default function App() {
         <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
           <EntryPanel
             inWorld={inWorld}
-            onEnter={setVisitor}
-            onLeave={() => setVisitor(null)}
+            onEnter={(profile) => {
+              // Inside the Enter click, which browsers count as a gesture: start
+              // hearing people now, since the consent dialog no longer opens here.
+              voice.startListening()
+              setVisitor(profile)
+            }}
+            onLeave={() => {
+              setVisitor(null)
+              setTalkRequested(false)
+            }}
+            actions={
+              inWorld ? (
+                <>
+                  <AudioControls variant="icon" onEnable={audio.unlock} inWorld />
+                  <PhotoButton />
+                </>
+              ) : undefined
+            }
           />
 
-          <AudioControls onEnable={audio.unlock} inWorld={inWorld} />
+          {/* In the world, sound is an icon in the identity chip above. */}
+          {!inWorld && <AudioControls onEnable={audio.unlock} />}
         </div>
       </HideInPhotoMode>
 
@@ -243,7 +268,7 @@ export default function App() {
       <HideInPhotoMode>
         {inWorld && (
           <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pt-3 pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-3 sm:pt-6 sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pl-6">
-            <VoiceControls voice={voice} />
+            <VoiceControls voice={voice} onRequestTalk={() => setTalkRequested(true)} />
           </div>
         )}
       </HideInPhotoMode>
@@ -261,12 +286,15 @@ export default function App() {
         piece anchors itself absolutely, so it can sit anywhere in the root.
         Binds 1-5, P, Enter and Esc, all ignored while a text field has focus.
       */}
+      {/* Hides itself in photo mode: unmounting it would reset its state. */}
+      {inWorld && <HintLine />}
+
       <SocialOverlay inWorld={inWorld} />
 
       <Attribution />
 
       <VoiceConsent
-        open={inWorld && voice.consentNeeded}
+        open={inWorld && voice.consentNeeded && talkRequested}
         onAllow={() => void voice.enableMic()}
         onDecline={voice.declineMic}
       />

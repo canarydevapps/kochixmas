@@ -104,7 +104,13 @@ export type ProximityVoice = {
   disableMic: () => void
   /** "Not now": no mic, but start the audio context so you can hear others. */
   declineMic: () => void
-  /** Show the entry modal? */
+  /**
+   * Start hearing people, with no mic and no consent question. Call from a
+   * click/tap handler (the Enter click): the consent dialog now waits for the
+   * first tap on Talk, so hearing others must not depend on answering it.
+   */
+  startListening: () => void
+  /** The mic consent question has not been answered yet. */
   consentNeeded: boolean
   pttActive: boolean
   pushToTalk: boolean
@@ -458,6 +464,10 @@ export function useProximityVoice({
     void spatial().start()
   }, [spatial])
 
+  const startListening = useCallback(() => {
+    void spatial().start()
+  }, [spatial])
+
   // ── push to talk ────────────────────────────────────────────────────────────
   const setPttActive = useCallback((active: boolean) => {
     setPttActiveState(active)
@@ -550,6 +560,7 @@ export function useProximityVoice({
     enableMic,
     disableMic,
     declineMic,
+    startListening,
     consentNeeded: available && selfId !== null && !consentAnswered,
     pttActive,
     pushToTalk,

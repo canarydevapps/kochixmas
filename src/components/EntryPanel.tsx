@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import {
   DEFAULT_AVATAR_ID,
   avatarPresetOrDefault,
@@ -39,6 +39,11 @@ type EntryPanelProps = {
   onEnter: (profile: PlayerProfile) => void
   onLeave: () => void
   inWorld: boolean
+  /**
+   * Icon buttons shown in the in-world chip, before Leave (sound, photo).
+   * One anchored cluster per corner instead of a stack of separate controls.
+   */
+  actions?: ReactNode
 }
 
 type View = 'setup' | 'saved' | 'editName'
@@ -72,7 +77,7 @@ function PencilIcon() {
   )
 }
 
-export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProps) {
+export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: EntryPanelProps) {
   // Lazy initialiser: one read of localStorage for the life of the panel, and
   // it happens before first paint so there is never a flash of the empty form.
   const [profile, setProfile] = useState<PlayerProfile | null>(loadProfile)
@@ -127,10 +132,14 @@ export default function EntryPanel({ onEnter, onLeave, inWorld }: EntryPanelProp
             have to share 320px between them, and a name is the only part of
             either that can give.
           */}
-          <span className="max-w-[4.5rem] truncate font-medium sm:max-w-[8rem]" title={shownName}>
+          {/* Below `sm` only the avatar shows: with the sound and photo icons
+              the chip no longer fits beside the clock pill on a 360px phone.
+              The name stays for screen readers, and is over your head anyway. */}
+          <span className="max-w-[4.5rem] truncate font-medium max-sm:sr-only sm:max-w-[8rem]" title={shownName}>
             {shownName}
           </span>
         </span>
+        {actions && <span className="flex items-center gap-1">{actions}</span>}
         <button type="button" onClick={onLeave} className={GHOST}>
           Leave
         </button>
