@@ -373,10 +373,23 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
         Left as a plain material on purpose: the detail field is baked over the
         festival, not over eight kilometres of open sea, so there is nothing
         here for the ground shader to read.
+
+        Pushed back further than the ground (factor 2 vs 1, units > OFFSET_GROUND).
+        Polygon offset grows with the surface's slope to the view, so at the
+        overview's grazing angles the ground's own push-back exceeded the 30 cm
+        between them and the sea showed through the land as horizontal streaks
+        across the whole frame. The sea must always lose where they overlap.
       */}
       <mesh position={[centerX, SEA_Y, centerZ]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[radius * SEA_SPAN, radius * SEA_SPAN]} />
-        <meshStandardMaterial color={colors.water} roughness={0.35} metalness={0.15} />
+        <meshStandardMaterial
+          color={colors.water}
+          roughness={0.35}
+          metalness={0.15}
+          polygonOffset
+          polygonOffsetFactor={2}
+          polygonOffsetUnits={OFFSET_GROUND + 4}
+        />
       </mesh>
 
       {/*

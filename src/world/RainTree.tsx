@@ -836,15 +836,15 @@ export default function RainTree({ night }: RainTreeProps) {
         rather than as level. If the crowd or the ground was tuned against the
         old number, this is the line to look at.
       */}
-      {night > 0.05 && (
-        <pointLight
-          position={[0, 14, 0]}
-          intensity={480 * night}
-          distance={120}
-          decay={1.7}
-          color="#ffb978"
-        />
-      )}
+      {/* Always mounted, 0 by day: mounting a light at dusk changes three's
+          light hash and recompiles every lit material in the scene. */}
+      <pointLight
+        position={[0, 14, 0]}
+        intensity={480 * night}
+        distance={120}
+        decay={1.7}
+        color="#ffb978"
+      />
     </group>
   )
 }

@@ -38,6 +38,7 @@ import type { BeatState } from './beatClock'
 import { beatAccent, subdivisionIndex, subdivisionPhase } from './beatClock'
 import type { LightingPreset } from './programme'
 import { createRng } from '../layout'
+import { safeFlashesPerBeat } from '../flashSafety'
 
 /** Where a fixture is rigged and how it is used. */
 type FixtureKind = 'back-truss' | 'front-truss' | 'floor'
@@ -412,12 +413,15 @@ export function createStageLightRig(): StageLightRig {
       // Strobe: white hits on the chosen subdivision, only once the music has
       // energy behind it, with a very short on-time so it genuinely flickers.
       let strobe = 0
-      if (spec.strobeDivision > 0 && beat.energy > 0.45) {
-        const phase = subdivisionPhase(beat.beat, spec.strobeDivision)
-        const index = subdivisionIndex(beat.beat, spec.strobeDivision)
+      // Capped at three flashes a second for the tempo playing (WCAG 2.3.1)
+      // and off with reduced motion: see flashSafety.
+      const division = safeFlashesPerBeat(spec.strobeDivision, beat.bpm)
+      if (division > 0 && beat.energy > 0.45) {
+        const phase = subdivisionPhase(beat.beat, division)
+        const index = subdivisionIndex(beat.beat, division)
         const accent = beatAccent(beat.beatInBar)
         // Skip some hits so it is a pattern, not a metronome.
-        const fires = spec.strobeDivision <= 1 || index % 2 === 0 || beat.energy > 0.9
+        const fires = division <= 1 || index % 2 === 0 || beat.energy > 0.9
         if (fires && phase < 0.16) {
           strobe = (1 - phase / 0.16) * accent * Math.min((beat.energy - 0.45) / 0.3, 1)
         }

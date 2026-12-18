@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { createRng } from '../../layout'
+import { safeFlashesPerBeat } from '../../flashSafety'
 
 /**
  * The local BPM clock for the Veli Ground DJ setup.
@@ -212,9 +213,12 @@ export function createBeatClock(seed: number): BeatClock {
       const barFall = 1 - state.barPhase
       state.accent = beatInBar === 0 ? barFall * barFall : 0
 
-      // Eighth-note flashes in a drop, sixteenths through a build as it tightens.
-      const strobeRate = build ? 8 : 4
-      state.strobe = (drop || build) && Math.floor(beats * strobeRate) % 2 === 0
+      // A drop asks for two flashes a beat and a build for four, but never more
+      // than three a second (WCAG 2.3.1, see flashSafety) and none with reduced
+      // motion. `strobeRate` counts on+off halves, so two per flash.
+      const flashesPerBeat = drop || build ? safeFlashesPerBeat(build ? 4 : 2, bpm) : 0
+      const strobeRate = flashesPerBeat * 2
+      state.strobe = strobeRate > 0 && Math.floor(beats * strobeRate) % 2 === 0
 
       return state
     },

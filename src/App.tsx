@@ -4,7 +4,10 @@ import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
 import EntryPanel from './components/EntryPanel'
+import HideInPhotoMode from './components/HideInPhotoMode'
+import HintLine from './components/HintLine'
 import Hud from './components/Hud'
+import PhotoButton from './components/PhotoButton'
 import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
 import VoiceConsent from './components/VoiceConsent'
@@ -101,6 +104,12 @@ export default function App() {
   const [canRender3D] = useState(supportsWebGL)
   const [visitor, setVisitor] = useState<PlayerProfile | null>(null)
   /*
+   * The mic consent dialog waits for the first tap on Talk instead of opening
+   * the moment you arrive. Hearing other people does not wait for it: the
+   * Enter click starts voice playback (see onEnter below).
+   */
+  const [talkRequested, setTalkRequested] = useState(false)
+  /*
    * Lives up here, not in Scene, because the mixer UI sits outside the Canvas
    * while the per-frame listener update has to happen inside it. One engine,
    * handed to both.
@@ -145,7 +154,32 @@ export default function App() {
   // Third person only: the brief rules out an eye-level view, and the client
   // confirmed the framing against a GTA V screenshot.
   const inWorld = visitor !== null && canRender3D
-  const appearance = appearanceOf(avatarPresetOrDefault(visitor?.avatarId))
+  const avatarId = visitor?.avatarId
+  const appearance = useMemo(() => appearanceOf(avatarPresetOrDefault(avatarId)), [avatarId])
+
+  /*
+   * Scene is memoised and must not re-render on the HUD's once-a-second tick:
+   * a whole-world re-render costs ~140 ms on an integrated GPU laptop. useRoom
+   * returns a fresh object every render, so rebuild it only when a field does.
+   */
+  const {
+    status, roomId, selfId, playerCount, capacity, error, inviteUrl, serverNow,
+    clockOffsetMs, clockAccuracyMs, clockSynced, publish, sample, sendVoice, subscribeVoice,
+  } = room
+  const sceneRoom = useMemo(
+    () => ({
+      status, roomId, selfId, playerCount, capacity, error, inviteUrl, serverNow,
+      clockOffsetMs, clockAccuracyMs, clockSynced, publish, sample, sendVoice, subscribeVoice,
+    }),
+    [
+      status, roomId, selfId, playerCount, capacity, error, inviteUrl, serverNow,
+      clockOffsetMs, clockAccuracyMs, clockSynced, publish, sample, sendVoice, subscribeVoice,
+    ],
+  )
+  // Quantised so they change every couple of minutes, not every second: the
+  // crowd fill and firework density do not need finer steps than this.
+  const phase = Math.round(eveningPhase(daylight.hour, countdown) * 200) / 200
+  const intensity = Math.round(fireworkIntensity(countdown) * 20) / 20
   // Blocked players are neither heard nor seen. The voice layer owns the list;
   // the renderer is told, so a blocked person's body and name tag go too.
   const blockedIds = useMemo(() => new Set(voice.blockedIds), [voice.blockedIds])
@@ -154,24 +188,25 @@ export default function App() {
     <div className="relative h-full w-full bg-[#050912]">
       {canRender3D ? (
         <Canvas
-          shadows
-          dpr={[1, 2]}
+          /*
+           * Touch devices get a lighter frame: pixel ratio capped at 1.5 (a
+           * DPR-3 phone otherwise renders 2.25x the pixels of 2) and no shadow
+           * pass, which re-draws every caster. Desktop is unchanged. Not yet
+           * measured on a phone; see MEGA_COOK.md.
+           */
+          shadows={!coarsePointer}
+          dpr={coarsePointer ? [1, 1.5] : [1, 2]}
           camera={{ position: [30, 26, 108], fov: 38, near: 0.1, far: 700 }}
         >
           <Scene
             daylight={daylight}
-            intensity={fireworkIntensity(countdown)}
+            intensity={intensity}
             inWorld={inWorld}
             appearance={appearance}
             audio={audio}
-            room={room}
+            room={sceneRoom}
             blockedIds={blockedIds}
-            phase={eveningPhase(daylight.hour, countdown)}
-            secondsToMidnight={
-              countdown.arrived
-                ? -countdown.elapsed / 1000
-                : countdown.remaining / 1000
-            }
+            phase={phase}
           />
         </Canvas>
       ) : (
@@ -196,37 +231,60 @@ export default function App() {
         empty overlay still reaches the canvas and turns the camera; the panels
         themselves opt back in.
       */}
-      <Hud
-        value={countdown}
-        inWorld={inWorld}
-        canRender3D={canRender3D}
-        coarsePointer={coarsePointer}
-      />
+      <HideInPhotoMode>
+        <Hud
+          value={countdown}
+          inWorld={inWorld}
+          canRender3D={canRender3D}
+          coarsePointer={coarsePointer}
+        />
+      </HideInPhotoMode>
 
       {/*
         Top-right, right-aligned, in reading order: who you are, then how loud
         it is. The entry panel is 17rem, which clears a 320px screen with the
         padding — it does not need a second mobile layout.
       */}
-      <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
-        <EntryPanel
-          inWorld={inWorld}
-          onEnter={setVisitor}
-          onLeave={() => setVisitor(null)}
-        />
+      <HideInPhotoMode>
+        <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
+          <EntryPanel
+            inWorld={inWorld}
+            onEnter={(profile) => {
+              // Inside the Enter click, which browsers count as a gesture: start
+              // hearing people now, since the consent dialog no longer opens here.
+              voice.startListening()
+              setVisitor(profile)
+            }}
+            onLeave={() => {
+              setVisitor(null)
+              setTalkRequested(false)
+            }}
+            actions={
+              inWorld ? (
+                <>
+                  <AudioControls variant="icon" onEnable={audio.unlock} inWorld />
+                  <PhotoButton />
+                </>
+              ) : undefined
+            }
+          />
 
-        <AudioControls onEnable={audio.unlock} />
-      </div>
+          {/* In the world, sound is an icon in the identity chip above. */}
+          {!inWorld && <AudioControls onEnable={audio.unlock} />}
+        </div>
+      </HideInPhotoMode>
 
       {/*
         Bottom-right: the mic, and who is within earshot. Diagonally opposite
         the thumbstick so a two-thumbed grip never has to choose between them.
       */}
-      {inWorld && (
-        <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pt-3 pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-3 sm:pt-6 sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pl-6">
-          <VoiceControls voice={voice} />
-        </div>
-      )}
+      <HideInPhotoMode>
+        {inWorld && (
+          <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pt-3 pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-3 sm:pt-6 sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pl-6">
+            <VoiceControls voice={voice} onRequestTalk={() => setTalkRequested(true)} />
+          </div>
+        )}
+      </HideInPhotoMode>
 
       {/*
         Touch steering. Shows itself only on a coarse pointer, and feeds the
@@ -241,6 +299,9 @@ export default function App() {
         piece anchors itself absolutely, so it can sit anywhere in the root.
         Binds 1-5, P, Enter and Esc, all ignored while a text field has focus.
       */}
+      {/* Hides itself in photo mode: unmounting it would reset its state. */}
+      {inWorld && <HintLine />}
+
       <SocialOverlay inWorld={inWorld} />
       {/* The boat pass. Positions itself bottom-centre clear of the emote bar
           and binds KeyE; inert until you are at the jetty kiosk. */}
@@ -249,7 +310,7 @@ export default function App() {
       <Attribution />
 
       <VoiceConsent
-        open={inWorld && voice.consentNeeded}
+        open={inWorld && voice.consentNeeded && talkRequested}
         onAllow={() => void voice.enableMic()}
         onDecline={voice.declineMic}
       />

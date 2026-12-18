@@ -8,10 +8,35 @@
          deliberately NOT disabled. -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
-    <title>canarymas</title>
+    <meta name="theme-color" content="#050912" />
+    <title>canarymas · Fort Kochi New Year</title>
+    <!-- The loading shell. Plain HTML and CSS, so it paints from the first
+         byte, while ~560 KB of JavaScript arrives (5-10 s on festival wifi).
+         React's first render replaces everything inside #root, so it needs no
+         code to remove it. -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #050912; }
+      .boot { position: fixed; inset: 0; display: grid; place-content: center;
+        justify-items: center; gap: 14px; color: rgba(255,255,255,.88);
+        font: 600 1.25rem/1 ui-sans-serif, system-ui, 'Segoe UI', Roboto, sans-serif;
+        letter-spacing: .3em; text-transform: lowercase;
+        background: radial-gradient(60% 45% at 50% 62%, rgba(255,170,90,.16), transparent 70%), #050912; }
+      .boot small { font: 500 .6rem/1 ui-sans-serif, system-ui, sans-serif;
+        letter-spacing: .4em; text-transform: uppercase; color: rgba(255,255,255,.55); }
+      .boot i { width: 46px; height: 2px; border-radius: 2px; background: #fcd34d;
+        opacity: .25; animation: boot 1.6s ease-in-out infinite; }
+      @keyframes boot { 50% { opacity: .9; } }
+      @media (prefers-reduced-motion: reduce) { .boot i { animation: none; opacity: .6; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot" role="status" aria-label="Loading Fort Kochi">
+        canarymas
+        <small>Kochi · loading the waterfront</small>
+        <i aria-hidden="true"></i>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
