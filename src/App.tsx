@@ -181,8 +181,14 @@ export default function App() {
     <div className="relative h-full w-full bg-[#050912]">
       {canRender3D ? (
         <Canvas
-          shadows
-          dpr={[1, 2]}
+          /*
+           * Touch devices get a lighter frame: pixel ratio capped at 1.5 (a
+           * DPR-3 phone otherwise renders 2.25x the pixels of 2) and no shadow
+           * pass, which re-draws every caster. Desktop is unchanged. Not yet
+           * measured on a phone; see MEGA_COOK.md.
+           */
+          shadows={!coarsePointer}
+          dpr={coarsePointer ? [1, 1.5] : [1, 2]}
           camera={{ position: [30, 26, 108], fov: 38, near: 0.1, far: 700 }}
         >
           <Scene
