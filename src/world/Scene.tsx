@@ -28,6 +28,7 @@ import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
 import Pappanji from './pappanji'
 import Stalls from './shops/Stalls'
+import StarLanterns from './festive/StarLanterns'
 import { Stage, ledMessageAt, programmeAt } from './stage'
 import { VeliDj, useDjBeatClock } from './veli/dj'
 import VeliPark from './veli/park'
@@ -420,6 +421,8 @@ function Scene({
           The other 66 stalls line the Parade Ground boundary.
         */}
         <StallsMemo night={night} />
+        {/* A paper nakshatram at every stall: the Kerala Christmas star. */}
+        <StarLanterns night={night} />
 
         {/*
           The main stage, on the quiet 78 m north-east edge of the real Parade
