@@ -53,7 +53,17 @@ export type BridgeDeckContract = {
   /** Half the deck plate's length, along world z. */
   readonly halfLength: number
   /** Length of each approach ramp, metres, from the deck end. */
-  readonly rampLength: number
+  readonly approachLength: number
+  /**
+   * Where the bridge breaks its own approach parapet for a gate onto the apron:
+   * metres past the deck end, near edge then far.
+   *
+   * Comes down the contract, like everything else here, because the bridge
+   * module owns the parapet and DRAWS that gap. `railRuns` below cuts the solid
+   * railing from the same two numbers, so the drawn rail and the rail a body
+   * meets cannot drift apart.
+   */
+  readonly gate: { readonly near: number; readonly far: number }
 }
 
 /* -------------------------------------------------------------- tuning --- */
@@ -351,13 +361,13 @@ function buildSite(nav: BridgeDeckContract): OverlookSite {
     const zSign: 1 | -1 = bank === 'south' ? 1 : -1
     const waterEdge = bank === 'south' ? banks.south : banks.north
     const deckEnd = nav.z + zSign * nav.halfLength
-    const rampFoot = deckEnd + zSign * nav.rampLength
+    const approachFoot = deckEnd + zSign * nav.approachLength
 
     // The apron runs from just off the water to the foot of the ramp, so its
     // paving meets the promenade on the south bank instead of stopping in a
     // field. Both ends are derived; neither is a chosen z.
     const apronWaterZ = waterEdge + zSign * APRON_WATER_SETBACK
-    const apronFarZ = rampFoot
+    const apronFarZ = approachFoot
 
     for (const xSign of [-1, 1] as const) {
       const side = xSign < 0 ? 'w' : 'e'
@@ -598,11 +608,23 @@ export function overlookDeckHeightAt(
 }
 
 /**
- * The bridge handrail, cut into runs with a gap at every viewing bay.
+ * The bridge handrail, cut into runs with a gap at every viewing bay AND at
+ * every apron gate.
  *
  * Returned as z intervals over [`z0`, `z1`] so the caller lays exactly the same
  * capsules it laid before, minus the mouths. Without this the bays are walled
  * off from the deck and nobody ever stands in one.
+ *
+ * THE APRON GATES. Four of them, one per approach per bank, and they are the
+ * reason this file stopped being only about bays. The aprons below run the full
+ * length of both approaches with their inboard edge ON the handrail line, so
+ * everything this module puts out — the benches, the water parapet, the
+ * bollards — sits a metre from a footway that had no way out of it. A visitor
+ * a stride from a bench had to walk to the foot of the approach and come back
+ * along the bank. The gate is not this module's to invent, though: the bridge
+ * DRAWS that parapet, so the bridge publishes where it breaks it (`nav.gate`,
+ * metres past the deck end) and this cuts the solid rail from the same figures.
+ * One list, two consumers, no chance of a handrail you can walk through.
  */
 export function railRuns(
   nav: BridgeDeckContract,
@@ -610,26 +632,45 @@ export function railRuns(
   z1: number,
 ): readonly (readonly [number, number])[] {
   const site = overlookSite(nav)
+  const gaps = [...apronGateGaps(nav)]
   // A flush deck's bays are entered from the bank, not from the footway, so the
-  // handrail stays whole. Opening it here would leave the SOLID rail gapped
-  // where the bridge module still DRAWS one, and the visitor would walk through
-  // a handrail — which is the exact failure the bridge module's own comment on
-  // APPROACH_RAIL_SETBACK warns about.
-  if (site.bays.every((bay) => !bay.raised)) return [[z0, z1]]
-  const gaps = site.bays
-    .filter((bay) => bay.raised)
-    .map((bay) => [bay.z0, bay.z1] as const)
+  // handrail stays whole across them. Opening it there would leave the SOLID
+  // rail gapped where the bridge module still DRAWS one, and the visitor would
+  // walk through a handrail — which is the exact failure the bridge module's own
+  // comment on APPROACH_RAIL_SETBACK warns about.
+  for (const bay of site.bays) {
+    if (bay.raised) gaps.push([bay.z0, bay.z1] as const)
+  }
+  const sorted = gaps
     .filter((gap) => gap[1] > z0 && gap[0] < z1)
     .sort((a, b) => a[0] - b[0])
 
   const runs: [number, number][] = []
   let at = z0
-  for (const gap of gaps) {
+  for (const gap of sorted) {
     if (gap[0] > at) runs.push([at, gap[0]])
     at = Math.max(at, gap[1])
   }
   if (at < z1) runs.push([at, z1])
   return runs
+}
+
+/**
+ * The four apron gates as world z intervals, straight off `nav.gate`.
+ *
+ * The mapping is the same one every other z in this file uses — deck end, then
+ * `zSign` metres inland — so a gate the bridge draws `near` metres past its
+ * deck end is cut here at exactly that point and not one derived another way.
+ */
+function apronGateGaps(nav: BridgeDeckContract): (readonly [number, number])[] {
+  const out: (readonly [number, number])[] = []
+  for (const zSign of [1, -1] as const) {
+    const deckEnd = nav.z + zSign * nav.halfLength
+    const a = deckEnd + zSign * nav.gate.near
+    const b = deckEnd + zSign * nav.gate.far
+    out.push([Math.min(a, b), Math.max(a, b)] as const)
+  }
+  return out
 }
 
 /**

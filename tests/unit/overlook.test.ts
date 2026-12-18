@@ -17,7 +17,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BRIDGE_NAV,
-  BRIDGE_RAMP_FEET,
+  BRIDGE_APPROACH_FEET,
   PLAYER_RADIUS,
   bridgeHeightAt,
   buildFestivalSolids,
@@ -136,8 +136,8 @@ describe('nothing stands in the water', () => {
 })
 
 describe('the 3.8 m footway', () => {
-  const z0 = BRIDGE_RAMP_FEET.north
-  const z1 = BRIDGE_RAMP_FEET.south
+  const z0 = BRIDGE_APPROACH_FEET.north
+  const z1 = BRIDGE_APPROACH_FEET.south
 
   it('is continuous from ramp foot to ramp foot, at the full clear width', () => {
     for (let z = z0 + 0.01; z <= z1 - 0.01; z += 0.25) {
@@ -192,7 +192,7 @@ describe('the viewing bays', () => {
     const raised = BRIDGE_NAV.deckY > 0.3
     expect(site.bays.every((bay) => bay.raised === raised)).toBe(true)
 
-    const runs = railRuns(BRIDGE_NAV, BRIDGE_RAMP_FEET.north + 1.5, BRIDGE_RAMP_FEET.south - 1.5)
+    const runs = railRuns(BRIDGE_NAV, BRIDGE_APPROACH_FEET.north + 1.5, BRIDGE_APPROACH_FEET.south - 1.5)
     for (const bay of site.bays) {
       const mid = (bay.z0 + bay.z1) / 2
       const covered = runs.some(([a, b]) => mid > a && mid < b)

@@ -37,7 +37,7 @@ const onTerrain = ([x, z]: Pt): boolean =>
 
 /** Deck plate half-length and ramp length, from the bridge's own contract. */
 const DECK_HALF_LENGTH = (25.9 + 2 * 2.6) / 2
-const RAMP_LENGTH = 12
+const APPROACH_RUN = 12
 
 describe('the promenade', () => {
   it('stays on dry land inside the terrain', () => {
@@ -51,7 +51,7 @@ describe('the promenade', () => {
     // Paving to the deck centre lays promenade out over the channel; the deck
     // and its approach belong to the bridge module.
     const end = WALKWAY[WALKWAY.length - 1]
-    const foot = BRIDGE[1] + DECK_HALF_LENGTH + RAMP_LENGTH
+    const foot = BRIDGE[1] + DECK_HALF_LENGTH + APPROACH_RUN
     // EXACTLY, not approximately. A 0.45 m slack here was a strip of bare
     // ground across the full 12 m width at the busiest crossing in the scene.
     expect(Math.abs(end[1] - foot)).toBeLessThan(0.01)
@@ -86,7 +86,7 @@ describe('the bridge', () => {
 
   it('puts both ramp feet on reachable dry land', () => {
     for (const side of [1, -1]) {
-      const foot: Pt = [BRIDGE[0], BRIDGE[1] + side * (DECK_HALF_LENGTH + RAMP_LENGTH)]
+      const foot: Pt = [BRIDGE[0], BRIDGE[1] + side * (DECK_HALF_LENGTH + APPROACH_RUN)]
       expect(isWet(foot), `ramp foot ${JSON.stringify(foot)} is in water`).toBe(false)
       expect(onTerrain(foot), `ramp foot ${JSON.stringify(foot)} is off the terrain`).toBe(true)
     }

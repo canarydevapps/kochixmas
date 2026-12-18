@@ -30,7 +30,9 @@ import {
 import { BRIDGE, CHANNEL, WALKWAY } from '../../src/world/marine/composition'
 // The pedestrian contract, so the geometry can be measured against the thing
 // that walks on it rather than only against itself.
-import { BRIDGE_NAV, BRIDGE_RAMP_FEET, bridgeHeightAt } from '../../src/world/navigation'
+import { BRIDGE_NAV, BRIDGE_APPROACH_FEET, bridgeHeightAt } from '../../src/world/navigation'
+// The solid railing, which the drawn one has to be the picture of.
+import { railRuns } from '../../src/world/marine/overlook/site'
 import { WALKWAY_PATH } from '../../src/world/marine/survey'
 import {
   DECK_THICKNESS as WALKWAY_DECK_THICKNESS,
@@ -66,6 +68,8 @@ import {
   buildGlowGeometry,
   buildLightPoints,
   buildSteelGeometry,
+  APPROACH_RAIL_SETBACK,
+  approachFootX,
   KIND_ARCH,
   KIND_CROWN,
   KIND_RAIL,
@@ -1029,7 +1033,7 @@ describe('bridgeGeometry emitters', () => {
     const normals = attr(steel, 'normal')
     const indices = steel.index?.array
     expect(indices, 'steel must be indexed').toBeDefined()
-    expect(steel.getAttribute('position').count).toBe(11658)
+    expect(steel.getAttribute('position').count).toBe(11946)
     expect(indices).toBeInstanceOf(Uint16Array)
     expectSaneIndexedGeometry({ positions, normals, indices: indices as Uint16Array }, 'bridge steel')
     expectUnitNormals(normals, 'bridge steel normals')
@@ -1107,7 +1111,7 @@ describe('bridgeGeometry emitters', () => {
     const geometry = buildLightPoints(dims)
     const count = geometry.getAttribute('position').count
     expect(count).toBe(lightPointCount(dims))
-    expect(count).toBe(416)
+    expect(count).toBe(404)
     for (const [name, itemSize] of [
       ['position', 3],
       ['aTint', 3],
@@ -1293,27 +1297,31 @@ describe('bridge placement crosses the channel', () => {
      * the deck. That is two things: the walkway's last vertex must be on the
      * deck's axis, and it must reach the deck.
      *
-     * The first holds exactly. The second DOES NOT, and that is a FINDING
-     * reported rather than hidden: the walkway ends at z = -158 and the deck's
-     * north end is at z = BRIDGE[1] + deckLength/2 = -170.45, so there are
-     * 12.45 m of unpaved ground between the end of the promenade and the start
-     * of the bridge — the comment's "it now stops at the south ramp foot" is
-     * 12.45 m optimistic. The tolerance below is set at 13 m so the test
-     * passes on the current composition and fails if the gap grows; a gap of
-     * zero is what it should eventually be.
+     * BOTH NOW HOLD, and the finding this comment used to carry is closed.
+     * It read: "the walkway ends at z = -158 and the deck's north end is at
+     * -170.45, so there are 12.45 m of unpaved ground between the end of the
+     * promenade and the start of the bridge", with the tolerance parked at 13 m
+     * and the note that "a gap of zero is what it should eventually be".
+     *
+     * Two things closed it. The bridge module now BUILDS the 12 m approach
+     * apron that navigation had always published, so those metres are paving
+     * rather than field; and `composition.WALKWAY`'s last node moved to the
+     * apron foot. So the measurement is no longer deck end to promenade but
+     * APPROACH FOOT to promenade, and the tolerance is 1 cm rather than 13 m.
+     * Anything bigger is a strip of bare ground at the mouth of the crossing.
      */
     const end = WALKWAY[WALKWAY.length - 1]
     expect(end, 'WALKWAY is empty').toBeDefined()
     if (end === undefined) return
     expect(end[0], 'the walkway no longer ends on the deck axis').toBeCloseTo(BRIDGE[0], 6)
 
-    const deckNorthEndZ = BRIDGE[1] + deckLength(dims.span) / 2
-    const gap = end[1] - deckNorthEndZ
-    expect(gap, 'the walkway now ends PAST the deck, overlapping it').toBeGreaterThanOrEqual(0)
+    const footZ = BRIDGE[1] + approachFootX(dims.span)
+    const gap = end[1] - footZ
+    expect(gap, 'the walkway now ends PAST the approach, overlapping its paving').toBeLessThan(0.01)
     expect(
       gap,
-      `${gap.toFixed(2)} m of unpaved ground between the promenade and the bridge deck`,
-    ).toBeLessThan(13)
+      `${gap.toFixed(2)} m of unpaved ground between the promenade and the bridge approach`,
+    ).toBeGreaterThan(-0.01)
   })
 
   /*
@@ -1332,6 +1340,72 @@ describe('bridge placement crosses the channel', () => {
    * between them: a single ray dropped into a joint reports the plate 5.5 cm
    * down, and a 2 cm groove is not a hole a foot falls into.
    */
+  /*
+   * THE PARAPET AND THE COLLIDERS, which is the same class of defect one step
+   * along: a handrail you can walk through, or one that stops you where there
+   * is nothing to see.
+   *
+   * The approach parapet is broken by an apron gate so a visitor can step
+   * sideways onto the bench apron beside the footway. That gap is cut out of
+   * the SOLID rail by `marine/overlook`'s `railRuns` and out of the DRAWN rail
+   * by the bridge's `approachParapetRuns` — two code paths, two frames, one
+   * published `BRIDGE_NAV.gate`. This casts a ray ACROSS the corridor at the
+   * four rail heights, which is what a shoulder does, and insists steel is in
+   * the way at every z a body is stopped and at no z it is not.
+   */
+  it('opens its parapet exactly where navigation opens the railing', () => {
+    const mesh = new Mesh(buildSteelGeometry(dims), new MeshBasicMaterial())
+    mesh.position.set(BRIDGE[0], SCENE_MOUNT_Y, BRIDGE[1])
+    mesh.rotation.y = SCENE_YAW
+    mesh.updateMatrixWorld(true)
+
+    const caster = new Raycaster()
+    const from = new Vector3()
+    const railed = (z: number, side: 1 | -1): boolean => {
+      const surface = bridgeHeightAt(BRIDGE_NAV.x, z) ?? 0
+      for (const h of [0.3, 0.58, 0.86, 1.12]) {
+        caster.set(from.set(BRIDGE_NAV.x, surface + h, z), new Vector3(side, 0, 0))
+        caster.far = BRIDGE_NAV.halfWidth + 0.6
+        const hits = caster.intersectObject(mesh, false)
+        caster.far = Infinity
+        if (hits.length > 0) return true
+      }
+      return false
+    }
+
+    const z0 = BRIDGE_APPROACH_FEET.north + APPROACH_RAIL_SETBACK
+    const z1 = BRIDGE_APPROACH_FEET.south - APPROACH_RAIL_SETBACK
+    const runs = railRuns(BRIDGE_NAV, z0, z1)
+    // Four apron gates' worth of openings, plus the deck between them: the run
+    // list must actually be cut, or this test passes by asserting nothing.
+    expect(runs.length, 'the solid railing is not gapped at all').toBeGreaterThan(1)
+
+    // A 0.12 m skin either side of each boundary is excluded: a ray exactly on
+    // the end of a run is genuinely ambiguous, and a jamb post is 0.11 m thick.
+    const stopped = (z: number): boolean => runs.some(([a, b]) => z > a + 0.12 && z < b - 0.12)
+    const open = (z: number): boolean => !runs.some(([a, b]) => z > a - 0.12 && z < b + 0.12)
+
+    let undrawn = ''
+    let unstopped = ''
+    let checked = 0
+    for (let z = z0; z <= z1; z += 0.1) {
+      for (const side of [1, -1] as const) {
+        const drawn = railed(z, side)
+        if (stopped(z)) {
+          checked += 1
+          if (!drawn && undrawn === '') undrawn = `z ${z.toFixed(2)}, side ${side}`
+        } else if (open(z)) {
+          checked += 1
+          if (drawn && unstopped === '') unstopped = `z ${z.toFixed(2)}, side ${side}`
+        }
+      }
+    }
+
+    expect(checked).toBeGreaterThan(900)
+    expect(undrawn, 'a body is stopped where no handrail is drawn').toBe('')
+    expect(unstopped, 'a handrail is drawn where a body walks through it').toBe('')
+  })
+
   it('draws its walking surface exactly where navigation walks people', () => {
     const mesh = new Mesh(buildDeckGeometry(dims), new MeshBasicMaterial())
     mesh.position.set(BRIDGE[0], SCENE_MOUNT_Y, BRIDGE[1])
@@ -1356,10 +1430,10 @@ describe('bridge placement crosses the channel', () => {
     // Every half metre from foot to foot, plus the four joins and the centre of
     // the span exactly, across the full clear width.
     const alongs: number[] = []
-    for (let z = BRIDGE_RAMP_FEET.north; z <= BRIDGE_RAMP_FEET.south; z += 0.5) alongs.push(z)
+    for (let z = BRIDGE_APPROACH_FEET.north; z <= BRIDGE_APPROACH_FEET.south; z += 0.5) alongs.push(z)
     for (const z of [
-      BRIDGE_RAMP_FEET.north,
-      BRIDGE_RAMP_FEET.south,
+      BRIDGE_APPROACH_FEET.north,
+      BRIDGE_APPROACH_FEET.south,
       BRIDGE_NAV.z - BRIDGE_NAV.halfLength,
       BRIDGE_NAV.z + BRIDGE_NAV.halfLength,
       BRIDGE_NAV.z,

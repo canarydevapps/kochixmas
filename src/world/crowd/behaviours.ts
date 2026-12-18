@@ -511,9 +511,17 @@ export type Zone =
   | 'railing'
   /**
    * Crossing the bridge: walking the 3.8 m corridor between the handrails,
-   * 2.4 m up on the deck and on the slope of each approach ramp. The ONE zone
-   * whose people are not standing on y = 0, which is why the crowd finally has
-   * a surface query instead of a `groundHeight` that returned zero.
+   * across the deck and the level apron at each end.
+   *
+   * NOT "2.4 m up, and up a ramp", which is what this said and what navigation
+   * believed. The deck is pinned to the sea-wall drop so it meets the
+   * promenade flush, which puts the walking surface at world y = 0 and leaves
+   * the approaches nothing to climb. Nobody here stands at 2.4 m.
+   *
+   * Every position is still taken from `bridgeHeightAt`, never from a number
+   * written here, which is the only reason this zone survived that correction
+   * without moving a single person -- and the reason the crowd has a surface
+   * query at all rather than a `groundHeight` that returned zero.
    */
   | 'bridge'
   /**

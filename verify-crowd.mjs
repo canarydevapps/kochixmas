@@ -269,7 +269,7 @@ say(
   `bridge deck y ${navigation.BRIDGE_NAV.deckY}, corridor x ` +
     `${(navigation.BRIDGE_NAV.x - navigation.BRIDGE_NAV.halfWidth).toFixed(2)}..` +
     `${(navigation.BRIDGE_NAV.x + navigation.BRIDGE_NAV.halfWidth).toFixed(2)}, ` +
-    `ramp feet z ${navigation.BRIDGE_RAMP_FEET.north.toFixed(2)}..${navigation.BRIDGE_RAMP_FEET.south.toFixed(2)}`,
+    `ramp feet z ${navigation.BRIDGE_APPROACH_FEET.north.toFixed(2)}..${navigation.BRIDGE_APPROACH_FEET.south.toFixed(2)}`,
 )
 say(`jetty deck y ${navigation.JETTY_NAV.deckY}, ${navigation.JETTY_NAV.length} m from (${navigation.JETTY_NAV.x}, ${navigation.JETTY_NAV.z})`)
 say(`promenade ${path.length.toFixed(1)} m, usable window ${window.from.toFixed(1)}..${window.to.toFixed(1)} m`)

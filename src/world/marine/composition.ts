@@ -52,7 +52,7 @@ export const WALKWAY: readonly (readonly [number, number])[] = [
   // The north end is the SOUTH RAMP FOOT, not the bridge centre: the deck and
   // its approach are the bridge module's, and paving to the centre would lay
   // promenade out over the channel. It must stay equal to
-  // BRIDGE[1] + deckLength/2 + rampLength = -158 + 15.55 + 12.
+  // BRIDGE[1] + deckLength/2 + APPROACH_LENGTH = -158 + 15.55 + 12.
   //
   // Corner radii, measured: 11850, 509, 1882, 750 m. The walkway builder holds
   // a constant 12 m width and its one precondition is a corner radius above

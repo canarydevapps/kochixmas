@@ -99,7 +99,7 @@ export type {
 
 export {
   BRIDGE_NAV,
-  BRIDGE_RAMP_FEET,
+  BRIDGE_APPROACH_FEET,
   JETTY_NAV,
   LAND_SQUARE,
   PLAY_BOUNDS,

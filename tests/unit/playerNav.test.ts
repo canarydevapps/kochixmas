@@ -26,7 +26,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BRIDGE_NAV,
-  BRIDGE_RAMP_FEET,
+  BRIDGE_APPROACH_FEET,
   JETTY_NAV,
   PLAYER_RADIUS,
   bridgeHeightAt,
@@ -125,21 +125,21 @@ describe('the solid world', () => {
 describe('the bridge', () => {
   it('carries the path 2.4 m over the channel and back down to the ground', () => {
     expect(bridgeHeightAt(BRIDGE[0], BRIDGE[1])).toBeCloseTo(BRIDGE_NAV.deckY, 6)
-    expect(bridgeHeightAt(BRIDGE[0], BRIDGE_RAMP_FEET.south)).toBeCloseTo(0, 6)
-    expect(bridgeHeightAt(BRIDGE[0], BRIDGE_RAMP_FEET.north)).toBeCloseTo(0, 6)
+    expect(bridgeHeightAt(BRIDGE[0], BRIDGE_APPROACH_FEET.south)).toBeCloseTo(0, 6)
+    expect(bridgeHeightAt(BRIDGE[0], BRIDGE_APPROACH_FEET.north)).toBeCloseTo(0, 6)
     // Half way up a ramp is half the deck height, by construction.
-    const mid = BRIDGE_RAMP_FEET.south - BRIDGE_NAV.rampLength / 2
+    const mid = BRIDGE_APPROACH_FEET.south - BRIDGE_NAV.approachLength / 2
     expect(bridgeHeightAt(BRIDGE[0], mid)).toBeCloseTo(BRIDGE_NAV.deckY / 2, 6)
     // And nothing off the corridor is on the bridge at all.
     expect(bridgeHeightAt(BRIDGE[0] + BRIDGE_NAV.halfWidth + 0.01, BRIDGE[1])).toBeNull()
-    expect(bridgeHeightAt(BRIDGE[0], BRIDGE_RAMP_FEET.south + 0.01)).toBeNull()
+    expect(bridgeHeightAt(BRIDGE[0], BRIDGE_APPROACH_FEET.south + 0.01)).toBeNull()
   })
 
   it('is walkable end to end at sprint speed, with no step the feet can feel', () => {
     const out = createPlayerMove()
     const dt = 1 / 60
     let x = BRIDGE[0]
-    let z = BRIDGE_RAMP_FEET.south + 6
+    let z = BRIDGE_APPROACH_FEET.south + 6
     let previousY = 0
     let worstStep = 0
     let crossed = false
@@ -149,7 +149,7 @@ describe('the bridge', () => {
       previousY = out.y
       x = out.x
       z = out.z
-      if (z < BRIDGE_RAMP_FEET.north - 4) {
+      if (z < BRIDGE_APPROACH_FEET.north - 4) {
         crossed = true
         break
       }
@@ -512,7 +512,7 @@ describe('the festival is one connected place', () => {
     const promenadeEnd = WALKWAY[0]
     expect(reachable(promenadeEnd[0] - 1, promenadeEnd[1] - 4)).toBe(true)
     expect(reachable(BRIDGE[0], BRIDGE[1])).toBe(true)
-    expect(reachable(BRIDGE[0], BRIDGE_RAMP_FEET.north - 2)).toBe(true)
+    expect(reachable(BRIDGE[0], BRIDGE_APPROACH_FEET.north - 2)).toBe(true)
     /*
      * THE JETTY, which is the whole point of it. A flood fill from the spawn
      * has to arrive at the head and then at the pontoon 1.55 m below it — which
