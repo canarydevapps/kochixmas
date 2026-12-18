@@ -25,6 +25,7 @@
  */
 
 import { Color, Vector3 } from 'three'
+import { EVENT } from '../../event'
 import { createRng } from '../layout'
 import { createBaker } from './meshBake'
 import {
@@ -208,7 +209,7 @@ const BOARDS: readonly (SignRequest & { kinds: readonly StallKind[] })[] = [
   { line1: 'കളിപ്പാട്ടം', line2: 'LIGHT TOYS', board: '#2d2a6b', ink: '#9ff0ff', kinds: ['toys'] },
   { line1: 'പഞ്ഞി മിഠായി', line2: 'COTTON CANDY', board: '#e0a0bc', ink: '#5a1f36', kinds: ['cottoncandy'] },
   { line1: 'ക്രിസ്മസ് തൊപ്പി', line2: 'SANTA CAPS', board: '#9a1f1b', ink: '#f8f4e8', kinds: ['santa-caps'] },
-  { line1: 'ഹാപ്പി ന്യൂ ഇയർ', line2: 'HAPPY NEW YEAR  2026', board: '#1b1f3a', ink: '#ffd98a', kinds: [] },
+  { line1: 'ഹാപ്പി ന്യൂ ഇയർ', line2: `HAPPY NEW YEAR  ${EVENT.year}`, board: '#1b1f3a', ink: '#ffd98a', kinds: [] },
 ]
 
 /** Every board the market needs, once, for one atlas. */
