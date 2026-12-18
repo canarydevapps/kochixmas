@@ -201,3 +201,19 @@ checked before acting; corrections noted.
 
 **Fixed immediately:** Photo pill could be pushed off-screen on landscape phones by
 my own `--voice-clear` placement (5dfaa09).
+- 2026-12-18: Step 1 visual bugs. FIXED: horizontal streaks (sea plane z-fighting
+  the land, 7bb6602); DJ white blob (sub-pixel additive LED points, 8293a82).
+  UNRESOLVED, time-boxed: the "08" ring mark on the ground left of the
+  wordmark. Ruled out: any small mesh, sprite, particle field or transparent
+  overlay (projection search + per-mesh hide A/B); not present from directly
+  above at 70 m. It is drawn by the ground surface's own material (hiding the
+  terrain group removes it, no single terrain mesh does) and only at grazing
+  angles, so suspect texture filtering/mipmaps or a specular term in
+  `src/world/detail/groundShader.ts`. Next step: read that shader.
+- 2026-12-18: Step 1 done. Also fixed: sky band (SkyDome), OSM credit under the
+  thumbstick, photo mode clean frame, canvas `touch-action` overridden inline
+  to `auto` (now `none !important`), double-tap zoom on buttons, reduced-motion
+  photo flash, README §2.3. Found while verifying: the DJ rig STROBE flashes a
+  white blob on the beat from the overview (frames alternate blob/no blob);
+  intentional effect, so deferred to step 3 for owner sign-off (dampen at
+  distance, and off under prefers-reduced-motion).
