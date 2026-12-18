@@ -51,13 +51,24 @@ UHD integrated GPU laptop, Chrome 159, mains power.
 | Overview | 1.7 FPS | 21–26 FPS |
 | In world | n/a (page unusable) | 20–25 FPS |
 
-**Open regression.** A clean same-window A/B late in the session measured the in-world view
-at 20.0 FPS / 4 slow frames (old build `2b69707`) vs 17.4 FPS / 20 slow frames (HEAD) in 15 s.
-One plausible contributor was removed (`a5b1207`), but the machine then became too loaded
-(~52% CPU from other apps) to confirm or isolate the rest. Candidates, in order: SkyDome
-full-screen fill on this GPU, the voice AudioContext now started at Enter, StarLanterns'
-per-frame matrix upload. **Re-run the A/B on a quiet machine before shipping.** Method: a git
-worktree of the old commit served on another port with its own Vite `cacheDir`.
+**In-world regression: found and fixed (2026-12-18, after the merge).**
+Earlier "20.0 vs 17.4 FPS" readings were partly an artefact: measurements left running in
+the page between tool calls get throttled. Only readings awaited inside one call are valid.
+Re-measured properly (awaited, same window, side worktree with its own Vite `cacheDir`):
+
+| Build | In world, night |
+|---|---|
+| `2b69707` (before late polish work) | 27.3 FPS |
+| `3b9e54a` (all polish work, pre-merge) | 26.8 FPS (polish costs ~0.5: sky dome + stars) |
+| `dcbe34d` / `e54d75a` (after upstream `166b899`) | 24.0 FPS |
+| `main` + terrain draw-order fix | **30.9 FPS**, 1 frame > 100 ms in 20 s |
+
+Cause, by toggling each part: the terrain's ground fill (pushed back by polygon offset) was
+drawn **before** the grass on top of it, so the heavy ground shader ran twice per pixel.
+All land layers share one object origin, so three.js sorted them by material id, i.e.
+creation order, which upstream's re-composed site flipped. Fix: the ground fill and the
+sea draw last (`renderOrder` 2 and 3), so hidden pixels are depth-rejected. Same image.
+Overview night: 24.5 FPS, 0 slow frames.
 
 ### Testing
 
@@ -78,7 +89,9 @@ procedural code in this repository. Existing data remains © OpenStreetMap contr
 
 ### Not done, and recommended next
 
-1. **Isolate the in-world regression** above (highest priority).
+1. **Ground shader cost.** Even drawn once, the ground fill is the most expensive thing on
+   screen (~8.5 ms a frame in world on this GPU): simplifying its detail shader is the next
+   big lever.
 2. **Measure on a real mid-range Android phone.** Nothing here has run on one.
 3. **Opening camera and tree canopy** (creative director's top two): lower, closer, slowly
    orbiting lobby shot; darker canopy base so the bulbs carry the light. Both touch
