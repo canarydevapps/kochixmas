@@ -4,6 +4,7 @@ import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
 import EntryPanel from './components/EntryPanel'
+import HideInPhotoMode from './components/HideInPhotoMode'
 import Hud from './components/Hud'
 import StaticBackdrop from './components/StaticBackdrop'
 import TouchJoystick from './components/TouchJoystick'
@@ -209,37 +210,43 @@ export default function App() {
         empty overlay still reaches the canvas and turns the camera; the panels
         themselves opt back in.
       */}
-      <Hud
-        value={countdown}
-        inWorld={inWorld}
-        canRender3D={canRender3D}
-        coarsePointer={coarsePointer}
-      />
+      <HideInPhotoMode>
+        <Hud
+          value={countdown}
+          inWorld={inWorld}
+          canRender3D={canRender3D}
+          coarsePointer={coarsePointer}
+        />
+      </HideInPhotoMode>
 
       {/*
         Top-right, right-aligned, in reading order: who you are, then how loud
         it is. The entry panel is 17rem, which clears a 320px screen with the
         padding — it does not need a second mobile layout.
       */}
-      <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
-        <EntryPanel
-          inWorld={inWorld}
-          onEnter={setVisitor}
-          onLeave={() => setVisitor(null)}
-        />
+      <HideInPhotoMode>
+        <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
+          <EntryPanel
+            inWorld={inWorld}
+            onEnter={setVisitor}
+            onLeave={() => setVisitor(null)}
+          />
 
-        <AudioControls onEnable={audio.unlock} inWorld={inWorld} />
-      </div>
+          <AudioControls onEnable={audio.unlock} inWorld={inWorld} />
+        </div>
+      </HideInPhotoMode>
 
       {/*
         Bottom-right: the mic, and who is within earshot. Diagonally opposite
         the thumbstick so a two-thumbed grip never has to choose between them.
       */}
-      {inWorld && (
-        <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pt-3 pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-3 sm:pt-6 sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pl-6">
-          <VoiceControls voice={voice} />
-        </div>
-      )}
+      <HideInPhotoMode>
+        {inWorld && (
+          <div className="pointer-events-none absolute right-0 bottom-0 z-20 flex justify-end pt-3 pr-[calc(0.75rem+env(safe-area-inset-right))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] pl-3 sm:pt-6 sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pl-6">
+            <VoiceControls voice={voice} />
+          </div>
+        )}
+      </HideInPhotoMode>
 
       {/*
         Touch steering. Shows itself only on a coarse pointer, and feeds the
