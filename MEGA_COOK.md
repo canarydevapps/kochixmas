@@ -3,6 +3,95 @@
 Living plan and log for the "Christmas experience" polish pass. Future sessions:
 read this, then `README.md` (the project's own, very thorough, reference).
 
+## 0. Final report (2026-12-18)
+
+Branch `polish/mega-cook`, 26 commits on top of upstream `9f67ebc` (this report included). Not pushed.
+Everything below was checked in Chrome unless marked otherwise. Test machine: Intel
+UHD integrated GPU laptop, Chrome 159, mains power.
+
+### What changed
+
+**Performance (no visual change)**
+- Water rebuilt every second because of an inline array prop (`6cc3b1f`): 1.7 → 16.7 FPS.
+- Countdown tick no longer re-renders the 3D world (`4b87d0b`): 16.7 → 21.3 FPS,
+  frames > 100 ms per 30 s 52 → 4.
+- Camera-collision raycast skips instanced meshes (`a8470b9`): controller 13.8 → < 0.3 ms.
+- Light count constant across dusk, so no scene-wide shader recompile at sunset (`7b983a8`).
+- Pappanji fire/smoke not drawn before ignition (`7b283c8`); empty player slots hidden and
+  static park bulbs uploaded once (`2b69707`): in world ~22.7 → 24.7 FPS.
+- Touch devices: DPR capped at 1.5, no shadow pass (`4955905`). Not measured on a phone.
+
+**Visual bugs**
+- Sea z-fighting through the land as horizontal streaks (`7bb6602`).
+- White blob at the DJ rig from sub-pixel additive LEDs (`8293a82`).
+- Hard sky band along the top edge: SkyDome matched to fog, by measured pixels (`5fbd813`).
+- A stall board said HAPPY NEW YEAR 2026 (`1cad83c`).
+
+**Kerala Christmas**
+- A nakshatram paper star at every market stall, 2 draw calls, no lights (`ad0834b`).
+
+**Interface (owner-approved mock, screenshots 32 → 33 → 34)**
+- In world: 8 controls → 4 clusters + a hint that goes on the first step (`d88325a`).
+- Mic consent on the first Talk tap; hearing others starts from the Enter click.
+  Verified with the room server running (36).
+- Overlaps fixed on phones and desktop (`1ac3b9c`, `5dfaa09`); thumbstick clear of the
+  OSM credit (`8385b5d`); photo mode hides all chrome but the OSM credit (`ab27bc5`).
+- Loading shell paints at once (`4955905`, screenshot 37).
+
+**Accessibility and touch**
+- Strobes capped at 3 flashes a second (WCAG 2.3.1), off with reduced motion (`ab081be`).
+  Simulated: max flashes in any second 9 → 3 at 132 BPM.
+- Canvas `touch-action: none` actually applied (an inline `auto` overrode it), double-tap
+  zoom off on buttons, reduced-motion photo flash (`14181ae`). Touch not tested on a device.
+
+### Measured performance (night, `?hour=22`)
+
+| | Start (`9f67ebc`) | Best measured |
+|---|---|---|
+| Overview | 1.7 FPS | 21–26 FPS |
+| In world | n/a (page unusable) | 20–25 FPS |
+
+**Open regression.** A clean same-window A/B late in the session measured the in-world view
+at 20.0 FPS / 4 slow frames (old build `2b69707`) vs 17.4 FPS / 20 slow frames (HEAD) in 15 s.
+One plausible contributor was removed (`a5b1207`), but the machine then became too loaded
+(~52% CPU from other apps) to confirm or isolate the rest. Candidates, in order: SkyDome
+full-screen fill on this GPU, the voice AudioContext now started at Enter, StarLanterns'
+per-frame matrix upload. **Re-run the A/B on a quiet machine before shipping.** Method: a git
+worktree of the old commit served on another port with its own Vite `cacheDir`.
+
+### Testing
+
+- Desktop 1444–1536 px: every changed control exercised in Chrome; no console errors;
+  `npm run build` passes.
+- Phones: a same-origin iframe harness at 390×844, 360×780 and 844×390 (the browser tool
+  pins the page viewport, so window resizing could not test mobile). No overflow, no
+  overlapping controls. Touch-only (coarse pointer) behaviour was never seen applied.
+- Lint: one error, pre-existing (`tests/unit/geometry.test.ts` duplicate
+  `CANOPY_ANCHOR_Y`); `npm run test:types` fails on the same. Unit and browser test suites
+  were not run.
+
+### Assets and licences
+
+No third-party assets added. All new geometry (star lanterns, sky dome) and shaders are
+procedural code in this repository. Existing data remains © OpenStreetMap contributors
+(ODbL), credit unchanged and kept visible everywhere, including photo mode.
+
+### Not done, and recommended next
+
+1. **Isolate the in-world regression** above (highest priority).
+2. **Measure on a real mid-range Android phone.** Nothing here has run on one.
+3. **Opening camera and tree canopy** (creative director's top two): lower, closer, slowly
+   orbiting lobby shot; darker canopy base so the bulbs carry the light. Both touch
+   client-approved choices, so left for an owner decision. Evidence: screenshots 21–23.
+4. **The "08" ground mark**: drawn by the ground material at grazing angles only; read
+   `src/world/detail/groundShader.ts`.
+5. **Landscape phones**: the voice panel's touch lift (`pointer-coarse:mb-44`) can exceed a
+   390 px-tall screen when its roster is open.
+6. **Text sizes** of 8.8–10.9 px on phones; a 30 fps cap or battery saver for long sessions;
+   mount the prepared `LazyScene` and stop inlining the survey JSON (vite.config.ts notes).
+7. **GPU budget** (P2b): the stalls/stage group is the lead; draw-call merging per the
+   code review (Stage meshes, update ranges on per-frame instance uploads).
+
 ## Decisions (from the owner, 2026-12-18)
 
 - **Art direction: Kerala Christmas in Fort Kochi.** No snow, no European village.
@@ -70,15 +159,15 @@ Weak:
 
 | # | Item | Status |
 |---|------|--------|
-| P0 | Stop the per-second scene rebuild (water shape hoisted, heavy children memoized) | **done** |
-| P1 | Remove the per-second hitch: `Scene` memoised; only Pappanji + SocialLayer read the countdown; room/appearance memoised; phase/intensity quantised | **done** |
-| P2a | Camera-collision raycast skipped instanced meshes (controller frame 13.8 → <0.3 ms) | **done** |
-| P2b | GPU-side budget: frame is ~48 ms but frame JS is only ~17 ms, and DPR 0.5–1.25 makes no difference. Lead: the stalls/stage/LED-wall group (hiding it: 20.4 → 27.1 FPS) | in progress |
-| P3 | Night grade: cooler fill, less exposure on the ground, keep emitters hot | todo |
-| P4 | Kerala Christmas dressing: nakshatram star lanterns on stalls/buildings | todo |
-| P5 | UI de-clutter: progressive disclosure, one quiet corner per concern | todo |
-| P6 | Mobile + reduced motion + keyboard pass | todo |
-| P7 | Critique passes (creative director, engineer, first-timer, mobile) | todo |
+| P0 | Stop the per-second scene rebuild | **done** |
+| P1 | Remove the per-second hitch | **done** |
+| P2a | Camera-collision raycast | **done** |
+| P2b | GPU-side budget (stalls/stage group lead) | open, see §0 |
+| P3 | Night grade | **closed**: owner kept the gold ground |
+| P4 | Kerala Christmas dressing (nakshatram stars) | **done** |
+| P5 | UI de-clutter (four clusters) | **done** |
+| P6 | Mobile, reduced motion, touch | **done** in harness; device test open |
+| P7 | Critique passes | **done** (§7); camera and canopy left for owner |
 
 ## 3. Acceptance criteria
 
