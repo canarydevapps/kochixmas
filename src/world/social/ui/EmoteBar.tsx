@@ -52,7 +52,14 @@ export default function EmoteBar({ visible }: EmoteBarProps) {
   const roar = readout.roar
 
   return (
-    <div className="pointer-events-none absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+    /*
+      On a narrow screen there is no free bottom-centre: the voice panel takes
+      the right and, on touch, the thumbstick the left, and the three collided.
+      So below `sm` the bar sits above the taller of the two. `--voice-clear` is
+      published by VoiceControls; 11.5rem is the thumbstick's own footprint
+      (p-4 + 132px + its 2.25rem bottom padding, see TouchJoystick).
+    */
+    <div className="pointer-events-none absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-sm:pb-[calc(max(var(--voice-clear,0px),0.75rem)+0.5rem+env(safe-area-inset-bottom))] max-sm:pointer-coarse:pb-[calc(max(var(--voice-clear,0px),11.5rem)+0.5rem+env(safe-area-inset-bottom))] sm:pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
       {/*
         The crowd meter. Only appears once more than a couple of people are
         doing something at once — below that it is noise, and a meter that is
@@ -88,7 +95,7 @@ export default function EmoteBar({ visible }: EmoteBarProps) {
             aria-disabled={cooling}
             aria-keyshortcuts={String(index + 1)}
             onClick={() => socialBus.requestEmote(emote)}
-            className="group relative flex min-w-[3.1rem] flex-col items-center justify-center rounded-xl px-2 py-1.5 text-[0.68rem] font-semibold text-stone-100 transition hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 active:scale-95 sm:min-w-[3.6rem] sm:text-xs"
+            className="group relative flex min-w-[3.1rem] flex-col items-center justify-center rounded-xl px-2 py-1.5 text-[0.68rem] font-semibold text-stone-100 transition hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 active:scale-95 pointer-coarse:min-h-11 sm:min-w-[3.6rem] sm:text-xs"
             style={{ opacity: cooling ? 0.45 : 1 }}
           >
             <span

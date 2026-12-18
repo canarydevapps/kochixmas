@@ -228,7 +228,7 @@ export default function App() {
           onLeave={() => setVisitor(null)}
         />
 
-        <AudioControls onEnable={audio.unlock} />
+        <AudioControls onEnable={audio.unlock} inWorld={inWorld} />
       </div>
 
       {/*

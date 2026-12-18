@@ -117,7 +117,7 @@ export default function ControlsHelp({ coarsePointer }: { coarsePointer: boolean
         aria-expanded={open}
         aria-controls={panelId}
         aria-label={open ? 'Hide the controls' : 'Show the controls'}
-        className="flex h-7 min-w-7 items-center justify-center gap-1 rounded-md border border-white/15 bg-slate-950/55 px-2 text-[0.65rem] text-white/70 shadow-sm backdrop-blur-md transition outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-amber-300/80 pointer-coarse:h-9 pointer-coarse:min-w-9"
+        className="flex h-7 min-w-7 items-center justify-center gap-1 rounded-md border border-white/15 bg-slate-950/55 px-2 text-[0.65rem] text-white/70 shadow-sm backdrop-blur-md transition outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-amber-300/80 pointer-coarse:h-11 pointer-coarse:min-w-11"
       >
         <span aria-hidden="true" className="font-semibold">
           ?

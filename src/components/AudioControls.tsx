@@ -33,9 +33,18 @@ type AudioControlsProps = {
    * pre-renders the placeholder buffers. Falls back to the engine's own unlock.
    */
   onEnable?: () => Promise<boolean>
+  /**
+   * In the world. On a narrow screen the headphones tip then hides: it covered
+   * a sixth of a phone's view of the scene, and it has already been read.
+   */
+  inWorld?: boolean
 }
 
-export default function AudioControls({ className = '', onEnable }: AudioControlsProps) {
+export default function AudioControls({
+  className = '',
+  onEnable,
+  inWorld = false,
+}: AudioControlsProps) {
   const { mix, engine } = useAudioMix()
   const [running, setRunning] = useState(engine.running)
   const [open, setOpen] = useState(false)
@@ -82,7 +91,8 @@ export default function AudioControls({ className = '', onEnable }: AudioControl
           Turn on sound
         </button>
         {!hintSeen && (
-          <p className="max-w-[13rem] rounded-lg border border-white/10 bg-slate-950/55 px-3 py-2 text-right text-[0.65rem] leading-relaxed text-white/70 shadow-lg backdrop-blur-md">
+          <p className={`max-w-[13rem] rounded-lg border ${inWorld ? 'max-sm:hidden' : ''} border-white/10 bg-slate-950/55 px-3 py-2 text-right text-[0.65rem] leading-relaxed text-white/70 shadow-lg backdrop-blur-md`}
+          >
             Headphones recommended — the sea, the stage and the crowd are placed
             around you in 3D.
           </p>

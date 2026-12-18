@@ -44,6 +44,31 @@ export default function VoiceControls({ voice }: VoiceControlsProps) {
   // attached is no reason to overrule them.
   const [rosterOpen, setRosterOpen] = useState(() => !coarsePointer)
 
+  /*
+   * Publish how much of the bottom of the screen this panel takes, as
+   * `--voice-clear` on <html>. On a narrow screen the emote bar is centred
+   * along the same bottom edge and has to sit above this panel, whose height
+   * changes as the roster opens and people come and go.
+   */
+  useEffect(() => {
+    const element = rootRef.current
+    if (!element) return
+    const root = document.documentElement
+    const publish = () => {
+      const clear = Math.max(0, window.innerHeight - element.getBoundingClientRect().top)
+      root.style.setProperty('--voice-clear', `${Math.round(clear)}px`)
+    }
+    publish()
+    const observer = new ResizeObserver(publish)
+    observer.observe(element)
+    window.addEventListener('resize', publish)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', publish)
+      root.style.removeProperty('--voice-clear')
+    }
+  }, [rosterOpen])
+
   // Close the per-player menu on an outside click or Escape.
   useEffect(() => {
     if (!openMenu) return
