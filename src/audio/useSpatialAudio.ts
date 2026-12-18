@@ -524,11 +524,10 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
             'sea_waves',
             'crowd_murmur',
             'rain_tree_chime',
-            'footstep_grass',
-            'footstep_stone',
-            'footstep_sand',
-            'footstep_wood',
-            'footstep_bridge',
+            // Every surface, derived rather than listed: a surface added to
+            // `FOOTSTEP_BY_SURFACE` and forgotten here is the one that renders
+            // mid-stride the first time you walk onto it.
+            ...new Set(Object.values(FOOTSTEP_BY_SURFACE)),
             'firework_crack',
           ])
         }

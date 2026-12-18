@@ -6,7 +6,16 @@ import {
   TREE,
   WALKWAY,
 } from '../world/marine/composition'
-import { inJettyFootprint } from '../world/marine/jetty/jettySite'
+import { JETTY_ZONES, inJettyFootprint, toJettyFrame } from '../world/marine/jetty/jettySite'
+import { overlookSite } from '../world/marine/overlook/site'
+import { BRIDGE_NAV, inBridgeCorridor } from '../world/navigation/festivalSolids'
+import {
+  EQUIPMENT,
+  FORT,
+  PARK,
+  PATHS,
+  isInsidePark,
+} from '../world/veli/park/site'
 import {
   CANOPY_HALF_SPREAD,
   DANCE_ZONE_CENTRE,
@@ -52,26 +61,35 @@ export function fromVeli(p: Vec2): Vec2 {
   return [p[0] + VELI_TO_WORLD[0], p[1] + VELI_TO_WORLD[1]]
 }
 
+/** A world point back in the old Veli frame. The exact inverse of `fromVeli`. */
+export function toVeli(x: number, z: number): Vec2 {
+  return [x - VELI_TO_WORLD[0], z - VELI_TO_WORLD[1]]
+}
+
 const speakerMid: Vec2 = [
   (SPEAKER_STACKS[0][0] + SPEAKER_STACKS[1][0]) / 2,
   (SPEAKER_STACKS[0][1] + SPEAKER_STACKS[1][1]) / 2,
 ]
 
-/**
- * The park's extent, from `world/veli/park/site.ts` PARK.
+/*
+ * THE PARK'S EXTENT IS NOW IMPORTED, not copied.
  *
- * COPIED, not imported, and this is the one place in this module that does
- * that: park/site.ts pulls in three.js and BufferGeometryUtils, and the audio
- * engine is unlocked from a tap on the entry screen, before the 3D world's
- * module graph has to exist. Four numbers against a few hundred kilobytes of
- * geometry code in the audio chunk is the trade. `north` tracked the bridge
- * down-frame when the channel moved (1500 -> 1528); if these drift again the
- * park simply sounds slightly the wrong size.
+ * There used to be a hand-copied `{ west: 318, east: 357, north: 1528, south:
+ * 1660 }` here, justified on the grounds that `park/site.ts` pulls in three.js
+ * and BufferGeometryUtils while this module is reached from a tap on the entry
+ * screen. That justification was already false when it was written and is
+ * measurable either way: this module imports `marine/jetty/jettySite`, which
+ * imports `marine/walkway/paving`, which imports three — so the audio chunk
+ * has been dragging three.js in by a different edge the whole time, and the
+ * copy was buying nothing. `App.tsx` says the same thing from the other
+ * direction: the entry already carries a static import of the world chunk, and
+ * the fix for that is a chunk boundary, not more copies.
+ *
+ * `PARK.north` is itself derived from `composition.PARK_NORTH_LIMIT`, so the
+ * park now tracks the channel automatically instead of after somebody notices.
  */
-const PARK_VELI = { west: 318, east: 357, north: 1528, south: 1660 } as const
-
-const parkNW = fromVeli([PARK_VELI.west, PARK_VELI.north])
-const parkSE = fromVeli([PARK_VELI.east, PARK_VELI.south])
+const parkNW = fromVeli([PARK.west, PARK.north])
+const parkSE = fromVeli([PARK.eastApprox, PARK.south])
 
 /** Everything the soundscape is hung on, in world metres. */
 export const PLACES = {
@@ -238,9 +256,6 @@ export function waterPoints(): readonly WaterPoint[] {
 
 /** Half the walkway's paved width — `Walkway width={12}` in Scene.tsx. */
 const WALKWAY_HALF_WIDTH = 6
-/** Half the bridge deck's width and its length along the walkway's axis. */
-const BRIDGE_HALF_WIDTH = 2.6
-const BRIDGE_HALF_LENGTH = 16
 /**
  * How far back from the water's edge the ground is still wet sand. Also what
  * slows the avatar down: Scene.tsx reads `surfaceAt(...) === 'sand'`.
@@ -248,33 +263,180 @@ const BRIDGE_HALF_LENGTH = 16
 const SAND_BAND = 5.5
 
 /**
+ * How far the park's rubber matting runs off past the kit it protects, metres.
+ *
+ * THE ONE NUMBER IN THIS SECTION THAT IS OURS, and it is flagged rather than
+ * hidden. `ParkFurniture.tsx` lays the drawn mats from the SAME two published
+ * tables this reads (`EQUIPMENT` and `FORT.obstacles`), but the per-kind
+ * outline — a long rectangle under a swing's arc, a chute-shifted rectangle
+ * under a slide — is computed inline in that .tsx renderer and is not
+ * published anywhere a non-React module can read it. Replicating twenty lines
+ * of rectangle rules here would be a fourth copy of exactly the kind this
+ * project keeps getting bitten by, so instead each piece gets a disc of its
+ * own published `size` plus this run-off, and the fort gets its published
+ * obstacle rectangles plus the same.
+ *
+ * What that trade costs: a mat edge in roughly the right place rather than
+ * exactly. A metre of error on a mat boundary is one step; the bridge apron
+ * this module used to get wrong was fourteen metres of it. What would fix it
+ * properly is `park/site.ts` publishing the mat footprints — see the report.
+ */
+const MAT_RUNOFF = 1.4
+
+/** Local (along, across) of a world point in a park piece's own frame. */
+function toPieceFrame(
+  piece: { readonly x: number; readonly z: number; readonly yaw: number },
+  x: number,
+  z: number,
+): Vec2 {
+  const dx = x - piece.x
+  const dz = z - piece.z
+  const cos = Math.cos(piece.yaw)
+  const sin = Math.sin(piece.yaw)
+  // The exact inverse of ParkFurniture's `localRect`, which maps a local
+  // (lx, lz) to (x + lx*cos + lz*sin, z - lx*sin + lz*cos).
+  return [dx * cos - dz * sin, dx * sin + dz * cos]
+}
+
+/** The paved runs of the park, in the Veli frame, as distance-to-segment. */
+function onParkPaving(vx: number, vz: number): boolean {
+  for (const run of PATHS) {
+    const { d2 } = closestOnSegment(vx, vz, run.from[0], run.from[1], run.to[0], run.to[1])
+    // `width` is the full paved width, so half of it is the reach from the
+    // centre line. PATHS includes the spine, so there is no separate test.
+    if (d2 <= (run.width / 2) * (run.width / 2)) return true
+  }
+  return false
+}
+
+/**
+ * What the park's own built surfaces are under this VELI-frame point, or null
+ * where it is simply park ground.
+ */
+function parkSurfaceAt(vx: number, vz: number): Surface | null {
+  for (const piece of EQUIPMENT) {
+    if (piece.kind === 'sandpit') {
+      // A sand pit is sand, and `size` is the pit itself — no run-off: the
+      // boards are its edge and the ground outside them is not loose.
+      const dx = vx - piece.x
+      const dz = vz - piece.z
+      if (dx * dx + dz * dz <= piece.size * piece.size) return 'sand'
+      continue
+    }
+    if (piece.kind === 'structure') {
+      // The fort's safety surface is the union of its three published plan
+      // rectangles, grown by the run-off — the same construction the renderer
+      // uses, off the same table.
+      const local = toPieceFrame(piece, vx, vz)
+      for (const [x0, z0, x1, z1] of FORT.obstacles) {
+        if (
+          local[0] >= x0 - MAT_RUNOFF &&
+          local[0] <= x1 + MAT_RUNOFF &&
+          local[1] >= z0 - MAT_RUNOFF &&
+          local[1] <= z1 + MAT_RUNOFF
+        ) {
+          return 'matting'
+        }
+      }
+      continue
+    }
+    const dx = vx - piece.x
+    const dz = vz - piece.z
+    const r = piece.size + MAT_RUNOFF
+    if (dx * dx + dz * dz <= r * r) return 'matting'
+  }
+  // Paving last of the three: a mat is laid ON TOP of whatever is under it,
+  // and where the fort's matting meets the flank path the matting is what the
+  // foot lands on.
+  return onParkPaving(vx, vz) ? 'stone' : null
+}
+
+/** The overlook's paved aprons, memoised on `BRIDGE_NAV` by the module itself. */
+function onBridgeApron(x: number, z: number): boolean {
+  const site = overlookSite(BRIDGE_NAV)
+  for (const apron of site.aprons) {
+    if (x >= apron.x0 && x <= apron.x1 && z >= apron.z0 && z <= apron.z1) return true
+  }
+  // The four viewing bays corbelled off the abutments: stone floors at deck
+  // level, outside the running width, which is the only place they can be.
+  for (const bay of site.bays) {
+    if (x >= bay.x0 && x <= bay.x1 && z >= bay.z0 && z <= bay.z1) return true
+  }
+  return false
+}
+
+/**
  * What is under the avatar's feet.
  *
- * Ordered by what overrides what, most specific first: a deck beats paving,
- * paving beats the sand at the water's edge, and the edge beats the ground.
+ * ORDERED BY WHAT OVERRIDES WHAT, most specific first: a deck beats paving,
+ * paving beats the wet sand at the water's edge, and the edge beats the open
+ * ground. The default is grass, not stone — this is a maidan and a park, not a
+ * street. There is no `tar` ground anywhere in the composed scene, because the
+ * street network is not mounted.
  *
- * The default is grass, not stone: this is a ground and a park, not a street.
- * There is no tar anywhere in the composed scene — the street network is not
- * mounted — so `tar` is reachable only if roads come back, which is why its
- * recipe is still in footstepSynth.
+ * EVERY FOOTPRINT HERE IS ASKED OF THE MODULE THAT BUILDS THE THING. Not one
+ * of them is a measurement taken off the centreline, and that is the whole
+ * point of this function, because both structures it reports moved this week:
+ *
+ *  - THE BRIDGE was tested against a hand-written `|x - BRIDGE[0]| <= 2.6 &&
+ *    |z - BRIDGE[1]| <= 16` box. The real running width is
+ *    `BRIDGE_NAV.halfWidth` = 1.90 m and the real plate is
+ *    `BRIDGE_NAV.halfLength` = 15.55 m, with 12 m of LEVEL STONE APRON past
+ *    each end. Measured against the published corridor on a 0.25 m grid, that
+ *    box was 169 m2 and 48 m2 of it was not on the bridge at all — 0.7 m
+ *    outboard of each handrail and 0.45 m past each plate end — so the hollow
+ *    deck answered steps taken on the paving beside it and in mid-air over the
+ *    channel. Worse in the other direction: of the 90 m2 of apron, 64 m2
+ *    reported GRASS (it reaches past the end of the promenade's paving, so
+ *    nothing else claimed it) and the other 22 m2 only came out stone by
+ *    accident, because it happens to fall within 6 m of the walkway polyline.
+ *    The aprons are stone, they are level (`APPROACH_RISE` derives to zero),
+ *    and they are now asked for rather than guessed at.
+ *  - THE JETTY answered `wood` everywhere. 91 m2 of its 571 m2 is the floating
+ *    PONTOON, which is timber on sealed drums with water against them and
+ *    sounds nothing like a plank 2.4 m over air. The gangway down to it is the
+ *    only slope on the structure, and stepping off the bottom of it onto the
+ *    float used to change nothing. `JETTY_ZONES` names the pontoon, so it is
+ *    now asked.
  */
 export function surfaceAt(x: number, z: number): Surface {
-  // The bridge deck, which runs across the channel along the walkway's axis.
-  if (Math.abs(x - BRIDGE[0]) <= BRIDGE_HALF_WIDTH && Math.abs(z - BRIDGE[1]) <= BRIDGE_HALF_LENGTH) {
-    return 'bridge'
-  }
   // The jetty, out over the water. Asked of the jetty module rather than
   // measured from the centreline: the deck is 6 m but the forecourt, the head
   // and the pontoon are 12, 12 and 3 m across, and a 3 m band down the middle
   // had two thirds of the structure sounding like grass.
-  if (inJettyFootprint(x, z)) return 'wood'
+  if (inJettyFootprint(x, z)) {
+    const frame = toJettyFrame(x, z)
+    for (const zone of JETTY_ZONES) {
+      if (frame[0] < zone.s0 || frame[0] > zone.s1) continue
+      if (frame[1] < zone.t0 || frame[1] > zone.t1) continue
+      // The gangway is a timber ramp hung off the head: fixed structure, so it
+      // reads with the deck and only the float itself is a float.
+      return zone.id === 'pontoon' ? 'pontoon' : 'wood'
+    }
+    // Inside the footprint but on none of the zones can only be a rounding
+    // error on a seam. `wood` is the right answer for every seam but the
+    // pontoon's, and the pontoon's is 14 m off the centreline.
+    return 'wood'
+  }
+  // The bridge: a hollow box deck between two level stone aprons.
+  if (inBridgeCorridor(x, z)) {
+    return Math.abs(z - BRIDGE_NAV.z) <= BRIDGE_NAV.halfLength ? 'bridge' : 'stone'
+  }
+  if (onBridgeApron(x, z)) return 'stone'
   // The promenade.
   if (distanceToPolyline(x, z, WALKWAY, false) <= WALKWAY_HALF_WIDTH) return 'stone'
+  // The park, in its own survey frame. Guarded by the park's own extent test
+  // so that the common case — anywhere else on the site — costs four compares
+  // rather than twenty discs and fourteen segments.
+  const veli = toVeli(x, z)
+  if (isInsidePark(veli[0], veli[1])) {
+    const built = parkSurfaceAt(veli[0], veli[1])
+    if (built) return built
+  }
   // The strip the water has wetted, on either bank.
   for (const ring of [CHANNEL, OPEN_WATER]) {
     if (distanceToPolyline(x, z, ring, true) <= SAND_BAND) return 'sand'
   }
-  // The park's own paths are stone, but at this scale the park reads as grass.
   return 'grass'
 }
 

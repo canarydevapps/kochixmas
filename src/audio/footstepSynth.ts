@@ -36,6 +36,26 @@ import type { Surface } from './sources'
 
 export const FOOTSTEP_VARIANTS = 6
 
+/**
+ * The first variant that is rendered SCUFFED — a long slide tail on the end of
+ * the impact, which is what a foot that is being pushed off rather than placed
+ * actually does.
+ *
+ * Why it is baked into the variants rather than layered on at playback: a scuff
+ * is a second sound event a few milliseconds after the strike, and the only way
+ * to add one at playback is a second one-shot. At a sprint's 3.4 steps a second
+ * with a 0.36 s tail that doubles the live voice count against a one-shot
+ * budget of `max(6, maxVoices/2)`, and the first thing to be refused once the
+ * budget is full is the next footstep. Rendering it into the buffer costs
+ * nothing at playback and cannot starve the thing it is decorating.
+ *
+ * `footsteps.ts` draws from [0, FOOTSTEP_SCUFF_FIRST) at a stroll and from
+ * [FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS) more and more often as the pace
+ * rises. Both bands hold at least two renderings, which is what lets the caller
+ * guarantee that no two consecutive steps use the same buffer.
+ */
+export const FOOTSTEP_SCUFF_FIRST = 4
+
 interface Mode {
   readonly hz: number
   readonly decay: number
@@ -69,12 +89,14 @@ interface StepRecipe {
 /**
  * The six surfaces. Tuned by ear against what each place actually is:
  *
- *   grass   the festival ground itself — dry December grass over packed earth
- *   stone   the promenade paving and the lanes
- *   sand    the strip the water has wetted, where the ground gives
- *   tar     metalled road (kept for when the streets come back)
- *   wood    the jetty's planks, suspended over water
- *   bridge  the arch bridge's deck — a hollow box that booms
+ *   grass    the festival ground itself — dry December grass over packed earth
+ *   stone    the promenade paving, the bridge's aprons and the park's paths
+ *   sand     the strip the water has wetted, and the park's sandpit
+ *   tar      metalled road (kept for when the streets come back)
+ *   wood     the jetty's planks, suspended over water
+ *   pontoon  the jetty's floating dock: the same planks on sealed floats
+ *   matting  the park's rubber safety surfacing, which absorbs everything
+ *   bridge   the arch bridge's deck — a hollow box that booms
  */
 const RECIPES: Readonly<Record<Surface, StepRecipe>> = {
   grass: {
@@ -168,6 +190,62 @@ const RECIPES: Readonly<Record<Surface, StepRecipe>> = {
       { hz: 521, decay: 0.07, amp: 0.16 },
     ],
   },
+  pontoon: {
+    /*
+     * A FLOAT, not a plank. The same timber as `wood`, but what is under it is
+     * a sealed drum half in the water instead of 2.4 m of air over a pile, and
+     * the difference is audible in three places:
+     *
+     *   - the thump is lower and longer: the float has mass and the water
+     *     holds it, so the deck moves under you instead of ringing;
+     *   - the modes are lower and HEAVILY damped — water against the skin is a
+     *     dissipative load, which is exactly the opposite of a plank over air;
+     *   - the peak is lower. A pontoon is not loud, it is deep.
+     */
+    seconds: 0.44,
+    peak: 0.6,
+    thumpHz: 68,
+    thumpDecay: 0.082,
+    thumpAmp: 0.74,
+    grainHz: 2900,
+    grainQ: 1.3,
+    grainAmp: 0.42,
+    grains: 3,
+    grainSpread: 0.012,
+    grainDecay: 0.006,
+    scuffHz: 2100,
+    scuffDecay: 0.036,
+    scuffAmp: 0.22,
+    modes: [
+      { hz: 96, decay: 0.21, amp: 0.6 },
+      { hz: 152, decay: 0.12, amp: 0.26 },
+      { hz: 247, decay: 0.055, amp: 0.1 },
+    ],
+  },
+  matting: {
+    /*
+     * Wet-pour rubber crumb, 40 mm over a sub-base. The quietest ground in the
+     * world and the only one with NOTHING in the top two octaves: the whole
+     * point of the material is that it converts the impact to heat. So: no
+     * grains (there is nothing loose on it), no modes (it cannot ring), a
+     * soft low slap and a short rubbery squeak on the slide.
+     */
+    seconds: 0.19,
+    peak: 0.3,
+    thumpHz: 82,
+    thumpDecay: 0.036,
+    thumpAmp: 0.62,
+    grainHz: 700,
+    grainQ: 0.7,
+    grainAmp: 0.2,
+    grains: 2,
+    grainSpread: 0.006,
+    grainDecay: 0.005,
+    scuffHz: 1100,
+    scuffDecay: 0.026,
+    scuffAmp: 0.3,
+    modes: [],
+  },
   bridge: {
     seconds: 0.5,
     peak: 0.78,
@@ -220,6 +298,13 @@ export function renderFootstep(sampleRate: number, surface: Surface, variant: nu
     }
   }
 
+  // A scuffed rendering slides longer and louder off the same impact. Applied
+  // to the RECIPE rather than mixed in afterwards so the normalisation below
+  // still sees one event and the peak stays where the surface says it is.
+  const scuffed = variant >= FOOTSTEP_SCUFF_FIRST
+  const scuffDecay = r.scuffDecay * (scuffed ? 2.4 : 1)
+  const scuffAmp = r.scuffAmp * (scuffed ? 1.7 : 1)
+
   const grainBand = createResonator(r.grainHz, r.grainQ, sampleRate)
   const scuffA = onePoleCoefficient(r.scuffHz, sampleRate)
   const thumpA = onePoleCoefficient(r.thumpHz * 2.2, sampleRate)
@@ -249,8 +334,8 @@ export function renderFootstep(sampleRate: number, surface: Surface, variant: nu
 
     // 4. Scuff: starts a few milliseconds late, which is the foot settling.
     scuff = scuff * scuffA + white * (1 - scuffA)
-    const slide = Math.min(1, t / 0.012) * Math.exp(-t / r.scuffDecay)
-    v += scuff * slide * r.scuffAmp * 3
+    const slide = Math.min(1, t / 0.012) * Math.exp(-t / scuffDecay)
+    v += scuff * slide * scuffAmp * 3
 
     // A 1 ms fade-in kills the DC step that a buffer starting mid-noise makes.
     out[i] = v * Math.min(1, t / 0.001)

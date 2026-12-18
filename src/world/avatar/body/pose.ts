@@ -16,11 +16,16 @@
  *           Mirrored per side by the skeleton. For spine/chest/head, positive
  *           means leaning to the avatar's own right.
  *  - yaw    positive turns to the avatar's left.
- * Radians everywhere; `hipsOffsetY` is metres.
+ * Radians everywhere; `hipsOffsetX` and `hipsOffsetY` are metres.
  */
 
 export const POSE_KEYS = [
-  /* pelvis */
+  /* pelvis. `hipsOffsetX` is lateral: a walking pelvis does not just bob, it
+   * also shifts about 2 cm toward whichever foot is carrying the weight, and
+   * without that the body reads as sliding along a rail. Positive is the
+   * avatar's own right. The leg solver is given it, so it never moves a
+   * planted foot. */
+  'hipsOffsetX',
   'hipsOffsetY',
   'hipsPitch',
   'hipsRoll',

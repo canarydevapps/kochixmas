@@ -138,5 +138,8 @@ export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
     })
   }
 
-  return { boxes, cylinders }
+  // No prisms: every footprint in the park is either on the grid or a circle.
+  // The runs that are not — the bridge parapets, the jetty rails — come from
+  // `worldObstacles`, which reads them from the navigation module's own table.
+  return { boxes, cylinders, prisms: [] }
 }

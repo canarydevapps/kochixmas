@@ -63,6 +63,8 @@ export type PlaceholderId =
   | 'step_sand'
   | 'step_tar'
   | 'step_wood'
+  | 'step_pontoon'
+  | 'step_matting'
   | 'step_bridge'
 
 /**
@@ -336,6 +338,8 @@ const RENDERERS: Record<PlaceholderId, Renderer> = {
   step_sand: (sr, v) => renderFootstep(sr, 'sand', v),
   step_tar: (sr, v) => renderFootstep(sr, 'tar', v),
   step_wood: (sr, v) => renderFootstep(sr, 'wood', v),
+  step_pontoon: (sr, v) => renderFootstep(sr, 'pontoon', v),
+  step_matting: (sr, v) => renderFootstep(sr, 'matting', v),
   step_bridge: (sr, v) => renderFootstep(sr, 'bridge', v),
 }
 
@@ -354,6 +358,8 @@ export const PLACEHOLDER_LOOPS: Readonly<Record<PlaceholderId, boolean>> = {
   step_sand: false,
   step_tar: false,
   step_wood: false,
+  step_pontoon: false,
+  step_matting: false,
   step_bridge: false,
 }
 

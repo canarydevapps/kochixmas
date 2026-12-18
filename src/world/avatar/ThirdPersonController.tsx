@@ -4,7 +4,7 @@ import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
 import type { InstancedMesh, Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
 import AvatarRig, { AVATAR_BASE_HEIGHT, avatarScaleFor } from './AvatarRig'
-import { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
+import { SPEED_RAMP, SPRINT_SPEED, speedForHold, stepSpeed } from './speed'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
 import {
   JOG_SPEED,
@@ -14,6 +14,8 @@ import {
   updateAnimator,
 } from './animations'
 import type { AvatarAnimState, AvatarEmote } from './animations'
+import { applyFootIK, createFootIKState } from './body/footIK'
+import type { FootIKContext, SurfaceProbe } from './body/footIK'
 import { pollGamepad, useAvatarInput } from '../../avatar/useAvatarInput'
 import {
   FOLLOW_CAMERA,
@@ -26,12 +28,17 @@ import { buildVeliCameraObstacles } from './camera/festivalObstacles'
 import {
   EMPTY_OBSTACLES,
   createObstacleIndex,
+  mergeObstacles,
   offsetObstacles,
 } from './camera/obstacles'
 import type { ObstacleSet } from './camera/obstacles'
+import { buildWorldCameraObstacles } from './camera/worldObstacles'
 import {
+  bridgeHeightAt,
+  buildFestivalSolids,
   createGroundSample,
   createPlayerMove,
+  jettyHeightAt,
   PLAYER_RADIUS,
   type PlayerNav,
 } from '../navigation'
@@ -98,9 +105,9 @@ export const AVATAR_MOTION = {
   sprintTurnSmoothing: 0.2,
   /** Hard cap on turn rate, radians/second. About one turn per second. */
   maxTurnRate: 7.5,
-  /** Speed ramps, so the gait never has to jump a cadence. */
-  accelDamping: 9,
-  decelDamping: 14,
+  /* Acceleration and braking are NOT here. They are `BODY_ACCEL` in ./speed,
+   * as real m/s^2 with a rate limit, so that the stopping distance is a number
+   * a test can assert instead of a damping constant nobody can read. */
   /** Below this the avatar is treated as standing still. */
   movingThreshold: 0.12,
 }
@@ -211,9 +218,6 @@ export type ThirdPersonControllerProps = {
   ref?: Ref<ThirdPersonHandle>
 }
 
-/** Frame-rate independent easing factor — vital when mobile drops to 30 fps. */
-const damp = (rate: number, dt: number) => 1 - Math.exp(-rate * dt)
-
 /* ------------------------------------------------------------------ *
  * Camera shake, as module state so fireworks and speakers can trigger
  * it without anybody threading a ref through the scene graph.
@@ -293,6 +297,17 @@ export { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
  * has to be carried by the same offset — derived from the two modules' own
  * idea of where the rain tree stands rather than copied, so it cannot drift.
  */
+/**
+ * The surface a piece of scenery is PLANTED on, for the camera's obstacle
+ * table. The bridge's parapets stand on its deck and the jetty's railings on
+ * its pier, and both decks are free to move vertically whenever the composition
+ * changes — the bridge has already been at 2.4 m and is flush today — so the
+ * band each railing occupies is asked of the same two functions the player's
+ * feet are, rather than written down.
+ */
+const groundSurfaceAt = (x: number, z: number): number =>
+  bridgeHeightAt(x, z) ?? jettyHeightAt(x, z) ?? 0
+
 export const VELI_SITE_OFFSET: readonly [number, number] = [
   SITE_TREE[0] - PARK_TREE.x,
   SITE_TREE[1] - PARK_TREE.z,
@@ -372,6 +387,40 @@ export default function ThirdPersonController({
   const frameTime = useRef(0)
 
   const animator = useMemo(() => createAnimator('idle'), [])
+  /**
+   * Foot grounding. Scoped to the player and to the player only: the crowd
+   * shares this skeleton and 880 agents' worth of surface probes and leg
+   * re-solves is the frame budget, for feet nobody is looking at.
+   */
+  const footIK = useMemo(() => createFootIKState(), [])
+  // A ref and not a memo: it is rewritten every frame, which is what a ref is
+  // for and what the immutability lint asks for.
+  const footIKContext = useRef<FootIKContext>({
+    originX: 0,
+    originY: 0,
+    originZ: 0,
+    yaw: 0,
+    scale: 1,
+    probe: () => null,
+  })
+  // Its own GroundSample, not the one the move reads: the probe runs ten times
+  // a frame and would otherwise leave `groundSample.speedScale` describing
+  // whatever is under the left heel.
+  const probeSample = useMemo(() => createGroundSample(), [])
+  const probeGround = useMemo<SurfaceProbe>(
+    () => (x: number, z: number) => {
+      // Without a nav there is still the simple height callback the previews
+      // and the tests use; without either there is no surface to meet.
+      if (!nav) return groundHeightAt ? groundHeightAt(x, z) : null
+      // `standable` is the navigation layer's own verdict and the only one:
+      // `groundAt` sets it true on the bridge deck, its aprons and every part
+      // of the jetty including the gangway and the pontoon, and false over
+      // water and off the terrain. No height is derived here — see footIK.ts.
+      const sample = nav.groundAt(x, z, probeSample)
+      return sample.standable ? sample.y : null
+    },
+    [nav, groundHeightAt, probeSample],
+  )
   const colliders = useRef<Object3D[]>([])
   const colliderAge = useRef(Infinity)
   const raycaster = useMemo(() => new Raycaster(), [])
@@ -395,15 +444,55 @@ export default function ThirdPersonController({
       cameraObstacles === false
         ? EMPTY_OBSTACLES
         : cameraObstacles === true
-          ? offsetObstacles(
-              buildVeliCameraObstacles(),
-              VELI_SITE_OFFSET[0],
-              VELI_SITE_OFFSET[1],
+          ? mergeObstacles(
+              offsetObstacles(
+                buildVeliCameraObstacles(),
+                VELI_SITE_OFFSET[0],
+                VELI_SITE_OFFSET[1],
+              ),
+              /*
+               * Everything OUTSIDE the park, read from the solids the player
+               * already collides with rather than typed out a second time: the
+               * bridge parapets and its four viewing bays, the jetty's railings
+               * and ticket kiosk, the stalls, the promenade's lamps and benches.
+               * None of it was in the camera's table before — measured as the
+               * lens passing 196 mm into the kiosk on an ordinary walk out to
+               * the pier. `buildFestivalSolids` costs ~19 ms once, at mount,
+               * against a nav build that is already an order of magnitude more.
+               */
+              buildWorldCameraObstacles(buildFestivalSolids(), {
+                // Railings sit on the deck, not on the water.
+                baseAt: groundSurfaceAt,
+              }),
             )
           : cameraObstacles
     return createObstacleIndex(source)
   }, [cameraObstacles])
   const obstacleAge = useRef(Infinity)
+
+  /**
+   * Ground height anywhere, for keeping the LENS off the floor.
+   *
+   * The rig used to clamp the lens against the ground under the CHARACTER,
+   * which is the same number on the flat and 0.70 m wrong at the far end of a
+   * 3.6 m boom on the jetty's 1:5.16 gangway — 0.20 m more than the whole
+   * ground clearance, which is 0.20 m of deck straight through the lens.
+   *
+   * Its own `GroundSample`, deliberately: sharing the movement solver's would
+   * have the camera overwrite `speedScale` halfway through the frame that reads
+   * it, and the avatar would walk at the speed of whatever the lens is over.
+   */
+  const lensGround = useMemo(() => {
+    const sample = createGroundSample()
+    return (x: number, z: number): number => {
+      if (nav) {
+        nav.groundAt(x, z, sample)
+        return sample.y
+      }
+      return groundHeightAt ? groundHeightAt(x, z) : spawn[1]
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav, groundHeightAt])
 
   const cameraInput = useMemo<FollowCameraInput>(
     () => ({
@@ -624,9 +713,9 @@ export default function ThirdPersonController({
       }
     }
 
-    const rate =
-      targetSpeed > speed.current ? AVATAR_MOTION.accelDamping : AVATAR_MOTION.decelDamping
-    speed.current += (targetSpeed - speed.current) * damp(rate, dt)
+    // Rate-limited, not just damped: see BODY_ACCEL in ./speed. The plain
+    // exponential this replaces pulled a 5.4 m/s sprint up inside one stride.
+    speed.current = stepSpeed(speed.current, targetSpeed, dt)
     if (speed.current < 0.02) speed.current = 0
 
     // Travel along the BODY's forward vector — never sideways.
@@ -680,9 +769,26 @@ export default function ThirdPersonController({
     // sustained 0.9 rad/s turn, because the solver pins feet in BODY space
     // and cannot hold them still in the world while the pelvis rotates over
     // them. With it, 0.012 m/s -- and the body leans into corners.
+    // The last two arguments are the body's world origin, and they are what
+    // make `animator.gait.plants` carry world positions: the footstep audio
+    // needs to know WHERE a foot landed, not only that one did.
     const pose = updateAnimator(
       animator, nextState, speed.current / rigScale, dt, time, undefined, heading.value,
+      position.x, position.z,
     )
+
+    // Then put the feet on the surface that is actually under them. Layered
+    // over the gait rather than inside it: the gait walks on a plane at the
+    // root's own y, which is right about the promenade and 13 cm out at each
+    // end of a foot on the jetty's 1 : 5.16 gangway.
+    const ground = footIKContext.current
+    ground.originX = position.x
+    ground.originY = position.y
+    ground.originZ = position.z
+    ground.yaw = heading.value
+    ground.scale = rigScale
+    ground.probe = probeGround
+    applyFootIK(pose, animator.gait, ground, footIK, dt)
 
     const rigHandle = rig.current
     if (rigHandle) {
@@ -711,6 +817,7 @@ export default function ThirdPersonController({
     cameraInput.topSpeed = SPRINT_SPEED
     cameraInput.zoom = zoom.current
     cameraInput.time = time
+    cameraInput.groundAt = lensGround
 
     updateFollowCamera(rigCamera, settings, cameraInput, dt, obstacleIndex.active)
 

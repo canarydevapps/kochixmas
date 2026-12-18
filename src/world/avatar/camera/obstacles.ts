@@ -49,12 +49,48 @@ export type CameraCylinder = {
   label: string
 }
 
+/**
+ * An ORIENTED box: a rectangle in plan, turned by `(cu, su)`, extruded between
+ * `bottom` and `top`.
+ *
+ * Added because the world the camera now has to stay out of is mostly made of
+ * RUNS — bridge parapets, jetty railings, the queue rail, the hedge — and
+ * `navigation/festivalSolids` publishes those as capsules at whatever angle the
+ * survey put them. Taking the axis-aligned hull of a 6 m capsule lying at 45
+ * degrees walls off a 6 x 6 m square of empty air, which is how you get a
+ * camera that dives for no visible reason halfway along a jetty. `(cu, su)` is
+ * the unit direction of the local +u axis; +v is `(-su, cu)` — the same
+ * convention `Solid`'s oriented box uses, so no frame is converted twice.
+ */
+export type CameraPrism = {
+  x: number
+  z: number
+  /** Half extents along local +u and +v. */
+  hu: number
+  hv: number
+  cu: number
+  su: number
+  bottom: number
+  top: number
+  label: string
+}
+
 export type ObstacleSet = {
   boxes: readonly CameraBox[]
   cylinders: readonly CameraCylinder[]
+  prisms: readonly CameraPrism[]
 }
 
-export const EMPTY_OBSTACLES: ObstacleSet = { boxes: [], cylinders: [] }
+export const EMPTY_OBSTACLES: ObstacleSet = { boxes: [], cylinders: [], prisms: [] }
+
+/**
+ * How many primitives a set holds. The update loop tests this once rather than
+ * asking each array in turn in five different places — which is how a third
+ * array came to be silently skipped by the first two casts when it was added.
+ */
+export function obstacleCount(set: ObstacleSet): number {
+  return set.boxes.length + set.cylinders.length + set.prisms.length
+}
 
 /** Exact signed distance from a point to a box: negative inside. */
 export function boxDistance(box: CameraBox, x: number, y: number, z: number): number {
@@ -89,9 +125,33 @@ export function cylinderDistance(
   return outside + inside
 }
 
+/** Exact signed distance from a point to an oriented prism: negative inside. */
+export function prismDistance(
+  prism: CameraPrism,
+  x: number,
+  y: number,
+  z: number,
+): number {
+  // Into the prism's own frame. The transform is a rotation about y, so it
+  // preserves distance and the box formula below needs no correction.
+  const fx = x - prism.x
+  const fz = z - prism.z
+  const u = fx * prism.cu + fz * prism.su
+  const v = -fx * prism.su + fz * prism.cu
+  const qu = Math.abs(u) - prism.hu
+  const qy = Math.max(prism.bottom - y, y - prism.top)
+  const qv = Math.abs(v) - prism.hv
+  const ou = qu > 0 ? qu : 0
+  const oy = qy > 0 ? qy : 0
+  const ov = qv > 0 ? qv : 0
+  const outside = Math.sqrt(ou * ou + oy * oy + ov * ov)
+  const inside = Math.min(Math.max(qu, qy, qv), 0)
+  return outside + inside
+}
+
 /**
  * Distance from a point to the nearest surface in the set, negative when the
- * point is inside something. Zero allocation: it is a loop over two arrays.
+ * point is inside something. Zero allocation: it is a loop over three arrays.
  */
 export function obstacleDistance(
   set: ObstacleSet,
@@ -100,13 +160,17 @@ export function obstacleDistance(
   z: number,
 ): number {
   let best = Number.POSITIVE_INFINITY
-  const { boxes, cylinders } = set
+  const { boxes, cylinders, prisms } = set
   for (let i = 0; i < boxes.length; i++) {
     const d = boxDistance(boxes[i], x, y, z)
     if (d < best) best = d
   }
   for (let i = 0; i < cylinders.length; i++) {
     const d = cylinderDistance(cylinders[i], x, y, z)
+    if (d < best) best = d
+  }
+  for (let i = 0; i < prisms.length; i++) {
+    const d = prismDistance(prisms[i], x, y, z)
     if (d < best) best = d
   }
   return best
@@ -133,6 +197,13 @@ export function nearestObstacleLabel(
     if (d < best) {
       best = d
       label = cylinder.label
+    }
+  }
+  for (const prism of set.prisms) {
+    const d = prismDistance(prism, x, y, z)
+    if (d < best) {
+      best = d
+      label = prism.label
     }
   }
   return label
@@ -274,6 +345,92 @@ function rayCylinder(
 }
 
 /**
+ * Entry distance of a ray into an oriented prism, or Infinity if it misses.
+ *
+ * The same three-slab test as `rayBox`, run in the prism's own frame. Rotating
+ * the ray about y keeps the direction unit length, so the parameter `t` it
+ * returns is still a distance in world metres and needs no rescaling.
+ */
+function rayPrism(
+  prism: CameraPrism,
+  grow: number,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDistance: number,
+): number {
+  const fx = ox - prism.x
+  const fz = oz - prism.z
+  const ou = fx * prism.cu + fz * prism.su
+  const ov = -fx * prism.su + fz * prism.cu
+  const du = dx * prism.cu + dz * prism.su
+  const dv = -dx * prism.su + dz * prism.cu
+
+  let enter = 0
+  let exit = maxDistance
+
+  // u
+  const hu = prism.hu + grow
+  if (du === 0) {
+    if (ou < -hu || ou > hu) return Number.POSITIVE_INFINITY
+  } else {
+    const inv = 1 / du
+    let t0 = (-hu - ou) * inv
+    let t1 = (hu - ou) * inv
+    if (t0 > t1) {
+      const swap = t0
+      t0 = t1
+      t1 = swap
+    }
+    if (t0 > enter) enter = t0
+    if (t1 < exit) exit = t1
+    if (enter > exit) return Number.POSITIVE_INFINITY
+  }
+
+  // y
+  if (dy === 0) {
+    if (oy < prism.bottom - grow || oy > prism.top + grow) {
+      return Number.POSITIVE_INFINITY
+    }
+  } else {
+    const inv = 1 / dy
+    let t0 = (prism.bottom - grow - oy) * inv
+    let t1 = (prism.top + grow - oy) * inv
+    if (t0 > t1) {
+      const swap = t0
+      t0 = t1
+      t1 = swap
+    }
+    if (t0 > enter) enter = t0
+    if (t1 < exit) exit = t1
+    if (enter > exit) return Number.POSITIVE_INFINITY
+  }
+
+  // v
+  const hv = prism.hv + grow
+  if (dv === 0) {
+    if (ov < -hv || ov > hv) return Number.POSITIVE_INFINITY
+  } else {
+    const inv = 1 / dv
+    let t0 = (-hv - ov) * inv
+    let t1 = (hv - ov) * inv
+    if (t0 > t1) {
+      const swap = t0
+      t0 = t1
+      t1 = swap
+    }
+    if (t0 > enter) enter = t0
+    if (t1 < exit) exit = t1
+    if (enter > exit) return Number.POSITIVE_INFINITY
+  }
+
+  return enter
+}
+
+/**
  * Sweep a ball of `radius` along a ray and return how far it travels before it
  * first touches scenery — or `maxDistance` if it never does.
  *
@@ -309,8 +466,12 @@ export function sphereCast(
   if (!(maxDistance > 0)) return 0
 
   let nearest = maxDistance
-  const { boxes, cylinders } = set
+  const { boxes, cylinders, prisms } = set
 
+  for (let i = 0; i < prisms.length; i++) {
+    const t = rayPrism(prisms[i], radius, originX, originY, originZ, dirX, dirY, dirZ, nearest)
+    if (t < nearest) nearest = t
+  }
   for (let i = 0; i < boxes.length; i++) {
     const t = rayBox(boxes[i], radius, originX, originY, originZ, dirX, dirY, dirZ, nearest)
     if (t < nearest) nearest = t
@@ -340,11 +501,13 @@ export function sphereCast(
 export function mergeObstacles(...sets: readonly ObstacleSet[]): ObstacleSet {
   const boxes: CameraBox[] = []
   const cylinders: CameraCylinder[] = []
+  const prisms: CameraPrism[] = []
   for (const set of sets) {
     boxes.push(...set.boxes)
     cylinders.push(...set.cylinders)
+    prisms.push(...set.prisms)
   }
-  return { boxes, cylinders }
+  return { boxes, cylinders, prisms }
 }
 
 /** Shift a whole set, for a cluster carried onto the site by a group offset. */
@@ -362,6 +525,11 @@ export function offsetObstacles(set: ObstacleSet, dx: number, dz: number): Obsta
       ...cylinder,
       x: cylinder.x + dx,
       z: cylinder.z + dz,
+    })),
+    prisms: set.prisms.map((prism) => ({
+      ...prism,
+      x: prism.x + dx,
+      z: prism.z + dz,
     })),
   }
 }
@@ -389,7 +557,8 @@ export type ObstacleIndex = {
 export function createObstacleIndex(source: ObstacleSet): ObstacleIndex {
   const boxes: CameraBox[] = []
   const cylinders: CameraCylinder[] = []
-  const active: ObstacleSet = { boxes, cylinders }
+  const prisms: CameraPrism[] = []
+  const active: ObstacleSet = { boxes, cylinders, prisms }
 
   return {
     active,
@@ -397,6 +566,18 @@ export function createObstacleIndex(source: ObstacleSet): ObstacleIndex {
     refresh(x, z, radius) {
       boxes.length = 0
       cylinders.length = 0
+      prisms.length = 0
+
+      for (const prism of source.prisms) {
+        // Plan distance to the oriented rectangle, in its own frame.
+        const fx = x - prism.x
+        const fz = z - prism.z
+        const u = Math.abs(fx * prism.cu + fz * prism.su) - prism.hu
+        const v = Math.abs(-fx * prism.su + fz * prism.cu) - prism.hv
+        const du = u > 0 ? u : 0
+        const dv = v > 0 ? v : 0
+        if (du * du + dv * dv <= radius * radius) prisms.push(prism)
+      }
 
       for (const box of source.boxes) {
         // Plan distance from the point to the rectangle, ignoring height: a

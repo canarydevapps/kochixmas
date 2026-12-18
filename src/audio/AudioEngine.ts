@@ -85,6 +85,18 @@ export interface OneShotOptions {
    * walking sounds like on headphones.
    */
   readonly pan?: number
+  /**
+   * Which rendering of a multi-variant placeholder to use, instead of letting
+   * the engine roll for one. Taken modulo the variant count, so a caller may
+   * pass a rolling counter.
+   *
+   * Exists for the FEET. A random pick repeats itself one time in six, and two
+   * identical footsteps in a row is the machine-gun artefact the whole variant
+   * mechanism was built to remove — at a sprint it happens about every two
+   * seconds. The caller is the only one that knows what it played last, so the
+   * caller is the only one that can guarantee not playing it twice.
+   */
+  readonly variant?: number
 }
 
 export interface EngineStats {
@@ -433,11 +445,17 @@ export class AudioEngine {
   }
 
   /** Which rendering of this source to play next. Uniform over the variants. */
-  private pickVariant(id: SourceId): number {
+  private pickVariant(id: SourceId, requested?: number): number {
     const def = SOURCES[id]
     if (def.url || !def.placeholder) return 0
     const count = placeholderVariants(def.placeholder)
-    return count <= 1 ? 0 : Math.floor(Math.random() * count)
+    if (count <= 1) return 0
+    if (requested !== undefined && Number.isFinite(requested)) {
+      // Double modulo: a negative or over-large request wraps into range
+      // rather than indexing off the end of the cache and rendering nothing.
+      return ((Math.floor(requested) % count) + count) % count
+    }
+    return Math.floor(Math.random() * count)
   }
 
   /**
@@ -756,7 +774,7 @@ export class AudioEngine {
     const bus = this.buses.get(def.bus)
     if (!bus) return false
     if (this.oneShotCount >= Math.max(6, Math.floor(this.maxVoices / 2))) return false
-    const buffer = this.bufferFor(id, this.pickVariant(id))
+    const buffer = this.bufferFor(id, this.pickVariant(id, opts.variant))
     if (!buffer) return false
 
     const x = opts.x ?? this.listener.x

@@ -57,3 +57,53 @@ export function speedForHold(
   const t = (heldSeconds - SPEED_RAMP.jogAt) / (SPEED_RAMP.sprintAt - SPEED_RAMP.jogAt)
   return jog + (sprint - jog) * t * t * (3 - 2 * t)
 }
+
+/* ------------------------------------------------------------------ *
+ * Getting going, and pulling up
+ * ------------------------------------------------------------------ */
+
+/**
+ * How hard a body may change its ground speed, metres per second squared.
+ *
+ * Not a tuning preference — a measurement. A person accelerating from a stand
+ * gets about 4.5 m/s^2 out of the first couple of steps, and braking from a run
+ * is the harder of the two at around 6: you can plant a heel and pull up faster
+ * than you can push off. Anything past that is not a body, it is a cursor.
+ *
+ * WHY THIS IS A RATE LIMIT AND NOT A DAMPING CONSTANT. The exponential this
+ * replaces reached 0.02 m/s from a 5.4 m/s sprint in 0.35 s and 0.46 m — that
+ * is 15 m/s^2, one and a half g, and it stopped the body inside a SINGLE SPRINT
+ * STRIDE. No cadence, no settle and no amount of foot pinning can make that
+ * look like a person stopping, because a person stopping takes two or three
+ * steps to do it. With the limit, the same stop takes 0.9 s and 2.5 m, which is
+ * two sprint strides, which is what it costs.
+ */
+export const BODY_ACCEL = {
+  /** Pushing off. */
+  accelerate: 4.5,
+  /** Pulling up. Braking beats pushing off, on real legs. */
+  brake: 6,
+  /** The exponential underneath, so small corrections stay smooth. */
+  accelDamping: 9,
+  decelDamping: 14,
+} as const
+
+const clamp = (value: number, min: number, max: number): number =>
+  value < min ? min : value > max ? max : value
+
+/**
+ * Advance a ground speed one frame toward `target`.
+ *
+ * Exponential approach, rate-limited. The exponential is what keeps a small
+ * correction — easing round a corner, crossing onto sand — from arriving as a
+ * ramp; the limit is what stops a sprint dead. Pure, so the whole stopping
+ * distance is a thing a test can assert rather than a thing a player notices.
+ */
+export function stepSpeed(current: number, target: number, dt: number): number {
+  if (!(dt > 0) || !Number.isFinite(dt)) return current
+  const rising = target > current
+  const damping = rising ? BODY_ACCEL.accelDamping : BODY_ACCEL.decelDamping
+  const limit = (rising ? BODY_ACCEL.accelerate : BODY_ACCEL.brake) * dt
+  const eased = (target - current) * (1 - Math.exp(-damping * dt))
+  return current + clamp(eased, -limit, limit)
+}

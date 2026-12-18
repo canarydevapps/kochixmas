@@ -66,17 +66,40 @@ export type SourceId =
   | 'footstep_grass'
   | 'footstep_stone'
   | 'footstep_wood'
+  | 'footstep_pontoon'
+  | 'footstep_matting'
   | 'footstep_bridge'
   | 'firework_crack'
   | 'firework_boom'
 
 /**
- * Surfaces the ground can be made of, for footsteps. `wood` is the jetty's
- * planks and `bridge` the arch bridge's hollow deck — both of which are over
- * water and sound nothing like the paving either side of them, which is the
- * whole reason they are their own surfaces.
+ * Surfaces the ground can be made of, for footsteps.
+ *
+ * A surface earns its own entry when it sounds NOTHING like its neighbours, so
+ * that walking from one onto the other is audible. Four of the eight are here
+ * for that reason and each is a structure you can see:
+ *
+ *   wood     the jetty's fixed timber — planks on piles, 2.4 m of air below
+ *   pontoon  the jetty's FLOATING dock — the same timber on sealed floats,
+ *            which is a drum with water against its skin, not a plank on a
+ *            joist. Stepping off the gangway onto it is a real change and it
+ *            used to be silent, because the whole pier reported `wood`.
+ *   bridge   the arch bridge's hollow box deck, which answers every step
+ *   matting  the park's rubber safety surfacing under the play equipment: the
+ *            deadest ground in the world, and reported as grass until now
+ *
+ * `tar` has no ground anywhere in the composed scene (the street network is not
+ * mounted) and is kept for when the streets come back.
  */
-export type Surface = 'tar' | 'sand' | 'grass' | 'stone' | 'wood' | 'bridge'
+export type Surface =
+  | 'tar'
+  | 'sand'
+  | 'grass'
+  | 'stone'
+  | 'wood'
+  | 'pontoon'
+  | 'matting'
+  | 'bridge'
 
 export const FOOTSTEP_BY_SURFACE: Readonly<Record<Surface, SourceId>> = {
   tar: 'footstep_tar',
@@ -84,6 +107,8 @@ export const FOOTSTEP_BY_SURFACE: Readonly<Record<Surface, SourceId>> = {
   grass: 'footstep_grass',
   stone: 'footstep_stone',
   wood: 'footstep_wood',
+  pontoon: 'footstep_pontoon',
+  matting: 'footstep_matting',
   bridge: 'footstep_bridge',
 }
 
@@ -458,6 +483,32 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     gain: 0.62,
     maxVoices: 6,
     note: 'SYNTHESISED. The jetty planks, suspended over water: a struck object with pitch.',
+  },
+  footstep_pontoon: {
+    id: 'footstep_pontoon',
+    url: null,
+    placeholder: 'step_pontoon',
+    near: 1.5,
+    far: 22,
+    loop: false,
+    bus: 'sfx',
+    gain: 0.64,
+    maxVoices: 6,
+    note: 'SYNTHESISED. The floating dock at the jetty head: timber over sealed floats with water against them, so it booms lower and longer than the fixed deck and the ring is damped rather than bright.',
+  },
+  footstep_matting: {
+    id: 'footstep_matting',
+    url: null,
+    placeholder: 'step_matting',
+    near: 1.2,
+    // The quietest footstep in the world, and the shortest-carrying: rubber
+    // crumb absorbs rather than radiates. That is the whole point of it.
+    far: 9,
+    loop: false,
+    bus: 'sfx',
+    gain: 0.34,
+    maxVoices: 6,
+    note: 'SYNTHESISED. Wet-pour rubber safety surfacing under the park play equipment: a dull, dead slap with no grain and no ring.',
   },
   footstep_bridge: {
     id: 'footstep_bridge',

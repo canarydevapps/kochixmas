@@ -211,6 +211,7 @@ export function createJointTree(): { root: Group; joints: JointMap } {
 export function applyPoseToJoints(joints: JointMap, pose: AvatarPose): void {
   const hips = joints.hips
   if (hips) {
+    hips.position.x = pose.hipsOffsetX
     hips.position.y = HIP_HEIGHT + pose.hipsOffsetY
     hips.rotation.set(-pose.hipsPitch, pose.hipsYaw, -pose.hipsRoll)
   }

@@ -30,12 +30,12 @@
  */
 
 import type { ObstacleSet } from './obstacles'
-import { EMPTY_OBSTACLES, obstacleDistance, sphereCast } from './obstacles'
+import { EMPTY_OBSTACLES, obstacleCount, obstacleDistance, sphereCast } from './obstacles'
 import type { Spring } from './spring'
 import {
   clamp,
   createSpring,
-  easeOutOnly,
+  dampFactor,
   shortestAngle,
   snapSpring,
   stepAngleLag,
@@ -164,6 +164,18 @@ export type FollowCameraInput = {
   zoom: number
   /** Elapsed seconds; only differences are used. */
   time: number
+  /**
+   * Ground height anywhere, for keeping the LENS clear of the floor.
+   *
+   * `groundY` is the floor under the CHARACTER, and on the flat the two are the
+   * same thing. On a grade they are not, and the difference is a camera that
+   * clips the deck: walking down the jetty's 1:5.16 gangway the ground behind
+   * the player is 0.70 m higher than the ground under them over a 3.6 m boom,
+   * which is 0.20 m more than the whole ground clearance. Optional, because a
+   * caller with no terrain function at all should still get a working camera —
+   * it then falls back to `groundY`, which is what the rig did before.
+   */
+  groundAt?: (x: number, z: number) => number
 }
 
 export type FollowCameraState = {
@@ -199,6 +211,24 @@ export type FollowCameraState = {
   /** Current boom length after collision, and how long it has been clear. */
   boom: number
   clearFor: number
+  /**
+   * Metres the boom is currently held IN below what the framing asked for.
+   *
+   * The collision channel used to be expressed as an absolute boom length that
+   * eased towards whatever was allowed. That conflated two completely different
+   * things: a wall shortening the boom, which must bite instantly and relax
+   * slowly, and the shot opening out with speed, which is already smooth
+   * because it hangs off the gait spring. Winding up to a sprint lengthens the
+   * boom by 1.5 m, so EVERY departure from a standstill looked to that code
+   * like a wall that had just cleared — and the boom spent the whole run
+   * crawling out behind the framing at 1.8 e-folds a second, under a
+   * first-order ease that is only exact for a target holding still. Measured as
+   * 6.1 mm of the 9.9 mm total 30-vs-60 Hz divergence, and as a dead feed-
+   * forward channel (`lengthVel` was permanently zero), which is where the
+   * 50 mm of settle-back after a stop came from. Tracking the DEFICIT separates
+   * them: the framing passes straight through, collision still eases.
+   */
+  boomDeficit: number
 
   /** Set to snap everything into place on the next update. */
   needsSnap: boolean
@@ -210,10 +240,25 @@ export type FollowCameraState = {
   prevSpeedTarget: number
   prevOrbitYaw: number
   prevPitchTarget: number
+  /** Last frame's body speed, so the body velocity can be read at the interval
+   *  MIDPOINT rather than at its end. See `updateFollowCamera`. */
+  prevSpeed: number
+  /** Last frame's feet height, for the character's VERTICAL velocity. Walking a
+   *  grade moves the aim point up or down and the eye has to be told. */
+  prevY: number
 
   /** Diagnostics: the last distance collision asked for, and the raw desire. */
   desiredBoom: number
   collidedBoom: number
+  /**
+   * Where the lens wanted to be this frame, before the follow springs. On the
+   * state rather than in a module-scoped scratch variable so a test can ask
+   * whether the springs ever went PAST their own target — which is the only
+   * honest statement of "no overshoot" for a rig whose target moves.
+   */
+  wantX: number
+  wantY: number
+  wantZ: number
 }
 
 /**
@@ -227,6 +272,13 @@ const MAX_HEADING_RATE = 8
 const MAX_GAIT_RATE = 30
 /** Radians a second of hand-driven orbit that still counts as a real spin. */
 const MAX_ORBIT_RATE = 12
+/** Metres a second of climb that is still a person on a ramp, not a teleport.
+ *  The steepest surface in the world is the jetty gangway at 1:5.16, which at a
+ *  5.4 m/s sprint is 1.05 m/s; 6 leaves room for whatever is built next. */
+const MAX_RISE_RATE = 6
+/** How far inside its own ball a sphere cast's origin has to be before the cast
+ *  is abandoned rather than shrunk. One centimetre. */
+const CAST_MARGIN = 0.01
 
 export function createFollowCamera(
   cfg: FollowCameraConfig = FOLLOW_CAMERA,
@@ -256,14 +308,20 @@ export function createFollowCamera(
 
     boom: cfg.distance,
     clearFor: 0,
+    boomDeficit: 0,
 
     needsSnap: true,
     prevHeading: heading,
     prevSpeedTarget: 0,
     prevOrbitYaw: heading,
     prevPitchTarget: cfg.pitch,
+    prevSpeed: 0,
+    prevY: 0,
     desiredBoom: cfg.distance,
     collidedBoom: cfg.distance,
+    wantX: 0,
+    wantY: 0,
+    wantZ: 0,
   }
 }
 
@@ -296,6 +354,42 @@ let boomZ = 0
 let wantX = 0
 let wantY = 0
 let wantZ = 0
+
+/**
+ * The biggest ball that can be swept from (x, y, z) without already touching
+ * something — capped at the configured collision radius.
+ *
+ * A sphere cast whose origin is already inside the swept ball's reach
+ * degenerates: it touches at t = 0, reports a hit at zero distance, and
+ * collapses the boom. The old guard was a FLAT one — if the nearest surface was
+ * closer than the full 0.28 m sweep radius, skip collision entirely — and it
+ * was correct for the case it was written for, a player standing inside the
+ * play fort's hull who wants to see out.
+ *
+ * It stopped being correct the moment the bridge and the jetty handrails
+ * entered the table, because a handrail is the thing people deliberately stand
+ * AGAINST. A player 0.25 m off a rail put the aim point inside the guard, which
+ * switched the whole of camera collision off — boom cast and final-position
+ * cast both — and the lens then flew straight through the next bin, lamp or
+ * kiosk it met. Measured on the bridge: 191 mm into a litter bin while leaning
+ * on the parapet, with the full table loaded and every cast silently disabled.
+ *
+ * Shrinking the ball instead of abandoning the cast keeps collision live right
+ * up to the surface: next to a rail the camera sweeps a 24 cm ball, touching it
+ * a 1 cm one, and only a lens whose origin is genuinely INSIDE geometry gives
+ * up — which is the case the guard was for, and the only one it now covers.
+ */
+function sweepRadius(
+  obstacles: ObstacleSet,
+  cfg: FollowCameraConfig,
+  x: number,
+  y: number,
+  z: number,
+): number {
+  if (obstacleCount(obstacles) === 0) return 0
+  const clear = obstacleDistance(obstacles, x, y, z) - CAST_MARGIN
+  return clear < cfg.collisionRadius ? clear : cfg.collisionRadius
+}
 
 /**
  * Where the lens WANTS to be this frame, before any smoothing: the aim point,
@@ -339,10 +433,8 @@ function solveDesired(
   let offZ = -rightZ * cfg.shoulderOffset - Math.cos(input.heading) * cfg.sprintLookAhead * fast
   const offLength = Math.sqrt(offX * offX + offZ * offZ)
 
-  if (
-    offLength > 1e-6 &&
-    (obstacles.boxes.length > 0 || obstacles.cylinders.length > 0)
-  ) {
+  const offSweep = sweepRadius(obstacles, cfg, input.x, aimY, input.z)
+  if (offLength > 1e-6 && offSweep > 0) {
     const hit = sphereCast(
       obstacles,
       input.x,
@@ -352,7 +444,7 @@ function solveDesired(
       0,
       offZ / offLength,
       offLength,
-      cfg.collisionRadius,
+      offSweep,
     )
     if (hit < offLength) {
       // Back off a further 5 cm so the boom cast below starts comfortably
@@ -383,41 +475,47 @@ function solveDesired(
   /* ---------------- collision ---------------- */
 
   let allowed = desired
-  if (obstacles.boxes.length > 0 || obstacles.cylinders.length > 0) {
-    // If the aim point itself is buried in scenery the cast degenerates: the
-    // ball is already touching at t = 0 and every distance reads as a hit. Walk
-    // the origin is NOT a case to solve by shortening the boom to nothing — the
-    // player is standing inside the fort's hull and wants to see out — so we
-    // detect it and leave the boom alone.
-    const atOrigin = obstacleDistance(obstacles, aimX, aimY, aimZ) - cfg.collisionRadius
-    if (atOrigin > 1e-3) {
-      const hit = sphereCast(
-        obstacles,
-        aimX,
-        aimY,
-        aimZ,
-        boomX,
-        boomY,
-        boomZ,
-        desired,
-        cfg.collisionRadius,
-      )
-      if (hit < desired) allowed = Math.max(cfg.collisionMinDistance, hit)
-    }
+  const sweep = sweepRadius(obstacles, cfg, aimX, aimY, aimZ)
+  if (sweep > 0) {
+    const hit = sphereCast(
+      obstacles,
+      aimX,
+      aimY,
+      aimZ,
+      boomX,
+      boomY,
+      boomZ,
+      desired,
+      sweep,
+    )
+    if (hit < desired) allowed = Math.max(cfg.collisionMinDistance, hit)
   }
   state.collidedBoom = allowed
 
-  // In at once — a wall must not be allowed to swallow the lens for even one
-  // frame. Out only after a beat, and slowly.
-  if (allowed <= state.boom) {
-    state.boom = allowed
+  /*
+   * The collision channel, as a DEFICIT against the framing rather than as an
+   * absolute length — see `boomDeficit`. In at once: a wall must not be allowed
+   * to swallow the lens for even one frame. Out only after a beat, and slowly,
+   * because springing back out the moment a wall clears is the single most
+   * jarring thing a follow camera can do.
+   *
+   * The ease is first order, which is exact only for a target holding still —
+   * and a deficit's target DOES hold still: it is `wantDeficit`, which is zero
+   * whenever nothing is in the way and constant while a wall is. That is the
+   * whole reason for expressing it this way round.
+   */
+  const wantDeficit = desired - allowed
+  if (wantDeficit >= state.boomDeficit) {
+    state.boomDeficit = wantDeficit
     state.clearFor = 0
   } else {
     state.clearFor += dt
     if (state.clearFor >= cfg.collisionReturnDelay) {
-      state.boom = easeOutOnly(state.boom, allowed, cfg.collisionReturnRate, dt)
+      state.boomDeficit +=
+        (wantDeficit - state.boomDeficit) * dampFactor(cfg.collisionReturnRate, dt)
     }
   }
+  state.boom = Math.max(cfg.collisionMinDistance, desired - state.boomDeficit)
 
   wantX = aimX + boomX * state.boom
   wantY = aimY + boomY * state.boom
@@ -425,9 +523,40 @@ function solveDesired(
 
   // Last line of defence on the floor. The sphere cast does not know about the
   // ground plane (it is not scenery, it is everywhere), and a low pitch puts
-  // the lens below the aim point, so clamp.
-  const floor = input.groundY + cfg.minGroundClearance
+  // the lens below the aim point, so clamp — against the ground under the LENS,
+  // not under the character, or a grade puts the lens inside the deck.
+  const floor = floorUnder(cfg, input, wantX, wantZ)
   if (wantY < floor) wantY = floor
+
+  state.wantX = wantX
+  state.wantY = wantY
+  state.wantZ = wantZ
+}
+
+/**
+ * The lowest the lens may sit at (x, z).
+ *
+ * Reads the terrain under the LENS rather than under the character. On the flat
+ * the two agree; on the jetty's 1:5.16 gangway they differ by 0.70 m over a
+ * 3.6 m boom, which is 0.20 m more than the entire ground clearance — so the
+ * character's own floor height is exactly 0.20 m of deck through the lens.
+ * A caller with no terrain function falls back to the old behaviour rather than
+ * to no clamp at all.
+ */
+function floorUnder(
+  cfg: FollowCameraConfig,
+  input: FollowCameraInput,
+  x: number,
+  z: number,
+): number {
+  const under = input.groundAt ? input.groundAt(x, z) : input.groundY
+  // `groundAt` may legitimately answer for a surface BELOW the character — the
+  // lens hanging out over the water off the end of the jetty, where the floor
+  // is the sea. Taking the higher of the two keeps the lens clear of the deck
+  // the character is standing on in that case rather than letting it drop to
+  // the waterline and look up through the pier.
+  const floor = Number.isFinite(under) ? Math.max(under, input.groundY) : input.groundY
+  return floor + cfg.minGroundClearance
 }
 
 /** Put the camera exactly where it wants to be, with no motion. */
@@ -438,12 +567,35 @@ export function snapFollowCamera(
   obstacles: ObstacleSet = EMPTY_OBSTACLES,
 ): void {
   snapSpring(state.yaw, state.orbitYaw)
-  snapSpring(state.pitch, state.orbitPitch)
   snapSpring(state.speedNorm, clamp(input.speed / Math.max(input.topSpeed, 0.001), 0, 1))
+  /*
+   * The pitch snaps to the SPEED-ADJUSTED target, not to the raw orbit pitch.
+   *
+   * Snapping to `orbitPitch` while moving left the rig one `sprintPitch` out of
+   * true — 0.055 rad at a sprint — and the next frame then sprang that gap
+   * closed, feeding a STEP forward as if it were a ramp at `step / dt`. A rate
+   * that has dt in its denominator is a different rate at every frame rate, and
+   * since a spring's whole trajectory depends on its first frame, the error
+   * never washed out: it was the entire 1.2 mm of 30-vs-60 Hz divergence left
+   * on a dead-straight run at constant speed, where there is nothing else for a
+   * closed-form rig to get wrong. Found by asserting exactness on the one case
+   * that must be exact, not by looking at the picture.
+   */
+  const snapPitch = clamp(
+    state.orbitPitch + cfg.sprintPitch * state.speedNorm.value,
+    cfg.pitchMin,
+    cfg.pitchMax,
+  )
+  snapSpring(state.pitch, snapPitch)
   state.prevHeading = input.heading
   state.prevSpeedTarget = state.speedNorm.value
   state.prevOrbitYaw = state.orbitYaw
-  state.prevPitchTarget = state.pitch.value
+  state.prevPitchTarget = snapPitch
+  state.prevSpeed = input.speed
+  state.prevY = input.y
+  // A snap adopts whatever collision allows, with no deficit carried in from
+  // before: a teleport must not arrive with the last wall's boom still pulled.
+  state.boomDeficit = 0
   state.boom = clamp(
     cfg.distance + cfg.sprintDistance * state.speedNorm.value + input.zoom,
     cfg.minDistance,
@@ -491,6 +643,7 @@ export function updateFollowCamera(
   const topSpeed = Math.max(input.topSpeed, 0.001)
   const fastTarget = clamp(input.speed / topSpeed, 0, 1)
   const gaitVelBefore = state.speedNorm.velocity
+  const fastBefore = state.speedNorm.value
   const gaitRate = clamp((fastTarget - state.prevSpeedTarget) / dt, -MAX_GAIT_RATE, MAX_GAIT_RATE)
   state.prevSpeedTarget = fastTarget
   stepSpring(
@@ -502,21 +655,46 @@ export function updateFollowCamera(
     gaitRate,
   )
   const fast = state.speedNorm.value
+  /*
+   * The gait at the interval MIDPOINT, for the two things it controls that are
+   * not framing but INTEGRATION CONSTANTS: the follow spring's response time and
+   * the auto-follow's drift rate. A closed-form spring step is exact for a
+   * constant omega; when omega itself is swept across the step, evaluating it
+   * at the end of the interval is a first-order error, and a first-order error
+   * is a camera that behaves differently at 30 and 60 fps even though every
+   * integral under it is closed form. Evaluating at the midpoint is the
+   * midpoint rule and is second order. The FRAMING — distance, pitch, aim drop,
+   * look-ahead, field of view — still reads the end-of-interval value, because
+   * those are the target the step is aiming AT rather than constants of it.
+   */
+  const midFast = (fastBefore + fast) * 0.5
 
   /* ---------------- auto-follow ---------------- */
 
   // Drift back behind the avatar once the player has stopped steering. Faster
   // at a run, because at a run you need to see where you are going; at a walk
   // it should be slow enough that you can look at a stall as you pass it.
+  const headingBefore = state.prevHeading
+  const speedBefore = state.prevSpeed
+  /**
+   * The character's VERTICAL rate, from the only place it can come: a
+   * difference. Unlike the boom, this one is safe to difference because the nav
+   * solver guarantees the feet never teleport between frames — and it is
+   * clamped anyway, so that a `teleport()` that forgot to snap the rig cannot
+   * be read as a 400 m/s climb and fed forward as one.
+   */
+  const riseRate = clamp((input.y - state.prevY) / dt, -MAX_RISE_RATE, MAX_RISE_RATE)
+  state.prevY = input.y
   const headingRate = clamp(
     shortestAngle(state.prevHeading, input.heading) / dt,
     -MAX_HEADING_RATE,
     MAX_HEADING_RATE,
   )
   state.prevHeading = input.heading
+  state.prevSpeed = input.speed
 
   if (input.speed > 0.2 && input.time - state.lastManualLook > cfg.autoFollowDelay) {
-    const rate = cfg.autoFollowRate + cfg.sprintAutoFollowRate * fast
+    const rate = cfg.autoFollowRate + cfg.sprintAutoFollowRate * midFast
     state.orbitYaw = stepAngleLag(state.orbitYaw, input.heading, rate, dt, headingRate)
   }
 
@@ -534,6 +712,9 @@ export function updateFollowCamera(
 
   const yawVelBefore = state.yaw.velocity
   const pitchVelBefore = state.pitch.velocity
+  const yawBefore = state.yaw.value
+  const pitchBefore = state.pitch.value
+  const boomBefore = state.boom
 
   const pitchTarget = clamp(
     state.orbitPitch + cfg.sprintPitch * fast,
@@ -573,7 +754,7 @@ export function updateFollowCamera(
   // The body of the camera: slower, so it lags under acceleration and settles
   // when you stop. Tightens a little at speed or it trails out of the shot.
   const positionSmoothing =
-    cfg.positionSmoothing + (cfg.sprintPositionSmoothing - cfg.positionSmoothing) * fast
+    cfg.positionSmoothing + (cfg.sprintPositionSmoothing - cfg.positionSmoothing) * midFast
 
   /*
    * Both springs are told HOW FAST THEIR TARGET IS MOVING, which is what makes
@@ -596,24 +777,37 @@ export function updateFollowCamera(
    * Deliberately absent: any term for the boom getting LONGER or SHORTER. That
    * is the collision channel, and it is the one that steps.
    */
-  const bodyVelX = -Math.sin(input.heading) * input.speed
-  const bodyVelZ = -Math.cos(input.heading) * input.speed
-
   /*
-   * MIDPOINT rates. The springs' velocities are read after their own step, so
-   * using them raw would describe the END of the interval and leave a residual
-   * O(dt) error in everything that hangs off the orbit — which is most of the
-   * boom. Averaging the start and end velocities is the trapezium rule and
-   * costs two additions. Worth it: on a 0.8 rad/s hand-held orbit it took the
-   * 60-vs-144 Hz spread from 15.5 mm to the figure quoted in the test output.
+   * EVERY TERM AT THE INTERVAL MIDPOINT, not at its end.
+   *
+   * The springs' velocities are read after their own step, and the yaw, the
+   * pitch, the boom length, the heading and the speed are all read after theirs,
+   * so taking them raw describes the END of the interval. Each of those is a
+   * FACTOR in a product — `boom * yawRate * cos(yaw)` and friends — and a
+   * factor that is half a frame late leaves an O(dt) error in the velocity fed
+   * to the follow springs, which a spring converts straight into an O(dt)
+   * steady-state position error. That is first order, and it showed up exactly
+   * as first order: 3.74 mm of 30-vs-60 Hz divergence against 2.26 mm of
+   * 60-vs-144, a ratio of 1.65 where the first-order prediction is 1.71 and the
+   * second-order prediction is 3.64. Averaging the start and end of each factor
+   * is the trapezium rule; it costs four trig calls a frame, once, and takes
+   * the residual to second order.
    */
+  const midHeading = headingBefore + shortestAngle(headingBefore, input.heading) * 0.5
+  const midSpeed = (speedBefore + input.speed) * 0.5
+
+  const bodyVelX = -Math.sin(midHeading) * midSpeed
+  const bodyVelZ = -Math.cos(midHeading) * midSpeed
+
   const yawRate = (yawVelBefore + state.yaw.velocity) * 0.5
   const pitchRate = (pitchVelBefore + state.pitch.velocity) * 0.5
-  const sinY = Math.sin(state.yaw.value)
-  const cosY = Math.cos(state.yaw.value)
-  const sinP = Math.sin(state.pitch.value)
-  const cosP = Math.cos(state.pitch.value)
-  const boom = state.boom
+  const midYaw = yawBefore + shortestAngle(yawBefore, state.yaw.value) * 0.5
+  const midPitch = (pitchBefore + state.pitch.value) * 0.5
+  const sinY = Math.sin(midYaw)
+  const cosY = Math.cos(midYaw)
+  const sinP = Math.sin(midPitch)
+  const cosP = Math.cos(midPitch)
+  const boom = (boomBefore + state.boom) * 0.5
 
   // d/dt of the shoulder truck: right = (cos yaw, -sin yaw), so the aim point
   // swings at yawRate * shoulderOffset as the orbit turns.
@@ -625,18 +819,42 @@ export function updateFollowCamera(
   const gaitVel = (gaitVelBefore + state.speedNorm.velocity) * 0.5
   const leadVel = cfg.sprintLookAhead * gaitVel
 
-  const aimVelX = bodyVelX + truckVelX - Math.sin(input.heading) * leadVel
-  const aimVelY = -cfg.sprintAimDrop * gaitVel
-  const aimVelZ = bodyVelZ + truckVelZ - Math.cos(input.heading) * leadVel
+  /*
+   * THE LOOK-AHEAD IS A VECTOR, AND IT TURNS.
+   *
+   * It is `-(sin h, cos h) * sprintLookAhead * fast`, so its rate has two
+   * terms: the gait opening it out, and the HEADING SWINGING IT ROUND. Only the
+   * first was here, and the omission was not a cosmetic one — `stepSpring`
+   * reconstructs where the target was a frame ago as `goal - V dt`, so a V that
+   * is wrong by W puts the reconstructed start W*dt out, and an error
+   * proportional to dt is a camera that is a different camera at every frame
+   * rate. Measured: this single missing term was 3.2 mm of the 4.1 mm that
+   * remained between 30 Hz and 60 Hz after the collision channel was fixed.
+   */
+  const leadSwingX = -Math.cos(midHeading) * headingRate * cfg.sprintLookAhead * midFast
+  const leadSwingZ = Math.sin(midHeading) * headingRate * cfg.sprintLookAhead * midFast
+
+  const aimVelX = bodyVelX + truckVelX - Math.sin(midHeading) * leadVel + leadSwingX
+  // The character's own climb, which on a ramp is most of the aim point's
+  // vertical motion and was simply absent: the eye lagged a grade by
+  // riseRate * lookSmoothing and the shot sank into the deck behind.
+  const aimVelY = riseRate - cfg.sprintAimDrop * gaitVel
+  const aimVelZ = bodyVelZ + truckVelZ - Math.cos(midHeading) * leadVel + leadSwingZ
 
   /*
    * d/dt of boomDir * boom. The LENGTH term is included only while the boom is
-   * at its uncollided length: when collision owns the length it steps rather
-   * than flows, and feeding a step forward as a velocity is exactly how a
-   * camera flings itself across a courtyard.
+   * at its uncollided length AND the framing is free to move it: when collision
+   * owns the length it steps rather than flows, and when the player's own dolly
+   * has driven the request onto `minDistance` or `maxDistance` the length does
+   * not respond to the gait at all. Feeding either case forward as a velocity is
+   * exactly how a camera flings itself across a courtyard.
    */
-  const lengthVel =
-    Math.abs(state.boom - state.desiredBoom) < 1e-6 ? cfg.sprintDistance * gaitVel : 0
+  const rawDesired = cfg.distance + cfg.sprintDistance * fast + input.zoom
+  const lengthFree =
+    state.boomDeficit < 1e-6 &&
+    rawDesired > cfg.minDistance + 1e-9 &&
+    rawDesired < cfg.maxDistance - 1e-9
+  const lengthVel = lengthFree ? cfg.sprintDistance * gaitVel : 0
 
   const camVelX =
     aimVelX +
@@ -671,16 +889,17 @@ export function updateFollowCamera(
    * invariant the numerical tests assert — not "the boom was shortened", but
    * "the lens is outside every obstacle, on every frame".
    */
-  if (obstacles.boxes.length > 0 || obstacles.cylinders.length > 0) {
+  if (obstacleCount(obstacles) > 0) {
     let dx = x - aimX
     let dy = y - aimY
     let dz = z - aimZ
     const span = Math.sqrt(dx * dx + dy * dy + dz * dz)
-    if (span > 1e-4 && obstacleDistance(obstacles, aimX, aimY, aimZ) > cfg.collisionRadius) {
+    const sweep = sweepRadius(obstacles, cfg, aimX, aimY, aimZ)
+    if (span > 1e-4 && sweep > 0) {
       dx /= span
       dy /= span
       dz /= span
-      const hit = sphereCast(obstacles, aimX, aimY, aimZ, dx, dy, dz, span, cfg.collisionRadius)
+      const hit = sphereCast(obstacles, aimX, aimY, aimZ, dx, dy, dz, span, sweep)
       if (hit < span) {
         x = aimX + dx * hit
         y = aimY + dy * hit
@@ -697,7 +916,7 @@ export function updateFollowCamera(
   // The springs can carry the lens below the floor on the way to a point that
   // is itself legal — a step down a kerb, say. Clamp the OUTPUT too, and bleed
   // the velocity so the spring does not keep pushing into the ground.
-  const floor = input.groundY + cfg.minGroundClearance
+  const floor = floorUnder(cfg, input, x, z)
   if (y < floor) {
     y = floor
     state.posY.value = floor
@@ -741,10 +960,17 @@ export function updateFollowCamera(
   state.fov = cfg.fov + cfg.sprintFov * fast
 }
 
-/** Metres the lens is currently trailing behind where it wants to be. */
+/**
+ * Metres the lens is currently trailing behind where it wants to be.
+ *
+ * Reads the state rather than the module scratch, so it answers for the rig it
+ * is handed instead of for whichever rig was updated last. With one camera in
+ * the scene that distinction never bites; with the lobby camera and the follow
+ * camera both alive during the entry transition, it does.
+ */
 export function followLag(state: FollowCameraState): number {
-  const dx = state.x - wantX
-  const dy = state.y - wantY
-  const dz = state.z - wantZ
+  const dx = state.x - state.wantX
+  const dy = state.y - state.wantY
+  const dz = state.z - state.wantZ
   return Math.sqrt(dx * dx + dy * dy + dz * dz)
 }

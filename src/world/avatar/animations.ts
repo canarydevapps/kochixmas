@@ -44,11 +44,12 @@ export {
   flightProgress,
   gaitParamsFor,
   gaitPose,
+  pinnedSolePoint,
   resetGaitRig,
   strideLengthFor,
   updateGaitRig,
 } from './body/gait'
-export type { GaitParams, GaitRig } from './body/gait'
+export type { FootPlant, GaitParams, GaitRig } from './body/gait'
 export { applyTurnLean, cheerPose, dancePose, standPose, wavePose } from './body/stance'
 
 import {
@@ -121,8 +122,15 @@ export type AvatarAnimator = {
   blend: number
   /** Seconds the current fade runs for; see blendTimeFor. */
   blendDuration: number
-  /** The gait solver. Its phase is never reset on a state change, so the legs
-   *  keep their rhythm across walk -> jog -> walk. */
+  /**
+   * The gait solver. Its phase is never reset on a state change, so the legs
+   * keep their rhythm across walk -> jog -> walk.
+   *
+   * Also where the frame's FOOT PLANTS come out:
+   * `gait.plants[0 .. gait.plantCount - 1]` after each `updateAnimator`. They
+   * are the one true account of when a foot hit the ground — do not re-derive
+   * the cadence from the speed to get it.
+   */
   gait: GaitRig
   /** Latest blended result; the body reads this. */
   pose: AvatarPose
@@ -180,10 +188,15 @@ function shortestAngle(from: number, to: number): number {
  * all trying to avoid.
  *
  * `bodyYaw` is optional and everything works without it. Pass the avatar's
- * facing and two things improve: a planted foot stays put in the WORLD while
- * the body turns over it (instead of only in the body's own frame), and the
- * body leans into corners. Measured, that is 0.37 m/s of foot slide during a
- * hard turn without it and 0.05 m/s with it.
+ * facing and three things improve: a planted foot stays put in the WORLD while
+ * the body turns over it (instead of only in the body's own frame), turning
+ * costs STEPS instead of dragging the feet round, and the body leans into
+ * corners. Measured, that is 0.37 m/s of foot slide during a hard turn without
+ * it and 0.05 m/s with it.
+ *
+ * `bodyX` and `bodyZ` are optional too, and only affect the foot-plant events:
+ * pass them and `animator.gait.plants` carry WORLD positions rather than
+ * positions relative to the body. See `FootPlant` in body/gait.ts.
  */
 export function updateAnimator(
   animator: AvatarAnimator,
@@ -193,6 +206,8 @@ export function updateAnimator(
   time: number,
   blendTime?: number,
   bodyYaw?: number,
+  bodyX?: number,
+  bodyZ?: number,
 ): AvatarPose {
   if (state !== animator.state) {
     const steppingOff = isGait(state) && !isGait(animator.state)
@@ -214,7 +229,7 @@ export function updateAnimator(
   // flicker, and a lean is a slow thing anyway.
   animator.turnRate += (turnRate - animator.turnRate) * (1 - Math.exp(-6 * dt))
 
-  updateGaitRig(animator.gait, speed, dt, bodyYaw)
+  updateGaitRig(animator.gait, speed, dt, bodyYaw, bodyX, bodyZ)
 
   if (animator.blend < 1 && animator.blendDuration > 0) {
     animator.blend = Math.min(1, animator.blend + dt / animator.blendDuration)
@@ -241,7 +256,7 @@ export function updateAnimator(
     // where they always were, and only the body above them was ever in doubt.
     // Measured: this is the difference between 14.6 m/s and 0.03 m/s of slide
     // on a dance-to-walk transition.
-    solveFeet(animator.gait, pose.hipsOffsetY, pose)
+    solveFeet(animator.gait, pose.hipsOffsetY, pose, pose.hipsOffsetX)
   }
 
   // Applied last, and to the upper body only: the legs have already been solved
