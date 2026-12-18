@@ -2,6 +2,7 @@ import { createInstances, type PositionMesh } from '@react-three/drei'
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { CanvasTexture, Color, SRGBColorSpace, Sprite, SpriteMaterial } from 'three'
+import type { Group } from 'three'
 
 import type { RemotePlayerView } from '../net/interpolation'
 import { ROOM_CAPACITY, STATE } from '../net/protocol'
@@ -199,8 +200,21 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
     }
   }, [tags])
 
+  /*
+   * With nobody else in the room (always, without a server) all 50 slots are
+   * parked yet still drawn twice, main pass and shadow pass. Hide the avatars
+   * until somebody is here -- after a few real draws, so the shader is already
+   * compiled when the first player arrives.
+   */
+  const avatars = useRef<Group>(null)
+  const drawn = useRef(0)
+
   useFrame(({ camera, clock }) => {
     const count = room.sample(views.current)
+    if (avatars.current) {
+      drawn.current = Math.min(drawn.current + 1, 3)
+      avatars.current.visible = drawn.current < 3 || count > 0
+    }
     const time = clock.elapsedTime
     const camX = camera.position.x
     const camZ = camera.position.z
@@ -313,37 +327,39 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
 
   return (
     <group>
-      {/* Bodies — one draw call. Same capsule as the ambient crowd. */}
-      <BodyInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
-        <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
-        <meshStandardMaterial roughness={0.75} />
-        {slots.map((slot) => (
-          <BodyInstance
-            key={`body-${slot}`}
-            ref={(instance) => {
-              bodyRefs.current[slot] = instance
-            }}
-            position={[0, PARKED_Y, 0]}
-            scale={PARKED_SCALE}
-          />
-        ))}
-      </BodyInstances>
+      <group ref={avatars}>
+        {/* Bodies — one draw call. Same capsule as the ambient crowd. */}
+        <BodyInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+          <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
+          <meshStandardMaterial roughness={0.75} />
+          {slots.map((slot) => (
+            <BodyInstance
+              key={`body-${slot}`}
+              ref={(instance) => {
+                bodyRefs.current[slot] = instance
+              }}
+              position={[0, PARKED_Y, 0]}
+              scale={PARKED_SCALE}
+            />
+          ))}
+        </BodyInstances>
 
-      {/* Heads — one draw call. */}
-      <HeadInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
-        <sphereGeometry args={[0.17, 10, 8]} />
-        <meshStandardMaterial roughness={0.8} />
-        {slots.map((slot) => (
-          <HeadInstance
-            key={`head-${slot}`}
-            ref={(instance) => {
-              headRefs.current[slot] = instance
-            }}
-            position={[0, PARKED_Y, 0]}
-            scale={PARKED_SCALE}
-          />
-        ))}
-      </HeadInstances>
+        {/* Heads — one draw call. */}
+        <HeadInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+          <sphereGeometry args={[0.17, 10, 8]} />
+          <meshStandardMaterial roughness={0.8} />
+          {slots.map((slot) => (
+            <HeadInstance
+              key={`head-${slot}`}
+              ref={(instance) => {
+                headRefs.current[slot] = instance
+              }}
+              position={[0, PARKED_Y, 0]}
+              scale={PARKED_SCALE}
+            />
+          ))}
+        </HeadInstances>
+      </group>
 
       {/* Name tags. Sprites rather than drei <Text>: no SDF atlas, no troika
           worker, and the texture is a 256x64 canvas drawn once per name. */}
