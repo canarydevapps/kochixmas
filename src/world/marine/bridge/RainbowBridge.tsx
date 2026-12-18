@@ -385,19 +385,24 @@ export default function RainbowBridge({
               blending={AdditiveBlending}
             />
           </mesh>
-
-          {/* The ONE real light this module is allowed, so the deck and the
-              people on it are genuinely lit rather than merely self-coloured.
-              Everything else above is emissive geometry or additive points. */}
-          <pointLight
-            position={[0, dims.deckHeight + 4, 0]}
-            intensity={150 * night}
-            distance={62}
-            decay={1.6}
-            color="#ffd9a8"
-          />
         </>
       )}
+
+      {/* The ONE real light this module is allowed, so the deck and the
+          people on it are genuinely lit rather than merely self-coloured.
+          Everything else above is emissive geometry or additive points.
+
+          Mounted at every hour (intensity 0 by day), NOT inside `lit`: adding
+          or removing a light changes three's light hash, which recompiles every
+          lit material in the scene -- a multi-second freeze at dusk on an
+          integrated GPU. Measured: 77 -> 112 programs on one light toggle. */}
+      <pointLight
+        position={[0, dims.deckHeight + 4, 0]}
+        intensity={150 * night}
+        distance={62}
+        decay={1.6}
+        color="#ffd9a8"
+      />
     </group>
   )
 }

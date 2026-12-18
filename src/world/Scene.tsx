@@ -551,7 +551,18 @@ function Scene({
 
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
         {night > 0.35 && <SkyLanterns />}
-        {night > 0.3 && <Fireworks intensity={intensity} />}
+        {night > 0.3 ? (
+          <Fireworks intensity={intensity} />
+        ) : (
+          /*
+           * Stand-in for the flash light Fireworks owns, so the scene's point
+           * light COUNT never changes at dusk. three keys shader programs on
+           * that count: a light appearing recompiles every lit material in the
+           * scene, a multi-second freeze on an integrated GPU. Swapping one
+           * point light for another keeps the key, so nothing recompiles.
+           */
+          <pointLight intensity={0} distance={380} decay={1.7} />
+        )}
       </group>
 
       {inWorld ? (
