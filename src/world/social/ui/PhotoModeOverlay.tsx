@@ -25,6 +25,7 @@ import { useEffect, useState } from 'react'
 
 import { socialBus } from '../bus'
 import { PHOTO_ASPECTS, aspectRatioFor, cropRect, type PhotoAspectId } from '../photo'
+import { usePrefersReducedMotion } from '../../../hooks/usePrefersReducedMotion'
 import { useSocialReadout } from './useSocialReadout'
 
 export type PhotoModeOverlayProps = {
@@ -46,6 +47,7 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
   const aspect: PhotoAspectId = readout.photoAspect
   const grid = readout.photoGrid
   const [flash, setFlash] = useState(false)
+  const reduceMotion = usePrefersReducedMotion()
   const [viewport, setViewport] = useState(() => readViewport())
 
   /* The letterbox has to match the real crop, which is in DEVICE pixels, so it
@@ -149,7 +151,15 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
         </div>
       )}
 
-      {flash && <div aria-hidden className="pointer-events-none absolute inset-0 bg-white/80" />}
+      {/* With reduced motion the full-screen white flash (a photosensitivity
+          risk, and it is conditionally rendered so the global CSS rule never
+          touches it) becomes a brief amber frame around the crop instead. */}
+      {flash &&
+        (reduceMotion ? (
+          <div aria-hidden className="pointer-events-none absolute inset-0 ring-4 ring-amber-300/80 ring-inset" />
+        ) : (
+          <div aria-hidden className="pointer-events-none absolute inset-0 bg-white/80" />
+        ))}
 
       {/* Controls. One row, bottom, inside the safe area. */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
