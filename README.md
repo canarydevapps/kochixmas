@@ -105,14 +105,26 @@ get a clean first visit rather than an error.
 
 ### 2.3 In the world
 
-- **Top right:** a compact strip — avatar thumbnail, your name, and **Leave**.
-- **Centre bottom:** the countdown — days, hours, minutes, seconds to 2027.
-- **Bottom left:** **Turn on sound**, then the audio mixer once enabled.
-- **Bottom left, touch devices only:** a thumbstick, shown only on a coarse pointer.
-- **Voice controls**, once you are in the world: push-to-talk, a list of who is near
-  and who is speaking, and per-person mute, block and report.
+- **Top left:** a pill with the wordmark and the countdown (`13d 12:32:15 to 2027`), and
+  under it the **? Controls** card, which opens on your first visit.
+- **Top right:** a compact strip (avatar thumbnail, your name, **Leave**), then
+  **Turn on sound**, which becomes the audio mixer once enabled.
+- **Bottom centre:** the emote bar: Wave, Cheer, Clap, Dance, Point (keys 1–5).
+- **Bottom right:** voice: the mic, push-to-talk, and **Near you**, a list of who is
+  near and who is speaking, with per-person mute, block and report. **Photo** sits
+  just above it.
+- **Bottom left, touch devices only:** a thumbstick, shown only on a coarse pointer,
+  lifted clear of the credit beneath it.
 - **Bottom left corner, always:** "Map data © OpenStreetMap contributors". This is a
-  licence condition, not decoration. Do not remove it.
+  licence condition, not decoration. Do not remove it. It stays visible in photo mode.
+
+**On a narrow screen (under 640 px)** the bottom edge has no free centre, so the emote
+bar rises above the taller of the voice panel and the thumbstick (the voice panel
+publishes its height as `--voice-clear`), and **Photo** moves to the top left under
+**? Controls**.
+
+**Photo mode** (P) hides everything above except the photo controls and the
+OpenStreetMap credit.
 
 ### 2.4 The microphone consent sheet
 
