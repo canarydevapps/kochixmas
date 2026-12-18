@@ -1,6 +1,6 @@
 import { OrbitControls, Stars } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useMemo} from 'react'
+import { memo, useEffect, useMemo } from 'react'
 import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { localPose, setLocalPose } from '../player/localPose'
@@ -80,8 +80,20 @@ const VELI_TO_MARINE: [number, number, number] = [
 export const CITY_RADIUS = 230
 
 /** Frozen at module scope: a fresh array each render would rebuild the
- *  terrain geometry on every frame the scene re-renders. */
+ *  terrain geometry on every frame the scene re-renders. The water surface
+ *  uses the same shape and has the same rule. Passing it inline cost ~970 ms
+ *  per countdown tick on an Intel UHD laptop (1.7 FPS), measured. */
 const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
+
+/*
+ * Scene re-renders once a second, because the countdown lives in App. These
+ * modules take only slow-changing props (night shifts once a minute) yet cost
+ * ~60 ms each to re-render, so they skip the tick unless their props change.
+ */
+const StallsMemo = memo(Stalls)
+const VeliParkMemo = memo(VeliPark)
+const BackwatersMemo = memo(Backwaters)
+const WalkwayMemo = memo(Walkway)
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -386,7 +398,7 @@ export default function Scene({
           park's compound wall to the east and the dance floor to the west.
           The other 66 stalls line the Parade Ground boundary.
         */}
-        <Stalls night={night} />
+        <StallsMemo night={night} />
 
         {/*
           The main stage, on the quiet 78 m north-east edge of the real Parade
@@ -443,7 +455,7 @@ export default function Scene({
           zones are in the same frame, so wrapping it in a positioned group would
           desync the park from its own zone contract.
         */}
-        <VeliPark night={night} phase={phase} />
+        <VeliParkMemo night={night} phase={phase} />
 
         {/* Sky events follow the view, so they read wherever the player stands. */}
       </group>
@@ -479,8 +491,8 @@ export default function Scene({
         the end of the path. It also made the boat air-draft sum come out in
         the wrong frame -- see the bridge mount below.
       */}
-      <Backwaters night={night} shape={[OPEN_WATER, CHANNEL]} level={-2.4} reflectorCapacity={24} />
-      <Walkway night={night} path={WALKWAY} waterSide="right" />
+      <BackwatersMemo night={night} shape={WATER_HOLES} level={-2.4} reflectorCapacity={24} />
+      <WalkwayMemo night={night} path={WALKWAY} waterSide="right" />
 
       {/*
         The boats. Lanes are the one thing here OSM could not supply, so they
