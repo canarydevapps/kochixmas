@@ -99,15 +99,22 @@ const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
  * away the mushroom silhouette that makes the tree recognisable.
  */
 /*
- * The opening shot. Pulled IN and the aim pushed up-frame so the crossing is
- * part of the establishing view rather than a silhouette past the fog: the old
- * rig sat 104 m down-frame looking at z=-96, which left the bridge 290 m out
- * and most of the frame given to empty promenade. The target now sits between
- * the tree and the park so the opening view reads as one place -- tree, park,
- * promenade, bridge, water -- which is the whole point of compacting the site.
+ * The opening shot, framed by measurement rather than by eye.
+ *
+ * It has been pulled in twice. The original rig sat 104 m down-frame at 118 m
+ * of height looking at z=-96, which left the bridge 290 m out and gave most of
+ * the frame to empty promenade. The first correction helped the composition
+ * and not the picture: still 88 m up and 177 m from the tree, which is far
+ * enough that distance fog ate the subject.
+ *
+ * This one sits 133 m from the tree, 190 m from the bridge and 74 m from the
+ * jetty, at about 22 degrees of elevation -- high enough to read as an
+ * establishing shot, close enough that the festival fills the frame, which is
+ * the whole point of compacting the site. Check these distances against the
+ * fog planes below whenever either moves; they are a pair.
  */
-const ORBIT_POSITION: [number, number, number] = [38, 88, 52]
-const ORBIT_TARGET: [number, number, number] = [8, 10, -92]
+const ORBIT_POSITION: [number, number, number] = [25, 45, 25]
+const ORBIT_TARGET: [number, number, number] = [5, 5, -75]
 
 /*
  * Vehicle audio. The traffic renderer reuses its state array and the objects
@@ -276,13 +283,20 @@ export default function Scene({
 
       <color attach="background" args={[daylight.skyColor]} />
       {/*
-        Fog pulled in with the world. At CITY_RADIUS 170 the far corner of the
-        terrain is ~240 m out, so a 390 m far plane never reached full density
-        and the horizon ended on a hard terrain edge instead of fading. Near
-        plane off the opening camera's distance to the tree so the foreground
-        stays clear.
+        MEASURED against the opening camera, not guessed. Pulling the fog in to
+        70/260 to match the smaller world looked right as arithmetic and was
+        badly wrong on screen: from the lobby rig the rain tree sits 133 m out
+        and the bridge 190 m, so they came back 33% and 63% fogged and the
+        whole right-hand half of the establishing shot washed to white. In
+        daylight the fog colour IS the pale sky, so distance fog does not read
+        as atmosphere there -- it reads as a blank frame.
+
+        At 140/380 the tree and the jetty are clear and the bridge carries 21%
+        of haze, which is depth rather than erasure. The terrain's far corner
+        is 362 m out and goes 92% under, which is the one job the far plane has to
+        keep doing: it hides the hard line where the terrain square ends.
       */}
-      <fog attach="fog" args={[daylight.fogColor, 70, 260]} />
+      <fog attach="fog" args={[daylight.fogColor, 140, 380]} />
 
       {/* Light levels stay readable at every hour; only the colour shifts. */}
       <ambientLight intensity={daylight.ambientIntensity} color={daylight.hemiSkyColor} />
