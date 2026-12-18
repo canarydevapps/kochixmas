@@ -23,6 +23,7 @@ import {
 } from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
+import SkyDome from './SkyDome'
 import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
 import FortKochiCity from './city'
@@ -292,6 +293,8 @@ function Scene({
       <AudioListenerRig audio={audio} />
 
       <color attach="background" args={[daylight.skyColor]} />
+      {/* Blends the fogged horizon into the sky; removes the hard band. */}
+      <SkyDome horizon={daylight.fogColor} zenith={daylight.skyColor} />
       <fog attach="fog" args={[daylight.fogColor, 90, 390]} />
 
       {/* Light levels stay readable at every hour; only the colour shifts. */}
