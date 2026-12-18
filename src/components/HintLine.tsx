@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useFirstMove } from '../hooks/useFirstMove'
-import { useSocialReadout } from '../world/social'
+import { usePhotoActive } from '../hooks/usePhotoActive'
 
 const FADE_MS = 700
 
@@ -20,7 +20,7 @@ const FADE_MS = 700
 export default function HintLine() {
   const moved = useFirstMove(true)
   const [gone, setGone] = useState(false)
-  const { photoActive } = useSocialReadout()
+  const photoActive = usePhotoActive()
 
   useEffect(() => {
     if (!moved) return
