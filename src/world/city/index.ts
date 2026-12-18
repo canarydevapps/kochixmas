@@ -13,6 +13,7 @@ import { createElement, Fragment } from 'react'
 import Buildings from './Buildings'
 import Roads from './Roads'
 import Terrain from './Terrain'
+import type { Ring } from './layoutData'
 import type { Center } from './layoutData'
 
 /**
@@ -37,6 +38,12 @@ export type FortKochiCityProps = {
   roads?: boolean
   /** Draw the surveyed building footprints. Off for the festival view. */
   buildings?: boolean
+  /**
+   * Composed-site water, cut out of the land fill. Without it the terrain's
+   * unconditional land square covers the backwaters -- measured at 150 m of
+   * ground floating over water east of the promenade.
+   */
+  waterHoles?: readonly Ring[]
 }
 
 export default function FortKochiCity({
@@ -45,12 +52,13 @@ export default function FortKochiCity({
   center = DEFAULT_CITY_CENTER,
   roads = true,
   buildings = true,
+  waterHoles,
 }: FortKochiCityProps) {
   // createElement rather than JSX: the brief puts the composer in an .ts file.
   return createElement(
     Fragment,
     null,
-    createElement(Terrain, { night, radius, center }),
+    createElement(Terrain, { night, radius, center, waterHoles }),
     roads ? createElement(Roads, { night, radius, center }) : null,
     buildings ? createElement(Buildings, { night, radius, center }) : null,
   )

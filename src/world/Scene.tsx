@@ -79,6 +79,10 @@ const VELI_TO_MARINE: [number, number, number] = [
  */
 export const CITY_RADIUS = 230
 
+/** Frozen at module scope: a fresh array each render would rebuild the
+ *  terrain geometry on every frame the scene re-renders. */
+const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
+
 /*
  * Framed like the reference photographs: taken from standing height, well back,
  * looking slightly UP into the crown. The canopy is 69 m across but only 25 m
@@ -314,6 +318,16 @@ export default function Scene({
         center={WORLD_CENTER}
         roads={false}
         buildings={false}
+        /*
+         * The composed backwaters, cut OUT of the land rather than painted
+         * over it. Terrain fills its whole view square with ground at y = 0
+         * while the water mesh sits at y = -2.4 (the sea wall drop), so
+         * without this the land simply covered the water: measured 150 m of
+         * ground floating over the backwaters, from the shoreline out to
+         * x = 205.5 -- exactly the stretch that is meant to read as river
+         * beside the walkway.
+         */
+        waterHoles={WATER_HOLES}
       />
 
       {/* The hero landmark, on its real spot at the centre of Veli Ground. */}

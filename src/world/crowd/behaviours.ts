@@ -184,6 +184,19 @@ function pushOutOfStall(x: number, z: number, margin = 0): Vec2 | null {
   return null
 }
 
+/**
+ * How far outside its family's own footprint a running child's circuit goes.
+ * Two shoulders and the distance the runner cuts inside the point it chases.
+ */
+const DASH_CLEAR = 1
+
+/**
+ * The widest circuit any family can end up with, for the placement search,
+ * which has to reserve the ground before the slots exist. Asserted in Node
+ * against the radius every dasher is actually given.
+ */
+const DASH_RADIUS_MAX = 4.4
+
 /** Metres of bench per person. The slats run x +-0.86, so three fit. */
 const BENCH_PITCH = 0.56
 /** Seat height of the park benches: their slats are at y = 0.45. */
@@ -1354,21 +1367,34 @@ function addGroup(build: Build, spec: GroupSpec): number {
   // `strideFrequency` because its speed is real.
   if (spec.dashers) {
     let left = spec.dashers
+    // How far the furthest STANDING member of this family sits from its anchor,
+    // measured off the slots that were just handed out rather than guessed from
+    // the size: that is what the circuit has to clear, and it is the one number
+    // a formula would get wrong the day somebody changes the formation.
+    let reach = 0
+    for (const i of group.members) {
+      const agent = agents[i]
+      if (agent.rideOf >= 0) continue
+      const r = Math.hypot(agent.slotX, agent.slotZ)
+      if (r > reach) reach = r
+    }
     for (const i of group.members) {
       if (left <= 0) break
       const agent = agents[i]
       if (agent.person.body.archetype !== 'child') continue
       if (agent.rideOf >= 0 || agent.carrying >= 0) continue
-      // 2.4-3.2 m circuits at 0.6-0.85 rad/s: 1.4-2.7 m/s, a child's trot to a
-      // flat-out run. Capped below by the radius so a small circle is slow.
+      // Circuits at 0.6-0.85 rad/s: a child's trot to a flat-out run. Capped
+      // below by the radius so a small circle is slow.
       //
-      // The radius starts at 2.4 and not at 1.8 because a family of five is
-      // ~1.7 m across its widest rank, so a 1.8 m circuit ran straight THROUGH
-      // the people it was circling — measured at 0.10 m between a dasher and a
-      // standing parent. The circuit has to clear the formation it belongs to.
-      // `isOpenGround` already gives a dasher group a 4.2 m margin off the
-      // fence, the trunk and the boundary, which 3.2 m of circuit still fits in.
-      agent.dashRadius = 2.4 + rng() * 0.8
+      // THE CIRCUIT CLEARS THE FORMATION, and it is sized off that formation
+      // rather than off a constant. A flat floor of 2.4 m was fitted to a family
+      // of FIVE, about 1.7 m across its widest rank; a family of six reaches
+      // 2.22 m, so a 2.72 m circuit swept through a parent standing there —
+      // measured at 0.2285 m, twice over three seconds, every lap. (The earlier
+      // 1.8 m floor was worse still, at 0.10 m.) DASH_CLEAR is the shoulder of
+      // each of them plus the ~0.4 m the runner cuts INSIDE its own circle,
+      // because it chases that point on a spring and corners inside it.
+      agent.dashRadius = Math.max(2.4, reach + DASH_CLEAR) + rng() * 0.8
       agent.dashRate = (0.6 + rng() * 0.25) * (rng() < 0.5 ? 1 : -1)
       // STARTED ON THE CIRCUIT, not in the formation. A dasher's slot is a
       // point going round a 2.4-3.2 m circle, and `addGroup` had just stood it
@@ -2030,7 +2056,7 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
     // close is a far smaller defect than one standing on the walkway. So the
     // first tier-one spot found is kept as a fallback and tier two is allowed
     // to go on failing.
-    const radius = groupRadius(size, dashers > 0 ? 3.2 : 0)
+    const radius = groupRadius(size, dashers > 0 ? DASH_RADIUS_MAX : 0)
     let x = 0
     let z = 0
     let ok = false

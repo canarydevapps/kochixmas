@@ -96,10 +96,11 @@ export type CrowdProps = {
  * the park's own paths, in 222 groups.
  *
  * The lawn gained and the canopy ring lost because placement now keeps groups
- * clear of each other, of the park's zones, of the park's paving and of the
- * Marine Drive walkway: the ring is a 35 m annulus and it fills up, so the
- * families that no longer fit in it stand further out. Nobody is standing in
- * anybody, which is the trade, and up close it is not a close call.
+ * clear of each other, of the park's zones, of the park's paving, of the Marine
+ * Drive walkway and of the bazaar's 25 pitches: the ring is a 35 m annulus with
+ * a market in the middle of it, so the families that no longer fit stand
+ * further out. Nobody is standing in anybody, or in a stall, which is the
+ * trade, and up close it is not a close call.
  *
  * It went up from 560 because the reference image has people EVERYWHERE and our
  * render had them only round the tree and the decks. BE HONEST ABOUT WHAT THAT

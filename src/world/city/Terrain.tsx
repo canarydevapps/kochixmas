@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { BufferAttribute, BufferGeometry, Color, DoubleSide } from 'three'
+import { BufferAttribute, BufferGeometry, Color, DoubleSide, ShapeUtils, Vector2 } from 'three'
 import GroundDetail from '../detail/GroundDetail'
 import { createGroundMaterial } from '../detail/groundShader'
 import {
@@ -94,6 +94,8 @@ const AREA_SURFACE: Record<string, Surface> = {
 type TerrainProps = {
   night: number
   radius: number
+  /** Composed-site water to cut out of the land. World metres. */
+  waterHoles?: readonly Ring[]
   center: Center
 }
 
@@ -104,6 +106,64 @@ type Fill = {
 }
 
 /** Merges a list of rings into one upward-facing triangle soup at height `y`. */
+/**
+ * Like `buildFill`, but cuts holes in a single outer ring.
+ *
+ * WHY THIS EXISTS. The land square is laid down unconditionally -- that
+ * direction is deliberate and explained at the top of this file -- and the sea
+ * is then painted over it from the SURVEYED coastline. That works for the
+ * surveyed sea. It does not work for the COMPOSED site's water, because
+ * `marine/composition.ts` puts the backwaters somewhere the survey does not,
+ * and the composed water mesh sits at y = -2.4 (the sea wall drop) which is
+ * BELOW this fill. Measured before the fix: land covered water from the
+ * shoreline out to x = 205.5 m, a 150 m strip of ground floating over the
+ * backwaters, right where the brief wants the river beside the walkway.
+ *
+ * Holes are the fix rather than a second water-coloured fill, because the real
+ * water is a live animated surface 2.4 m down -- painting over the land would
+ * replace it with a flat plane and lose the sea wall.
+ */
+function buildFillWithHoles(outer: Ring, holes: readonly Ring[], y: number): Fill | null {
+  const ring = openRing(outer)
+  if (ring.length < 3) return null
+  // triangulateShape wants the contour counter-clockwise and the holes the
+  // other way round; getting this backwards silently yields no triangles.
+  const ccw = ringSignedArea(ring) < 0 ? ring.slice().reverse() : ring
+  const cutouts: Vector2[][] = []
+  for (const raw of holes) {
+    const h = openRing(raw)
+    if (h.length < 3) continue
+    const cw = ringSignedArea(h) > 0 ? h.slice().reverse() : h
+    cutouts.push(cw.map(([x, z]) => new Vector2(x, z)))
+  }
+  if (cutouts.length === 0) return buildFill([outer], y)
+
+  const contour = ccw.map(([x, z]) => new Vector2(x, z))
+  let faces: number[][]
+  try {
+    faces = ShapeUtils.triangulateShape(contour, cutouts)
+  } catch {
+    // A bad cutout must not cost us the ground itself.
+    return buildFill([outer], y)
+  }
+  if (faces.length === 0) return buildFill([outer], y)
+
+  const verts = [...contour, ...cutouts.flat()]
+  const positions: number[] = []
+  for (const v of verts) positions.push(v.x, y, v.y)
+  const indices: number[] = []
+  // Counter-clockwise in xz points down once it becomes the xz plane.
+  for (const f of faces) indices.push(f[0], f[2], f[1])
+
+  const normals = new Float32Array(positions.length)
+  for (let i = 1; i < normals.length; i += 3) normals[i] = 1
+  return {
+    positions: new Float32Array(positions),
+    normals,
+    indices: new Uint32Array(indices),
+  }
+}
+
 function buildFill(rings: Ring[], y: number): Fill | null {
   const positions: number[] = []
   const indices: number[] = []
@@ -144,7 +204,7 @@ function toGeometry(fill: Fill | null): BufferGeometry | null {
   return geometry
 }
 
-export default function Terrain({ night, radius, center }: TerrainProps) {
+export default function Terrain({ night, radius, center, waterHoles }: TerrainProps) {
   const [centerX, centerZ] = center
 
   const geometries = useMemo(() => {
@@ -187,14 +247,24 @@ export default function Terrain({ night, radius, center }: TerrainProps) {
     const reclaimed = getLandPatches(origin, radius)
 
     return {
-      ground: toGeometry(buildFill([land], GROUND_Y)),
+      ground: toGeometry(
+        buildFillWithHoles(
+          land,
+          // Clipped to the view square: OPEN_WATER runs out to x = 560, far
+          // past the terrain, and a hole that leaves its contour is not a hole.
+          (waterHoles ?? [])
+            .map((h) => clipPolygonToSquare(h, origin, radius))
+            .filter((h) => h.length >= 3),
+          GROUND_Y,
+        ),
+      ),
       sand: toGeometry(buildFill(sand, AREA_Y)),
       grass: toGeometry(buildFill(grass, AREA_Y)),
       pitch: toGeometry(buildFill(pitch, AREA_Y)),
       water: toGeometry(buildFill(water, WATER_Y)),
       reclaimed: toGeometry(buildFill(reclaimed, RECLAIMED_Y)),
     }
-  }, [radius, centerX, centerZ])
+  }, [radius, centerX, centerZ, waterHoles])
 
   // Changing the radius throws the old buffers away; three will not free the
   // GPU side of them on its own.
