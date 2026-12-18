@@ -160,3 +160,44 @@ Unchanged from upstream; see README §10. This pass has added no assets.
   `--voice-clear`, published by VoiceControls. Touch sizes now ≥ 44 px on
   coarse pointers. Not verified on a real touch device: the thumbstick and
   coarse-pointer sizes were never seen applied, only their CSS rules.
+
+## 7. Independent critique (2026-12-18)
+
+Three read-only reviewers, run in parallel on screenshots 07, 12, 14, 15, 18, 20–23
+and the code: creative director, first-time visitor, phone user. Their claims were
+checked before acting; corrections noted.
+
+**Verified issues, by theme**
+- Visual bugs (seen): hard sky band at the top edge above the fog; thin
+  horizontal streak lines across the overview; a blown-out white bloom blob by the
+  DJ rig; a stray "08" ring decal on the ground; dusk and day are low-contrast haze.
+- Hero: the rain tree reads as a flat yellow dome from the lobby; stars spread
+  evenly over it (creative director, from screenshots; tree is client-traced, so
+  any change needs owner sign-off).
+- Lobby: camera high and far (tree ~15% of frame); no line saying what the
+  experience is; Enter is a small corner action while the countdown is the hero.
+- In world (desktop): 8 separate chrome elements; the voice panel shows its empty
+  state permanently; "PTT" jargon; photo mode does not hide the HUD, entry, sound
+  or voice panels (confirmed in code: only social UI reads `photoActive`).
+- Arrival: with a room server, the mic consent dialog opens immediately on entry
+  (confirmed in code: `consentNeeded` once `selfId` is set), and the controls card's
+  8 s auto-close can expire behind it (code inference, not seen).
+- Phone: OSM credit link overlaps the thumbstick's bottom edge by 4 px with the
+  link on top (confirmed geometrically from Attribution/TouchJoystick classes);
+  landscape 844×390 overflows (voice panel lift `pointer-coarse:mb-44` at all
+  widths, confirmed; headphones tip still shown in world, seen in screenshot 24);
+  no quality tier or PerformanceMonitor; no first-paint shell while 558 KB gzip
+  loads; small, faint text (8.8–10.9 px); photo flash and fireworks ignore
+  reduced motion; no `touch-action: manipulation`.
+
+**Rejected or corrected claims**
+- "Cursor over a sign": the screenshot tool's mouse pointer, not the site.
+- "HAPPY NEW YEAR sign cropped": my framing; screenshot 13 shows the full board.
+- "Stars are flat billboard sprites": they are extruded meshes.
+- "Sound still off after Enter" (screenshot 18): my harness clicked Enter from a
+  script, which browsers do not count as a user gesture. Not a site bug as seen.
+- "Add a point light to the Pappanji": it already has one (intensity 0 until the
+  burn). Adding lights would bring back the scene-wide recompile.
+
+**Fixed immediately:** Photo pill could be pushed off-screen on landscape phones by
+my own `--voice-clear` placement (5dfaa09).
