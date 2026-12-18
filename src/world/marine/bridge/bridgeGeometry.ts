@@ -335,6 +335,58 @@ export function railRunHalfLength(dims: BridgeDims): number {
   return deckLength(dims.span) / 2 + APPROACH_LENGTH - APPROACH_RAIL_SETBACK
 }
 
+/** Posts along an approach parapet: how many, and at what pitch. */
+export const APPROACH_POST_COUNT = Math.round((APPROACH_LENGTH - APPROACH_RAIL_SETBACK) / 1.5)
+export const APPROACH_POST_STEP = (APPROACH_LENGTH - APPROACH_RAIL_SETBACK) / APPROACH_POST_COUNT
+
+/**
+ * THE APRON GATE: where each approach parapet is broken so a visitor can step
+ * sideways off the footway onto the apron beside it.
+ *
+ * Metres PAST THE DECK END, which is the one measurement both frames share —
+ * this module works in local x from its own centre, navigation works in world z
+ * from the deck centre, and both reach the same two points by adding these to
+ * the deck end. That is what lets one list drive the drawn rail and the solid
+ * one; see `approachParapetRuns` here and `railRuns` in `marine/overlook`.
+ *
+ * WHY THERE IS A GATE AT ALL. `marine/overlook` paves an apron down BOTH sides
+ * of BOTH approaches, from the channel edge to the foot, and puts the benches,
+ * the bollards and the water parapet on them — and the apron's inboard edge is
+ * this handrail. A continuous parapet meant a visitor standing a metre from a
+ * bench had to walk the remaining length of the approach, round the open mouth
+ * and back up the bank to reach it. The railing is right; the absence of a way
+ * through it was not.
+ *
+ * SIZED AND PLACED BY THE POSTS. Two post bays, 3.0 m, which is a place to walk
+ * through rather than a slot to aim for — the same reasoning the viewing bays'
+ * 2.2 m mouths are sized by, and wider because this one has no bay walls
+ * funnelling into it. Landing it ON posts means the jambs are posts that were
+ * there anyway and no post is left standing in the opening. One bay out from
+ * the deck end, because that is where the overlook clusters its bench, its
+ * bollards and its water parapet: a gate at the far end would open onto bare
+ * paving with the view behind you.
+ */
+export const APPROACH_GATE = {
+  near: APPROACH_POST_STEP,
+  far: 3 * APPROACH_POST_STEP,
+} as const
+
+/**
+ * The approach parapet as local |x| intervals, gate removed. Both ends of the
+ * bridge and both sides of each use these same two runs, mirrored.
+ *
+ * Starts 0.1 m INSIDE the deck end so it butts the deck's own rail, which is
+ * inset by that much; starting at the plate end left a 0.1 m hole in the
+ * handrail at exactly the joint a hand is on.
+ */
+export function approachParapetRuns(dims: BridgeDims): readonly (readonly [number, number])[] {
+  const halfDeck = deckLength(dims.span) / 2
+  return [
+    [halfDeck - 0.1, halfDeck + APPROACH_GATE.near],
+    [halfDeck + APPROACH_GATE.far, railRunHalfLength(dims)],
+  ]
+}
+
 /**
  * THE WALKING SURFACE, for anything that has to stand on this bridge — the
  * player, the crowd, and the furniture module putting benches on it.
@@ -1005,45 +1057,55 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
     const rise = approachRise(dims.deckHeight)
     const grade = rise / APPROACH_LENGTH
     const tilt = Math.atan(grade)
-    const run = APPROACH_LENGTH - APPROACH_RAIL_SETBACK
-    const postCount = Math.round(run / 1.5)
-    const postStep = run / postCount
     /*
-     * The run BUTTS the deck's own rail rather than starting at the deck end.
-     * The deck rails are inset 0.1 m from the plate's ends, so starting here at
-     * the plate end left a 0.1 m hole in the handrail exactly at the joint —
-     * small, and precisely the kind of thing that reads as unfinished at the
-     * one place a hand is on it. Butted and not overlapped: an overlap would
-     * put two identical rail sections' side faces in the same plane.
+     * Laid from `approachParapetRuns` — the SAME list `marine/overlook`'s
+     * `railRuns` cuts the solid railing from, reached through the same two
+     * offsets past the deck end. The one thing this parapet must never be is a
+     * handrail that is drawn where nothing stops a body, or stops a body where
+     * nothing is drawn, and the only durable way to guarantee that is for both
+     * to come off one list rather than two that look alike.
      */
-    const railStart = halfDeck - 0.1
-    const railSpan = (run + 0.1) / Math.cos(tilt)
+    const runs = approachParapetRuns(dims)
+    const gateJambs = [halfDeck + APPROACH_GATE.near, halfDeck + APPROACH_GATE.far]
 
     for (const side of [1, -1] as const) {
-      const midX = side * (railStart + (run + 0.1) / 2)
-      const midY = bridgeSurfaceY(dims, midX) ?? deckTop
       for (const railSide of [1, -1] as const) {
-        for (const h of [0.3, 0.58, 0.86, RAILING_HEIGHT]) {
-          painter.add(
-            new BoxGeometry(railSpan, h === RAILING_HEIGHT ? 0.085 : 0.05, 0.11),
-            h === RAILING_HEIGHT ? STEEL_WHITE : STEEL_SHADOW,
-            [midX, midY + h, railSide * railZ],
-            // Rotating about +z takes the box's +x towards -y, which is
-            // downhill on the +x approach and uphill on the -x one; hence the
-            // sign. Zero while the approach is level.
-            [0, 0, -side * tilt],
-          )
+        for (const [from, to] of runs) {
+          const span = (to - from) / Math.cos(tilt)
+          const midX = side * (from + to) / 2
+          const midY = bridgeSurfaceY(dims, midX) ?? deckTop
+          for (const h of [0.3, 0.58, 0.86, RAILING_HEIGHT]) {
+            painter.add(
+              new BoxGeometry(span, h === RAILING_HEIGHT ? 0.085 : 0.05, 0.11),
+              h === RAILING_HEIGHT ? STEEL_WHITE : STEEL_SHADOW,
+              [midX, midY + h, railSide * railZ],
+              // Rotating about +z takes the box's +x towards -y, which is
+              // downhill on the +x approach and uphill on the -x one; hence the
+              // sign. Zero while the approach is level.
+              [0, 0, -side * tilt],
+            )
+          }
         }
 
-        // Posts, one approach pitch out from the deck's own end post so the
-        // two do not z-fight, and a stouter newel at the mouth.
-        for (let i = 1; i <= postCount; i++) {
-          const x = side * (halfDeck + i * postStep)
+        /*
+         * Posts, one approach pitch out from the deck's own end post so the two
+         * do not z-fight. Any post that would stand INSIDE the gate is dropped;
+         * the gate's two jambs and the newel at the mouth are stouter, which is
+         * how a real parapet ends a run — a 75 mm baluster left holding the end
+         * of a handrail reads as a snapped-off one.
+         */
+        for (let i = 1; i <= APPROACH_POST_COUNT; i++) {
+          const along = halfDeck + i * APPROACH_POST_STEP
+          if (along > gateJambs[0] + 1e-6 && along < gateJambs[1] - 1e-6) continue
+          const x = side * along
           const base = bridgeSurfaceY(dims, x) ?? deckTop
-          const last = i === postCount
-          const height = last ? RAILING_HEIGHT + 0.08 : RAILING_HEIGHT
+          const stout =
+            i === APPROACH_POST_COUNT ||
+            Math.abs(along - gateJambs[0]) < 1e-6 ||
+            Math.abs(along - gateJambs[1]) < 1e-6
+          const height = stout ? RAILING_HEIGHT + 0.08 : RAILING_HEIGHT
           painter.add(
-            new BoxGeometry(last ? 0.11 : 0.075, height, last ? 0.11 : 0.075),
+            new BoxGeometry(stout ? 0.11 : 0.075, height, stout ? 0.11 : 0.075),
             STEEL_WHITE,
             [x, base + height / 2, railSide * railZ],
           )
@@ -1404,16 +1466,16 @@ export function buildLightPoints(dims: BridgeDims, seed = DEFAULT_SEED): BufferG
    * bridge floating in a dark field — and the approach is where a visitor walks
    * in, so it is the one stretch that has to look like somewhere you may go.
    * Height follows `bridgeSurfaceY`, so the run steps down a graded approach
-   * with the rail instead of flying level off the end of it.
+   * with the rail instead of flying level off the end of it, and the apron
+   * gates are skipped — a bulb line is fixed TO the handrail, so three of them
+   * hanging in the opening would be three bulbs on nothing.
    */
-  const railRun = railRunHalfLength(dims)
-  const railBulbs = Math.round(railRun * 2)
   const railY = RAILING_HEIGHT + 0.06
+  const railXs = railBulbStations(dims)
   for (const side of [1, -1] as const) {
-    for (let i = 0; i <= railBulbs; i++) {
-      const x = -railRun + (i * railRun * 2) / railBulbs
+    for (const { x, run } of railXs) {
       point.set(x, (bridgeSurfaceY(dims, x) ?? dims.deckHeight) + railY, side * railCentreZ(dims.deckWidth))
-      write(point, KIND_RAIL, 2.1 + rng() * 0.4, warm, i / railBulbs)
+      write(point, KIND_RAIL, 2.1 + rng() * 0.4, warm, run)
     }
   }
   const length = deckLength(dims.span)
@@ -1460,10 +1522,34 @@ export function lightPointCount(dims: BridgeDims): number {
   const length = deckLength(dims.span)
   return (
     2 * (132 + 1) +
-    2 * (Math.round(railRunHalfLength(dims) * 2) + 1) +
+    2 * railBulbStations(dims).length +
     2 * (Math.round(length / 2) + 1) +
     10
   )
+}
+
+/**
+ * Where the handrail bulbs sit along one parapet: local x, and `run`, the 0..1
+ * chase parameter.
+ *
+ * Shared by the emitter and the closed-form count so the two cannot disagree —
+ * they did not before only because the spacing was a single expression, and it
+ * is not any more now that the apron gates have to be skipped. `run` is kept on
+ * the UNGAPPED parameter so the chase crosses a gate at the same speed it runs
+ * along the rail, rather than jumping.
+ */
+export function railBulbStations(dims: BridgeDims): { x: number; run: number }[] {
+  const half = railRunHalfLength(dims)
+  const halfDeck = deckLength(dims.span) / 2
+  const count = Math.round(half * 2)
+  const out: { x: number; run: number }[] = []
+  for (let i = 0; i <= count; i++) {
+    const x = -half + (i * half * 2) / count
+    const along = Math.abs(x) - halfDeck
+    const inGate = along > APPROACH_GATE.near && along < APPROACH_GATE.far
+    if (!inGate) out.push({ x, run: i / count })
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------

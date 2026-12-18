@@ -88,6 +88,15 @@ export {
  * mouth by two `APPROACH_MOUTH_WING`-wide wings, and railed from the deck end
  * out to `railRunHalfLength`. Nothing of this module's stands on the walking
  * surface anywhere.
+ *
+ * THE PARAPET IS GATED, and that gate is a contract, not a decoration.
+ * `APPROACH_GATE` gives the opening as metres past the deck end — the one
+ * measurement that means the same thing in this module's local x and in
+ * navigation's world z — and `approachParapetRuns` is the list this module
+ * lays its own rail from. `marine/overlook`'s `railRuns` cuts the SOLID
+ * railing from the same two numbers, handed to it on `BRIDGE_NAV.gate`. Change
+ * the gate here and both move; invent a second copy anywhere and a visitor
+ * walks through a handrail.
  */
 export {
   BANK_Y,
@@ -98,6 +107,10 @@ export {
   APPROACH_MOUTH_LENGTH,
   APPROACH_MOUTH_WING,
   APPROACH_RAIL_SETBACK,
+  APPROACH_GATE,
+  APPROACH_POST_COUNT,
+  APPROACH_POST_STEP,
+  approachParapetRuns,
   approachRise,
   approachFootX,
   walkLength,

@@ -55,8 +55,9 @@ import {
  * there at all.
  *
  * `null` means "nobody stands here": open water, or off the end of the terrain
- * square. Everything else is a height — 0 on the ground, up the bridge ramp, on
- * the bridge deck, out along the jetty.
+ * square. Everything else is a height — 0 on the ground, across the bridge's
+ * approaches and deck (also 0: the deck meets the promenade flush, so there is
+ * no ramp and no climb), and out along the jetty.
  *
  * THIS IS THE ONE PLACE THE CROWD ASKS ABOUT HEIGHT. `behaviours.ts` used to
  * carry a `groundHeight()` that returned 0 and a comment promising a future
@@ -102,7 +103,7 @@ export function standingSurfaceY(x: number, z: number): number | null {
  * that lengthens or a pier that is re-seated grows its box with it.
  */
 const BRIDGE_BOX = (() => {
-  const reach = BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength + 4
+  const reach = BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength + 4
   // The bays and their aprons hang outboard of the handrail line; 12 m covers
   // the widest of them with room to spare.
   const wide = BRIDGE_NAV.halfWidth + 12
@@ -222,9 +223,9 @@ export const POPULATED_AREAS: readonly AreaName[] = AREA_NAMES.filter(
 export const BRIDGE_WALK = {
   x: BRIDGE_NAV.x,
   /** South ramp foot, world z. The lane runs from here towards -z. */
-  southZ: BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength,
+  southZ: BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength,
   /** Total walk, ramp foot to ramp foot. */
-  length: 2 * (BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength),
+  length: 2 * (BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength),
   /**
    * How far off the centreline a walker may be.
    *
@@ -527,7 +528,7 @@ export function bayViewSpots(): { x: number; z: number; y: number; yaw: number }
 export function pushOntoBridge(x: number, z: number): readonly [number, number] | null {
   const inset = 0.42
   const halfX = BRIDGE_NAV.halfWidth - inset
-  const reach = BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength - inset
+  const reach = BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength - inset
   let nx = x
   let nz = z
   if (nx < BRIDGE_WALK.x - halfX) nx = BRIDGE_WALK.x - halfX

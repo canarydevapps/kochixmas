@@ -40,7 +40,7 @@ const bridge = await jiti.import('./src/world/marine/bridge/bridgeGeometry.ts')
 const nav = await jiti.import('./src/world/navigation/festivalSolids.ts')
 const composition = await jiti.import('./src/world/marine/composition.ts')
 
-const { BRIDGE_NAV, BRIDGE_RAMP_FEET, bridgeHeightAt } = nav
+const { BRIDGE_NAV, BRIDGE_APPROACH_FEET, bridgeHeightAt } = nav
 const { BRIDGE } = composition
 
 /* --- the mount, mirrored from Scene.tsx ---------------------------------- *
@@ -96,8 +96,8 @@ function drawnSurfaceY(x, z) {
 const halfWidth = BRIDGE_NAV.halfWidth
 const samples = []
 // Along: every 5 cm from one foot to the other, plus the four joins exactly.
-const zStart = BRIDGE_RAMP_FEET.north
-const zEnd = BRIDGE_RAMP_FEET.south
+const zStart = BRIDGE_APPROACH_FEET.north
+const zEnd = BRIDGE_APPROACH_FEET.south
 for (let z = zStart; z <= zEnd + 1e-9; z += 0.05) samples.push(z)
 for (const z of [
   zStart,
@@ -167,7 +167,62 @@ for (const geometry of [steel, deck, glow]) {
 /* --- does the drawn parapet end where the solid one does? ---------------- */
 
 const drawnRailEndZ = BRIDGE_NAV.z - bridge.railRunHalfLength(dims)
-const solidRailEndZ = BRIDGE_RAMP_FEET.north + 1.5
+const solidRailEndZ = BRIDGE_APPROACH_FEET.north + 1.5
+
+/* --- is there a drawn rail exactly where a body is stopped? --------------- *
+ * The gate the overlook's benches are reached through is cut out of the SOLID
+ * railing by `railRuns` and out of the DRAWN railing by `approachParapetRuns`.
+ * Those are two different code paths in two different frames, so this casts a
+ * ray ACROSS the corridor at handrail height — which is what a shoulder does —
+ * and checks that steel is there at every z navigation stops a body, and at no
+ * z it does not.                                                             */
+
+const overlook = await jiti.import('./src/world/marine/overlook/site.ts')
+const railMesh = new Mesh(steel, new MeshBasicMaterial())
+railMesh.position.set(BRIDGE[0], MOUNT_Y, BRIDGE[1])
+railMesh.rotation.y = YAW
+railMesh.updateMatrixWorld(true)
+
+const solidRuns = overlook.railRuns(BRIDGE_NAV, solidRailEndZ, BRIDGE_APPROACH_FEET.south - 1.5)
+const inSolidRail = (z) => solidRuns.some(([a, b]) => z > a + 0.12 && z < b - 0.12)
+const inSolidGap = (z) => !solidRuns.some(([a, b]) => z > a - 0.12 && z < b + 0.12)
+
+/** Is a drawn rail in the way, crossing the corridor at `z` on `side`? */
+function drawnRailAt(z, side) {
+  const surface = bridgeHeightAt(BRIDGE_NAV.x, z) ?? 0
+  const dir = new Vector3(side, 0, 0)
+  for (const h of [0.3, 0.58, 0.86, 1.12]) {
+    raycaster.set(new Vector3(BRIDGE_NAV.x, surface + h, z), dir)
+    raycaster.far = BRIDGE_NAV.halfWidth + 0.6
+    const hits = raycaster.intersectObject(railMesh, false)
+    raycaster.far = Infinity
+    if (hits.length > 0) return true
+  }
+  return false
+}
+
+let railMissing = 0
+let railExtra = 0
+let railChecked = 0
+let railFault = ''
+for (let z = solidRailEndZ; z <= BRIDGE_APPROACH_FEET.south - 1.5; z += 0.1) {
+  for (const side of [1, -1]) {
+    const drawn = drawnRailAt(z, side)
+    if (inSolidRail(z)) {
+      railChecked += 1
+      if (!drawn) {
+        railMissing += 1
+        if (railFault === '') railFault = `stopped but nothing drawn at z ${z.toFixed(2)}`
+      }
+    } else if (inSolidGap(z)) {
+      railChecked += 1
+      if (drawn) {
+        railExtra += 1
+        if (railFault === '') railFault = `drawn but nothing stops you at z ${z.toFixed(2)}`
+      }
+    }
+  }
+}
 
 /* --- cost ---------------------------------------------------------------- */
 
@@ -189,6 +244,12 @@ console.log(
   `drawn ${drawnRailEndZ.toFixed(3)}  solid ${solidRailEndZ.toFixed(3)}`,
   `delta ${Math.abs(drawnRailEndZ - solidRailEndZ).toFixed(6)} m`,
 )
+console.log(
+  'parapet vs colliders',
+  `${railChecked} crossings | ${railMissing} stopped-but-undrawn | ${railExtra} drawn-but-open`,
+  railFault,
+)
+console.log('  solid rail runs   ', solidRuns.map(([a, b]) => `${a.toFixed(2)}..${b.toFixed(2)}`).join('  '))
 console.log('')
 console.log('triangles  steel  ', tris(steel))
 console.log('triangles  deck   ', tris(deck))
@@ -260,4 +321,7 @@ console.log('vertices   glow   ', glow.getAttribute('position').count)
   }
 }
 
-process.exitCode = worst < 0.01 && missing === 0 && intrusions === 0 ? 0 : 1
+process.exitCode =
+  worst < 0.01 && missing === 0 && intrusions === 0 && railMissing === 0 && railExtra === 0
+    ? 0
+    : 1

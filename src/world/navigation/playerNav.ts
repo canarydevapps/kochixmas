@@ -44,7 +44,7 @@ import type { Surface } from './walkable'
 import type { Vec2 } from './layoutSource'
 import {
   BRIDGE_NAV,
-  BRIDGE_RAMP_FEET,
+  BRIDGE_APPROACH_FEET,
   LAND_SQUARE,
   PLAY_BOUNDS,
   SOLID_TAGS,
@@ -902,7 +902,7 @@ export function safeSpawn(x: number, z: number, radius = PLAYER_RADIUS): Vec2 {
 
 export {
   BRIDGE_NAV,
-  BRIDGE_RAMP_FEET,
+  BRIDGE_APPROACH_FEET,
   JETTY_NAV,
   PLAY_BOUNDS,
   bridgeHeightAt,

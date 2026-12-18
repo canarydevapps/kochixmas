@@ -40,6 +40,7 @@
 import { CHANNEL, OPEN_WATER, TREE as TREE_SITE, WALKWAY, BRIDGE } from '../marine/composition'
 import { CITY_RADIUS } from '../city/radius'
 import {
+  APPROACH_GATE,
   APPROACH_LENGTH,
   DECK_WORLD_Y,
   DEFAULT_DECK_WIDTH,
@@ -140,7 +141,7 @@ export const LAND_SQUARE = {
  *
  * Sized to the festival and nothing more, which is also what was asked for:
  * the DJ rig's west face is the western limit, the water the eastern one, the
- * bridge's far ramp the northern one, and the southern one is the edge of the
+ * bridge's far approach the northern one, and the southern one is the edge of the
  * terrain square minus 8 m of margin. The promenade is drawn another 300 m
  * south of that line, over ground the terrain does not fill — walking there
  * means walking on a 12 m ribbon suspended over open sea, so the boundary
@@ -148,17 +149,17 @@ export const LAND_SQUARE = {
  * or widen `CITY_RADIUS`, and then this number follows.
  */
 /**
- * Length of each bridge approach ramp, metres, measured from the deck end.
+ * Length of each bridge approach, metres, measured from the deck end.
  *
  * Declared up here because BOTH `PLAY_BOUNDS` (whose northern limit is set by
- * where the far ramp comes down) and `BRIDGE_NAV` below need it, and a `const`
- * is not hoisted: reading `BRIDGE_NAV.rampLength` from `PLAY_BOUNDS` would
+ * where the far approach meets the bank) and `BRIDGE_NAV` below need it, and a `const`
+ * is not hoisted: reading `BRIDGE_NAV.approachLength` from `PLAY_BOUNDS` would
  * throw at module init.
  */
-const RAMP_LENGTH = APPROACH_LENGTH
+const APPROACH_RUN = APPROACH_LENGTH
 
-/** The far side of the bridge: the north ramp's foot, world z. */
-const NORTH_RAMP_FOOT = BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - RAMP_LENGTH
+/** The far side of the bridge: the north approach's foot, world z. */
+const NORTH_APPROACH_FOOT = BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - APPROACH_RUN
 
 export const PLAY_BOUNDS = {
   /** 22 m clear west of the DJ rig's west face at x = -77.3. */
@@ -166,14 +167,14 @@ export const PLAY_BOUNDS = {
   /** Past the water's edge; the water itself stops you sooner. */
   maxX: 136,
   /**
-   * 12 m clear of the bridge's north ramp foot.
+   * 12 m clear of the bridge's north approach foot.
    *
    * DERIVED, because it was previously the hard-coded -226 that went with a
-   * ramp foot at -213.55, and the bridge has since moved 28 m down-frame. A
+   * approach foot at -213.55, and the bridge has since moved 28 m down-frame. A
    * stale limit here lets the player walk 40 m past the end of the bridge into
    * terrain that holds nothing.
    */
-  minZ: NORTH_RAMP_FOOT - 12,
+  minZ: NORTH_APPROACH_FOOT - 12,
   /** `LAND_SQUARE.maxZ` less 8 m. */
   maxZ: LAND_SQUARE.maxZ - 8,
 } as const
@@ -239,13 +240,24 @@ export const BRIDGE_NAV = {
    * `composition.ts` reserves when it stops paving the promenade. One number,
    * three readers.
    */
-  rampLength: RAMP_LENGTH,
+  approachLength: APPROACH_RUN,
+  /**
+   * Where each approach parapet is broken so a visitor can step sideways onto
+   * the apron: metres past the deck end, near edge then far.
+   *
+   * Carried on the contract rather than invented by whoever needs it, because
+   * three things have to agree on it — the bridge module DRAWS the gap, the
+   * overlook module's `railRuns` cuts the solid railing to match, and the
+   * railing capsules below are laid from those runs. The bridge owns the
+   * parapet, so the bridge publishes the gate and this is the one copy.
+   */
+  gate: APPROACH_GATE,
 } as const
 
 /** The two approach feet, where the apron meets the open ground. */
-export const BRIDGE_RAMP_FEET = {
-  south: BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength,
-  north: BRIDGE_NAV.z - BRIDGE_NAV.halfLength - BRIDGE_NAV.rampLength,
+export const BRIDGE_APPROACH_FEET = {
+  south: BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength,
+  north: BRIDGE_NAV.z - BRIDGE_NAV.halfLength - BRIDGE_NAV.approachLength,
 } as const
 
 /**
@@ -274,11 +286,11 @@ export function bridgeHeightAt(x: number, z: number): number | null {
   const along = Math.abs(z - BRIDGE_NAV.z)
   if (along <= BRIDGE_NAV.halfLength) return BRIDGE_NAV.deckY
   const up = along - BRIDGE_NAV.halfLength
-  if (up >= BRIDGE_NAV.rampLength) return null
-  return BRIDGE_NAV.deckY * (1 - up / BRIDGE_NAV.rampLength)
+  if (up >= BRIDGE_NAV.approachLength) return null
+  return BRIDGE_NAV.deckY * (1 - up / BRIDGE_NAV.approachLength)
 }
 
-/** True inside the deck-and-ramps footprint, `pad` metres grown on every side. */
+/** True inside the deck-and-approaches footprint, `pad` metres grown on every side. */
 export function inBridgeCorridor(x: number, z: number, pad = 0): boolean {
   if (
     x < BRIDGE_NAV.x - BRIDGE_NAV.halfWidth - pad ||
@@ -287,7 +299,7 @@ export function inBridgeCorridor(x: number, z: number, pad = 0): boolean {
     return false
   }
   const along = Math.abs(z - BRIDGE_NAV.z)
-  return along <= BRIDGE_NAV.halfLength + BRIDGE_NAV.rampLength + pad
+  return along <= BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength + pad
 }
 
 /* --------------------------------------------------------------- jetty --- */
@@ -298,7 +310,7 @@ export function inBridgeCorridor(x: number, z: number, pad = 0): boolean {
  * standing surface at all, so `groundAt` read "over water" and refused to let
  * the player walk out onto a structure that was drawn right there.
  *
- * Unlike the bridge this needs no ramp at the shore: the deck is deliberately
+ * Unlike the bridge this needs no approach at the shore: the deck is deliberately
  * at the promenade's own level (`DECK_Y`, see `jettySite.ts` for why), so the
  * join is a zero step. The only slope on it is the gangway down to the
  * pontoon, and `jettyHeightAt` owns that.
@@ -789,12 +801,12 @@ export function buildFestivalSolids(): Solid[] {
 
   /* --- the bridge ----------------------------------------------------- */
   {
-    // Handrails down both sides of the deck AND both ramps, so the only way on
-    // is through a ramp foot and the only way off the 2.4 m deck is a ramp.
+    // Handrails down both sides of the deck AND both approaches, so a visitor
+    // is held to the footway over the channel and walks in at a proper mouth.
     // Stopped 1.5 m short of each foot, which leaves a clean mouth to walk in
     // at instead of a slot the player has to aim for.
-    const z0 = BRIDGE_RAMP_FEET.north + 1.5
-    const z1 = BRIDGE_RAMP_FEET.south - 1.5
+    const z0 = BRIDGE_APPROACH_FEET.north + 1.5
+    const z1 = BRIDGE_APPROACH_FEET.south - 1.5
     for (const side of [-1, 1] as const) {
       const x = BRIDGE_NAV.x + side * BRIDGE_NAV.halfWidth
       // ...with a gap at each viewing bay, which is the only way onto one. A

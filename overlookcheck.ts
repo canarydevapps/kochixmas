@@ -24,6 +24,7 @@
  */
 
 import {
+  APPROACH_GATE,
   APPROACH_LENGTH,
   DECK_WORLD_Y,
   DEFAULT_DECK_WIDTH,
@@ -51,7 +52,9 @@ const NAV: BridgeDeckContract = {
   deckY: DECK_WORLD_Y,
   halfWidth: walkableWidth(DEFAULT_DECK_WIDTH) / 2,
   halfLength: deckLength(DEFAULT_SPAN) / 2,
-  rampLength: APPROACH_LENGTH,
+  approachLength: APPROACH_LENGTH,
+  // Where the bridge breaks its approach parapet for the apron gates.
+  gate: APPROACH_GATE,
 }
 
 /** The player's collision radius, from `playerNav.PLAYER_RADIUS`. */
@@ -125,7 +128,7 @@ const site = overlookSite(NAV)
 const solids = overlookSolids(NAV)
 
 console.log('bridge contract  x=%s z=%s deckY=%s halfWidth=%s halfLength=%s ramp=%s',
-  NAV.x, NAV.z, NAV.deckY, NAV.halfWidth.toFixed(2), NAV.halfLength.toFixed(2), NAV.rampLength)
+  NAV.x, NAV.z, NAV.deckY, NAV.halfWidth.toFixed(2), NAV.halfLength.toFixed(2), NAV.approachLength)
 console.log('channel banks    south z=%s  north z=%s', site.banks.south, site.banks.north)
 console.log('')
 
@@ -183,8 +186,8 @@ console.log('')
   // that no overlook solid's SURFACE may enter the 3.8 m rectangle at all: the
   // running width is the bridge module's, and nothing of this module's stands
   // in it, at the edge or anywhere else.
-  const z0 = NAV.z - NAV.halfLength - NAV.rampLength
-  const z1 = NAV.z + NAV.halfLength + NAV.rampLength
+  const z0 = NAV.z - NAV.halfLength - NAV.approachLength
+  const z1 = NAV.z + NAV.halfLength + NAV.approachLength
   let tightest = Infinity
   let tightestAt = ''
   for (let z = z0; z <= z1; z += 0.2) {
@@ -239,7 +242,7 @@ console.log('')
       const along = Math.abs(z - NAV.z)
       if (along <= NAV.halfLength) return NAV.deckY
       const up = along - NAV.halfLength
-      if (up < NAV.rampLength) return NAV.deckY * (1 - up / NAV.rampLength)
+      if (up < NAV.approachLength) return NAV.deckY * (1 - up / NAV.approachLength)
       return 0
     }
     const bay = overlookDeckHeightAt(NAV, x, z)
@@ -304,8 +307,8 @@ console.log('')
   // and needs the handrail gapped; a flush one is entered from the apron, and
   // gapping the solid rail where the bridge still draws one would let a visitor
   // walk through a handrail.
-  const railZ0 = NAV.z - NAV.halfLength - NAV.rampLength + 1.5
-  const railZ1 = NAV.z + NAV.halfLength + NAV.rampLength - 1.5
+  const railZ0 = NAV.z - NAV.halfLength - NAV.approachLength + 1.5
+  const railZ1 = NAV.z + NAV.halfLength + NAV.approachLength - 1.5
   const runs = railRuns(NAV, railZ0, railZ1)
   const covered = (z: number): boolean => runs.some(([a, b]) => z > a && z < b)
   for (const bay of site.bays) {
