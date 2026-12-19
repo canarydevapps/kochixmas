@@ -45,7 +45,7 @@ import {
   fromJettyFrame,
   toJettyFrame,
 } from '../../src/world/marine/jetty/jettySite'
-import { DANCE_ZONE_CENTRE, SPEAKER_STACKS } from '../../src/world/veli/dj/danceZone'
+import { DANCE_ZONE_CENTRE, RIG_ORIGIN, SPEAKER_STACKS } from '../../src/world/veli/dj/danceZone'
 import { maidanLanes } from '../../src/world/veli/maidan/site'
 import {
   APPROACH_PATHS,
@@ -155,7 +155,15 @@ describe('the solid world', () => {
     ['open ground 6 m from the trunk, under the crown', TREE[0], TREE[1] - 6, true],
     ['the scene spawn', TREE[0], TREE[1] + 44, true],
     ['the dance floor', ...W(DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]), true],
-    ['the DJ rig deck', ...W(242, 1577), false],
+    /*
+     * THE DECK, ASKED FOR RATHER THAN TYPED. This was `W(242, 1577)` — the rig
+     * origin in the Veli frame, correct while the setup stood west of the rain
+     * tree. The DJ has crossed the canal to Party Side and that literal now
+     * names 75 m of open grass on the near bank, where `canStand` is true and
+     * the assertion fails loudly. It could just as easily have named a stall
+     * or a hedge and gone on passing while testing nothing.
+     */
+    ['the DJ rig deck', ...W(RIG_ORIGIN[0], RIG_ORIGIN[1]), false],
     ['a speaker stack', ...W(SPEAKER_STACKS[0][0], SPEAKER_STACKS[0][1]), false],
     ['the play fort', ...L(336.5, 1540.5), false],
     ['a fort tube-slide corridor', ...L(336.5, 1543.1), false],
@@ -485,7 +493,10 @@ describe('the fuzz', () => {
 describe('recovery', () => {
   it.each([
     ['the play fort', ...piece('play-fort')],
-    ['the DJ rig deck', ...W(242.1, 1577)],
+    // Asked for, not typed — see the note on the same fixture above. A literal
+    // W(242.1, 1577) still recovers fine, because open grass recovers fine; it
+    // just stops testing the rig.
+    ['the DJ rig deck', ...W(RIG_ORIGIN[0] + 0.1, RIG_ORIGIN[1])],
     ['the rain tree trunk', TREE[0], TREE[1]],
     ['the middle of the channel', BRIDGE[0] + 60, -186],
     ['a long way out to sea', 200, 0],

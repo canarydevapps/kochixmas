@@ -21,6 +21,9 @@
  * That is what puts the water on the right, as the reference does.
  */
 
+import { CRAFT_CLASSES } from './boats/craft'
+import { UNIT_REACH_ACROSS } from './island/outline'
+
 /** The rain tree, and with it the whole Veli cluster. Left of frame. */
 /**
  * The rain tree, and with it the whole Veli cluster -- park, DJ rig, stalls --
@@ -62,12 +65,18 @@ export const WALKWAY: readonly (readonly [number, number])[] = [
   [52, 10],
   [48, -50],
   [46, -100],
-  // -130.45, not -130: this is the bridge's apron foot exactly
-  // (BRIDGE[1] - deckLength/2 - APPROACH_LENGTH = -158 + 15.55 + 12), so the
+  // -130.4, not -130: this is the bridge's apron foot exactly
+  // (BRIDGE[1] + deckLength/2 + APPROACH_LENGTH = -158 + 15.6 + 12), so the
   // promenade's paving butts the bridgehead's with nothing between them. The
-  // round -130 left a 0.45 m ribbon of bare ground across the full 12 m width
+  // round -130 left a 0.4 m ribbon of bare ground across the full 12 m width
   // at the one place every visitor crosses.
-  [46, -130.45],
+  //
+  // WAS -130.45, and moved 5 cm when the bridge's span stopped being the
+  // survey's 25.9 m and became the CANAL'S OWN WIDTH, 26.0 m, measured off
+  // `CHANNEL` below: deckLength/2 went from 15.55 to 15.6. Both figures are
+  // real and they agree to 10 cm; the bridge is now scaled to the water it
+  // crosses, which is what keeps the two in step if the channel is re-cut.
+  [46, -130.4],
 ]
 /**
  * Where the walkway crosses the water. On the path, by construction.
@@ -104,6 +113,139 @@ export const CHANNEL: readonly (readonly [number, number])[] = [
   [-300, -171], [210, -171], [210, -145], [-300, -145],
 ]
 
+/* ------------------------------------------------------------------------ *
+ * The canal, measured
+ *
+ * MEASURED FROM `CHANNEL`, never typed in. Three modules were already reading
+ * the canal's width and centreline by eye out of the polygon above -- the
+ * bridge ("centred in the channel it spans"), the jetty, the park's debt --
+ * and a fourth, the soil island below, needs all of it. One derivation, read
+ * by everybody.
+ * ------------------------------------------------------------------------ */
+
+/** The canal's up-frame (north) bank, world z. Party Side is beyond it. */
+export const CHANNEL_NORTH_BANK_Z = Math.min(...CHANNEL.map((p) => p[1]))
+
+/** The canal's down-frame (south) bank, world z. Tree Side is beyond it. */
+export const CHANNEL_SOUTH_BANK_Z = Math.max(...CHANNEL.map((p) => p[1]))
+
+/** Bank to bank, metres. 26.0 m, matching the bridge's 25.9 m span. */
+export const CHANNEL_WIDTH = CHANNEL_SOUTH_BANK_Z - CHANNEL_NORTH_BANK_Z
+
+/** Bank to centreline, metres. Half of `CHANNEL_WIDTH`, and not the same thing
+ * as `ISLAND_ACROSS` below even though today both come to 13 m. */
+export const CHANNEL_HALF_WIDTH = CHANNEL_WIDTH / 2
+
+/** The canal's centreline, world z. The bridge is centred on it. */
+export const CHANNEL_CENTRE_Z = (CHANNEL_NORTH_BANK_Z + CHANNEL_SOUTH_BANK_Z) / 2
+
+/* ------------------------------------------------------------------------ *
+ * The soil island
+ * ------------------------------------------------------------------------ */
+
+/**
+ * The natural soil island in the middle of the canal, where the big Pappanji
+ * stands. Centre, world metres.
+ *
+ * x is SIX METRES EAST OF THE RAIN TREE -- the same offset `stage/site.ts`
+ * gives `PAPPANJI_SITE`, written here as the same arithmetic rather than as the
+ * -16 it comes to, so the island stays under the effigy if the Veli cluster is
+ * ever re-seated. z is the canal's own centreline, which is what "centre of the
+ * canal width" means and which also puts the island squarely between the two
+ * legs of boat lane 0 (see `LANE_HALF_WIDTH`).
+ *
+ * The effigy's own site is 2 m down-frame of this, at z = -156, and nothing
+ * here moves it: a 13 m island carries a figure standing 2 m off its crown
+ * without comment. `marine/island/islandSite.ts` publishes the ground height
+ * at any point on the bank, which is the number the effigy has to stand at.
+ *
+ * Clear water all round, measured: the island's waterline stops 55.1 m short of
+ * the bridge deck at x = 46, and no closer than 49 m to the pier's centreline.
+ * `tests/unit/island.test.ts` re-measures both against `BRIDGE` and `JETTY`
+ * rather than against these two sentences.
+ */
+export const ISLAND_CENTRE: readonly [number, number] = [TREE[0] + 6, CHANNEL_CENTRE_Z]
+
+/**
+ * How far the island's waterline spans ACROSS the canal, metres.
+ *
+ * "About half the canal width across", as asked, and derived from the canal
+ * rather than typed as 13 so it follows if the channel is ever re-cut. Read
+ * this as "half of the width", not as "the half-width": `CHANNEL_HALF_WIDTH`
+ * above happens to be the same 13 m today and means something else entirely.
+ */
+export const ISLAND_ACROSS = CHANNEL_WIDTH / 2
+
+/**
+ * How far the waterline reaches from the island's centre toward the NEARER
+ * bank, metres. 6.56 m, against 6.43 m on the other side.
+ *
+ * Not half of `ISLAND_ACROSS`: the bank is lopsided (see `island/outline.ts`),
+ * so one side reaches further, and the boat lane below has to be set against
+ * the side that reaches further rather than against the average.
+ */
+export const ISLAND_REACH_ACROSS = ISLAND_ACROSS * UNIT_REACH_ACROSS
+
+/**
+ * The widest hull allowed down the canal, metres. 2.9 m -- the 8-seat launch.
+ *
+ * Taken from the fleet spec rather than from this file, because the corridor
+ * the island has to leave is a fact about the boats and not about the layout.
+ * `boats/craft.ts` imports nothing, so this costs the composition no graph.
+ */
+export const WIDEST_CHANNEL_BEAM = Math.max(
+  ...CRAFT_CLASSES.filter((craft) => craft.channelCapable).map((craft) => craft.beam),
+)
+
+/**
+ * Half-width of boat lane 0 -- the canal lane -- metres. 9.78.
+ *
+ * Declared up here, with the island it is derived from, rather than down beside
+ * `LANE_HALF_WIDTH` where it is used: a `const` is not hoisted, and the array
+ * reading this from below it would throw at module init. The same trap
+ * `festivalSolids` documents around `APPROACH_RUN`.
+ *
+ * ## The island does not block the canal, and here is the arithmetic
+ *
+ * An OPEN lane in `boats/sailing.ts` is run as a RACETRACK, not a shuttle: out
+ * along one side of the drawn line at `+laneHalfWidth`, round a semicircle at
+ * the end, back along the other side at `-laneHalfWidth`. Boats are placed at
+ * that offset and never leave it -- `boat.offset` is written once when the
+ * fleet is planned and never again. So the drawn centreline at z = -158 is a
+ * CONSTRUCTION LINE that no hull ever occupies, and the corridor is not one
+ * 19.6 m channel the island has to fit beside: it is two 2.9 m lanes with
+ * 16.6 m of unused water between them, which is where the island goes.
+ *
+ * Measured over 25 simulated minutes before the island existed, hull corners on
+ * this lane reached z = -168.450 and z = -147.550 and nothing came within 8.4 m
+ * of the centreline. The island sits inside the racetrack, boats pass it on
+ * BOTH sides, and no lane had to be moved out of the way.
+ *
+ * ## Why the width changed at all, from 9 m to 9.78 m
+ *
+ * The two legs are the only things in the canal besides the island, so the 26 m
+ * divides up as bank, lane, island, lane, bank. Setting the lane MIDWAY between
+ * the island's edge and the bank is what makes those two clearances equal, and
+ * that is the whole reason for the number: at the old 9 m the island would have
+ * had 1.03 m of water to the hulls and the banks 2.55 m, which is the wrong way
+ * round, since it is the island a boat would hit first. Both now come to 1.77 m.
+ *
+ * It must also stay under the ceiling `resolveLanes` imposes -- half the gap to
+ * lane 1 less a cruise length, which is 9.928 m. Ask for more than that and the
+ * fleet SILENTLY narrows this lane back down, which is a clearance you think
+ * you have and do not. 9.78 is under it, so the number written here is the
+ * number the boats actually run at; `tests/unit/island.test.ts` holds that line.
+ */
+export const CHANNEL_LANE_HALF_WIDTH = (CHANNEL_HALF_WIDTH + ISLAND_REACH_ACROSS) / 2
+
+/**
+ * Water between the island's waterline and the nearest hull corner, and equally
+ * between a hull corner and the bank, metres. 1.77 m. Reported, not chosen --
+ * it falls out of the line above.
+ */
+export const CHANNEL_LANE_CLEARANCE =
+  CHANNEL_HALF_WIDTH - CHANNEL_LANE_HALF_WIDTH - WIDEST_CHANNEL_BEAM / 2
+
 /**
  * Open backwaters filling the right of the frame, meeting the channel so a
  * boat can run from under the bridge straight out into open water.
@@ -128,16 +270,42 @@ export const OPEN_WATER: readonly (readonly [number, number])[] = [
  * The boat jetty, as a deck centreline: root on the promenade, head out over
  * the water. 46 m, the real deck length from the survey.
  *
- * RE-SEATED so it can actually be walked onto. It used to run [150,250] to
+ * RE-SEATED TWICE, and the second move is the one to read.
+ *
+ * First, so it could be walked onto at all. It used to run [150,250] to
  * [214,268] -- both ends in open water, the root 69 m off the nearest bank and
  * the whole thing outside the terrain disc entirely, so the one structure in
  * the scene whose entire purpose is to be boarded from was the one structure
- * nobody could reach. The root now sits at x=60, which is the walkway's east
- * kerb at z=30 (centreline 54.5 + 6 m half-width), so the visitor steps off
- * the promenade onto the deck with no gap to cross.
+ * nobody could reach. It was re-seated to [60,30]-[106,30]: the walkway's east
+ * kerb at the FAR (down-frame) end of the promenade.
+ *
+ * MOVED TO THE BRIDGE END, which is this line. Same bearing (due east), same
+ * 46 m, same water-facing side -- only the root moved, so every derived thing
+ * in `jetty/jettySite` (zones, gangway grade, berths, rails, kiosk, lamps,
+ * piles) travels with it and nothing about the structure was redesigned.
+ *
+ *   x = 52   the promenade's east kerb, MEASURED off the built ribbon rather
+ *            than assumed: `buildRibbon(WALKWAY, 12, 2).right` holds x = 52.000
+ *            over the whole run z -108..-130.45, so the root sits exactly on
+ *            the kerb with a 0.00 m gap (the old seat at x = 60 was 0.78 m
+ *            inboard of its own kerb).
+ *   z = -114.45
+ *            The bridge's south apron foot is z = -130.45 (= BRIDGE[1] +
+ *            deckLength/2 + APPROACH_LENGTH), which is also where this file
+ *            stops paving the promenade. The forecourt's up-frame edge sits at
+ *            t = +6, i.e. z = -120.45, so the NEAREST part of the structure
+ *            stands 10.00 m clear of that foot and the deck axis 16.00 m.
+ *            Nothing touches the bridge or its south-east apron (x 47.9..53.2,
+ *            z -144.8..-130.45), and the whole structure stays 24.55 m
+ *            down-frame of the channel's south edge at z = -145, so the water
+ *            passage under the span is untouched.
+ *
+ * The SECOND, smaller jetty that used to stand at this bridge foot
+ * (`marine/boatjetty`) is gone: it was merged into this one pier, which is why
+ * there is one jetty on this water and one gap in the promenade railing.
  */
 export const JETTY: readonly (readonly [number, number])[] = [
-  [60, 30], [106, 30],
+  [52, -114.45], [98, -114.45],
 ]
 /**
  * Boat lanes: one through the channel and out, one working the open water.
@@ -175,18 +343,35 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
    * it holds to 0.0 m.
    *
    * The offset is DERIVED. The circuit runs one half-width to the LEFT of
-   * travel; the berth wants a hull at z = 51.4 bow EAST; left of east is
+   * travel; the berth wants a hull at z = -93.05 bow EAST; left of east is
    * up-frame; so the drawn line sits a half-width down-frame of the berth,
-   * 58.4 = 51.4 + 7. Republish the berth and this line has to move with it.
+   * -86.05 = -93.05 + 7. Republish the berth and this line has to move with it.
+   *
+   * MOVED WITH THE PIER, and SHORTENED, which is the part to read. The pier is
+   * now at the bridge end of the promenade (see `JETTY`), so the whole stadium
+   * translated by (-8, -144.45): the berth face moved from z = 47 to z = -97.45
+   * and the hull with it. That translation alone would have run the loop's old
+   * 116 m straight clean across LANE 4, the cruise circuit -- which is not a
+   * cosmetic clash. `resolveLanes` needs this lane's 7 m plus lane 4's 8 m plus
+   * the cruise vessel's own 26 m = 41 m between the two centrelines, and drops
+   * the LATER lane when narrowing cannot find it. Translated whole, the gap is
+   * 0.0 m and the cruise vessel is deleted from the water.
+   *
+   * So the east end stops at x = 104 instead of 192. Measured against lane 4:
+   * 45.55 m at x = 104, 41.69 m at x = 108, 39.77 m at x = 110 -- i.e. the
+   * cruise circuit is lost somewhere between 108 and 110, and 104 keeps a
+   * 4.55 m margin. The circuit is 131 m of water for the three launches the
+   * planner puts on it; simulated five minutes, nothing dry, nothing
+   * overlapping, worst stall 0.12 s, and all three call at the pontoon.
    *
    * The 12 m turns are forced by the pocket of water west of the pier --
-   * structure to z = 47.5, west bank at x = 66.5. Allowing 15 m of settled
-   * straight west of the berth leaves at most 17.5 m for the turn. Hulls
-   * measured 4.4 m off that bank.
+   * structure to z = -97.45, west bank at x = 55.4 (the backwaters' west edge
+   * at this z, 11 m further out than the old site's 66.5). Allowing 8 m of
+   * settled straight west of the berth centre, as before.
    */
-  [[84, 58.4], [200, 58.4], [202.5, 59.1], [204.3, 60.9], [205, 63.4],
-   [204.3, 65.9], [202.5, 67.7], [200, 68.4], [84, 68.4], [81.5, 67.7],
-   [79.7, 65.9], [79, 63.4], [79.7, 60.9], [81.5, 59.1], [84, 58.4]],
+  [[76, -86.05], [104, -86.05], [106.5, -85.35], [108.3, -83.55], [109, -81.05],
+   [108.3, -78.55], [106.5, -76.75], [104, -76.05], [76, -76.05], [73.5, -76.75],
+   [71.7, -78.55], [71, -81.05], [71.7, -83.55], [73.5, -85.35], [76, -86.05]],
 
   /*
    * Lane 4 -- the cruise vessel's circuit of the open bay. A 24-vertex ellipse
@@ -195,14 +380,17 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
    * She is 26 m and turns in 38 m at cruise, so she cannot use the channel
    * (and must not: the bridge gives 1.97 m of air draft against her 6.085 m)
    * and she cannot reach the pontoon either -- lying alongside there bow-east
-   * at her turning radius needs open water out to x ~ 42, and the bank is at
-   * 66.5. No drawing of this lane gets her there, which is why she works the
+   * at her turning radius needs open water out to x ~ 34, and the bank is at
+   * 55.4. No drawing of this lane gets her there, which is why she works the
    * open water instead.
    *
-   * Centred on z = -54 rather than a rounder -34 so her southern extremity
-   * sits 57.4 m from the jetty loop; she needs 41 (her 26 m plus both
-   * corridors' half-widths), and at -34 she had 30 and the module would have
-   * dropped one of the two lanes outright.
+   * SHE DID NOT MOVE when the pier did, and this line is unchanged. What was
+   * true of z = -54 before -- that it held 57.4 m from the jetty loop, against
+   * the 41 m `resolveLanes` needs -- is no longer the reason it survives: the
+   * loop is now down-frame of her on the SAME flank, and the separation is held
+   * by the loop's east end instead. It measures 45.55 m, and the arithmetic is
+   * written out on lane 3 above, where the lane that has to give is. Move this
+   * ellipse west or up-frame and you spend that margin.
    */
   [
     [310, -54], [307.3, -39.8], [299.3, -26.5], [286.6, -15.1],
@@ -225,7 +413,13 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
  * lanes with three widths, reading `undefined` for the other two and asserting
  * on NaN. Add a lane, add its width on the next line, and both follow.
  */
-export const LANE_HALF_WIDTH: readonly number[] = [9, 13, 13, 7, 8]
+export const LANE_HALF_WIDTH: readonly number[] = [
+  CHANNEL_LANE_HALF_WIDTH,
+  13,
+  13,
+  7,
+  8,
+]
 
 /**
  * Which lane the cruise vessel rides. She is 26 m, turns in 38 m at cruise and

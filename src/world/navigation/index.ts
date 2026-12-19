@@ -106,16 +106,15 @@ export {
   SOLID_TAGS,
   VELI_TO_WORLD,
   WATER_RINGS,
-  boatJettyHeightAt,
   bridgeHeightAt,
   buildFestivalSolids,
   festivalPavedRuns,
   festivalSandDiscs,
-  inBoatJettyFootprint,
   inBridgeCorridor,
   inJettyFootprint,
   inWater,
   jettyHeightAt,
+  onLand,
   veliToWorld,
 } from './festivalSolids'
 export type { Solid, SolidTag } from './festivalSolids'

@@ -11,10 +11,11 @@ import {
 } from 'three'
 import Dj from './Dj'
 import { createBeatClock, DJ_SEED, type BeatClock } from './beat'
-import { RAIN_TREE_CENTRE, RIG_OFFSET_FROM_TREE, type Vec2 } from './danceZone'
+import { RAIN_TREE_CENTRE, RIG_OFFSET_FROM_TREE, RIG_YAW, type Vec2 } from './danceZone'
 import {
   createDjLightRig,
   FIXTURE_COUNT,
+  KEY_LIGHT,
   MOVING_HEAD_COUNT,
   POOL_INSTANCE_COUNT,
 } from './djLights'
@@ -40,14 +41,16 @@ import { createVideoWall, WALL_CENTRE_Y, WALL_X } from './videoWall'
  * and it is meant to be — the whole corner is built around that wall.
  *
  * Rig space: origin on the ground at the centre of the platform, +x forward
- * (east, at the tree and the dance floor), +z the DJ's right. Nothing is
- * rotated, because `RIG_YAW` is zero by construction.
+ * (at the dance floor), +z the DJ's right. NOTHING IN THIS FILE IS AUTHORED
+ * IN WORLD METRES and nothing in it moved when the setup crossed the canal —
+ * the placing group at the bottom now carries `RIG_YAW`, which is a quarter
+ * turn rather than the zero it used to be by construction.
  *
  * HEIGHT: the tallest thing here is the kingpost over a tower head at
- * 12.85 m, standing 52.9 m west of the trunk. The canopy reaches 34.6 m from
- * the trunk and its rim hangs 6.97 m up at the lowest, so the rig clears the
- * crown by 18.3 m horizontally and fouls nothing. `RIG_MAX_HEIGHT` in
- * danceZone.ts is the published figure and tracks this.
+ * 12.85 m. It used to be checked against the rain tree's canopy because the
+ * rig stood 52.9 m west of the trunk; the setup is on Party Side now, across
+ * the canal, with nothing overhead at all. `RIG_MAX_HEIGHT` in danceZone.ts
+ * is the published figure and tracks this.
  *
  * GROUND FOOTPRINT: unchanged. Everything that touches the grass is inside
  * `RIG_FOOTPRINT` (rig-local x -2.4..2.6, z ±4.4), which the navigation layer
@@ -309,10 +312,10 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
       */}
       <pointLight
         ref={keyLight}
-        position={[1.2, 3.8, 0]}
-        distance={48}
-        decay={1.8}
-        color="#fff0dc"
+        position={[KEY_LIGHT.position[0], KEY_LIGHT.position[1], KEY_LIGHT.position[2]]}
+        distance={KEY_LIGHT.distance}
+        decay={KEY_LIGHT.decay}
+        color={KEY_LIGHT.color}
         intensity={0}
       />
     </group>
@@ -390,6 +393,19 @@ export function VeliDj({
         groundY,
         treeCentre[1] + RIG_OFFSET_FROM_TREE[1],
       ]}
+      /*
+       * THE RIG IS TURNED NOW, and this one line is the whole of it.
+       *
+       * Everything inside is still authored in rig space (+x forward at the
+       * crowd, +z the DJ's right) and none of it moved. `RIG_YAW` used to be
+       * zero by construction, which is why this group carried no rotation at
+       * all and the comment above said so. The setup has crossed the canal to
+       * Party Side and now faces DOWN-FRAME at the bridge, so the group turns
+       * a quarter turn and `danceZone.rigToVeli` applies the same turn to
+       * every published position. The two cannot disagree: they are the same
+       * angle, read from the same export.
+       */
+      rotation={[0, RIG_YAW, 0]}
     >
       {content}
     </group>

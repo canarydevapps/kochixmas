@@ -45,17 +45,15 @@ import type { Vec2 } from './layoutSource'
 import {
   BRIDGE_NAV,
   BRIDGE_APPROACH_FEET,
-  LAND_SQUARE,
   PLAY_BOUNDS,
   SOLID_TAGS,
-  boatJettyHeightAt,
   bridgeHeightAt,
   buildFestivalSolids,
   festivalPavedRuns,
   festivalSandDiscs,
-  inBoatJettyFootprint,
   inBridgeCorridor,
   inJettyFootprint,
+  onLand,
   inWater,
   jettyHeightAt,
   JETTY_NAV,
@@ -603,40 +601,29 @@ export function buildPlayerNav(): PlayerNav {
       return out
     }
     /*
-     * The SECOND jetty — the landing at the bridge foot. Tested before the
-     * water for exactly the same reason: its court straddles the shoreline and
-     * its ramp, platform, brow and the moored ferry's sole are all over the
-     * backwaters, so the land test below would condemn every one of them.
-     *
-     * It cannot overlap either of the structures above. The bridge corridor is
-     * 1.9 m either side of x = 46 and this begins at the promenade's east kerb,
-     * x = 52; the pier is 160 m down the promenade. So the order of these three
-     * blocks is arbitrary and none of them can mask another — which is a claim
-     * `boatJetty.test.ts` checks rather than asserts.
-     *
-     * `onJetty` is reported true here as well. It is the flag the controller
-     * and the footstep layer read to mean "on a timber deck over water", and
-     * that is what this is; nothing downstream needs to tell the two apart.
+     * THERE IS NO THIRD CASE. A second jetty — the small landing at the bridge
+     * foot — used to be tested here, before the water and for the same reason.
+     * The two piers were merged into one, which now stands at the bridge end of
+     * the promenade, so the jetty block above answers for that water as well and
+     * nothing was lost but a branch on the hot path.
      */
-    const landing = boatJettyHeightAt(x, z)
-    if (landing !== null) {
-      out.y = landing
-      out.standable = true
-      out.surface = 'paving'
-      out.speedScale = 1
-      out.onBridge = false
-      out.onJetty = true
-      return out
-    }
     out.y = 0
     out.onBridge = false
     out.onJetty = false
-    out.standable =
-      x >= LAND_SQUARE.minX &&
-      x <= LAND_SQUARE.maxX &&
-      z >= LAND_SQUARE.minZ &&
-      z <= LAND_SQUARE.maxZ &&
-      !inWater(x, z)
+    /*
+     * `onLand`, not a box. The land stopped being a square when `city/extent.ts`
+     * gave it its own shoreline, and `LAND_SQUARE` is now only that shoreline's
+     * BOUNDING BOX -- it says yes to up to 18 m of open sea off each shore. The
+     * difference used to be nil and is now the difference between the player
+     * being stopped at the water and the player walking out onto it and, since
+     * the body got real gravity, falling off the world.
+     *
+     * `onLand` is itself box-first: one reject against the outer bounds, one
+     * accept against the guaranteed-land rectangle, and the polygon only for
+     * points in the strip between them. This call site is the reason it is
+     * written that way.
+     */
+    out.standable = onLand(x, z) && !inWater(x, z)
     let code = CODE_GRASS
     if (
       x >= PLAY_BOUNDS.minX &&
@@ -933,9 +920,7 @@ export {
   BRIDGE_APPROACH_FEET,
   JETTY_NAV,
   PLAY_BOUNDS,
-  boatJettyHeightAt,
   bridgeHeightAt,
-  inBoatJettyFootprint,
   inBridgeCorridor,
   inJettyFootprint,
   inWater,

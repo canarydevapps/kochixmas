@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { localPose } from '../player/localPose'
+import { onBurst } from '../world/sky/burstBus'
 import { suggestedCrowdCount } from '../world/veli/dj/danceZone'
 import type { BeatClock } from '../world/veli/dj/beat'
 import { getAudioEngine, type AudioEngine, type EmitterSpec, type EngineStats, type MixState } from './AudioEngine'
@@ -10,6 +11,10 @@ import { eachMover } from './movers'
 import { stallSites } from '../world/shops/stallLayout'
 import { DANCE_FLOOR, PLACES, fromVeli, occlusionBetween, surfaceAt as siteSurfaceAt, waterPoints } from './site'
 import { FOOTSTEP_BY_SURFACE, SOURCES, type SourceId, type Surface } from './sources'
+import {
+  PARK_AUDIBLE_EMITTERS,
+  parkGainAt,
+} from '../world/veli/parkSounds'
 import { clamp, smoothstep, type ListenerPose } from './spatial'
 import { bedLevelAt, dominantZone, isOnDanceFloor, type ZoneId } from './zones'
 
@@ -224,15 +229,41 @@ function danceFloorKnots(): Point[] {
  * 25 pitches at 17.5 m now, plus a lane running out to 36 m that the old
  * circle could not have represented at all.
  *
- * Five knots, spread evenly through the pitch list so the lane gets its share,
- * because they are a background mutter and not a crowd.
+ * TWO RINGS, NOT ONE. `stallSites` defaults to `['veli', 'maidan']` and the
+ * market is built from both; this asked for `['veli']` only, so the thirteen
+ * food and ice-cream pitches along the maidan frontage -- 94 m of frying, corn,
+ * cotton candy and scooping, from world z -109 to z -15 -- stood in silence.
+ *
+ * It is NOT fixed by dropping the argument. `stallKnots` spreads a fixed five
+ * knots evenly through whatever list it is given, so `stallSites()` would have
+ * re-spread those five over all 38 pitches: every bazaar knot moves, and the
+ * frontage gets exactly one knot for 94 m against a 70 m `far`. The two rings
+ * are separate places and get separate knots.
+ *
+ * FIVE for the bazaar, spread evenly through the pitch list so the lane gets
+ * its share, because they are a background mutter and not a crowd; THREE for
+ * the frontage, which is three clusters of four or five pitches with 30 m
+ * walking lanes between them (Veli z 1559-1576, 1608-1618, 1643-1653) -- one
+ * knot a cluster, where people actually queue.
+ *
+ * WHAT A KNOT COSTS. One `Point` held for the life of the hook, one
+ * `EmitterSpec` push and one distance test per 22 Hz tick, and NO voice:
+ * `crowd_murmur` is capped at `maxVoices: 6` and culled past `far: 70`, and
+ * there are already ten emitters on it (four dance floor, five stalls, the
+ * park). Three more cannot add a voice; they only change which six win, and
+ * they can only win when the listener is inside 70 m of a frontage that is
+ * 1.6 km from the bazaar knots they would be competing with.
  */
 function stallKnots(): Point[] {
-  const sites = stallSites(['veli'])
+  return [...ringKnots(stallSites(['veli']), 5), ...ringKnots(stallSites(['maidan']), 3)]
+}
+
+/** `wanted` knots spread evenly through one ring's pitch list. */
+function ringKnots(sites: ReturnType<typeof stallSites>, wanted: number): Point[] {
   if (sites.length === 0) return []
-  const wanted = Math.min(5, sites.length)
+  const n = Math.min(wanted, sites.length)
   const out: Point[] = []
-  for (let i = 0; i < wanted; i++) {
+  for (let i = 0; i < n; i++) {
     /*
      * Stall positions are SURVEY metres in the old Veli frame -- they are
      * absolute, built off VELI_TREE_CENTRE (294.9, 1576.8), not offsets from
@@ -241,7 +272,7 @@ function stallKnots(): Point[] {
      * north of the world, which is the same mistake that once left the stage
      * and the effigy past the fog plane.
      */
-    const site = sites[Math.floor((i * sites.length) / wanted)]
+    const site = sites[Math.floor((i * sites.length) / n)]
     const [x, z] = fromVeli([site.position.x, site.position.z])
     out.push({ x, z })
   }
@@ -409,16 +440,36 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
           gain: 0.25 + 0.4 * phase,
         })
       }
-      // The park is a family place: busy early, emptying as the night wears on
-      // and the floor fills. That is the opposite curve to the dance floor, and
-      // it is the clearest "these are different places" cue on the site.
-      emitters.push({
-        key: 'park',
-        sourceId: 'crowd_murmur',
-        x: PLACES.park.x,
-        z: PLACES.park.z,
-        gain: clamp(0.65 - 0.45 * phase, 0, 1),
-      })
+      /*
+       * THE PARK. Was ONE `crowd_murmur` at `PLACES.park`, which `audio/site`
+       * derives as the centre of `PARK_BOUNDS` — the L's BOUNDING BOX, whose
+       * centre measures 5.3 m OUTSIDE the outline, in the notch the rain tree's
+       * lights keep clear. The park's only sound came from ground that is not
+       * the park, and the L being concave is exactly why: a box centre is not
+       * inside a concave shape.
+       *
+       * Now: chatter at the families, children's voices at the play kit that is
+       * actually inside the outline, swing squeak at the swings. Positions are
+       * `world/veli/parkSounds`'s, already in world metres and already filtered
+       * by `isInsideOutline`; the busyness curve is the park's own `activityAt`
+       * rather than a second one fitted here, so the sound empties at the rate
+       * the children leave and the swings slow.
+       *
+       * `PARK_AUDIBLE_EMITTERS` is the list minus the sources that make no
+       * sound today (the swing squeak has no recording); it grows on its own
+       * when one lands. Three or four pushes and three or four distance tests a
+       * tick, on a source already capped at `maxVoices: 6`.
+       */
+      const parkBusy = parkGainAt(phase)
+      for (const p of PARK_AUDIBLE_EMITTERS) {
+        emitters.push({
+          key: p.key,
+          sourceId: p.sourceId,
+          x: p.x,
+          z: p.z,
+          gain: clamp(p.baseGain * parkBusy, 0, 1),
+        })
+      }
 
       // 5. Live agents, if the scene ever feeds them: real people and NPCs
       //    near the avatar, clustered into knots at their own centroids.
@@ -828,6 +879,32 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
       },
     }
   }, [engine, later])
+
+  /*
+   * THE SKY -> EARS CONNECTION.
+   *
+   * `api.firework` has existed, correct and complete, since the engine was
+   * written, and until now nothing in the project called it: the fireworks were
+   * silent for the whole life of the world. The obvious wiring — Scene.tsx
+   * handing `audio.firework` down to `<Fireworks>` — is not available, because
+   * three agents hold Scene.tsx and the composition and a prop threaded through
+   * them does not survive a merge.
+   *
+   * So it is subscribed HERE instead, in the audio layer itself. That is not a
+   * workaround, it is the stronger wiring: there is no prop for a caller to
+   * forget and no component that has to remember to pass it. If the audio
+   * engine is mounted at all, the sky is being listened to.
+   *
+   * Nothing is guarded on the mix here. The engine already drops a one-shot
+   * when it is not running or is muted (`playOneShot` → `engine.running`), and
+   * the world ships MUTED — so until a visitor presses "Turn on sound" this
+   * subscription runs, measures, and plays nothing. Re-implementing that check
+   * here would be a second copy of the rule, which is how the two drift apart.
+   *
+   * If this effect is deleted the fireworks go silent again, and
+   * `tests/unit/burstWiring.test.ts` fails. That is what it is for.
+   */
+  useEffect(() => onBurst((burst) => api.firework(burst)), [api])
 
   return api
 }

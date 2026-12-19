@@ -45,6 +45,7 @@ import {
   DANCE_ENTRY,
   DANCE_LOOK,
   DANCE_ZONE_CENTRE,
+  DANCE_BEHIND,
   VELI_CORE,
   activityAt,
   buildDanceSlots,
@@ -634,8 +635,13 @@ function buildVeliAttractors(
   add(
     'Behind the dance floor',
     'stage',
-    DANCE_ZONE_CENTRE[0] + 24,
-    DANCE_ZONE_CENTRE[1],
+    // `DANCE_BEHIND`, not `DANCE_ZONE_CENTRE[0] + 24`. Adding 24 to x was
+    // "24 m further from the decks" only while the rig faced east; with the
+    // rig turned a quarter turn it is 24 m ACROSS the floor, which would have
+    // put a 110-person watching ring on top of the dancers' west wing and, at
+    // this site, partly in the channel.
+    DANCE_BEHIND[0],
+    DANCE_BEHIND[1],
     13,
     DANCE_LOOK[0],
     DANCE_LOOK[1],

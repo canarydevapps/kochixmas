@@ -107,3 +107,39 @@ export {
  * walk and its street lamps from the bridge's Land 2 ramp foot to the gate.
  * They are not in `PATHS`/`LAMPS` on purpose — see the comments on each.
  */
+
+/**
+ * THE L OUTLINE — the contract the park's shape, ground and gates come from.
+ * Re-exported here so a reader can import the shape from `veli/park` without
+ * knowing whether it lives in the site plan or beside it.
+ */
+export {
+  ARM_DEPTH,
+  ARM_LANE,
+  BRIDGE_FOOT_TREE_SIDE,
+  CANAL_ARM_EAST,
+  CANAL_ARM_WEST,
+  CANAL_EDGE_Z,
+  MIN_ARM_DEPTH,
+  PAPPANJI_X,
+  PARK_BOUNDS,
+  PARK_GATES,
+  PARK_GROUND_Y,
+  PARK_OUTLINE,
+  PARK_OUTLINE_WORLD,
+  TREE_KEEPOUT_RADIUS,
+  TREE_LIGHT_CLEARANCE,
+  TREE_LIGHT_REACH,
+  WALKWAY_ARM_SOUTH,
+  canalArmReport,
+  distanceToOutline,
+  distanceToTrunk,
+  isInsideOutline,
+  parkArea,
+  parkEastEdgeAt,
+  treeKeepOutXAt,
+  treeKeepOutZAt,
+  walkwayArmReport,
+} from './outline'
+export type { ArmReport, Gate } from './outline'
+export { GATE_WIDTH } from './site'

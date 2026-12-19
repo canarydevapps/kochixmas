@@ -522,6 +522,24 @@ export function buildFurniture(
   width: number,
   waterSide: WaterSide,
   seed: number,
+  /**
+   * Where the water-edge railing is OPEN, as a world-metre predicate.
+   *
+   * Handed in rather than imported, which is the same rule `marine/overlook`
+   * keeps: this module lays a generic promenade and must not know what a jetty
+   * is. The one caller that has a structure joining the kerb hands its own
+   * footprint test down.
+   *
+   * IT EXISTS BECAUSE THE RENDERED RAIL AND THE COLLIDER HAD DRIFTED.
+   * `navigation/festivalSolids` has always opened the railing CAPSULES over the
+   * jetty gate -- otherwise the one structure built to be walked onto is the one
+   * you bounce off -- but nothing opened the rail GEOMETRY, so a visitor walked
+   * through a railing they could see standing across the pier's entrance. This
+   * project has shipped that mismatch in both directions and calls both of them
+   * bugs; one predicate, used by the renderer and matching the solids', is the
+   * fix. Rails AND balusters, since a gap with its posts still in it is a fence.
+   */
+  railGap?: (x: number, z: number) => boolean,
 ): FurnitureBuild {
   const rng = createRng(seed)
   const halfWidth = width / 2
@@ -696,6 +714,10 @@ export function buildFurniture(
   for (let i = 0; i < stations.length - 1; i++) {
     const a = ribbonPoint(ribbon, i, railOffset, halfWidth)
     const b = ribbonPoint(ribbon, i + 1, railOffset, halfWidth)
+    // Tested at the MIDPOINT, the same rule `festivalSolids.pushRun` uses for
+    // the collider, so the two open over the same stations rather than within a
+    // station of each other.
+    if (railGap?.((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue
     const station = stations[i]
     const nx = station.nx * waterSign
     const nz = station.nz * waterSign
@@ -739,6 +761,7 @@ export function buildFurniture(
   }
   for (let s = 0; s <= railLine.length; s += BALUSTER_PITCH) {
     const at = sampleOffsetLine(railLine, s)
+    if (railGap?.(at.x, at.z)) continue
     balusters.push({ position: [at.x, 0, at.z], yaw: yawFacing(at.tx, at.tz) })
   }
 

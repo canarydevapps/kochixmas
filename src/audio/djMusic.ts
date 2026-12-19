@@ -1,7 +1,7 @@
 import { createBeatClock, DJ_SEED, type BeatClock } from '../world/veli/dj/beat'
 import type { AudioEngine } from './AudioEngine'
 import { createRng } from './dsp'
-import { PA_AXIS, PLACES } from './site'
+import { PA_AXIS, PLACES, acrossWaterTilt } from './site'
 import { SOURCES } from './sources'
 import {
   attenuation,
@@ -374,7 +374,27 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
       const directGain = 0.42 + 0.58 * facing
       const directTone = 0.3 + 0.7 * facing
 
-      const gain = reach * def.gain * directGain * (0.55 + 0.45 * clamp(phase, 0, 1))
+      /*
+       * THE WATER BETWEEN YOU AND THE STAGE.
+       *
+       * The setup is on Party Side now and the whole of Tree Side listens to
+       * it across the canal. `acrossWaterTilt` is the brief's "faintly across
+       * the canal, bass only" as geometry — see the long note on it in site.ts
+       * for why it is its own term and not folded into occlusion, and for the
+       * admission that it is a mix decision rather than a physical law.
+       *
+       * Computed BEFORE the audibility gate, because it can take 10 dB off and
+       * that is the difference between scheduling fourteen notes a second for
+       * a listener who can barely hear them and not.
+       */
+      const water = acrossWaterTilt(listener.x, listener.z, pa.x, pa.z)
+
+      const gain =
+        reach *
+        def.gain *
+        directGain *
+        dbToGain(water.db) *
+        (0.55 + 0.45 * clamp(phase, 0, 1))
       // The slider is part of "audible". Scheduling fourteen notes a second
       // into a bus whose gain is zero is pure waste, and a visitor who has
       // muted the music has said as plainly as they can that they do not want
@@ -412,7 +432,15 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
         bassHz: def.bassHz,
         forward: rel.forward,
       })
-      const cutoff = clamp(occlusionCutoffHz(occluded, open) * directTone, 60, 20000)
+      const cutoff = clamp(
+        // `Math.min`, so the water can only ever DARKEN what distance,
+        // directivity and occlusion already settled on. Taking the smaller of
+        // the two rather than multiplying keeps a source that is already at
+        // its 150 Hz bass floor from being pulled anywhere at all.
+        Math.min(occlusionCutoffHz(occluded, open) * directTone, water.cutoffHz),
+        60,
+        20000,
+      )
       // Bass lift as you walk in: +9 dB at the barricade, nothing past 70 m.
       const shelfDb = 9 * smoothstep(70, def.near, rel.dist)
 

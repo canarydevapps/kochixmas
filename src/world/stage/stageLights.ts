@@ -271,7 +271,15 @@ const beamFragmentShader = /* glsl */ `
 
     // Light falls off along the throw, and the apex flares at the lens.
     float along = mix(1.0, 0.06, pow(vAlong, 0.8));
-    float lens = smoothstep(0.14, 0.0, vAlong) * 1.4;
+// REVERSED SMOOTHSTEP, FIXED. smoothstep(hi, lo, x) is UNDEFINED in GLSL --
+    // the spec says results are undefined when edge0 >= edge1 -- and only works
+    // because most drivers happen to compute the ratio anyway. The well-defined
+    // spelling is 1.0 - smoothstep(lo, hi, x), which is ALGEBRAICALLY IDENTICAL:
+    // with u = (x-lo)/(hi-lo) and t = 1-u, t*t*(3-2t) == 1 - u*u*(3-2u).
+    // A portability fix with no visual change, not a retune.
+    // NOTE: no backticks in here. This comment lives inside a GLSL template
+    // literal, and a backtick ends the string and breaks the build.
+    float lens = (1.0 - smoothstep(0.0, 0.14, vAlong)) * 1.4;
 
     // Haze is never even — a slow scroll along the beam sells the air.
     float haze = 0.85 + 0.15 * sin(uTime * 2.3 + vAlong * 9.0);

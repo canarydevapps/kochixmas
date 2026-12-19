@@ -12,6 +12,11 @@ import {
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { createRng } from '../../layout'
+// THE SPAN IS THE CANAL'S OWN WIDTH, measured off `CHANNEL` rather than typed
+// here. `composition` imports only `boats/craft` and `island/outline`, neither
+// of which touches this module, so this costs the graph nothing and cannot
+// cycle.
+import { CHANNEL_WIDTH } from '../composition'
 import { RAINBOW_BRIDGE } from '../survey'
 // The bridge deck has to come out flush with the Marine Drive walkway, whose
 // walking surface is world y = 0 with the water SEA_WALL_DROP below it. Taken
@@ -20,9 +25,22 @@ import { RAINBOW_BRIDGE } from '../survey'
 import { SEA_WALL_DROP } from '../walkway/paving'
 
 /**
- * Geometry for the Rainbow Hanging Bridge at Marine Drive, Ernakulam
- * (OSM way/798506492, 9.97991 N 76.27507 E) — the white steel arch footbridge
- * over the channel that cuts in behind the walkway.
+ * Geometry for the Rainbow Bridge at Marine Drive, Ernakulam
+ * (OSM way/798506492, 9.97991 N 76.27507 E) — the crossed-arch cable-stayed
+ * footbridge over the channel that cuts in behind the walkway.
+ *
+ * WHAT IT IS, because the module drew the wrong thing for a long time: TWO
+ * tubular steel arches spring from the SAME abutment at each end, lean inward
+ * over the deck at `ARCH_LEAN`, CROSS each other below their apexes, and splay
+ * their tips out past the crossing — two horns, not one crown. A fan of fine
+ * cable stays runs from each arch down to the deck edges. The deck is nearly
+ * flat. It is not a truss arch, it has no crown bracing, and it has no comb of
+ * heavy vertical hangers; all three of those were in here and none of them is
+ * on the real bridge.
+ *
+ * Every dimension is `ratio x span` off the Agent 0 reference sheet
+ * (`REFERENCE_RATIOS`), and the span is the canal's own width. Nothing in the
+ * superstructure is a typed metre figure.
  *
  * EVERYTHING IN HERE IS IN LOCAL BRIDGE COORDINATES:
  *
@@ -45,32 +63,127 @@ import { SEA_WALL_DROP } from '../walkway/paving'
  */
 
 // ---------------------------------------------------------------------------
-// Dimensions
+// The reference sheet
 // ---------------------------------------------------------------------------
 
 /**
- * Clear span between the abutments, metres: 25.9, straight off the survey.
+ * THE PROPORTIONS OF THE REAL BRIDGE, AS RATIOS OF THE SPAN.
  *
- * This is NOT the 72 m the brief guessed at. OSM maps way/798506492 as a
- * closed AREA, so measuring end to end across its five nodes gives zero and
- * measuring its perimeter gives about 92 m — both wrong. The real deck
- * centreline is the separate walking line way/180345777, and that is 25.9 m.
- * It is a modest pedestrian crossing of a narrow channel, not a river bridge.
+ * Every dimension of the superstructure below is `ratio x span`, never a
+ * metre figure, so the whole structure keeps the real bridge's proportions if
+ * the canal is ever re-cut. This table is the ONE place a proportion is
+ * written down; nothing further down the file carries a second copy.
+ *
+ * Source: the Agent 0 reference sheet, measured off photographs of the real
+ * Rainbow Bridge, Marine Drive, Kochi. ITS OWN CONFIDENCE MARKS ARE KEPT HERE,
+ * because they are the difference between a measurement and a guess:
+ *
+ *   archTip, archCrossing, deckWidth, archTubeDiameter, archLean
+ *                           MEASURED off a near-side-on elevation, +/-10%.
+ *   staysPerArchFace        NOT CONFIRMED. The stays are fine and overlap in
+ *                           every photograph; the sheet gives 14-20 and says a
+ *                           count off a thumbnail would be invented. 17 is the
+ *                           midpoint, used so something could be built, and it
+ *                           NEEDS A PERSON TO CHECK.
+ *   deckCamber              MEASURED, and DELIBERATELY NOT APPLIED. See
+ *                           `DECK_CAMBER_RISE` below for why, and report it.
+ *
+ * `archTip` and `archCrossing` are heights ABOVE THE GROUND (the bank, which
+ * this module levels with the walking surface), not above the water.
  */
-export const DEFAULT_SPAN = RAINBOW_BRIDGE.span
+export const REFERENCE_RATIOS = {
+  /** Ground to the splayed arch tips — the apex of each arch. */
+  archTip: 0.46,
+  /** Ground to the point where the two arches cross. */
+  archCrossing: 0.38,
+  /** Out-to-out deck width. */
+  deckWidth: 0.09,
+  /** Diameter of the arch tube, not its radius. */
+  archTubeDiameter: 0.012,
+  /** Deck camber, centre above the ends. NOT APPLIED — see `DECK_CAMBER_RISE`. */
+  deckCamber: 0.025,
+} as const
 
 /**
- * Deck to arch crown, metres.
- *
- * 20 m over a 25.9 m span is a rise-to-span of 0.77, which is extreme for a
- * structural arch and entirely deliberate: the client's reference shows the
- * crown reading about as high as the crossing is long. With the deck 2.4 m up
- * that puts the crown 22.4 m above the water against a 25.9 m span — 0.86 of
- * the span, which is the reference's proportion. It is a landmark first and a
- * structure second, and it is a prop precisely so it can be tuned against the
- * image.
+ * How far each arch leans from vertical, degrees. The sheet gives 18-22; this
+ * is the midpoint. The lean is what makes the two arches cross at all, so it
+ * is not a decoration — see `archSpringingZ`.
  */
-export const DEFAULT_ARCH_RISE = 20
+export const ARCH_LEAN_DEGREES = 20
+
+/**
+ * Cable stays per arch face, as SAMPLED along the curve.
+ *
+ * NOT CONFIRMED: the sheet gives 14-20 and refuses to count them off a
+ * thumbnail, so this is the midpoint. **A person has to check this against the
+ * video.** The two shortest at each foot then fall under
+ * `MIN_STAY_LENGTH_RATIO`, so 15 are actually built — still inside the sheet's
+ * band, and `stayStations` is the count that is true.
+ */
+export const STAYS_PER_ARCH_FACE = 17
+
+/**
+ * Clear span between the abutments, metres — DERIVED FROM THE CANAL, not
+ * typed.
+ *
+ * `composition.CHANNEL_WIDTH` is measured off the `CHANNEL` polygon, so the
+ * springings land exactly on the two banks and the deck crosses the water it
+ * is drawn over however the channel is re-cut. The whole of the structure
+ * below is a ratio of THIS number.
+ *
+ * It also reconciles with the survey: `RAINBOW_BRIDGE.span` is 25.9 m off
+ * OSM way/180345777 (the deck's walking line — the mapped AREA way/798506492
+ * measures zero end to end and 92 m round its perimeter, which is what made
+ * the brief guess 72 m). The canal and the real bridge agree to 10 cm, and
+ * `SURVEY_SPAN` is kept so a test can say so rather than a comment.
+ */
+export const DEFAULT_SPAN = CHANNEL_WIDTH
+
+/** The surveyed span of the real bridge, for reconciling against the canal. */
+export const SURVEY_SPAN = RAINBOW_BRIDGE.span
+
+/**
+ * Ground to the splayed arch tips, metres: `archTip x span`.
+ *
+ * NOT the old fixed 20 m. That was tuned against the client's reference image
+ * when the bridge was modelled as a single white truss arch; the real bridge
+ * is a crossed pair of leaning arches, and the reference sheet measures the
+ * tips at 0.46 of the span and the crossing at 0.38.
+ */
+export const DEFAULT_ARCH_RISE = REFERENCE_RATIOS.archTip * DEFAULT_SPAN
+
+/**
+ * Where the crossing sits as a fraction of the tip height, derived from the
+ * two measured ratios rather than from the span.
+ *
+ * Written this way so a caller that overrides `archRise` still gets a crossing
+ * in the right place on its own arch instead of one pinned to the span and
+ * possibly above the tips.
+ */
+export const CROSSING_FRACTION_OF_RISE =
+  REFERENCE_RATIOS.archCrossing / REFERENCE_RATIOS.archTip
+
+/**
+ * THE CAMBER THAT IS NOT BUILT, and the one thing in this module a person has
+ * to decide rather than read.
+ *
+ * The sheet measures the deck as "nearly flat with a slight camber", 0.025 of
+ * the span — 0.65 m of rise at mid-span over this canal. It is NOT applied,
+ * and the deck below is dead flat, deliberately:
+ *
+ *   `bridgeSurfaceY` is not a drawing. It is the walked surface, and
+ *   `navigation.bridgeHeightAt` publishes the same plane to the crowd, the
+ *   player, the footstep audio and the overlook's bays — several of which are
+ *   other agents' live modules and none of which may be edited from here.
+ *   Cambering the drawing without cambering all of those reproduces the exact
+ *   defect this module's history is worst for: a player walking at a height
+ *   nobody built.
+ *
+ * So the measurement is kept, as data, in one place, and the deck stays flat
+ * until the walked surface can be cambered WITH navigation in the same change.
+ * Reported to the user as an open item.
+ */
+export const DECK_CAMBER_RISE = REFERENCE_RATIOS.deckCamber * DEFAULT_SPAN
 
 /**
  * Walking surface above mean water, metres.
@@ -85,8 +198,22 @@ export const DEFAULT_ARCH_RISE = 20
  */
 export const DEFAULT_DECK_HEIGHT = SEA_WALL_DROP
 
-/** Out-to-out width of the deck plate, metres. */
-export const DEFAULT_DECK_WIDTH = 4.2
+/**
+ * Out-to-out width of the deck plate, metres: `deckWidth x span`.
+ *
+ * 2.34 m against the 4.2 m this module used to carry. The sheet measures the
+ * real deck at 0.09 of the span and the old figure was never measured off
+ * anything.
+ *
+ * WHAT THIS COSTS, because it is not only a drawing: `walkableWidth` feeds
+ * `navigation.BRIDGE_NAV.halfWidth`, so the clear footway between the
+ * handrails goes from 3.80 m to 1.94 m, and the crowd's lanes, the overlook's
+ * bays and the camera's corridor are all derived from it. They follow
+ * automatically — nothing copies the number — but the FEEL of the crossing
+ * changes, and that is a decision about the world and not about the bridge.
+ * Flagged to the user.
+ */
+export const DEFAULT_DECK_WIDTH = REFERENCE_RATIOS.deckWidth * DEFAULT_SPAN
 
 /** OSM way id of the real bridge, used as the default noise seed. */
 export const DEFAULT_SEED = 798506492
@@ -122,27 +249,23 @@ export const DECK_THICKNESS = 0.28
 export const RAILING_HEIGHT = 1.12
 
 /**
- * The arch ribs stand this far OUTSIDE the deck edge, carried on cantilever
- * outriggers. That is what keeps the hangers genuinely vertical AND the
- * walkway completely clear — a rib inboard of the edge would either lean (so
- * the hangers could not be vertical) or stand in the middle of the path.
+ * The stays anchor this far below the walking surface, on the edge beam.
+ *
+ * A ratio of the span like everything else, and it comes out at the 0.18 m the
+ * module carried before: the anchor is on the edge beam under the kerb, which
+ * is where a stay is really fixed.
  */
-export const ARCH_OFFSET_MARGIN = 0.45
+export const STAY_ANCHOR_DROP_RATIO = 0.007
 
 /**
- * Spacing of the hangers, and of the outriggers that catch them.
+ * A stay shorter than this fraction of the span is dropped.
  *
- * An absolute, not a fraction of the span: 2.4 m is ordinary footbridge hanger
- * pitch, and over 25.9 m it gives eleven stations, so the arch reads as a comb
- * of cables rather than as four lonely wires.
+ * Down near the springing the arch is below the handrail and outside the deck
+ * entirely, and a 30 cm "cable" there reads as a mistake rather than as a
+ * stay. The old module dropped hangers under a fixed 2.4 m for the same
+ * reason; this is the same rule, expressed against the span.
  */
-export const HANGER_SPACING = 2.4
-
-/** Hangers shorter than this near the springing are omitted. */
-export const MIN_HANGER_LENGTH = 2.4
-
-/** Hangers anchor this far below the walking surface, on the edge beam. */
-export const HANGER_ANCHOR_DROP = 0.18
+export const MIN_STAY_LENGTH_RATIO = 0.09
 
 /**
  * Catenary shape parameter. 1.9 puts the curve between a parabola (too peaked
@@ -152,9 +275,15 @@ export const HANGER_ANCHOR_DROP = 0.18
  */
 export const ARCH_SHAPE = 1.9
 
-/** Rib radius at the feet and at the crown — a visible taper of 2:1. */
-export const RIB_RADIUS_SPRINGING = 0.38
-export const RIB_RADIUS_CROWN = 0.19
+/**
+ * Radius of the arch tube, metres: half of `archTubeDiameter x span`.
+ *
+ * CONSTANT along the arch. The module used to taper the rib 2:1 from foot to
+ * crown, which was a nice touch and is not what the photographs show — the
+ * sheet gives one tube thickness and the real arches read as tubes of even
+ * section. A taper nobody measured is an invention.
+ */
+export const ARCH_TUBE_RADIUS = (REFERENCE_RATIOS.archTubeDiameter * DEFAULT_SPAN) / 2
 
 /** Kerb + handrail footprint taken off each deck edge. */
 export const WALKWAY_EDGE_CLEARANCE = 0.2
@@ -189,9 +318,46 @@ export function walkableWidth(deckWidth: number = DEFAULT_DECK_WIDTH): number {
   return deckWidth - 2 * WALKWAY_EDGE_CLEARANCE
 }
 
-/** Local z of each arch rib's centreline. The ribs are vertical and parallel. */
-export function archOffsetZ(deckWidth: number = DEFAULT_DECK_WIDTH): number {
-  return deckWidth / 2 + ARCH_OFFSET_MARGIN
+/**
+ * THE LEAN, in radians, and the one number the whole silhouette hangs off.
+ */
+export const ARCH_LEAN = (ARCH_LEAN_DEGREES * Math.PI) / 180
+const TAN_LEAN = Math.tan(ARCH_LEAN)
+
+/**
+ * Local y of the point where the two arches CROSS.
+ *
+ * Measured from the water like everything else in this frame: the sheet's
+ * 0.38 of the span is above the GROUND, and the ground is the walking surface.
+ */
+export function archCrossingY(dims: BridgeDims): number {
+  return deckSurfaceY(dims.deckHeight) + dims.archRise * CROSSING_FRACTION_OF_RISE
+}
+
+/**
+ * Local |z| of an arch's two springings — how far out from the deck centreline
+ * each arch leaves its abutment.
+ *
+ * DERIVED FROM THE CROSSING, not chosen. An arch leaning in at `ARCH_LEAN`
+ * loses `tan(lean)` of z for every metre it rises, so a foot standing
+ * `crossingRise x tan(lean)` out from the centreline arrives at z = 0 exactly
+ * at the crossing height — which is what makes the two arches actually MEET
+ * rather than merely lean at each other. Past that height each arch carries on
+ * over to the far side, and that is the splay.
+ *
+ * It replaces `archOffsetZ`, which placed two VERTICAL ribs just outside the
+ * deck edge. The ribs are not vertical and they are not parallel.
+ */
+export function archSpringingZ(dims: BridgeDims): number {
+  return dims.archRise * CROSSING_FRACTION_OF_RISE * TAN_LEAN
+}
+
+/**
+ * Local z of an arch's centreline at height `h` above the deck. Straight
+ * consequence of the lean, and the only place the lean is applied.
+ */
+function archLeanZ(dims: BridgeDims, heightAboveDeck: number): number {
+  return archSpringingZ(dims) - heightAboveDeck * TAN_LEAN
 }
 
 /** Total length of the deck plate, springing to springing plus both bank seats. */
@@ -238,9 +404,8 @@ export function navigationClearance(deckHeight: number = DEFAULT_DECK_HEIGHT): n
 export const DEFAULT_NAVIGATION_CLEARANCE = navigationClearance()
 export const DEFAULT_DECK_SURFACE_Y = deckSurfaceY()
 export const DEFAULT_WALKABLE_WIDTH = walkableWidth()
-export const DEFAULT_ARCH_OFFSET_Z = archOffsetZ()
 export const DEFAULT_DECK_LENGTH = deckLength()
-/** Highest point of the structure, local y. */
+/** Highest point of the structure, local y — the two splayed arch tips. */
 export const DEFAULT_CROWN_Y = DEFAULT_DECK_HEIGHT + DEFAULT_ARCH_RISE
 
 // ---------------------------------------------------------------------------
@@ -445,48 +610,95 @@ export function archHeightAt(t: number, archRise: number = DEFAULT_ARCH_RISE): n
   return (archRise * (COSH_A - Math.cosh(ARCH_SHAPE * u))) / (COSH_A - 1)
 }
 
-/** Rib radius at station `t`. Slim over the whole span, thickening at the feet. */
-export function ribRadiusAt(t: number): number {
-  const u = Math.min(1, Math.abs(t))
-  return RIB_RADIUS_CROWN + (RIB_RADIUS_SPRINGING - RIB_RADIUS_CROWN) * Math.pow(u, 1.4)
+/** Radius of the arch tube at station `t`. Even section — see `ARCH_TUBE_RADIUS`. */
+export function ribRadiusAt(_t: number): number {
+  return ARCH_TUBE_RADIUS
 }
 
-/** A point on one rib's centreline. `side` is +1 for the +z rib. */
+/**
+ * A point on one arch's centreline. `side` is +1 for the arch whose SPRINGINGS
+ * are on the +z side — which, past the crossing, is the arch whose tip is over
+ * -z. That sign flip is the crossing, and it is the whole silhouette.
+ */
 export function archPoint(
   dims: BridgeDims,
   t: number,
   side: 1 | -1,
   target: Vector3 = new Vector3(),
 ): Vector3 {
+  const height = archHeightAt(t, dims.archRise)
   return target.set(
     (t * dims.span) / 2,
-    dims.deckHeight + archHeightAt(t, dims.archRise),
-    side * archOffsetZ(dims.deckWidth),
+    dims.deckHeight + height,
+    side * archLeanZ(dims, height),
   )
 }
 
 /**
- * The x stations that carry a hanger (and an outrigger). Symmetric about the
- * crown; stations where the arch has dropped to within MIN_HANGER_LENGTH of
- * the deck are dropped, because a 30 cm "cable" looks like a mistake.
+ * Local z of an arch tip (its apex), signed for the arch springing on `side`.
+ *
+ * Negative for the +z arch: it has leaned clean over the deck. Published
+ * because the night lighting has to know where the two horns are, and because
+ * a test has to be able to fail if they stop being on the far side.
  */
-export function hangerStations(dims: BridgeDims): number[] {
-  const half = dims.span / 2
-  const anchorY = dims.deckHeight - HANGER_ANCHOR_DROP
-  const maxK = Math.floor(half / HANGER_SPACING)
+export function archTipZ(dims: BridgeDims, side: 1 | -1): number {
+  return side * archLeanZ(dims, dims.archRise)
+}
+
+/**
+ * Where the two arch centrelines actually MEET, as normalised stations.
+ *
+ * Both arches are at z = 0 at the crossing height, so they intersect at the
+ * two x where the curve reaches it — one on each haunch of the span, flanking
+ * the splayed tips. Closed form off the catenary, not a search.
+ *
+ * Empty only if the crossing height is above the tips, which cannot happen
+ * with the sheet's own ratios and is guarded rather than assumed.
+ */
+export function archCrossingStations(): number[] {
+  const f = CROSSING_FRACTION_OF_RISE
+  if (f >= 1) return [0]
+  // archHeightAt(t) / rise = (coshA - cosh(A t)) / (coshA - 1) = f
+  const target = COSH_A - f * (COSH_A - 1)
+  if (target < 1) return []
+  const t = Math.acosh(target) / ARCH_SHAPE
+  return [-t, t]
+}
+
+/**
+ * THE STAYS, as normalised stations along one arch.
+ *
+ * Evenly spaced ALONG THE CURVE — the sheet says "cables appear evenly spaced
+ * along each arch", which is arc length and not an even step in x. Stations
+ * whose stay would come out shorter than `MIN_STAY_LENGTH_RATIO x span` are
+ * dropped: down there the arch is below the handrail and outside the deck.
+ *
+ * `STAYS_PER_ARCH_FACE` is NOT CONFIRMED — see its declaration.
+ */
+export function stayStations(dims: BridgeDims): number[] {
+  const anchorY = dims.deckHeight - STAY_ANCHOR_DROP_RATIO * dims.span
+  const minLength = MIN_STAY_LENGTH_RATIO * dims.span
+  // `staysPerArchFace` stays, so `staysPerArchFace + 1` intervals of arc: the
+  // samplers hand back stations including both springings, and a stay ON a
+  // springing is a stay of zero length.
+  const ts = arcLengthStations(STAYS_PER_ARCH_FACE + 1, dims)
   const out: number[] = []
-  for (let k = -maxK; k <= maxK; k++) {
-    const x = k * HANGER_SPACING
-    const top = dims.deckHeight + archHeightAt(x / half, dims.archRise)
-    if (top - anchorY >= MIN_HANGER_LENGTH) out.push(x)
+  for (const t of ts) {
+    if (Math.abs(Math.abs(t) - 1) < 1e-9) continue
+    const top = dims.deckHeight + archHeightAt(t, dims.archRise)
+    if (top - anchorY >= minLength) out.push(t)
   }
   return out
 }
 
-/** Hanger radius at station `t`: thickest under the crown, thinning outwards. */
-export function hangerRadiusAt(t: number): number {
+/**
+ * Stay radius at station `t`: these are fine cables, not the heavy hangers the
+ * module used to draw. Thickest at the deck anchor, thinning up the arch, and
+ * sized off the tube so the two keep their relationship at any span.
+ */
+export function stayRadiusAt(t: number): number {
   const u = Math.min(1, Math.abs(t))
-  return 0.075 - 0.041 * u
+  return ARCH_TUBE_RADIUS * (0.21 - 0.07 * (1 - u))
 }
 
 /** Rib centreline sampled at `segments + 1` stations, springing to springing. */
@@ -571,7 +783,11 @@ function stationsByMeasure(
   // closed-form slope.
   const dsdt = (t: number): number => {
     const s = archSlopeAt(t, dims)
-    return halfSpan * Math.sqrt(1 + s * s)
+    // The arch LEANS, so it travels in z as well as in y: dz/dx is
+    // -tan(lean) dy/dx, and the arc element picks up that third component.
+    // Left out, every "arc length" here is the length of the arch's SHADOW on
+    // the elevation, and the stays come out bunched where it leans hardest.
+    return halfSpan * Math.sqrt(1 + s * s * (1 + TAN_LEAN * TAN_LEAN))
   }
   const density = (t: number, t1: number): number => {
     const ds = ((dsdt(t) + dsdt(t1)) / 2) * (t1 - t)
@@ -791,17 +1007,38 @@ function strut(from: Vector3, to: Vector3, radius: number, radialSegments = 6): 
 // ---------------------------------------------------------------------------
 
 /**
- * The real bridge is painted white and reads white under Kochi's night
- * lighting too, so these stay bright. The night pass lifts them further
- * rather than dimming them — a dark bridge at midnight is an invisible
- * bridge, and this is a lit festival.
+ * THE PAINT, in ONE table, from §4 of the reference sheet.
+ *
+ * **These are eyeball estimates, not pipetted samples.** The sheet says so
+ * outright: the colours were read off daylight photographs in a search-results
+ * view, and nobody has sampled a pixel. They are therefore PROVISIONAL, and
+ * they are gathered here — rather than scattered down the builders — so that
+ * when someone does pipette them, it is one edit in one place and not six.
+ *
+ * Nothing below this line writes a hex literal.
  */
-export const STEEL_WHITE = '#eef1f5'
-export const STEEL_SHADOW = '#cdd4dd'
-export const CABLE_GREY = '#b9c1cb'
-export const DECK_CONCRETE = '#b9b3a8'
-export const DECK_WEARING = '#a79f93'
-export const ABUTMENT_CONCRETE = '#9c968b'
+export const REFERENCE_PAINT = {
+  /** The arch tubes: pale cream, warm-tinted. */
+  arch: '#EDE6D6',
+  /** The cable stays: light grey, near-white. */
+  stay: '#D8D8D4',
+  /** Railing and its lattice infill: grey steel. */
+  railing: '#9AA0A0',
+  /** The deck surface: mid grey, matte. */
+  deck: '#8A8C8A',
+  /** Abutments and bank seats: bare light concrete. */
+  abutment: '#C8C4BA',
+} as const
+
+/*
+ * Named for what they are STRUCTURALLY, so the builders read as structure and
+ * the table above stays the only place a colour is decided.
+ */
+const ARCH_PAINT = REFERENCE_PAINT.arch
+const STAY_PAINT = REFERENCE_PAINT.stay
+const RAILING_PAINT = REFERENCE_PAINT.railing
+const DECK_PAINT = REFERENCE_PAINT.deck
+const ABUTMENT_PAINT = REFERENCE_PAINT.abutment
 /** Warm white, the colour the arch is actually traced with at night. */
 export const LIGHT_WARM = '#ffe6bb'
 export const LIGHT_COOL = '#cfe4ff'
@@ -811,18 +1048,21 @@ export const LIGHT_COOL = '#cfe4ff'
 // ---------------------------------------------------------------------------
 
 /**
- * Everything made of steel: both arch ribs, their shoes, the crown bracing,
- * the hangers, the outriggers, the edge beams and the handrails. One merged
+ * Everything made of steel: the two LEANING, CROSSING arches, their shoes, the
+ * cable stays, the outriggers, the edge beams and the handrails. One merged
  * geometry, one draw call.
+ *
+ * There is no crown bracing any more. Two parallel ribs needed transverse
+ * struts and X-diagonals to stop them reading as two unrelated curves; these
+ * two arches cross each other, which is the brace, and the sheet shows no
+ * bracing between them. A strut nobody measured is an invention.
  */
 export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGeometry {
   const painter = createPainter()
-  const offset = archOffsetZ(dims.deckWidth)
-  const half = dims.span / 2
   const deckTop = deckSurfaceY(dims.deckHeight)
   const soffit = deckTop - DECK_THICKNESS
-  const anchorY = deckTop - HANGER_ANCHOR_DROP
-  const stations = hangerStations(dims)
+  const anchorY = deckTop - STAY_ANCHOR_DROP_RATIO * dims.span
+  const stations = stayStations(dims)
   /*
    * Stations by the shape of the curve, not evenly in x — see
    * `ribCurveStations`. Swapping the sampler is the single biggest thing in
@@ -831,7 +1071,7 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
    */
   const ts = ribCurveStations(ribSegments, dims)
 
-  // --- the two arch ribs ---------------------------------------------------
+  // --- the two leaning arches ----------------------------------------------
   for (const side of [1, -1] as const) {
     const centres = ts.map((t) => archPoint(dims, t, side))
     const radii = ts.map((t) => ribRadiusAt(t))
@@ -840,12 +1080,12 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
      *
      * The centreline was never the faceting the eye catches — at 56 stations
      * its worst chord stands 2 mm off the true curve. The SECTION was: an
-     * 8-gon through a 0.38 m rib cuts the silhouette in 0.029 m flats, which
-     * at the springing is a rib you can count the sides of from the deck. At
-     * 12 that is 0.013 m, below the 18 mm balusters already on this bridge.
-     * Costs 456 triangles a rib and buys the one curve the client named.
+     * 8-gon through the tube cuts the silhouette in flats you can count the
+     * sides of from the deck; at 12 that faceting drops below the 18 mm
+     * balusters already on this bridge. It costs 456 triangles an arch and
+     * buys the one curve the whole structure is.
      */
-    painter.add(sweepTube(centres, radii, 12, true), STEEL_WHITE)
+    painter.add(sweepTube(centres, radii, 12, true), ARCH_PAINT)
 
     /*
      * Shoes: the rib foot carries on along its OWN TANGENT into the bank seat,
@@ -861,14 +1101,21 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
       const foot = centres[end]
       const slope = archSlopeAt(ts[end], dims)
       const outward = end === 0 ? -1 : 1
-      const direction = new Vector3(outward, outward * slope, 0).normalize()
+      // In THREE dimensions now: the arch leans, so dz/dx is -tan(lean) dy/dx
+      // and a tangent with a zero z component would leave the shoe pointing
+      // out of the arch's own plane.
+      const direction = new Vector3(
+        outward,
+        outward * slope,
+        -side * outward * slope * TAN_LEAN,
+      ).normalize()
       // At a rise-to-span of 0.77 the rib leaves the deck at about 75 degrees,
       // so a fixed 2.6 m shoe would drive the toe straight through the water
       // surface. Clamp the reach so the toe stops 0.3 m above y = 0.
       // The floor allows for the shoe's own radius: the toe ring is nearly
       // perpendicular to a 76-degree tangent, so its lowest vertex sits well
       // below the centreline the clamp is computed on.
-      const shoeRadius = RIB_RADIUS_SPRINGING * 1.3
+      const shoeRadius = ARCH_TUBE_RADIUS * 1.3
       const reach =
         direction.y < -1e-6
           ? Math.min(2.6, Math.max(0, foot.y - 0.3 - shoeRadius) / -direction.y)
@@ -886,85 +1133,69 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
       painter.add(
         sweepTube(
           [foot.clone(), mid, toe],
-          [RIB_RADIUS_SPRINGING * 1.02, RIB_RADIUS_SPRINGING * 1.12, shoeRadius],
+          [ARCH_TUBE_RADIUS * 1.02, ARCH_TUBE_RADIUS * 1.12, shoeRadius],
           10,
           true,
         ),
-        STEEL_SHADOW,
+        ARCH_PAINT,
       )
     }
   }
 
-  // --- crown bracing between the ribs --------------------------------------
-  // Transverse struts plus X-diagonals across the upper third, which is what
-  // stops a pair of slender ribs reading as two unrelated curves.
-  const braceStations = stations.filter((x) => Math.abs(x) <= dims.span * 0.42)
-  for (const x of braceStations) {
-    const t = x / half
-    const y = dims.deckHeight + archHeightAt(t, dims.archRise) - ribRadiusAt(t) * 0.2
-    painter.add(
-      strut(new Vector3(x, y, offset), new Vector3(x, y, -offset), 0.11, 6),
-      STEEL_WHITE,
-    )
-  }
-  for (let i = 0; i < braceStations.length - 1; i++) {
-    const xa = braceStations[i]
-    const xb = braceStations[i + 1]
-    const ya = dims.deckHeight + archHeightAt(xa / half, dims.archRise)
-    const yb = dims.deckHeight + archHeightAt(xb / half, dims.archRise)
-    painter.add(
-      strut(new Vector3(xa, ya, offset), new Vector3(xb, yb, -offset), 0.07, 5),
-      STEEL_SHADOW,
-    )
-    painter.add(
-      strut(new Vector3(xa, ya, -offset), new Vector3(xb, yb, offset), 0.07, 5),
-      STEEL_SHADOW,
-    )
-  }
-
-  // --- hangers -------------------------------------------------------------
-  // Genuinely vertical: the rib and the edge beam share the same z, so the
-  // cable is a pure drop in y. Nothing here leans.
-  for (const x of stations) {
-    const t = x / half
-    const top = dims.deckHeight + archHeightAt(t, dims.archRise) - ribRadiusAt(t) * 0.5
-    const radius = hangerRadiusAt(t)
+  /*
+   * --- the cable stays -----------------------------------------------------
+   *
+   * A FAN OF FINE CABLES, which is what the photographs show, and not the comb
+   * of eleven heavy vertical hangers this module used to draw. Each arch
+   * carries `STAYS_PER_ARCH_FACE` of them (NOT CONFIRMED: 14-20 in the sheet)
+   * spaced evenly along its own curve.
+   *
+   * WHERE THE BOTTOM END LANDS IS NOT CONFIRMED. The sheet says only that the
+   * stays "fan from each arch down to the deck edges". Each arch's stays are
+   * anchored on the edge beam on the SAME side as that arch's SPRINGINGS,
+   * which is the shorter of the two possible runs and keeps every cable
+   * outboard of the walking surface rather than slanting across it. If the
+   * user's video shows them crossing to the far edge instead, this is the one
+   * line to change — and the headroom assertion in the suite is what would
+   * catch it going wrong.
+   */
+  const edgeZ = dims.deckWidth / 2
+  for (const t of stations) {
+    const radius = stayRadiusAt(t)
     for (const side of [1, -1] as const) {
-      painter.add(
-        strut(
-          new Vector3(x, top, side * offset),
-          new Vector3(x, anchorY, side * offset),
-          radius,
-          5,
-        ),
-        CABLE_GREY,
-      )
+      const top = archPoint(dims, t, side)
+      const anchor = new Vector3(top.x, anchorY, side * edgeZ)
+      // Start the cable just inside the tube's own skin, so the joint reads as
+      // a fixing and not as a cable floating off the surface.
+      top.y -= ribRadiusAt(t) * 0.5
+      painter.add(strut(top, anchor, radius, 5), STAY_PAINT)
     }
   }
 
-  // --- outriggers and edge beams -------------------------------------------
-  // Each hanger lands on a longitudinal edge beam outboard of the deck, which
-  // is carried on cantilever cross beams under the plate. This is how the
-  // hangers stay outside the walkway.
-  // The cross beams sit INSIDE the slab depth rather than hanging below it,
-  // and there are no longitudinal girders at all. On a 2.4 m deck every
-  // centimetre under the soffit is boat headroom, and the channel only has
-  // about 2 m of it — a 28 cm girder would have cost an eighth of the air a
-  // loaded six-seater needs. Slightly shallower than the slab so no face is
-  // coplanar with it and nothing z-fights.
+  /*
+   * --- outriggers and edge beams -------------------------------------------
+   *
+   * Each stay lands on a longitudinal edge beam at the deck edge, carried on
+   * cross beams inside the slab depth. The cross beams sit INSIDE that depth
+   * rather than hanging below it, and there are no longitudinal girders at
+   * all: on a 2.4 m deck every centimetre under the soffit is boat headroom
+   * and the channel only has about 2 m of it. Slightly shallower than the slab
+   * so no face is coplanar with it and nothing z-fights.
+   */
   const outriggerY = soffit + DECK_THICKNESS / 2
-  for (const x of stations) {
+  for (const t of stations) {
+    const x = (t * dims.span) / 2
     painter.add(
-      new BoxGeometry(0.3, DECK_THICKNESS * 0.82, offset * 2 + 0.5),
-      STEEL_SHADOW,
+      new BoxGeometry(0.3, DECK_THICKNESS * 0.82, dims.deckWidth + 0.1),
+      RAILING_PAINT,
       [x, outriggerY, 0],
     )
   }
   for (const side of [1, -1] as const) {
     painter.add(
       new BoxGeometry(deckLength(dims.span) - 1.0, DECK_THICKNESS * 0.86, 0.26),
-      STEEL_WHITE,
-      [0, outriggerY, side * offset],
+      RAILING_PAINT,
+      [0, outriggerY, side * edgeZ],
     )
   }
 
@@ -981,14 +1212,14 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
     for (const x of postX) {
       painter.add(
         new BoxGeometry(0.075, RAILING_HEIGHT, 0.075),
-        STEEL_WHITE,
+        RAILING_PAINT,
         [x, deckTop + RAILING_HEIGHT / 2, side * railZ],
       )
     }
     for (const h of [0.3, 0.58, 0.86, RAILING_HEIGHT]) {
       painter.add(
         new BoxGeometry(railLength - 0.2, h === RAILING_HEIGHT ? 0.085 : 0.05, 0.11),
-        h === RAILING_HEIGHT ? STEEL_WHITE : STEEL_SHADOW,
+        RAILING_PAINT,
         [0, deckTop + h, side * railZ],
       )
     }
@@ -1025,7 +1256,7 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
       if (underPost) continue
       painter.add(
         new BoxGeometry(0.018, RAILING_HEIGHT - 0.3 - 0.0425, 0.018),
-        STEEL_SHADOW,
+        RAILING_PAINT,
         [x, deckTop + (0.3 + RAILING_HEIGHT - 0.0425) / 2, side * railZ],
       )
     }
@@ -1077,7 +1308,7 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
           for (const h of [0.3, 0.58, 0.86, RAILING_HEIGHT]) {
             painter.add(
               new BoxGeometry(span, h === RAILING_HEIGHT ? 0.085 : 0.05, 0.11),
-              h === RAILING_HEIGHT ? STEEL_WHITE : STEEL_SHADOW,
+              RAILING_PAINT,
               [midX, midY + h, railSide * railZ],
               // Rotating about +z takes the box's +x towards -y, which is
               // downhill on the +x approach and uphill on the -x one; hence the
@@ -1106,7 +1337,7 @@ export function buildSteelGeometry(dims: BridgeDims, ribSegments = 56): BufferGe
           const height = stout ? RAILING_HEIGHT + 0.08 : RAILING_HEIGHT
           painter.add(
             new BoxGeometry(stout ? 0.11 : 0.075, height, stout ? 0.11 : 0.075),
-            STEEL_WHITE,
+            RAILING_PAINT,
             [x, base + height / 2, railSide * railZ],
           )
         }
@@ -1142,7 +1373,7 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
   const BAY_DEPTH = 0.055
   painter.add(
     new BoxGeometry(length, DECK_THICKNESS - BAY_DEPTH, dims.deckWidth),
-    DECK_CONCRETE,
+    DECK_PAINT,
     [0, (soffit + deckTop - BAY_DEPTH) / 2, 0],
   )
   /*
@@ -1164,7 +1395,7 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
   const BAY_JOINT = 0.02
   const bays = Math.max(1, Math.round((length - 0.04) / BAY_PITCH))
   const bayPitch = (length - 0.04) / bays
-  const wearing = new Color(DECK_WEARING)
+  const wearing = new Color(DECK_PAINT)
   for (let i = 0; i < bays; i++) {
     const x = -length / 2 + 0.02 + bayPitch * (i + 0.5)
     // Deterministic, so the pattern does not depend on iteration order.
@@ -1183,18 +1414,21 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
   for (const side of [1, -1] as const) {
     painter.add(
       new BoxGeometry(length, 0.1, 0.14),
-      DECK_WEARING,
+      DECK_PAINT,
       [0, deckTop + 0.05, side * (dims.deckWidth / 2 - 0.07)],
     )
   }
 
   // Bank seats. They stand on the water line and rise to the deck soffit;
-  // nothing in this module goes below y = 0.
-  const seatHalf = archOffsetZ(dims.deckWidth) + 0.8
+  // nothing in this module goes below y = 0. Wide enough to carry BOTH arches'
+  // springings, which now stand well outboard of the deck edge: the seat is
+  // what the two feet at each end are socketed into, so it has to reach past
+  // `archSpringingZ` rather than past the deck.
+  const seatHalf = archSpringingZ(dims) + ARCH_TUBE_RADIUS * 2.6
   for (const side of [1, -1] as const) {
     painter.add(
       new BoxGeometry(ABUTMENT_OVERLAP + 0.6, soffit, seatHalf * 2),
-      ABUTMENT_CONCRETE,
+      ABUTMENT_PAINT,
       [side * (dims.span / 2 + ABUTMENT_OVERLAP / 2), soffit / 2, 0],
     )
   }
@@ -1268,7 +1502,7 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
       const slabMid = (APPROACH_LENGTH - OVERLAP * cos) / 2
       painter.add(
         new BoxGeometry(slopeRun + OVERLAP, slabDepth, dims.deckWidth),
-        DECK_CONCRETE,
+        DECK_PAINT,
         seat(slabMid, BAY_DEPTH, slabDepth),
         rot,
       )
@@ -1304,7 +1538,7 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
       for (const edge of [1, -1] as const) {
         painter.add(
           new BoxGeometry(kerbRun / cos, 0.1, 0.14),
-          DECK_WEARING,
+          DECK_PAINT,
           [side * (halfDeck + kerbMid), topAt(kerbMid) + 0.05, edge * (dims.deckWidth / 2 - 0.07)],
           rot,
         )
@@ -1320,7 +1554,7 @@ export function buildDeckGeometry(dims: BridgeDims): BufferGeometry {
       for (const edge of [1, -1] as const) {
         painter.add(
           new BoxGeometry(APPROACH_MOUTH_LENGTH, APPROACH_THICKNESS, APPROACH_MOUTH_WING),
-          DECK_WEARING,
+          DECK_PAINT,
           [
             wingX,
             bankTop - APPROACH_THICKNESS / 2,
@@ -1553,6 +1787,53 @@ export function railBulbStations(dims: BridgeDims): { x: number; run: number }[]
 }
 
 // ---------------------------------------------------------------------------
+// What the night lighting needs
+// ---------------------------------------------------------------------------
+
+/**
+ * THE TWO ARCH CENTRELINES, AS SAMPLEABLE PATHS — published for the lighting.
+ *
+ * §5 of the reference sheet is explicit that the arch TUBES THEMSELVES are the
+ * light source: they read as continuous glowing lines along the arches, not as
+ * spot-lit surfaces. So whatever traces them has to walk the real centreline of
+ * the real leaning arch, and must not re-derive it from a rise and an offset —
+ * that is how a light run ends up beside the thing it is lighting.
+ *
+ * `samples` stations per arch, spaced evenly ALONG THE CURVE (the lean
+ * included), springing to springing. Fresh vectors: the caller keeps them.
+ */
+export function archCentreline(
+  dims: BridgeDims,
+  side: 1 | -1,
+  samples: number,
+): Vector3[] {
+  return arcLengthStations(Math.max(2, samples), dims).map((t) =>
+    archPoint(dims, t, side),
+  )
+}
+
+/**
+ * The two points where the arches cross, and the two splayed tips: the four
+ * places the silhouette is decided, in local metres.
+ *
+ * Everything that has to sit ON the structure — a beacon, a chase's turning
+ * point, a reflection sample — should ask for these rather than add a ratio to
+ * a rise.
+ */
+export function archLandmarks(dims: BridgeDims): {
+  crossings: Vector3[]
+  tips: { side: 1 | -1; point: Vector3 }[]
+} {
+  return {
+    crossings: archCrossingStations().map((t) => archPoint(dims, t, 1)),
+    tips: ([1, -1] as const).map((side) => ({
+      side,
+      point: archPoint(dims, 0, side),
+    })),
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Bounding sphere
 // ---------------------------------------------------------------------------
 
@@ -1572,7 +1853,9 @@ export function bridgeBoundingSphere(dims: BridgeDims): Sphere {
   const length = walkLength(dims.span)
   const crownY = dims.deckHeight + dims.archRise + 1
   const centreY = crownY / 2
-  const halfZ = archOffsetZ(dims.deckWidth) + 1.5
+  // Both the springings (widest at deck level) and the splayed tips lie inside
+  // this: the lean only ever carries the arch from +springingZ to -tipZ.
+  const halfZ = archSpringingZ(dims) + 1.5
   const radius =
     Math.sqrt((length / 2) ** 2 + (crownY - centreY) ** 2 + halfZ ** 2) * 1.08
   return new Sphere(new Vector3(0, centreY, 0), radius)
@@ -1580,7 +1863,7 @@ export function bridgeBoundingSphere(dims: BridgeDims): Sphere {
 
 /** Footprint of the glow the bridge throws on the water, for the pool quad. */
 export function waterPoolSize(dims: BridgeDims): { length: number; width: number } {
-  return { length: deckLength(dims.span) + 18, width: archOffsetZ(dims.deckWidth) * 2 + 20 }
+  return { length: deckLength(dims.span) + 18, width: archSpringingZ(dims) * 2 + 20 }
 }
 
 // ---------------------------------------------------------------------------

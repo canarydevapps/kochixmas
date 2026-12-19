@@ -2,7 +2,9 @@ import { useEffect, useMemo } from 'react'
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, ShapeUtils, Vector2 } from 'three'
 import GroundDetail from '../detail/GroundDetail'
 import { createGroundMaterial } from '../detail/groundShader'
+import { LAND_CENTRE, LAND_EDGE, LAND_OUTER } from './extent'
 import {
+  clipPolygonToBounds,
   clipPolygonToSquare,
   getAreas,
   getLandPatches,
@@ -78,7 +80,15 @@ const OFFSET_RECLAIMED = 1
  */
 const GROUND_FILL_RENDER_ORDER = 2
 
-/** Sea reaches well past the fog so there is always a horizon. */
+/**
+ * Sea reaches well past the fog so there is always a horizon.
+ *
+ * A multiple of the LAND's own half-extent, not of the survey radius: the two
+ * were the same number while the world was a square about the rain tree, and
+ * since `city/extent.ts` gave the land its own centre they are not. It is also
+ * centred on the land rather than on the tree, so the shoreline sits in the
+ * middle of its own sea instead of 103 m off-centre in it.
+ */
 const SEA_SPAN = 8
 
 type Surface = 'sand' | 'grass' | 'pitch' | 'water' | 'skip'
@@ -218,29 +228,61 @@ function toGeometry(fill: Fill | null): BufferGeometry | null {
   return geometry
 }
 
+/**
+ * Side of the horizon plane, metres.
+ *
+ * `SEA_SPAN` times the land's HALF-extent, which is what the old
+ * `radius * SEA_SPAN` was: `radius` was a half-extent too. Two triangles either
+ * way, so this is about where the horizon sits and not about cost.
+ */
+const seaSpan =
+  (SEA_SPAN *
+    Math.max(LAND_OUTER.maxX - LAND_OUTER.minX, LAND_OUTER.maxZ - LAND_OUTER.minZ)) /
+  2
+
 export default function Terrain({ night, radius, center, waterHoles }: TerrainProps) {
   const [centerX, centerZ] = center
 
   const geometries = useMemo(() => {
     const origin: Center = [centerX, centerZ]
-    // Dry land everywhere, unconditionally. Four points, two triangles, and
-    // the one thing in the scene that cannot fail.
-    const land: Ring = [
-      [centerX - radius, centerZ - radius],
-      [centerX + radius, centerZ - radius],
-      [centerX + radius, centerZ + radius],
-      [centerX - radius, centerZ + radius],
-    ]
+    /*
+     * Dry land everywhere, unconditionally. Four points, two triangles, and
+     * the one thing in the scene that cannot fail.
+     *
+     * IT IS NO LONGER `centre +/- radius`. The land has its own rectangle and
+     * its own shoreline now, both derived in `city/extent.ts` from the
+     * footprints the festival modules publish -- read that file's header before
+     * touching this. `radius` and `center` survive for the one job they still
+     * do: clipping the OpenStreetMap extract, below.
+     *
+     * The fill is laid on `LAND_EDGE`, the shoreline, and the composed water is
+     * still cut out of it as holes clipped to `LAND_OUTER`. Those two facts are
+     * only compatible because the shoreline is built to be: it stays exactly on
+     * `LAND_OUTER` wherever the water touches the boundary, so a hole clipped to
+     * that rectangle never leaves this contour. Read the long note on
+     * `LAND_EDGE` in `city/extent.ts` before changing either side of that.
+     */
+    const land: Ring = LAND_EDGE
 
     const sand: Ring[] = []
     const grass: Ring[] = []
     const pitch: Ring[] = []
     const water: Ring[] = []
 
+    /*
+     * Twice-clipped: to the survey square, which is what the getters are
+     * written against, and then to the land, which is smaller and no longer
+     * concentric with it. Without the second clip the survey's grass and sand
+     * polygons carry on past the shoreline and float over open sea -- the land
+     * square used to be the outer bound of both, and it is not any more.
+     */
+    const toLand = (points: Ring) =>
+      clipPolygonToBounds(clipPolygonToSquare(points, origin, radius), LAND_OUTER)
+
     for (const area of getAreas()) {
       const surface = AREA_SURFACE[area.kind] ?? 'skip'
       if (surface === 'skip') continue
-      const clipped = clipPolygonToSquare(area.points, origin, radius)
+      const clipped = toLand(area.points)
       if (clipped.length < 3) continue
       if (surface === 'sand') sand.push(clipped)
       else if (surface === 'grass') grass.push(clipped)
@@ -249,25 +291,32 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
     }
 
     for (const body of getWater()) {
-      const clipped = clipPolygonToSquare(body.points, origin, radius)
+      const clipped = toLand(body.points)
       if (clipped.length >= 3) water.push(clipped)
     }
 
     // The sea itself, each shore run closed along the edge of the view square.
-    for (const sea of getSeaPolygons(origin, radius)) water.push(sea)
+    for (const sea of getSeaPolygons(origin, radius)) {
+      const clipped = clipPolygonToBounds(sea, LAND_OUTER)
+      if (clipped.length >= 3) water.push(clipped)
+    }
 
     // ...and the far bank put back on top of it. Without this a 900 m radius
     // from the Parade Ground drowns 63 of Vypin's surveyed buildings.
-    const reclaimed = getLandPatches(origin, radius)
+    const reclaimed: Ring[] = []
+    for (const patch of getLandPatches(origin, radius)) {
+      const clipped = clipPolygonToBounds(patch, LAND_OUTER)
+      if (clipped.length >= 3) reclaimed.push(clipped)
+    }
 
     return {
       ground: toGeometry(
         buildFillWithHoles(
           land,
-          // Clipped to the view square: OPEN_WATER runs out to x = 560, far
-          // past the terrain, and a hole that leaves its contour is not a hole.
+          // Clipped to the land: OPEN_WATER runs out to x = 560, far past the
+          // terrain, and a hole that leaves its contour is not a hole.
           (waterHoles ?? [])
-            .map((h) => clipPolygonToSquare(h, origin, radius))
+            .map((h) => clipPolygonToBounds(h, LAND_OUTER))
             .filter((h) => h.length >= 3),
           GROUND_Y,
         ),
@@ -395,11 +444,11 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
         across the whole frame. The sea must always lose where they overlap.
       */}
       <mesh
-        position={[centerX, SEA_Y, centerZ]}
+        position={[LAND_CENTRE[0], SEA_Y, LAND_CENTRE[1]]}
         rotation={[-Math.PI / 2, 0, 0]}
         renderOrder={GROUND_FILL_RENDER_ORDER + 1}
       >
-        <planeGeometry args={[radius * SEA_SPAN, radius * SEA_SPAN]} />
+        <planeGeometry args={[seaSpan, seaSpan]} />
         <meshStandardMaterial
           color={colors.water}
           roughness={0.35}

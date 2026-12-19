@@ -64,6 +64,8 @@ export {
   PappanjiEffigy,
   PAPPANJI_POSITION,
   PAPPANJI_FACING,
+  PAPPANJI_ISLAND_MOUNT,
+  PAPPANJI_CONTRACT,
   PARADE_GROUND_CENTRE,
   createCharMaterial,
 } from './Pappanji'
@@ -71,11 +73,81 @@ export type { PappanjiProps, CharUniforms } from './Pappanji'
 
 export { default as Fire } from './Fire'
 export { default as Smoke, INLAND_WIND } from './Smoke'
+export { default as IslandLights } from './IslandLights'
+export type { IslandLightsProps } from './IslandLights'
+
+/*
+ * THE LIGHT, THE WATER AND THE MIDNIGHT BURN.
+ *
+ * `islandBurnSite` is the derivation layer: where the figure is, how tall it
+ * is, where the four floodlights stand, where the lamp ring goes, where the
+ * water is. Nothing in it is typed -- every number is imported from whoever
+ * owns it (the island from `marine/island/islandSite.ts`, the figure from
+ * `burn.ts`) and recomputed. Import from HERE rather than re-deriving: a copied
+ * height used in the wrong frame is this project's most expensive bug.
+ *
+ * `islandLighting` is the rig as pure functions, so the strobe bound, the
+ * reduced-motion path and the rain-tree ordering can be ASSERTED rather than
+ * commented. `bankAudio` is the emitters round the banks, including an honest
+ * list of which of them are silent placeholders today.
+ */
+export {
+  BANKS,
+  BASE_LAMPS,
+  BURN_SITE_REPORT,
+  COLLAPSE_CENTRE,
+  EFFIGY_SITE,
+  FEET_ABOVE_WATER,
+  FLOODLIGHTS,
+  FLOOD_AIM_Y,
+  HAT_WORLD_Y,
+  LAMP_FLAME_HEIGHT,
+  REFLECTION_PATCH,
+  ROPE_STAKES,
+} from './islandBurnSite'
+
+export {
+  FIRE_LIGHT_FLOOR,
+  FIRE_LIGHT_RIDE,
+  FIRE_PEAK_INTENSITY,
+  FIRE_REACH,
+  FLOOD_COLOR,
+  FLOOD_PEAK_INTENSITY,
+  FLOOD_TARGET_IRRADIANCE,
+  LAMP_COLOR,
+  LAMP_DISTANCE,
+  LAMP_PEAK_INTENSITY,
+  LOW_DATA,
+  fireLightAt,
+  floodlightRig,
+  irradiance,
+  islandWarmIrradianceAt,
+  lampRingAt,
+  lowDataLightReduction,
+  waterGlowAt,
+} from './islandLighting'
+
+export {
+  BANK_AUDIO_REPORT,
+  FIRE_CRACKLE_EMITTERS,
+  FIRE_CRACKLE_FAR,
+  FLAG_FLUTTER_EMITTERS,
+  ISLAND_BANK_EMITTERS,
+  ROPE_CREAK_EMITTERS,
+  SILENT_SOURCES,
+  WATER_LAP_EMITTERS,
+  crackleProximityAt,
+  fireCrackleGain,
+} from './bankAudio'
+export type { BankEmitter } from './bankAudio'
 export { default as ClubEffigies, CLUB_CORNERS } from './clubEffigies'
 
 export {
   BODY,
+  BODY_UNIT,
   EFFIGY_HEIGHT,
+  EFFIGY_SCALE,
+  LEGACY_EFFIGY_HEIGHT,
   burnStateAt,
   IGNITION_END,
   CLIMB_END,

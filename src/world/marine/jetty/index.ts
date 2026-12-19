@@ -25,6 +25,21 @@
  * before changing either number.
  *
  * ---------------------------------------------------------------------------
+ * WHERE IT IS: beside the arch bridge, at the UP-FRAME end of the promenade.
+ *
+ * It used to stand at the far end, 160 m down-frame, and there was a SECOND,
+ * smaller landing at the bridge foot (`marine/boatjetty`). The two were merged
+ * into this one pier: it moved to the bridge end on the same bearing and the
+ * same 46 m, the landing's bilingual gate board came with it, and that module
+ * was deleted. One jetty, one gate, one gap in the promenade railing.
+ *
+ * The seat is `composition.JETTY` and nothing here holds a coordinate, so the
+ * move was one constant. The measured consequences -- 10.00 m clear of the
+ * bridge's south apron foot, 24.55 m clear of the channel, nothing touching the
+ * bridgehead -- are pinned in `tests/unit/jetty.test.ts` rather than described
+ * here, because a sentence cannot fail.
+ *
+ * ---------------------------------------------------------------------------
  * FOR THE BOAT FLEET: import `BERTHS` and nothing else from here.
  *
  * The pier publishes them itself: `JettyPier` calls `publishBerths('jetty', …)`
@@ -41,13 +56,17 @@
  * `head-north` the fleet's own `stepRefusal` would refuse every craft, which is
  * correct, so it is left for whatever wants a yacht lying alongside for show.
  *
- * NOTE FOR THE FLEET, and it needs answering: no lane centreline in
- * `composition.BOAT_LANES` passes within 202 m of either boarding berth, and
- * `ACCEPTABLE_SET` is 9 m — so as composed, NO LANE CALLS HERE and your module
- * will say so. A spur off a lane is yours to draw and `berth.entry` is where it
- * should end; alternatively the composition moves a lane in. Either way there
- * is nothing to resolve first: the pier's structure is 173 m clear of every
- * lane corridor, so no spur can foul it.
+ * ANSWERED, and the note that used to be here is worth keeping as history: it
+ * read "no lane centreline in `composition.BOAT_LANES` passes within 202 m of
+ * either boarding berth [...] so as composed, NO LANE CALLS HERE". The
+ * composition then drew `BOAT_LANES[3]`, the jetty loop, derived from
+ * `pontoon-south` and offset one corridor half-width down-frame of it. The
+ * fleet reports `lane 3 calls at berth jetty-pontoon-south, 0.0 m off, 26 s
+ * alongside`, and three launches work it.
+ *
+ * WHEN THE PIER MOVES, THAT LANE HAS TO MOVE WITH IT, and `composition.ts`
+ * carries the derivation in a comment beside the vertices. It moved once
+ * already, when the pier came up the promenade to the bridge.
  *
  * ---------------------------------------------------------------------------
  * COST, measured by `jettyPierBudget()` rather than counted by hand: 3 draw
@@ -87,6 +106,9 @@ export {
   DECK_HALF_WIDTH,
   DECK_Y,
   GANGWAY_WIDTH,
+  GATE_SIGN,
+  GATE_SIGN_BOARDS,
+  GATE_SIGN_LINES,
   JETTY_AXIS,
   JETTY_BENCHES,
   JETTY_BOLLARDS,

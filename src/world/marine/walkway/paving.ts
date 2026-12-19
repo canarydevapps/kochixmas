@@ -141,6 +141,22 @@ const MITER_LIMIT = 4
 /** Below this the two legs of a corner count as one straight line. */
 const STRAIGHT_EPSILON = 0.0025
 
+/**
+ * The promenade's paved width, metres -- the real surveyed 12 m.
+ *
+ * PUBLISHED HERE because this module is the one that lays the ribbon, and
+ * because it had already been typed in three times without one: the walkway
+ * component passes it, the bridge-foot landing (`marine/boatjetty`, since
+ * merged into the one pier and deleted) re-declared it with a comment reading
+ * "There is no exported constant to import -- if one is ever added, this is the
+ * third reader that wants it", and `crowd/promenade.ts` carries another. `city/extent.ts` is the fifth reader and the one that can
+ * do real damage with a stale copy: it bounds the promenade to decide how far
+ * the LAND reaches, so a half-width that went stale would stop the ground
+ * somewhere inside the paving. The existing three are left alone only because
+ * other agents hold those files; point them here when they are free.
+ */
+export const WALKWAY_WIDTH = 12
+
 /** How far the sea wall drops below the deck on the water side, metres. */
 export const SEA_WALL_DROP = 2.4
 

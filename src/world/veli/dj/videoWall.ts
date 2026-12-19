@@ -194,8 +194,16 @@ const fragmentShader = /* glsl */ `
     d = min(d, sdSeg(fp, handL, handL + vec2(0.012, -0.034), 0.012));
 
     // Backlit: the body goes nearly black against the field and the edge burns.
-    float inside = smoothstep(0.004, -0.004, d);
-    float rim = smoothstep(0.030, 0.0, abs(d + 0.004));
+// REVERSED SMOOTHSTEP, FIXED. smoothstep(hi, lo, x) is UNDEFINED in GLSL --
+    // the spec says results are undefined when edge0 >= edge1 -- and only works
+    // because most drivers happen to compute the ratio anyway. The well-defined
+    // spelling is 1.0 - smoothstep(lo, hi, x), which is ALGEBRAICALLY IDENTICAL:
+    // with u = (x-lo)/(hi-lo) and t = 1-u, t*t*(3-2t) == 1 - u*u*(3-2u).
+    // A portability fix with no visual change, not a retune.
+    // NOTE: no backticks in here. This comment lives inside a GLSL template
+    // literal, and a backtick ends the string and breaks the build.
+    float inside = 1.0 - smoothstep(-0.004, 0.004, d);
+    float rim = 1.0 - smoothstep(0.0, 0.030, abs(d + 0.004));
     colour = mix(colour, vec3(0.020, 0.014, 0.045), inside);
     colour += uHot * rim * (0.75 + 0.70 * pump);
 
@@ -206,7 +214,7 @@ const fragmentShader = /* glsl */ `
       0.016 + 0.105 * barSeed * mix(0.30, 1.0, uEnergy) * pow(clamp(uPunch, 0.0, 1.0), 0.5);
     colour += uHot * step(p.y, barLevel) * 0.55;
 
-    colour += smoothstep(0.055, 0.0, abs(p.y - (1.0 - uBarPhase))) * uAccent * 0.45;
+    colour += (1.0 - smoothstep(0.0, 0.055, abs(p.y - (1.0 - uBarPhase)))) * uAccent * 0.45;
 
     /* --- 4. the panel ---------------------------------------------------- */
     float deadTile = hash21(floor(p * vec2(${PANELS_X}.0, ${PANELS_Y}.0)) + floor(uTime * 0.37));

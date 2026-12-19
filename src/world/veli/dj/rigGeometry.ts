@@ -922,7 +922,15 @@ export const ledVertexShader = /* glsl */ `
       // A lit band chasing along the truss, one lap every four beats.
       float head = fract(uBeats * 0.25);
       float d = abs(fract(aSeed - head + 0.5) - 0.5);
-      gain = smoothstep(0.18, 0.0, d) * (0.4 + 0.6 * uPunch) + 0.07;
+// REVERSED SMOOTHSTEP, FIXED. smoothstep(hi, lo, x) is UNDEFINED in GLSL --
+    // the spec says results are undefined when edge0 >= edge1 -- and only works
+    // because most drivers happen to compute the ratio anyway. The well-defined
+    // spelling is 1.0 - smoothstep(lo, hi, x), which is ALGEBRAICALLY IDENTICAL:
+    // with u = (x-lo)/(hi-lo) and t = 1-u, t*t*(3-2t) == 1 - u*u*(3-2u).
+    // A portability fix with no visual change, not a retune.
+    // NOTE: no backticks in here. This comment lives inside a GLSL template
+    // literal, and a backtick ends the string and breaks the build.
+      gain = (1.0 - smoothstep(0.0, 0.18, d)) * (0.4 + 0.6 * uPunch) + 0.07;
     } else if (aKind > 0.5) {
       // VU ladder: aSeed is the rung's height up the meter.
       gain = aSeed <= 0.3 + 0.7 * uPunch ? 1.0 : 0.05;
@@ -960,7 +968,7 @@ export const ledFragmentShader = /* glsl */ `
     vec2 offset = gl_PointCoord - vec2(0.5);
     float dist = length(offset);
     if (dist > 0.5) discard;
-    float falloff = smoothstep(0.5, 0.0, dist);
+    float falloff = 1.0 - smoothstep(0.0, 0.5, dist);
     gl_FragColor = vec4(vColor * (falloff + pow(falloff, 4.0) * 2.0), vAlpha * falloff);
   }
 `

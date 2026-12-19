@@ -44,6 +44,7 @@ export type SourceId =
   | 'dj_stage'
   | 'sea_waves'
   | 'water_lap'
+  | 'flag_flutter'
   | 'rain_tree_bells'
   | 'rain_tree_chime'
   | 'chenda_drums'
@@ -61,6 +62,8 @@ export type SourceId =
   | 'fishing_nets_creak'
   | 'crowd_murmur'
   | 'crowd_cheer'
+  | 'park_children'
+  | 'park_swing_creak'
   | 'footstep_tar'
   | 'footstep_sand'
   | 'footstep_grass'
@@ -205,6 +208,23 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'ambience',
     gain: 0.6,
     note: 'SYNTHESISED. The 26 m channel under the bridge: enclosed water that slaps a bank rather than breaking. Emitted along the channel edge every 18 m.',
+  },
+  flag_flutter: {
+    id: 'flag_flutter',
+    url: null,
+    // STAND-IN, and named as one. `breeze` is wind in the open, not wind over
+    // cloth: it has the right spectrum and none of the snap. It is here so the
+    // flags on the island frame are positioned, attenuated and AUDIBLE rather
+    // than being a fourteenth silent emitter nobody notices is silent. The
+    // moment a flutter recording exists, this line is the only one that changes.
+    placeholder: 'breeze',
+    near: 4,
+    far: 30,
+    loop: true,
+    bus: 'ambience',
+    // Well under the lapping: a flag you can hear over the water is a sail.
+    gain: 0.22,
+    note: 'STAND-IN (breeze, trimmed). Bunting and the flags on the Pappanji frame. Wind over cloth is NOT what breeze sounds like -- replace with a recording. Emitted on the island, not along the banks.',
   },
   rain_tree_bells: {
     id: 'rain_tree_bells',
@@ -423,6 +443,56 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     gain: 0.8,
     maxVoices: 6,
     note: 'SILENT. A cheer, spreading outward through the crowd. AWAITING RECORDING — a crowd cheer is the one crowd sound synthesis cannot carry.',
+  },
+  park_children: {
+    id: 'park_children',
+    url: null,
+    /*
+     * STAND-IN, and named as one. `crowd_murmur` is adults talking in the open:
+     * the right FAMILY of sound (human voices, many of them, outdoors) and the
+     * wrong register entirely — no shrieks, no laughing, no single voice rising
+     * over the rest, and an adult formant. It is here, trimmed well down,
+     * because the alternative is a fourteenth `placeholder: null` emitter that
+     * is wired, positioned, attenuated and silent, and nobody notices a silent
+     * park until they stand in it with their speakers on.
+     *
+     * The day a children's-play recording clears, this line is the only one
+     * that changes, and `parkSounds.ts`'s `standIn` flag flips with it — a test
+     * reads this table and asserts the two agree.
+     */
+    placeholder: 'crowd_murmur',
+    // Closer in than the crowd: children are loud but they are small, and a
+    // playground you can hear from the bridge is a school sports day.
+    near: 6,
+    far: 48,
+    loop: true,
+    bus: 'voice',
+    // Half the crowd's trim. It is standing in for the wrong thing; it should
+    // not be the loudest thing in the park while it does.
+    gain: 0.26,
+    maxVoices: 4,
+    note: 'STAND-IN (crowd_murmur, trimmed). Children at play in the L-shaped park. Adult voices standing in for children -- replace with a recording. Emitted at the play kit inside the park outline, never as one loop over the whole park.',
+  },
+  park_swing_creak: {
+    id: 'park_swing_creak',
+    url: null,
+    /*
+     * SILENT, and there is nothing honest to put here. A galvanised swing
+     * frame squeaks at its pivot: a narrow, pitched, rhythmic metal-on-metal
+     * cry locked to the arc of the swing. `fishing_nets_creak` is the nearest
+     * thing in the manifest and it is itself silent; filtered noise cannot
+     * carry a pitched squeak, and a bad one would hide the fact that the
+     * recording is missing, which is how three of these got to be like this.
+     */
+    placeholder: null,
+    near: 3,
+    // Shorter than a footstep on the bridge deck. A swing you can hear across
+    // the canal is a gate in a gale.
+    far: 16,
+    loop: true,
+    bus: 'ambience',
+    gain: 0.4,
+    note: 'SILENT. The pivot squeak of the swing frames. AWAITING RECORDING -- a pitched metal squeak locked to the swing arc cannot be synthesised from noise. Positioned on the swings that stand inside the park outline, so it follows them when they move.',
   },
   footstep_tar: {
     id: 'footstep_tar',

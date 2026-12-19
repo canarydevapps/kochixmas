@@ -10,7 +10,16 @@ import {
   Vector3,
 } from 'three'
 import { createRng } from '../layout'
-import { BODY, EFFIGY_HEIGHT, burnStateAt } from './burn'
+import { BODY, EFFIGY_HEIGHT, EFFIGY_SCALE, burnStateAt } from './burn'
+
+/**
+ * A UNIT-space metre as a GLSL literal in WORLD metres.
+ *
+ * The shader is a template string, so a bare number in it is a number in the
+ * world and there is no type to catch one that is still in the figure's own
+ * scale. Anything measured against the old 16.4 m figure goes through here.
+ */
+const up = (unitMetres: number) => (unitMetres * EFFIGY_SCALE).toFixed(2)
 import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
 
 /*
@@ -92,15 +101,24 @@ const vertexShader = /* glsl */ `
    * Half-width of the stuffed body at height h. A crude match for the mesh in
    * Pappanji.tsx — boots, legs, belly, chest, neck, hat brim — so the flames
    * hug the actual figure instead of a cylinder. Kept in step with BODY there.
+   *
+   * EVERY number interpolated in here is in WORLD metres, which since the
+   * effigy was rescaled means every one of them has to come from BODY or be
+   * multiplied by EFFIGY_SCALE. The blend points between the bands used to be
+   * bare literals -- 4.2, 6.0, 13.4, 14.5 -- sitting next to BODY values that
+   * now read 7.2, 28.2, 36.0 and 45.0. smoothstep(7.2, 4.2, h) has its edges
+   * the wrong way round, and GLSL does not complain: it silently returns the
+   * complement, which would have put the widest part of the flame envelope
+   * round the boots and a boot-width flame round the belly. Hence up().
    */
   float silhouette(float h) {
     float r = ${BODY.radius.boots.toFixed(2)};
-    r = mix(r, ${BODY.radius.legs.toFixed(2)}, smoothstep(${BODY.bootTop.toFixed(1)}, 4.2, h));
-    r = mix(r, ${BODY.radius.belly.toFixed(2)}, smoothstep(6.0, ${BODY.bellyY.toFixed(1)}, h));
+    r = mix(r, ${BODY.radius.legs.toFixed(2)}, smoothstep(${BODY.bootTop.toFixed(1)}, ${up(4.2)}, h));
+    r = mix(r, ${BODY.radius.belly.toFixed(2)}, smoothstep(${up(6.0)}, ${BODY.bellyY.toFixed(1)}, h));
     r = mix(r, ${BODY.radius.chest.toFixed(2)}, smoothstep(${BODY.bellyY.toFixed(1)}, ${BODY.shoulderY.toFixed(1)}, h));
-    r = mix(r, ${BODY.radius.head.toFixed(2)}, smoothstep(${BODY.shoulderY.toFixed(1)}, 13.4, h));
-    r = mix(r, ${BODY.radius.hat.toFixed(2)}, smoothstep(14.5, ${BODY.hatBrimY.toFixed(1)}, h));
-    r = mix(r, 1.5, smoothstep(${BODY.hatBrimY.toFixed(1)}, ${EFFIGY_HEIGHT.toFixed(1)}, h));
+    r = mix(r, ${BODY.radius.head.toFixed(2)}, smoothstep(${BODY.shoulderY.toFixed(1)}, ${up(13.4)}, h));
+    r = mix(r, ${BODY.radius.hat.toFixed(2)}, smoothstep(${up(14.5)}, ${BODY.hatBrimY.toFixed(1)}, h));
+    r = mix(r, ${up(1.5)}, smoothstep(${BODY.hatBrimY.toFixed(1)}, ${EFFIGY_HEIGHT.toFixed(1)}, h));
     return r;
   }
 
@@ -127,20 +145,20 @@ const vertexShader = /* glsl */ `
       // the shoulders, which the band gate below takes care of.
       spawnHeight = ${(BODY.shoulderY - 0.35).toFixed(2)};
       float side = aLane < 1.5 ? 1.0 : -1.0;
-      float along = 1.4 + aHeight * ${BODY.armSpan.toFixed(1)};
+      float along = ${up(1.4)} + aHeight * ${BODY.armSpan.toFixed(1)};
       anchor = vec3(side * along, spawnHeight, -0.1);
-      local = vec3(cos(aAngle) * 0.5, 0.0, sin(aAngle) * 0.95);
+      local = vec3(cos(aAngle) * ${up(0.5)}, 0.0, sin(aAngle) * ${up(0.95)});
     }
 
     // How far this particle travels in its life.
-    float rise = isSpark ? (9.0 + aSeed * 19.0) : (isHaze ? 7.5 : (1.9 + aSeed * 3.2));
+    float rise = isSpark ? (${up(9.0)} + aSeed * ${up(19.0)}) : (isHaze ? ${up(7.5)} : (${up(1.9)} + aSeed * ${up(3.2)}));
 
     // Buoyant: fire accelerates as it goes, it does not coast.
     float climb = age * rise + age * age * rise * 0.42;
 
     // Licking. The wander grows with age so the base stays tight on the cloth
     // and the tips thrash about, which is what makes a flame read as a flame.
-    float wanderAmount = (isSpark ? 2.1 : 0.95) * age;
+    float wanderAmount = (isSpark ? ${up(2.1)} : ${up(0.95)}) * age;
     vec3 wander = vec3(
       sin(uTime * 2.7 + aPhase * 41.0 + aSeed * 7.0),
       0.0,
@@ -284,16 +302,27 @@ export default function Fire({ burnSeconds = IDLE_T }: FireProps) {
       speeds[i] =
         kind === KIND_SPARK ? 0.28 + rng() * 0.22 : kind === KIND_HAZE ? 0.18 + rng() * 0.1 : 0.62 + rng() * 0.75
       phases[i] = rng()
-      // Sizes are in this project's point convention (`size * 300 / distance`),
-      // which works out at roughly 0.29 m of world width per unit — so a flame
-      // of 5–11 is a tongue one to three metres across, and a spark is a few
-      // centimetres. Kept well under the point-size cap mobile GPUs enforce.
+      /*
+       * Sizes are in this project's point convention (`size * 300 / distance`),
+       * which works out at roughly 0.29 m of world width per unit — so a flame
+       * of 5–11 was a tongue one to three metres across on the old 16.4 m
+       * figure.
+       *
+       * SCALED WITH THE FIGURE, like every other length in this file. A 33 m
+       * effigy wrapped in one-metre flames does not read as a bigger fire, it
+       * reads as a photograph of a small fire stretched over something huge —
+       * the sprites are the grain of the flame and the grain has to grow too.
+       * The point-size cap mobile GPUs enforce is not at risk from this: the
+       * `300 / distance` divide means a sprite three times as wide in WORLD
+       * metres is only three times as many pixels when you are standing in it,
+       * and a 33 m effigy is watched from across a canal.
+       */
       sizes[i] =
         kind === KIND_SPARK
-          ? 0.8 + rng() * 1.2
+          ? (0.8 + rng() * 1.2) * EFFIGY_SCALE
           : kind === KIND_HAZE
-            ? 20 + rng() * 18
-            : 5 + rng() * 6
+            ? (20 + rng() * 18) * EFFIGY_SCALE
+            : (5 + rng() * 6) * EFFIGY_SCALE
 
       // `position` is never read by the shader — everything is derived from the
       // attributes — but three needs it to know how many vertices there are.
@@ -313,7 +342,15 @@ export default function Fire({ burnSeconds = IDLE_T }: FireProps) {
     // Fixed bounds covering the whole flame column, sparks included: the
     // positions in the buffer are meaningless, so three must not be allowed to
     // compute bounds from them.
-    geom.boundingSphere = new Sphere(new Vector3(0, 18, 0), 34)
+    // Derived from the figure. A fixed 34 m sphere at y = 18 was sized round
+    // the old 16.4 m effigy and does not contain a 33 m one's spark column at
+    // all. `frustumCulled` is false on the points below, so this is not what
+    // keeps the fire on screen — but a bounding sphere that lies is a trap for
+    // whoever turns culling back on, and three raycasts against it.
+    geom.boundingSphere = new Sphere(
+      new Vector3(0, EFFIGY_HEIGHT * 1.1, 0),
+      EFFIGY_HEIGHT * 2.1,
+    )
 
     const shaderUniforms = {
       uTime: { value: 0 },

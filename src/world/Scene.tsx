@@ -14,12 +14,12 @@ import Crowd from './Crowd'
 import NightGrade from './grade'
 import { BRIDGE_NAV, getPlayerNav, safeSpawn } from './navigation'
 import { Backwaters } from './marine/water'
+import { Island } from './marine/island'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
 import BridgeOverlook from './marine/overlook'
 import { Boats } from './marine/boats'
-import JettyPier from './marine/jetty'
-import BoatJetty from './marine/boatjetty'
+import JettyPier, { inJettyFootprint } from './marine/jetty'
 import { waterHeightAt } from './marine/water'
 import {
   TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, BOAT_LANES, LANE_HALF_WIDTH, CRUISE_LANE,
@@ -31,7 +31,7 @@ import SkyLanterns from './SkyLanterns'
 import ThirdPersonController from './avatar/ThirdPersonController'
 import { surfaceSpeedFactor } from './avatar/speed'
 import FortKochiCity from './city'
-import Pappanji from './pappanji'
+import Pappanji, { IslandLights } from './pappanji'
 import Stalls from './shops/Stalls'
 import StarLanterns from './festive/StarLanterns'
 import { Stage, ledMessageAt, programmeAt } from './stage'
@@ -108,6 +108,22 @@ const StallsMemo = memo(Stalls)
 const VeliParkMemo = memo(VeliPark)
 const BackwatersMemo = memo(Backwaters)
 const WalkwayMemo = memo(Walkway)
+const IslandMemo = memo(Island)
+const IslandLightsMemo = memo(IslandLights)
+
+/**
+ * Where the promenade's water-edge railing opens for the boat jetty.
+ *
+ * MODULE SCOPE on purpose: `WalkwayMemo` is memoised on its props, so an inline
+ * arrow here would be a new function every render and would rebuild the whole
+ * promenade -- paving, hedge, every lamp and palm -- on each one.
+ *
+ * The 1 m pad is `festivalSolids`', character for character. That file opens the
+ * railing COLLIDER over the same footprint; if these two ever disagree the
+ * player walks through a rail they can see or bounces off one they cannot, and
+ * this project has shipped both.
+ */
+const jettyRailGap = (x: number, z: number) => inJettyFootprint(x, z, 1)
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -558,7 +574,44 @@ function Scene({
         the wrong frame -- see the bridge mount below.
       */}
       <BackwatersMemo night={night} shape={WATER_HOLES} level={-2.4} reflectorCapacity={24} />
-      <WalkwayMemo night={night} path={WALKWAY} waterSide="right" />
+
+      {/*
+        The soil island in the middle of the canal, with the big Pappanji on it.
+
+        Mounted AFTER the water and with no transform. After, because its foam
+        line is a transparent band lying 3 cm above the surface and wants the
+        water already in the depth buffer; with no transform, because every
+        vertex is built at its world position from `marine/island/islandSite`,
+        which is the same contract the effigy's feet and the floodlights stand
+        on. A positioned group here would move the drawn bank away from the
+        numbers everything else is placed by.
+
+        The island is NOT cut out of `WATER_HOLES`, deliberately: leaving it
+        inside the channel ring is what makes it unwalkable -- `groundAt`
+        refuses to stand a body on water -- so it is a safe burn spot with no
+        collider that can go stale. See the module header.
+      */}
+      <IslandMemo night={night} />
+
+      {/*
+        The island's floodlights, lamp ring, fire light and the red pool and
+        reflection on the canal.
+
+        No `origin` prop, deliberately: this group has no transform, exactly
+        like `IslandMemo` above, and the rig builds every position in world
+        survey metres from the same `marine/island` contract the soil and the
+        effigy's feet stand on. Passing an origin here would light a spot the
+        island is not at -- the market LOD bug, in a different frame.
+
+        The fire light inside this rig used to flicker on three summed sines at
+        11.3, 27.1 and 43.7 Hz -- 11 to 44 reversals a second on the brightest
+        light in the world, at midnight, squarely inside the photosensitive
+        seizure band -- because "flicker" never looked like "strobe" to anyone
+        reading the code. It now goes through `safeFlicker` in flashSafety.ts,
+        bounded in rate AND depth. Do not reintroduce a raw sine here.
+      */}
+      <IslandLightsMemo night={night} />
+      <WalkwayMemo night={night} path={WALKWAY} waterSide="right" railGap={jettyRailGap} />
 
       {/*
         The boats. Lanes are the one thing here OSM could not supply, so they
@@ -630,14 +683,12 @@ function Scene({
       <BridgeOverlook night={night} bridge={BRIDGE_NAV} />
 
       {/*
-        The SECOND jetty: the boat landing at the bridge foot, on the
-        promenade's water side. A flat sibling like everything else marine --
-        it works in world metres and derives its own frame from
-        composition.WALKWAY's last point, so it follows the crossing and the
-        promenade wherever either one moves next. No transform, no geometry
-        props.
+        THE SECOND JETTY IS GONE. `marine/boatjetty`, the small landing that
+        used to be mounted here at the bridge foot, was merged into `JettyPier`
+        above: the 46 m pier moved up the promenade to stand beside the bridge
+        and now carries the gate, the bilingual board, the ticket hut and the
+        berths for both. One jetty on this water, one component for it.
       */}
-      <BoatJetty night={night} />
 
       <group position={[WORLD_CENTER[0], 0, WORLD_CENTER[1]]}>
         {night > 0.35 && <SkyLanterns />}

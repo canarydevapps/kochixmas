@@ -1,4 +1,7 @@
+import type { Object3D, Vector3 } from 'three'
+import { createRng } from '../layout'
 import {
+  createFigureParts,
   createPose,
   writeFigure,
   type FigureParts,
@@ -7,12 +10,16 @@ import {
 import type { StallBuild } from './stallBuild'
 import { STALL_STATIONS, type StallSite } from './stallLayout'
 import {
+  PROP_BOXES_PER_PERSON,
+  PROP_CYLINDERS_PER_PERSON,
+  PROP_SPHERES_PER_PERSON,
   createVendorFrame,
   drawCustomerProps,
   drawVendorProps,
   phoneIsOut,
   poseCustomer,
   poseVendor,
+  stallPalette,
   type CustomerRole,
 } from './vendorWork'
 
@@ -60,7 +67,10 @@ export const CUSTOMER_STALLS = 5
  *                         binds, not this radius
  *   promenade at z = -100 nearest 9.5 m (a maidan pitch), ninth 50.1 m — the
  *                         cap binds here too, with 1.9 m to spare
- *   promenade at z = -50  ninth 43.3 m — cap binds
+
+ *   promenade at z = -50  nearest 8.6 m, ninth 43.3 m — cap binds, with 8.7 m
+ *                         of radius to spare (this is WALKWAY's midpoint, the
+ *                         camera the test uses)
  *   bridge, south foot    five pitches inside the radius, the ninth at 71.7 m:
  *                         here the radius binds, and it should
  *   Land 2, bridge foot   nothing inside it. The nearest pitch is 77.5 m back
@@ -114,6 +124,107 @@ export type PeopleDrawn = {
   stalls: number
   vendors: number
   customers: number
+}
+
+/**
+ * Everyone who could be at a pitch, their palettes, their poses and the
+ * instanced meshes they are written into. Built once per market.
+ *
+ * In `Stalls.tsx`'s `useMemo` until the people stopped being drawable only on
+ * screen: a test can now build exactly what the component builds, run a frame
+ * of it, and count the instances that came out. Nothing in here touches React
+ * or a WebGL context -- `createFigureParts` makes `InstancedMesh`es, which are
+ * plain CPU-side buffers until a renderer sees them.
+ *
+ * The caller owns `dispose`.
+ */
+export function createStallPeople(
+  sites: readonly StallSite[],
+  market: StallBuild,
+  seed: number,
+): StallPeople {
+  const figureParts = createFigureParts(FIGURE_BUDGET, {
+    cylinders: FIGURE_BUDGET * PROP_CYLINDERS_PER_PERSON,
+    spheres: FIGURE_BUDGET * PROP_SPHERES_PER_PERSON,
+    boxes: FIGURE_BUDGET * PROP_BOXES_PER_PERSON,
+  })
+  // Palettes are drawn from a stream of their own so that adding a pitch does
+  // not restyle everybody downstream of it.
+  const paletteRng = createRng((seed * 7919 + 13) >>> 0)
+  const palettes: Palette[] = []
+  // Our own palette, not the stage band's: measured through the night grade,
+  // humanRig's navy shirt and black trousers resolve to 0.1% and 0.0% display
+  // luminance under a tarpaulin. See the note in vendorWork.ts.
+  for (let i = 0; i < 64; i++) palettes.push(stallPalette(paletteRng))
+
+  const vendorRuntime: PersonRuntime[] = market.vendors.map((vendor) => ({
+    pose: createPose(),
+    palette: palettes[vendor.palette % palettes.length],
+  }))
+  const customerRuntime: PersonRuntime[] = market.customers.map((customer) => ({
+    pose: createPose(),
+    palette: palettes[customer.palette % palettes.length],
+  }))
+
+  // Customers grouped by stall, so a frame can pick the nearest pitches
+  // without scanning the whole list. Built once.
+  const customersByStall = new Map<number, number[]>()
+  market.customers.forEach((customer, i) => {
+    const list = customersByStall.get(customer.stall)
+    if (list) list.push(i)
+    else customersByStall.set(customer.stall, [i])
+  })
+
+  // Which vendor belongs to which pitch. The builder pushes exactly one per
+  // site, in site order, so this is the identity today -- and an explicit map
+  // rather than that assumption, because a pitch that ever pushes two vendors
+  // or none would otherwise silently pose the wrong body at the wrong stall.
+  const vendorByStall: number[] = []
+  market.vendors.forEach((vendor, i) => {
+    vendorByStall[vendor.stall] = i
+  })
+
+  return {
+    sites,
+    market,
+    figureParts,
+    vendorRuntime,
+    customerRuntime,
+    customersByStall,
+    vendorByStall,
+    order: sites.map((_unused, i) => i),
+    distances: new Float64Array(sites.length),
+  }
+}
+
+/**
+ * THE CAMERA, BROUGHT INTO THE STALL FRAME BY THE SCENE GRAPH ITSELF.
+ *
+ * `stalls` is the `<group name="stalls">` the market is drawn in, so the
+ * inverse of its world matrix is by construction the exact inverse of whatever
+ * `Scene.tsx` mounted it under -- today `VELI_TO_MARINE`, tomorrow whatever
+ * replaces it. That is the point of doing it here rather than subtracting a
+ * published offset: `veli/frame.veliToWorld` would give the same two numbers
+ * today, but it would go on giving them if the cluster were ever remounted, and
+ * this cannot. A fourth hand-written copy of the offset is what caused the bug.
+ *
+ * Allocation-free: `worldToLocal` inverts into three's own module scratch, and
+ * `out` is owned by the caller.
+ */
+export function cameraInStallFrame(
+  stalls: Object3D,
+  cameraWorld: Vector3,
+  out: Vector3,
+): Vector3 {
+  /*
+   * The renderer refreshes world matrices AFTER every `useFrame` callback has
+   * run, so on the first frame of a mount `stalls.matrixWorld` is still the
+   * identity and the camera would come back in world metres -- the bug, for one
+   * frame. Walking the ancestors costs four matrix multiplies once a frame and
+   * closes that window.
+   */
+  stalls.updateWorldMatrix(true, false)
+  return stalls.worldToLocal(out.copy(cameraWorld))
 }
 
 /**

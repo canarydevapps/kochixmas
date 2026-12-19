@@ -65,6 +65,21 @@ export type WalkwayProps = {
    */
   waterSide?: WaterSide
   seed?: number
+  /**
+   * Where the water-edge railing is OPEN, as a world-metre predicate.
+   *
+   * For a jetty, a slipway or anything else whose deck meets the kerb head on:
+   * a railing drawn across that join is a fence across the only way in. The
+   * caller owns the structure, so the caller owns the test -- pass a STABLE
+   * function (module scope, not an inline arrow), because this component is
+   * memoised on its props and a new closure each render rebuilds the whole
+   * promenade.
+   *
+   * It must be the same predicate `navigation/festivalSolids` opens the railing
+   * CAPSULES with, or the player walks through a rail they can see, or bounces
+   * off one they cannot.
+   */
+  railGap?: (x: number, z: number) => boolean
 }
 
 /** Beyond this, balusters, benches and banners are sub-pixel on a phone. */
@@ -91,11 +106,12 @@ export default function Walkway({
   width = 12,
   waterSide = 'right',
   seed = 20261231,
+  railGap,
 }: WalkwayProps) {
   const build = useMemo(() => {
     const ribbon = buildRibbon(path, width, STATION_STEP)
     const paving = buildPaving(ribbon, width, waterSide, seed)
-    const furniture = buildFurniture(ribbon, width, waterSide, seed)
+    const furniture = buildFurniture(ribbon, width, waterSide, seed, railGap)
     // A handful of samples down the path, for the LOD distance test: the
     // walkway is the better part of a kilometre long, so a single centre point
     // would switch the small furniture off while the camera stands on it.
@@ -112,7 +128,7 @@ export default function Walkway({
       sprite: buildGlobeSprite(),
       stone: buildPavingTexture(),
     }
-  }, [path, width, waterSide, seed])
+  }, [path, width, waterSide, seed, railGap])
 
   /*
    * One texture unit covers 1 / (uvScale * repeat) metres, and the deck's uv is

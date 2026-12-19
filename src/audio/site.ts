@@ -6,6 +6,7 @@ import {
   TREE,
   WALKWAY,
 } from '../world/marine/composition'
+import { LAND_OUTER } from '../world/city/extent'
 import { JETTY_ZONES, inJettyFootprint, toJettyFrame } from '../world/marine/jetty/jettySite'
 import { overlookSite } from '../world/marine/overlook/site'
 import { BRIDGE_NAV, inBridgeCorridor } from '../world/navigation/festivalSolids'
@@ -26,7 +27,7 @@ import {
   SPEAKER_STACKS,
 } from '../world/veli/dj/danceZone'
 import { clamp, smoothstep } from './spatial'
-import type { Surface } from './sources'
+import { SOURCES, type Surface } from './sources'
 
 /**
  * WHERE EVERYTHING IS, for the ears.
@@ -88,8 +89,31 @@ const speakerMid: Vec2 = [
  * `PARK.north` is itself derived from `composition.PARK_NORTH_LIMIT`, so the
  * park now tracks the channel automatically instead of after somebody notices.
  */
-const parkNW = fromVeli([PARK.west, PARK.north])
-const parkSE = fromVeli([PARK.eastApprox, PARK.south])
+/**
+ * Where the children's voices come from, in the PARK's own frame.
+ *
+ * NOT THE CENTRE OF `PARK`, and that is the whole of this note. `PARK` is a
+ * bounding BOX and the park is now an L in the corner where the canal meets the
+ * walkway, so the box's centre lies in the notch — on open festival ground,
+ * 4 m outside the park's hedge. The emitter sat there: a crowd of children
+ * audible from a lawn with no park on it, which is the audible version of the
+ * leftover collider this project has shipped twice.
+ *
+ * So it is SEATED, by asking the park's own predicate. Starting from the box
+ * centre and stepping east — the direction both arms of the L lie in — the
+ * first point that is 8 m inside the park is taken. 8 m, not 1: this is a
+ * source with a 40 m falloff and the point it radiates from should be in the
+ * body of the park, not just over its boundary. Derived, so it follows the
+ * outline's dials rather than having to be refitted after each one.
+ */
+const parkVoice: Vec2 = (() => {
+  const z = (PARK.north + PARK.south) / 2
+  for (let x = (PARK.west + PARK.eastApprox) / 2; x <= PARK.eastApprox; x += 0.25) {
+    if (isInsidePark(x, z, 8)) return [x, z]
+  }
+  /* istanbul ignore next -- an L with no 16 m-wide arm is not a park. */
+  throw new Error('audio/site: no point 8 m inside the park on its centre latitude')
+})()
 
 /** Everything the soundscape is hung on, in world metres. */
 export const PLACES = {
@@ -101,8 +125,8 @@ export const PLACES = {
   pa: { x: fromVeli(speakerMid)[0], z: fromVeli(speakerMid)[1] } as const,
   /** Centroid of the dance floor. */
   danceFloor: { x: fromVeli(DANCE_ZONE_CENTRE)[0], z: fromVeli(DANCE_ZONE_CENTRE)[1] } as const,
-  /** Centre of the play park. */
-  park: { x: (parkNW[0] + parkSE[0]) / 2, z: (parkNW[1] + parkSE[1]) / 2 } as const,
+  /** Inside the play park, where the children are — see `parkVoice`. */
+  park: { x: fromVeli(parkVoice)[0], z: fromVeli(parkVoice)[1] } as const,
   /** Mid-span of the arch bridge. */
   bridge: { x: BRIDGE[0], z: BRIDGE[1] } as const,
   /** The far end of the jetty, out over the water. */
@@ -123,6 +147,47 @@ export const PA_AXIS: Vec2 = (() => {
 
 /** The dance floor, in world metres. */
 export const DANCE_FLOOR: readonly Vec2[] = DANCE_ZONE_POLYGON.map(fromVeli)
+
+/**
+ * How hard the PA is on top of you, 0..1 — 1 standing in front of the stacks,
+ * 0 out of earshot.
+ *
+ * ## Why it is here and who was waiting for it
+ *
+ * `voice/useProximityVoice.ts` has read `snapshot.stageProximity ?? 0` since it
+ * was written, and attenuates every voice by up to 78% with it, plus raises the
+ * "move away from the stage" hint above `STAGE_HINT_THRESHOLD`. Nothing ever
+ * supplied the field. The `?? 0` meant the feature was not merely untuned, it
+ * was off: a conversation held with your face in a speaker stack was mixed
+ * exactly like one held in the park, which is the one place the real world is
+ * unambiguous about.
+ *
+ * `src/voice` deliberately imports nothing from `src/world` or `src/net` (see
+ * the comment on its `getSnapshot` in App.tsx), so the number cannot be
+ * computed in there. It belongs here, with the rest of the soundscape geometry,
+ * and `App.tsx` calls it from the same closure that already reports the pose.
+ *
+ * ## The numbers are derived, not chosen
+ *
+ * The centre is `PLACES.pa` — the midpoint of `SPEAKER_STACKS`, which is where
+ * the PA actually radiates from and which is owned by `world/veli/dj`. The
+ * falloff is `SOURCES.dj_stage.near` and `.bassOnlyBeyond`: inside `near` (18 m)
+ * the PA is at full level by the engine's own distance law, so proximity is 1;
+ * at `bassOnlyBeyond` (45 m) you are across the ground and only the kick is
+ * left, which is where a raised voice starts working again, so proximity is 0.
+ * Retuning the PA in that one row of `sources.ts` retunes this with it, which
+ * is the point of reading it rather than typing 18 and 45 again here.
+ *
+ * Smoothstepped rather than linear so the voice gain does not have a corner in
+ * it as you walk off the floor.
+ */
+export function stageProximityAt(x: number, z: number): number {
+  const dist = Math.hypot(x - PLACES.pa.x, z - PLACES.pa.z)
+  const near = SOURCES.dj_stage.near
+  const gone = SOURCES.dj_stage.bassOnlyBeyond ?? SOURCES.dj_stage.far
+  // Inverted: smoothstep rises with distance, proximity falls with it.
+  return 1 - smoothstep(near, gone, dist)
+}
 
 /* ------------------------------------------------------------------ *
  * Geometry helpers. All 2-D, all allocation-free in the hot paths.
@@ -204,8 +269,24 @@ export const WATER_SPACING = 18
  * How far from the festival a water emitter is still worth carrying. The open
  * backwater runs out to x = 560 and z = 470 and the far bank is pure backdrop;
  * carrying it would cost a distance test per tick for something 400 m away.
+ *
+ * NOT A RADIUS ANY MORE. The client asked for everything outside the new edge
+ * to go -- "ground mesh, NPCs, props, collisions, lights, sounds" -- and this
+ * is the sounds. A circle about the rain tree cannot say that: the land runs
+ * 189 m east of the trunk and 122 m west of it, so the smallest circle that
+ * keeps the eastern bank also keeps 67 m of ground on the other side that does
+ * not exist. Derived and measured rather than argued -- the first version of
+ * this was that circle, and `tests/unit/landExtent.test.ts` caught a channel
+ * emitter at x = -264, a hundred and twenty metres past the west shore, still
+ * inside it.
+ *
+ * So the test is the land's own bounding box, which is the shape the land
+ * actually is. An emitter on a bank nobody can stand within a hundred metres of
+ * is one the engine culls every tick forever.
  */
-const WATER_KEEP_RADIUS = 330
+function withinTheLand(x: number, z: number): boolean {
+  return x >= LAND_OUTER.minX && x <= LAND_OUTER.maxX && z >= LAND_OUTER.minZ && z <= LAND_OUTER.maxZ
+}
 
 export type WaterKind = 'channel' | 'open'
 
@@ -229,12 +310,11 @@ export interface WaterPoint {
  */
 function buildWaterPoints(): WaterPoint[] {
   const out: WaterPoint[] = []
-  const centre = PLACES.tree
   const take = (ring: readonly Vec2[], kind: WaterKind) => {
     const samples: Vec2[] = []
     samplePath(ring, WATER_SPACING, true, samples)
     for (const s of samples) {
-      if (Math.hypot(s[0] - centre.x, s[1] - centre.z) > WATER_KEEP_RADIUS) continue
+      if (!withinTheLand(s[0], s[1])) continue
       out.push({ x: s[0], z: s[1], kind })
     }
   }
@@ -527,4 +607,173 @@ export function occlusionBetween(ax: number, az: number, bx: number, bz: number)
 export function absorberCount(): number {
   if (!absorberCache) absorberCache = buildAbsorbers()
   return absorberCache.length
+}
+
+/* ------------------------------------------------------------------ *
+ * Across the water
+ * ------------------------------------------------------------------ */
+
+/**
+ * The top of what survives a crossing, in Hz.
+ *
+ * 160 Hz is the kick drum, the bottom of the bass line and nothing else — a
+ * vocal's fundamental starts about here and its consonants live three octaves
+ * up. `SOURCES.dj_stage.bassHz` is 150 and is the floor the distance law
+ * already walks towards over a quarter of a kilometre; this is deliberately
+ * just above it, because a crossing should arrive at bass-only in the width of
+ * a canal rather than in the width of a town.
+ */
+export const PA_BASS_FLOOR_HZ = 160
+
+/** Level a full crossing costs, dB. One wall's worth, and never more. */
+const WATER_CROSSING_DB = -10
+
+/**
+ * Metres of water that count as a full crossing. The composed canal is 26 m
+ * wide to match the bridge's span, so a straight look across it is a full
+ * crossing and a glancing one is not.
+ */
+const WATER_CROSSING_FULL_M = 22
+const WATER_CROSSING_NONE_M = 2
+
+export interface WaterTilt {
+  /** Metres of the straight line between the two points that lie in water. */
+  readonly metres: number
+  /** How many times that line crosses a water edge. 0 means same bank. */
+  readonly crossings: number
+  /** Level cost, dB. Never positive. */
+  readonly db: number
+  /** Low-pass ceiling, Hz. `Infinity`-free: 20 kHz when there is no water. */
+  readonly cutoffHz: number
+}
+
+const NO_TILT: WaterTilt = { metres: 0, crossings: 0, db: 0, cutoffHz: 20000 }
+
+/**
+ * Where a segment crosses another segment, as a parameter along the first.
+ * Returns NaN when they do not cross. No allocation: this runs per tick.
+ */
+function crossingT(
+  ax: number, az: number, bx: number, bz: number,
+  cx: number, cz: number, dx: number, dz: number,
+): number {
+  const rx = bx - ax
+  const rz = bz - az
+  const sx = dx - cx
+  const sz = dz - cz
+  const denom = rx * sz - rz * sx
+  if (Math.abs(denom) < 1e-12) return Number.NaN
+  const t = ((cx - ax) * sz - (cz - az) * sx) / denom
+  const u = ((cx - ax) * rz - (cz - az) * rx) / denom
+  if (t < 0 || t > 1 || u < 0 || u > 1) return Number.NaN
+  return t
+}
+
+/** Scratch for `acrossWaterTilt`; never reallocated. */
+const crossings: number[] = []
+
+/**
+ * How much the water between a listener and a source takes off it.
+ *
+ * ## WHAT THIS IS, SAID PLAINLY
+ *
+ * This is a MIX DECISION the brief asked for, implemented as geometry so it
+ * cannot be fudged, and it is not dressed up as physics. The requirement is:
+ *
+ *   "Music is heard faintly across the canal on Tree Side (bass only), so Tree
+ *    Side stays calm and good for talking."
+ *
+ * Sound does not actually lose its treble crossing 26 m of water — over water
+ * it carries BETTER than over ground, because there is nothing to absorb the
+ * ground reflection. If this module claimed otherwise it would be lying in a
+ * comment, which is worse than the tuning it was hiding.
+ *
+ * What it is instead: the two sides of this festival are meant to be two
+ * different places, and the one thing that makes a place calm is being able to
+ * hear somebody talk in it. The canal is the boundary and this is the mix
+ * across it. It is built as a LOW-PASS BY WATER CROSSED rather than as a
+ * volume fade for a reason the brief is explicit about — a fade leaves a tiny
+ * full-range PA that still competes with a voice for the same consonants,
+ * whereas a crossing that arrives as 160 Hz and under sits an octave below
+ * speech and leaves it completely intelligible. That is the audible difference
+ * between "quiet music" and "bass from over there".
+ *
+ * ## WHY IT IS NOT OCCLUSION
+ *
+ * `occlusionBetween` is the field of soft absorbers — the trunk, the rig, the
+ * LED wall — and the engine ramps it over 0.16 s as you step round things.
+ * Water is not an absorber and putting it in that field would mean the engine
+ * reporting "the PA is behind something" when it is in clear sight, which the
+ * dev overlay and every future consumer of the probe would then believe. So it
+ * is its own term, it is published, and it is measured in metres of water.
+ *
+ * ## WHAT IT GUARANTEES
+ *
+ * It only ever DARKENS and QUIETENS: `db <= 0`, and the cutoff is returned as
+ * a ceiling for the caller to `Math.min` with its own. A term that could add
+ * level or treble would be audible as the stage getting brighter the further
+ * you walked from it, which is the kind of inversion a reversed `smoothstep`
+ * produces and this tree has seven of.
+ */
+export function acrossWaterTilt(
+  listenerX: number,
+  listenerZ: number,
+  sourceX: number,
+  sourceZ: number,
+): WaterTilt {
+  const len = Math.hypot(sourceX - listenerX, sourceZ - listenerZ)
+  if (len < 1e-3) return NO_TILT
+
+  crossings.length = 0
+  for (const ring of [CHANNEL, OPEN_WATER]) {
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i]
+      const b = ring[(i + 1) % ring.length]
+      if (!a || !b) continue
+      const t = crossingT(
+        listenerX, listenerZ, sourceX, sourceZ,
+        a[0], a[1], b[0], b[1],
+      )
+      if (Number.isFinite(t)) crossings.push(t)
+    }
+  }
+  if (crossings.length === 0) {
+    // Both ends on the same bank — or both IN the water, which is only
+    // reachable by a boat and is not a case this term is for.
+    return NO_TILT
+  }
+  crossings.sort((p, q) => p - q)
+
+  // Sum the sub-intervals whose MIDPOINT is wet. Midpoints rather than a
+  // parity rule, because a ray that starts inside a body, or that clips a
+  // vertex, breaks parity and would otherwise invert — reporting the dry half
+  // of the path as the wet one.
+  let wet = 0
+  let prev = 0
+  for (let i = 0; i <= crossings.length; i++) {
+    const next = i === crossings.length ? 1 : crossings[i]
+    const mid = (prev + next) / 2
+    const mx = listenerX + (sourceX - listenerX) * mid
+    const mz = listenerZ + (sourceZ - listenerZ) * mid
+    if (pointInPolygon(mx, mz, CHANNEL) || pointInPolygon(mx, mz, OPEN_WATER)) {
+      wet += next - prev
+    }
+    prev = next
+  }
+
+  const metres = wet * len
+  const t = smoothstep(WATER_CROSSING_NONE_M, WATER_CROSSING_FULL_M, metres)
+  if (t <= 0) return { metres, crossings: crossings.length, db: 0, cutoffHz: 20000 }
+  // Log-domain, because an octave is a ratio: a linear slide from 20 kHz to
+  // 160 Hz spends almost all of its travel in the top octave, where there is
+  // nothing left to hear.
+  const cutoffHz = Math.exp(
+    Math.log(20000) * (1 - t) + Math.log(PA_BASS_FLOOR_HZ) * t,
+  )
+  return {
+    metres,
+    crossings: crossings.length,
+    db: WATER_CROSSING_DB * t,
+    cutoffHz,
+  }
 }

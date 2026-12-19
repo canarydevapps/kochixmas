@@ -1,5 +1,6 @@
 import { Canvas } from '@react-three/fiber'
 import { useMemo, useState } from 'react'
+import { stageProximityAt } from './audio/site'
 import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
@@ -148,6 +149,17 @@ export default function App() {
     getSnapshot: () => ({
       self: localPose,
       peers: readVoicePeers(room.sample),
+      /*
+       * The field `useProximityVoice` has asked for since it was written and
+       * that nothing ever supplied — so every voice was mixed as if the PA were
+       * not there, including a conversation held in front of the stacks. See
+       * `stageProximityAt`: the centre and the falloff are both derived from the
+       * DJ rig's own published geometry, not typed here.
+       *
+       * Computed in this closure rather than inside src/voice because that
+       * module imports nothing from src/world by design (see above).
+       */
+      stageProximity: stageProximityAt(localPose.x, localPose.z),
     }),
   })
 

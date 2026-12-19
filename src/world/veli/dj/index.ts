@@ -1,12 +1,15 @@
 /**
- * The DJ setup west of the Veli Ground rain tree.
+ * The DJ setup on PARTY SIDE — the land across the canal, reached by the arch
+ * bridge. It used to stand west of the Veli Ground rain tree.
  *
  *   <VeliDj night={night} phase={phase} />
  *
  * `night` is 0 in daylight and 1 at night; `phase` is 0 early in the evening and
  * 1 when the floor is packed. Both come from the scene — nothing in here reads a
- * clock. By default the group places itself relative to the surveyed trunk at
- * (294.9, 1576.8); pass `placed={false}` to position it yourself.
+ * clock. By default the group places AND TURNS itself from `danceZone`'s
+ * `RIG_OFFSET_FROM_TREE` and `RIG_YAW`, both of which are now derived from the
+ * bridge's far foot rather than typed in; pass `placed={false}` to position it
+ * yourself, in which case you own the rotation too.
  *
  * `danceZone` is the contract for the crowd: this module renders the rig, the
  * lights and the DJ, and deliberately renders none of the audience.
@@ -32,7 +35,7 @@ export {
   useDjBeatClock,
 } from './beat'
 export type { BeatClock, BeatState } from './beat'
-export { PAR_PALETTE, createDjLightRig, FIXTURE_COUNT } from './djLights'
+export { PAR_PALETTE, createDjLightRig, FIXTURE_COUNT, KEY_LIGHT } from './djLights'
 export type { Fixture, FixtureKind, DjLightRig, WallSpill } from './djLights'
 export {
   createVideoWall,

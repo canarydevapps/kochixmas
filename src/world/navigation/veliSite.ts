@@ -34,14 +34,22 @@
 import { createRng } from '../layout'
 import {
   BARRIER_LINE,
+  BRIDGE_FOOT,
+  BRIDGE_LANE,
   DANCE_ZONE_CENTRE,
   DANCE_ZONE_POLYGON,
+  FLOOR,
+  LANE_HALF_WIDTH,
+  LANE_LENGTH,
   RIG_FOOTPRINT,
   RIG_ORIGIN,
   SPEAKER_STACKS,
+  STALL_APRONS,
   danceIntensityAt,
   isOnDanceFloor,
+  rigToVeli,
   suggestedCrowdCount,
+  veliToRig,
 } from '../veli/dj/danceZone'
 import { stallKeepOut, stallSites } from '../shops'
 import { maidanLanes } from '../veli/maidan/site'
@@ -69,18 +77,49 @@ import type { Barrier, PavedRun, WalkableField, WalkableOptions } from './walkab
  * north (Veli Park, the cemeteries) buys scenery nobody walks to and costs
  * another 24 000 cells, so it stops here.
  */
+/**
+ * Everything the DJ setup occupies, as one box in the Veli frame: the rig's
+ * footprint, the dance floor, the clear lane out of the bridge and the stall
+ * aprons flanking it.
+ *
+ * It exists because the setup has crossed the canal onto PARTY SIDE and sits
+ * about 45 m up-frame of where this raster used to stop. A raster that does
+ * not contain the floor is a raster in which the floor is clipped away without
+ * a word — `buildDanceSlots` would then reject every slot on
+ * `field.isWalkable` and the floor would be silently, completely empty, which
+ * is the exact failure mode this project has already shipped once as a market
+ * LOD that never drew a vendor.
+ *
+ * Derived from the published geometry, so the next time the setup moves this
+ * follows instead of going stale.
+ */
+const DJ_BOX = (() => {
+  let minX = Math.min(RIG_FOOTPRINT.minX, Infinity)
+  let maxX = RIG_FOOTPRINT.maxX
+  let minZ = RIG_FOOTPRINT.minZ
+  let maxZ = RIG_FOOTPRINT.maxZ
+  for (const ring of [DANCE_ZONE_POLYGON, BRIDGE_LANE, ...STALL_APRONS]) {
+    for (const [x, z] of ring) {
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
+    }
+  }
+  return { minX, maxX, minZ, maxZ }
+})()
+
 export const VELI_REGION = {
-  minX: Math.min(190, Math.floor(PARK.west - 25)),
-  maxX: Math.max(395, Math.ceil(PARK.eastApprox + 25)),
+  minX: Math.min(190, Math.floor(PARK.west - 25), Math.floor(DJ_BOX.minX - 25)),
+  maxX: Math.max(395, Math.ceil(PARK.eastApprox + 25), Math.ceil(DJ_BOX.maxX + 25)),
   /**
-   * EXTENDED UP-FRAME FOR THE PARK, which has crossed the canal onto Land 2
-   * and now sits about 70 m up-frame of where the box used to stop. A raster
-   * that does not contain the park is a raster in which the park's own paved
-   * runs — which this module hands to `buildWalkableField` — are clipped away
-   * without a word. Derived from the park's published box rather than widened
-   * by hand, so the next time it moves this follows.
+   * EXTENDED UP-FRAME, and by two separate things that have crossed the canal
+   * onto Party Side at different times: the play park (which has since gone
+   * back to Tree Side) and the DJ setup (which is there now). Both terms stay,
+   * both derived from the module that owns the geometry, and `Math.min` means
+   * neither has to know about the other.
    */
-  minZ: Math.min(1460, Math.floor(PARK.north - 25)),
+  minZ: Math.min(1460, Math.floor(PARK.north - 25), Math.floor(DJ_BOX.minZ - 25)),
   maxZ: 1775,
 } as const
 
@@ -209,25 +248,53 @@ export function veliExtraWays(): { points: Vec2[]; kind: 'footway'; width: numbe
   for (const line of PARK_WALKWAYS) {
     ways.push({ points: line.map((p) => [p[0], p[1]] as Vec2), kind: 'footway', width: 2.4 })
   }
-  // The approach from the dance floor, past the rain tree, out onto the OPEN
-  // FESTIVAL GROUND east of it.
-  //
-  // IT USED TO END ON THE PARK'S OWN SPINE (`SPINE_X`). The park has moved to
-  // Land 2, across the canal, and a terminus imported from its site plan would
-  // have gone with it -- this way would have claimed a 4 m footway running from
-  // the dance floor out over the open water, and nothing in the type system
-  // would have noticed. It now runs into the festival ground's centre walking
-  // lane, which is anchored on the trunk and on the ground's own east edge.
+  /*
+   * The walk past the rain tree, out onto the OPEN FESTIVAL GROUND east of it.
+   *
+   * IT USED TO START AT THE DANCE FLOOR, and that leg is gone. The DJ setup
+   * has crossed the canal to Party Side, so a way from the floor to the trunk
+   * would have claimed a 4 m footway running straight over 26 m of open water
+   * — the same defect this comment already records the park's version of, one
+   * move later and in the other direction. Nothing in the type system would
+   * have noticed then either: `findRoute` would simply have walked people
+   * across the channel.
+   *
+   * What is left is the Tree Side half, which is still a real edge: the trunk
+   * to the festival ground's centre walking lane. Party Side gets its own way
+   * below, and the two are joined by the bridge, which is where the brief
+   * wants everybody to cross.
+   */
   const lanes = maidanLanes()
   ways.push({
     points: [
-      [DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]],
       [TREE.x - 12, TREE.z],
       [TREE.x + 14, TREE.z],
       ...lanes[1].map((p) => [p[0], p[1]] as Vec2),
     ],
     kind: 'footway',
     width: 4,
+  })
+  /*
+   * PARTY SIDE: the clear lane from the bridge's far foot to the back of the
+   * crowd, and on to the floor's own back edge.
+   *
+   * This is the brief's "clear lane from the bridge foot to the crowd" as the
+   * router sees it. A real edge rather than a lattice for the same reason the
+   * park's approach is one: the router would otherwise have to find its own
+   * way across open ground between the crossing and a trapezoid it cannot
+   * enter from the front, and this is the route the client asked to be
+   * walkable end to end. Its width is the lane's own published width, so the
+   * paved run and the clearance sweep cannot describe different lanes.
+   */
+  ways.push({
+    points: [
+      [BRIDGE_FOOT[0], BRIDGE_FOOT[1]] as Vec2,
+      [BRIDGE_FOOT[0], BRIDGE_FOOT[1] - LANE_LENGTH] as Vec2,
+      [DANCE_ENTRY[2][0], DANCE_ENTRY[2][1]] as Vec2,
+      [DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]] as Vec2,
+    ],
+    kind: 'footway',
+    width: 2 * LANE_HALF_WIDTH,
   })
   // The other two lanes across the festival ground, each from the bazaar's east
   // aisle to the promenade. Real edges rather than a lattice, for the same
@@ -367,6 +434,22 @@ export function danceFloorTarget(phase: number, slotCount: number): number {
 export const DANCE_LOOK: Vec2 = [RIG_ORIGIN[0], RIG_ORIGIN[1]]
 
 /**
+ * The loose ring that watches the decks over the heads of the people dancing:
+ * 24 m further out from the stage than the floor's centroid, on the rig's own
+ * axis.
+ *
+ * Published here, in the rig's frame, because `crowdFlow` used to write
+ * `DANCE_ZONE_CENTRE[0] + 24` — correct while the rig faced east and 24 m
+ * sideways across the floor the moment it was turned. It is the one place
+ * "behind the floor" is defined.
+ */
+export const DANCE_BEHIND: Vec2 = (() => {
+  const centre = veliToRig(DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1])
+  const [x, z] = rigToVeli(centre.forward + 24, centre.lateral)
+  return [x, z]
+})()
+
+/**
  * Where people step ON to the floor: the back edge, spread along its width.
  *
  * It is the only side they can. The front is the barricade, with the rig deck
@@ -380,13 +463,14 @@ export const DANCE_LOOK: Vec2 = [RIG_ORIGIN[0], RIG_ORIGIN[1]]
  * A metre and a half clear of the boundary, so the route's last waypoint is on
  * open ground rather than inside the pack.
  */
-export const DANCE_ENTRY: readonly Vec2[] = [
-  [269.5, 1564.5],
-  [269.5, 1570.5],
-  [269.5, 1577.0],
-  [269.5, 1583.5],
-  [269.5, 1589.5],
-]
+export const DANCE_ENTRY: readonly Vec2[] = [-12.5, -6.5, 0, 6.5, 12.5].map((lateral) => {
+  // 1.5 m past the back edge, in the RIG's frame. These were five world
+  // coordinates on x = 269.5 while the rig faced east; the rig has been turned
+  // a quarter turn and those five points are now a line across the floor's
+  // middle, which would have had newcomers materialise inside the pack.
+  const [x, z] = rigToVeli(FLOOR.backForward + 1.5, lateral)
+  return [x, z] as Vec2
+})
 
 export { DANCE_ZONE_CENTRE, danceIntensityAt, suggestedCrowdCount }
 

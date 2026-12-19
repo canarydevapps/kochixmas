@@ -2,6 +2,7 @@ import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import { Color, DoubleSide } from 'three'
 import { CHANNEL, OPEN_WATER, WALKWAY } from '../marine/composition'
+import { LAND_OUTER } from '../city/extent'
 import { FIELD_CENTRE, type Vec2 } from './groundField'
 import {
   TUFT_FADE,
@@ -42,8 +43,26 @@ export type GroundDetailProps = {
   grassColor: Color
 }
 
-/** Only build shoreline within this far of the festival. See buildShoreBand. */
-const SHORE_RADIUS = 300
+/**
+ * Only build shoreline within this far of the festival. See buildShoreBand.
+ *
+ * DERIVED from the land rather than the flat 300 it was. The backwaters run out
+ * to x = 560 and z = 470, so most of their outline is shore nobody can reach
+ * and most of this radius was spent deciding not to draw it. The land's own
+ * bounding radius about `FIELD_CENTRE` is the exact answer: every metre of bank
+ * that touches ground we build is inside it, and nothing beyond it is.
+ *
+ * NOT the land's shoreline itself, which is a different thing and deliberately
+ * absent: a wet band along the new coast would be the right finishing touch,
+ * but `buildShoreBand` decides which side of a ring the water is on from the
+ * ring's WINDING, and every ring it has ever been given encloses its water
+ * while `LAND_EDGE` excludes it. Handing it one of each without checking puts
+ * the wet sand out on the water. Left for whoever confirms the winding.
+ */
+const SHORE_RADIUS = Math.hypot(
+  Math.max(LAND_OUTER.maxX - FIELD_CENTRE[0], FIELD_CENTRE[0] - LAND_OUTER.minX),
+  Math.max(LAND_OUTER.maxZ - FIELD_CENTRE[1], FIELD_CENTRE[1] - LAND_OUTER.minZ),
+)
 
 export default function GroundDetail({ night, grassColor }: GroundDetailProps) {
   const build = useMemo(() => {

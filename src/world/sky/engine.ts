@@ -34,6 +34,7 @@
  * which is the single most common way fireworks are drawn wrong.
  */
 
+import { publishBurst } from './burstBus'
 import { burstSpec, type BurstSpec } from './bursts'
 import {
   AMBIENT_LOOP,
@@ -86,6 +87,20 @@ export type FireworksEngineOptions = {
   barges?: readonly (readonly [number, number])[]
   /** Water surface height in the engine's local space. Mines fire off this. */
   waterLevel?: number
+  /**
+   * World position, in survey metres, of the group this engine's local space is
+   * expressed in — the same `origin` the component subtracted from the barges.
+   *
+   * The engine works in local space throughout, which is correct for the
+   * buffers: they are uploaded straight into a group's geometry. But the audio
+   * layer measures every burst against the LISTENER, whose pose is in world
+   * survey metres (`fireworkDelay.ts` → `engine.pose`), so the break has to be
+   * put back into world coordinates before it is announced. Passed in rather
+   * than assumed, because "the origin is the rain tree" is true only of the one
+   * mount Scene.tsx currently has, and a burst reported 300 m from where it was
+   * drawn is a bang from the wrong side of the bay.
+   */
+  origin?: readonly [number, number]
 }
 
 /** What the component needs from the engine each frame, beyond the buffers. */
@@ -163,6 +178,10 @@ export class FireworksEngine {
   readonly #smokeMaxLife: Float32Array
   readonly #smokeSeed: Float32Array
 
+  /** World position of this engine's local origin. See the option's comment. */
+  readonly originX: number
+  readonly originZ: number
+
   readonly #barges: readonly (readonly [number, number])[]
   readonly #midnight: readonly Cue[]
   readonly #ambient: readonly AmbientCue[]
@@ -200,6 +219,11 @@ export class FireworksEngine {
     this.maxSmoke = Math.max(16, Math.floor(options.maxSmoke))
     this.waterLevel = options.waterLevel ?? 0
     this.#barges = options.barges ?? FIREWORK_BARGES
+    // Defaults to zero, i.e. "local space IS world space" — true for a test
+    // that passes the surveyed barges straight in, and the only honest default
+    // for a caller that has not said otherwise.
+    this.originX = options.origin?.[0] ?? 0
+    this.originZ = options.origin?.[1] ?? 0
 
     const n = this.maxParticles
     this.position = new Float32Array(n * 3)
@@ -591,6 +615,24 @@ export class FireworksEngine {
       frame.flashB = PALETTE[colorA * 3 + 2]
     }
     frame.breaks++
+
+    /*
+     * THE BANG. This is the only place in the project that knows a shell has
+     * visibly broken, which makes it the only honest place to announce it.
+     *
+     * Converted back to world survey metres: the audio layer measures against
+     * the listener's world pose and schedules the report for `distance / 343`
+     * seconds later, so a break announced in local space would be heard from
+     * wherever the mounting group happens to sit.
+     *
+     * No delay, no rate limit and no merging here on purpose — all three are
+     * `audio/fireworkDelay.ts`'s job and are already written there. The sky's
+     * job is to say what happened and when it was SEEN.
+     *
+     * If you delete this line the fireworks go silent again and
+     * `tests/unit/burstWiring.test.ts` fails. That is what it is for.
+     */
+    publishBurst({ x: x + this.originX, z: z + this.originZ, size: cue.size })
   }
 
   /* ----------------------------------------------------------------- steps */

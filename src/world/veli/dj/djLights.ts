@@ -82,17 +82,25 @@ export const PAR_PALETTE: readonly string[] = [
  * The steel, shared with `DjSetup` so the fixtures hang off real structure.
  *
  * THE ONE CONSTRAINT THAT MATTERS: nothing in this rig may touch the ground
- * outside `RIG_FOOTPRINT` in danceZone.ts (world x 239.6..244.6, z
- * 1572.6..1581.4 — rig-local x -2.4..2.6, z ±4.4), because the navigation layer
- * publishes that box as the crowd keep-out and this module is not allowed to
- * redefine it. Hence the shape of the rig: two ground towers 8.2 m apart with
- * their feet inside the box, a header truss CANTILEVERED out to ±7.3 m, and the
- * wide side structure FLOWN from that cantilever rather than stood on the
- * grass. The only published number this rig does change is `RIG_MAX_HEIGHT`.
+ * outside `RIG_FOOTPRINT` in danceZone.ts — RIG-LOCAL forward -2.4..2.6,
+ * lateral ±4.4 — because the navigation layer publishes that box as the crowd
+ * keep-out and this module is not allowed to redefine it. Hence the shape of
+ * the rig: two ground towers 8.2 m apart with their feet inside the box, a
+ * header truss CANTILEVERED out to ±7.3 m, and the wide side structure FLOWN
+ * from that cantilever rather than stood on the grass. The only published
+ * number this rig does change is `RIG_MAX_HEIGHT`.
  *
- * Height is unconstrained here: the rain tree's crown reaches 34.6 m from the
- * trunk and its rim hangs 6.97 m up, but the rig stands 52.9 m west of the
- * trunk — 18.3 m clear of the crown — so an 11.6 m tower fouls nothing.
+ * THE WORLD COORDINATES THAT USED TO BE QUOTED HERE ARE GONE. They were
+ * "world x 239.6..244.6, z 1572.6..1581.4", which was the box while the setup
+ * stood west of the rain tree facing east. The setup is on Party Side now and
+ * turned a quarter turn, so those four numbers name a patch of Tree Side grass
+ * — and a comment that confidently names the wrong ground is worse than no
+ * comment, because the next person measures against it. The rig-local figures
+ * are the ones this module is actually built to and they did not change.
+ *
+ * Height is unconstrained here. It used to be checked against the rain tree's
+ * crown, 34.6 m from the trunk with its rim 6.97 m up, because the rig stood
+ * 52.9 m west of it. There is nothing overhead on Party Side at all.
  */
 /** Rig-local x of the two ground towers' centre line. Feet span -2.2..-1.7. */
 export const TOWER_X = -1.95
@@ -379,6 +387,32 @@ export type DjLightRig = {
   ): void
   dispose(): void
 }
+
+/**
+ * The ONE real light in this module, published so it can be measured.
+ *
+ * `distance` is a three.js point-light cutoff: past it the light contributes
+ * exactly nothing, which is the whole reason this object is exported. The
+ * setup now stands across the canal from the rain tree, and the client's
+ * longest-running complaint about this project is night visibility — the tree
+ * must stay the brightest warm thing in the world. Asserting that by comparing
+ * two intensities would mean copying the tree's own figure into a test and
+ * watching it go stale; asserting that THIS LIGHT CANNOT REACH TREE SIDE AT
+ * ALL is stronger, needs no copy of anybody else's number, and is checked in
+ * `tests/unit/partySide.test.ts`.
+ *
+ * The rest of the rig is additive emissive geometry — the beams, the lenses,
+ * the pools, the LEDs and the video wall — which illuminates nothing. The
+ * wall's spill reaches the rig's own steel through one injected shader term
+ * that falls off inside fifteen rig-local metres, and nothing else.
+ */
+export const KEY_LIGHT = {
+  /** Rig-local, over the console. */
+  position: [1.2, 3.8, 0] as const,
+  distance: 48,
+  decay: 1.8,
+  color: '#fff0dc',
+} as const
 
 const UP = new Vector3(0, 1, 0)
 const FORWARD = new Vector3(1, 0, 0)

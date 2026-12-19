@@ -1,4 +1,6 @@
+import { CHANNEL } from '../world/marine/composition'
 import { DANCE_FLOOR, PLACES } from './site'
+import { PARK_ZONE_SPOTS } from '../world/veli/parkSounds'
 import { smoothstep } from './spatial'
 
 /**
@@ -27,6 +29,81 @@ import { smoothstep } from './spatial'
  */
 
 export type ZoneId = 'dance_floor' | 'tree_ground' | 'park' | 'promenade' | 'bridge' | 'open'
+
+/* ------------------------------------------------------------------ *
+ * The two sides of the canal
+ * ------------------------------------------------------------------ */
+
+/**
+ * TREE SIDE and PARTY SIDE — the client's own names for the two banks, and the
+ * only naming of them in the codebase.
+ *
+ *   Tree Side  = the land with the big lit tree and the palm walkway.
+ *   Party Side = the land across the canal, reached by the arch bridge.
+ *
+ * Published HERE because this module's stated first job is "the NAME of the
+ * place, for the HUD and for debugging", and because it is the only module
+ * that already answers "where am I?" in words. It is deliberately NOT a
+ * `ZoneDef`: the zones carry a `bedTrim` and adding two 200 m zones over the
+ * top of the existing six would re-trim the ambience bed everywhere and change
+ * a mix nobody asked to change. These are labels, and nothing else.
+ *
+ * THERE IS NO MINI-MAP COMPONENT IN THIS PROJECT YET. The brief asks for these
+ * two names "everywhere, including the mini-map"; `src/components/Hud.tsx`
+ * draws the clock, the controls and the sound panel and no map at all. So this
+ * is the label source a mini-map should read when somebody builds one, rather
+ * than a third copy of the canal's coordinates inside a UI component.
+ *
+ * A LATER BRIEF asked to "update the mini-map" when the land was shrunk, and
+ * the answer was still that there is nothing to update. So that the next
+ * attempt does not start by measuring the world again, here is what a mini-map
+ * needs and where all of it already lives:
+ *
+ *   the outline to draw     `city/extent.LAND_EDGE`  -- the shoreline itself,
+ *                           a closed ring in world metres, derived from the
+ *                           footprints the festival modules publish.
+ *   what is on the map      `city/extent.onLand`     -- clip markers to this,
+ *                           not to a box; the land is not one.
+ *   the frame to draw in    `city/extent.LAND_OUTER` / `LAND_CENTRE`
+ *   the name of the place   `sideLabelAt` below.
+ *
+ * `sideLabelAt` deliberately still answers for a point off the land: it is
+ * asked by the audio engine about emitters that sit out on the water, and
+ * "which side of the canal is this" has an answer there. A map should ask
+ * `onLand` first and `sideLabelAt` second.
+ */
+export type FestivalSide = 'tree-side' | 'party-side' | 'crossing'
+
+export const SIDE_LABELS: Record<FestivalSide, string> = {
+  'tree-side': 'Tree Side',
+  'party-side': 'Party Side',
+  // You are on the bridge, over the water, belonging to neither.
+  crossing: 'The crossing',
+}
+
+/**
+ * Which side of the canal a WORLD point is on.
+ *
+ * Both edges come from `CHANNEL` itself rather than from the "-171 and -145"
+ * everybody quotes, so moving the bridge — which moves the channel with it,
+ * and has already happened once in this project — moves this too.
+ */
+export function sideAt(_x: number, z: number): FestivalSide {
+  let north = Infinity
+  let south = -Infinity
+  for (const p of CHANNEL) {
+    if (p[1] < north) north = p[1]
+    if (p[1] > south) south = p[1]
+  }
+  if (z < north) return 'party-side'
+  if (z > south) return 'tree-side'
+  return 'crossing'
+}
+
+/** The label a HUD or a mini-map should show for a world point. */
+export function sideLabelAt(x: number, z: number): string {
+  return SIDE_LABELS[sideAt(x, z)]
+}
 
 interface ZoneSpot {
   readonly x: number
@@ -94,7 +171,14 @@ export const ZONES: readonly ZoneDef[] = [
   {
     id: 'park',
     label: 'Play park',
-    spots: [{ x: PLACES.park.x, z: PLACES.park.z, radius: 58 }],
+    /*
+     * FOLLOWS THE L. Was one 58 m circle on `PLACES.park` — the centre of the
+     * park's BOUNDING BOX, which for a concave L measures 5.3 m outside the
+     * park itself, and a 58 m reach from there also claimed the rain tree's
+     * ground, part of the walkway and a slice of canal. These circles sit on
+     * the park's own family knots, down the middle of both arms.
+     */
+    spots: PARK_ZONE_SPOTS,
     feather: FEATHER,
     bedTrim: 0.85,
   },

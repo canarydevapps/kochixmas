@@ -35,8 +35,16 @@ const isWet = (p: Pt): boolean => inPolygon(p, OPEN_WATER) || inPolygon(p, CHANN
 const onTerrain = ([x, z]: Pt): boolean =>
   Math.abs(x - TREE[0]) <= CITY_RADIUS && Math.abs(z - TREE[1]) <= CITY_RADIUS
 
-/** Deck plate half-length and ramp length, from the bridge's own contract. */
-const DECK_HALF_LENGTH = (25.9 + 2 * 2.6) / 2
+/**
+ * Deck plate half-length and ramp length, from the bridge's own contract.
+ *
+ * 26.0 is the bridge's span and it is the CANAL'S width: the bridge module
+ * derives `DEFAULT_SPAN` from `CHANNEL` rather than from the survey's 25.9 m,
+ * so that the two cannot drift apart. Mirrored as a literal here on purpose —
+ * importing it would make this test agree with the module by construction
+ * instead of checking it.
+ */
+const DECK_HALF_LENGTH = (26.0 + 2 * 2.6) / 2
 const APPROACH_RUN = 12
 
 describe('the promenade', () => {

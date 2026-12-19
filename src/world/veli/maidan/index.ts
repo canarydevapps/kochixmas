@@ -14,7 +14,7 @@
  *   detail/groundField    wears the apron down to packed earth and cuts the
  *                         three walking lanes across it as bare ground.
  *   shops/stallLayout     stands the food and ice-cream frontage along the
- *                         east edge, in the 'maidan' ring.
+ *                         park's inner edge, in the 'maidan' ring.
  *   navigation/veliSite   publishes the lanes as footways and the frontage as
  *                         the only barriers on the ground.
  *
@@ -25,6 +25,8 @@
  */
 
 export {
+  FAR_LANE,
+  FAR_LANE_PROMENADE_Z,
   FRONTAGE_SETBACK,
   FRONTAGE_YAW,
   LANE_CLEAR_HALF,
@@ -34,11 +36,14 @@ export {
   MAIDAN,
   MAIDAN_WEAR,
   MAIDAN_WEAR_FEATHER,
+  PARK_CLEARANCE,
+  frontageLineAt,
   isOnMaidan,
   maidanApron,
   maidanFollowsTheTree,
   maidanLanes,
   maidanStallRuns,
+  parkWestEdgeAt,
   type MaidanStallRun,
   type MaidanTrade,
   type Vec2,

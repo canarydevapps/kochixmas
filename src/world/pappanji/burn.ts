@@ -21,8 +21,76 @@
  * All heights are metres above the effigy base (its feet), NOT world y.
  */
 
-/** Total height the char front has to travel to clear the hat. See Pappanji.tsx. */
-export const EFFIGY_HEIGHT = 16.4
+/**
+ * The figure this one replaces: 16.4 m, the ~50 ft the real Fort Kochi Pappanji
+ * stands at Parade Ground. Kept as a FACT so the new multiple is provable
+ * rather than asserted — `EFFIGY_HEIGHT / LEGACY_EFFIGY_HEIGHT` is the answer to
+ * "how much taller is it?", and `tests/unit/pappanji.test.ts` asks it.
+ */
+export const LEGACY_EFFIGY_HEIGHT = 16.4
+
+/**
+ * How many times taller the effigy now stands.
+ *
+ * The brief asked for "about three times the current height, so it towers over
+ * the bridge railings and is readable from anywhere on either side", and it was
+ * built at three. The user then looked at the rendered world and asked for the
+ * height to come down ("pappanji height reduce some"), and there is a
+ * measurable reason to agree: the opening camera's vertical half-angle is 19
+ * degrees, and past 2.315x the top of the hat leaves the frame, so the
+ * establishing shot showed a decapitated effigy. Two leaves real headroom
+ * rather than grazing that edge, and still clears the bridge railings by 30.6 m.
+ * See the framing test in `tests/unit/pappanji.test.ts`.
+ *
+ * Kept as ONE number rather than 140 retyped literals: everything
+ * below is `base * EFFIGY_SCALE`, and `Pappanji.tsx` builds the mesh in the old
+ * UNIT space and scales the merged geometry by this same factor. So the mesh,
+ * the burn front, the flame shader and the smoke cannot disagree about how big
+ * he is — which they would within a week if the scale lived in two places.
+ *
+ * Changing this one line changes the figure. Nothing else needs touching.
+ */
+export const EFFIGY_SCALE = 2
+
+/** Total height the char front has to travel to clear the hat. 32.8 m. */
+export const EFFIGY_HEIGHT = LEGACY_EFFIGY_HEIGHT * EFFIGY_SCALE
+
+/** Metres in the figure's own UNIT space, as metres in the world. */
+const up = (unitMetres: number) => unitMetres * EFFIGY_SCALE
+
+/**
+ * The body in UNIT space — the 16.4 m figure's proportions, which the new one
+ * keeps exactly. `BODY` below is this table scaled, and is what everything
+ * outside the mesh builder reads. `Pappanji.tsx` builds against THIS one,
+ * because it hands the builder a uniform scale instead of pre-multiplied
+ * coordinates.
+ *
+ * NOTE `platformTop`: the figure still stands 0.8 unit-m (2.4 m) clear of the
+ * soil, but on a lashed bamboo trestle now, not on the 3.4 m timber disc that
+ * used to be here — scaled, that disc is 7.6 m in radius, 15.2 m across, wider
+ * than the 13.0 m soil island. See the footing block in `Pappanji.tsx`.
+ */
+export const BODY_UNIT = {
+  platformTop: 0.8,
+  bootTop: 2.4,
+  legTop: 7.4,
+  bellyY: 9.4,
+  shoulderY: 12.0,
+  neckTop: 12.9,
+  headY: 13.95,
+  headRadius: 1.35,
+  hatBrimY: 15.0,
+  hatTop: LEGACY_EFFIGY_HEIGHT,
+  armSpan: 8.1,
+  radius: {
+    boots: 1.1,
+    legs: 2.3,
+    belly: 2.7,
+    chest: 2.5,
+    head: 1.5,
+    hat: 2.5,
+  },
+} as const
 
 /**
  * Where the body is, in metres above the effigy's base.
@@ -37,27 +105,27 @@ export const EFFIGY_HEIGHT = 16.4
  * from the central mast the cloth sits, and therefore where flames lick.
  */
 export const BODY = {
-  /** Top of the timber platform the feet rest on. */
-  platformTop: 0.8,
-  bootTop: 2.4,
-  legTop: 7.4,
+  /** Top of the bamboo trestle the feet rest on. */
+  platformTop: up(BODY_UNIT.platformTop),
+  bootTop: up(BODY_UNIT.bootTop),
+  legTop: up(BODY_UNIT.legTop),
   /** Widest part of the belly. */
-  bellyY: 9.4,
-  shoulderY: 12.0,
-  neckTop: 12.9,
-  headY: 13.95,
-  headRadius: 1.35,
-  hatBrimY: 15.0,
+  bellyY: up(BODY_UNIT.bellyY),
+  shoulderY: up(BODY_UNIT.shoulderY),
+  neckTop: up(BODY_UNIT.neckTop),
+  headY: up(BODY_UNIT.headY),
+  headRadius: up(BODY_UNIT.headRadius),
+  hatBrimY: up(BODY_UNIT.hatBrimY),
   hatTop: EFFIGY_HEIGHT,
-  /** Half-span of the outstretched arms, shoulder centre to fingertip. */
-  armSpan: 8.1,
+  /** Half-span of the arms, shoulder centre to fingertip. */
+  armSpan: up(BODY_UNIT.armSpan),
   radius: {
-    boots: 1.1,
-    legs: 2.3,
-    belly: 2.7,
-    chest: 2.5,
-    head: 1.5,
-    hat: 2.5,
+    boots: up(BODY_UNIT.radius.boots),
+    legs: up(BODY_UNIT.radius.legs),
+    belly: up(BODY_UNIT.radius.belly),
+    chest: up(BODY_UNIT.radius.chest),
+    head: up(BODY_UNIT.radius.head),
+    hat: up(BODY_UNIT.radius.hat),
   },
 } as const
 
@@ -155,7 +223,7 @@ const INTACT: BurnState = {
   t: -1,
   phase: 'intact',
   burnFront: -1,
-  charSoftness: 0.6,
+  charSoftness: up(0.6),
   consumed: 0,
   fireIntensity: 0,
   fireBase: 0,
@@ -184,12 +252,12 @@ export function burnStateAt(t: number): BurnState {
     return {
       t,
       phase: 'ignition',
-      burnFront: lerp(0, 2.2, ease(p)),
-      charSoftness: 0.55,
+      burnFront: lerp(0, up(2.2), ease(p)),
+      charSoftness: up(0.55),
       consumed: 0,
       fireIntensity: ease(p) * 0.4,
       fireBase: 0,
-      fireTop: lerp(0.8, 3.6, p),
+      fireTop: lerp(up(0.8), up(3.6), p),
       collapse: 0,
       emberGlow: 0,
       // Damp cloth and kerosene: the smokiest moment of the whole burn.
@@ -203,18 +271,18 @@ export function burnStateAt(t: number): BurnState {
     // Accelerating: fire crawls up the trousers, then takes the jacket in a rush
     // as the draught through the hollow body starts pulling.
     const climb = p * p * (2 - p * 0.6)
-    const front = lerp(2.2, EFFIGY_HEIGHT + 0.6, clamp01(climb))
+    const front = lerp(up(2.2), EFFIGY_HEIGHT + up(0.6), clamp01(climb))
     return {
       t,
       phase: 'climbing',
       burnFront: front,
-      charSoftness: lerp(0.55, 1.1, p),
+      charSoftness: lerp(up(0.55), up(1.1), p),
       consumed: clamp01(p * 0.55),
       fireIntensity: lerp(0.4, 1, ease(p)),
       // The flame band trails the front: cloth keeps burning for a few metres
       // below the line, which is what gives the figure a lit skirt of fire.
-      fireBase: Math.max(0, front - lerp(3.5, 9, p)),
-      fireTop: front + lerp(2.2, 4.5, p),
+      fireBase: Math.max(0, front - lerp(up(3.5), up(9), p)),
+      fireTop: front + lerp(up(2.2), up(4.5), p),
       collapse: 0,
       emberGlow: 0,
       smokeRate: lerp(1.2, 0.95, p),
@@ -227,13 +295,13 @@ export function burnStateAt(t: number): BurnState {
     return {
       t,
       phase: 'engulfed',
-      burnFront: EFFIGY_HEIGHT + 2,
-      charSoftness: 1.4,
+      burnFront: EFFIGY_HEIGHT + up(2),
+      charSoftness: up(1.4),
       consumed: lerp(0.55, 0.9, p),
       // Holds near full, with a slow sag as there is less left to burn.
       fireIntensity: 1 - p * 0.18,
       fireBase: 0,
-      fireTop: EFFIGY_HEIGHT + lerp(6, 3.5, p),
+      fireTop: EFFIGY_HEIGHT + lerp(up(6), up(3.5), p),
       collapse: 0,
       emberGlow: p * 0.3,
       smokeRate: 0.9,
@@ -246,13 +314,13 @@ export function burnStateAt(t: number): BurnState {
     return {
       t,
       phase: 'collapse',
-      burnFront: EFFIGY_HEIGHT + 2,
-      charSoftness: 1.4,
+      burnFront: EFFIGY_HEIGHT + up(2),
+      charSoftness: up(1.4),
       consumed: lerp(0.9, 0.99, p),
       fireIntensity: lerp(0.82, 0.3, ease(p)),
       fireBase: 0,
       // The flame drops with the figure instead of hanging in the air.
-      fireTop: lerp(EFFIGY_HEIGHT + 3.5, 5, ease(p)),
+      fireTop: lerp(EFFIGY_HEIGHT + up(3.5), up(5), ease(p)),
       collapse: ease(p),
       emberGlow: lerp(0.3, 0.85, p),
       // The fold punches a cloud of sparks and smoke out of the pile.
@@ -266,12 +334,12 @@ export function burnStateAt(t: number): BurnState {
     return {
       t,
       phase: 'embers',
-      burnFront: EFFIGY_HEIGHT + 2,
-      charSoftness: 1.4,
+      burnFront: EFFIGY_HEIGHT + up(2),
+      charSoftness: up(1.4),
       consumed: 1,
       fireIntensity: lerp(0.3, 0.04, ease(p)),
       fireBase: 0,
-      fireTop: lerp(5, 1.8, ease(p)),
+      fireTop: lerp(up(5), up(1.8), ease(p)),
       collapse: 1,
       emberGlow: lerp(0.85, 0.3, p),
       smokeRate: lerp(0.8, 0.35, p),
@@ -288,12 +356,12 @@ export function burnStateAt(t: number): BurnState {
   return {
     t,
     phase: 'smouldering',
-    burnFront: EFFIGY_HEIGHT + 2,
-    charSoftness: 1.4,
+    burnFront: EFFIGY_HEIGHT + up(2),
+    charSoftness: up(1.4),
     consumed: 1,
     fireIntensity: lerp(0.04, 0, p),
     fireBase: 0,
-    fireTop: 1.5,
+    fireTop: up(1.5),
     collapse: 1,
     emberGlow: lerp(0.3, 0.015, ease(p)),
     smokeRate: lerp(0.35, 0, ease(p)),

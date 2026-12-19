@@ -44,16 +44,26 @@ import {
 } from 'three'
 import { CHANNEL, OPEN_WATER, TREE, WALKWAY } from '../marine/composition'
 import { VELI_RING_RADIUS } from '../shops/stallLayout'
-import { DANCE_ZONE_POLYGON } from '../veli/dj/danceZone'
+import {
+  BRIDGE_FOOT,
+  DANCE_ZONE_POLYGON,
+  FLOOR,
+  LANE_LENGTH,
+  STALL_APRONS,
+  rigToVeli,
+} from '../veli/dj/danceZone'
 import {
   LANE_CORE_HALF,
   LANE_WEAR,
+  MAIDAN,
   MAIDAN_WEAR,
   MAIDAN_WEAR_FEATHER,
+  frontageLineAt,
   maidanApron,
   maidanLanes,
 } from '../veli/maidan/site'
 import { EQUIPMENT, PATHS, TREE as PARK_TREE } from '../veli/park/site'
+import { LAND_CENTRE, LAND_OUTER } from '../city/extent'
 
 export type Vec2 = readonly [number, number]
 
@@ -62,12 +72,53 @@ export type Vec2 = readonly [number, number]
  * DJ rig in the west to the open water in the east and from the park's north
  * fence down to the channel, and the field should spend its texels on that,
  * not on the empty quadrant behind the camera.
+ *
+ * DERIVED NOW, from `city/extent.ts`, rather than hand-placed at [20, -40] with
+ * a 240 m half-extent. The two were chosen by eye to cover a 340 m land square
+ * about the rain tree, and the land has since stopped being that square: it has
+ * its own centre and its own shoreline, both computed from the footprints the
+ * festival modules publish. A field centred on the old guess now spends texels
+ * on open sea at one end and runs out of them before the shore at the other,
+ * and nothing would say so -- it would just read as the macro wear quietly
+ * stopping 20 m short of the water.
+ *
+ * The field is a SQUARE (one `STEP` for both axes) and the land is not, so the
+ * half-extent is the furthest the land reaches from its own centre on either
+ * axis. That is a little wasteful on the short axis and it is the cheap,
+ * obviously-correct choice; packing the texels to a rectangle means two steps,
+ * two uniforms and a shader change for about 15% of a 144 KiB texture.
  */
-export const FIELD_CENTRE: Vec2 = [20, -40]
-/** Half-extent of the baked square, metres. 480 m across. */
-export const FIELD_HALF = 240
-/** Texels on a side. 480 / 256 = 1.875 m per texel. */
-export const FIELD_SIZE = 256
+export const FIELD_CENTRE: Vec2 = LAND_CENTRE
+/** Half-extent of the baked square, metres. Covers the whole land and no more. */
+export const FIELD_HALF = Math.max(
+  LAND_OUTER.maxX - LAND_CENTRE[0],
+  LAND_CENTRE[0] - LAND_OUTER.minX,
+  LAND_OUTER.maxZ - LAND_CENTRE[1],
+  LAND_CENTRE[1] - LAND_OUTER.minZ,
+)
+/**
+ * Texels on a side.
+ *
+ * 256 over the old 480 m square was 1.875 m per texel, and that number is the
+ * one this module's header defends at length: coarse on purpose, macro
+ * structure only, every finer detail added as noise in the shader. The land is
+ * smaller now, so holding 256 would make the field FINER at the same cost --
+ * which sounds free and is not what was asked for. The client asked to cut
+ * load and for nothing inside the kept area to change, so the texel size is
+ * held and the texture shrinks instead: whatever side length comes nearest to
+ * 1.875 m per texel, rounded to a multiple of 32. At today's extent that is
+ * 192, which is 1.90 m per texel -- a 1.1% difference nobody can see -- for
+ * 36,864 texels instead of 65,536: 144 KiB of VRAM instead of 256, and a
+ * startup bake cut in the same proportion.
+ *
+ * A multiple of 32 and not a power of two, deliberately. Rounding 194 to a
+ * power of two lands on 256 (194 is above the geometric mean of 128 and 256),
+ * which is the outcome this block exists to avoid; and the texture is a
+ * `DataTexture` with clamped wrapping in a WebGL2 context, where non-power-of-
+ * two mipmapping is a supported case and not the old desktop GL footgun.
+ */
+export const FIELD_TEXEL = 1.875
+export const FIELD_SIZE = Math.max(64, Math.round((FIELD_HALF * 2) / FIELD_TEXEL / 32) * 32)
 
 const STEP = (FIELD_HALF * 2) / FIELD_SIZE
 
@@ -215,10 +266,59 @@ function desireLines(): DesireLine[] {
   const dance = DANCE_ZONE_POLYGON.map(toWorld)
 
   return [
-    // Tree to the promenade -- the single busiest line in the scene.
-    { points: [tree, [2, -86], [20, -80], [38, -76]], core: 2.4, weight: 0.95 },
-    // Tree to the DJ rig and its dance floor.
-    { points: [tree, [-36, -92], [-50, -92]], core: 2.0, weight: 0.9 },
+    /*
+     * TREE TO THE FOOD FRONTAGE -- the single busiest line in the scene, and
+     * it had to be re-derived rather than left alone.
+     *
+     * It used to read `[tree, [2, -86], [20, -80], [38, -76]]`: four points in
+     * WORLD metres, written by hand, running from the trunk out to the palm
+     * walkway. Two of those four now land inside the children's park, which has
+     * come back onto this ground as an L down the walkway edge -- (20, -80) is
+     * 9 m inside its inner hedge and (38, -76) is in the middle of its lawn. A
+     * 2.4 m band of bare earth worn across a park lawn and under a hedge is the
+     * same defect this file already records twice below: a trodden track to
+     * something that is no longer where the track was written.
+     *
+     * So it is a function of the frontage now, not of four remembered metres.
+     * It runs from the trunk to the counter line at the trunk's own latitude,
+     * which is where the crowd under the tree is actually walking to, and it
+     * stops there -- the walk ONWARDS to the promenade is `maidanLanes()`
+     * below, which goes round the park because it has to.
+     */
+    {
+      points: [
+        tree,
+        toWorld([MAIDAN.west - 4, PARK_TREE.z]),
+        toWorld([frontageLineAt(PARK_TREE.z) - QUEUE_STANDOFF, PARK_TREE.z]),
+      ],
+      core: 2.4,
+      weight: 0.95,
+    },
+    /*
+     * THE WORN PATH TO THE DJ IS GONE FROM TREE SIDE.
+     *
+     * It used to be `[tree, [-36, -92], [-50, -92]]` — two metres of bare
+     * earth running 50 m west of the trunk to a rig that is now across the
+     * canal. Leaving it would have been the most visible leftover of the whole
+     * move: a trodden track worn into the grass, leading to nothing, on the
+     * side of the water the brief says must read as calm and finished. The
+     * dance floor's own bare patch is derived from `DANCE_ZONE_POLYGON` and
+     * travelled with it; this line was hand-written in world metres and did
+     * not.
+     *
+     * Its replacement is on PARTY SIDE and derived: the clear lane out of the
+     * bridge's far foot into the back of the crowd, which is where every
+     * single visitor to the stage now walks.
+     */
+    {
+      points: [
+        toWorld([BRIDGE_FOOT[0], BRIDGE_FOOT[1]]),
+        toWorld([BRIDGE_FOOT[0], BRIDGE_FOOT[1] - LANE_LENGTH]),
+        toWorld(rigToVeli(FLOOR.backForward + 1.5, 0)),
+      ],
+      core: 2.4,
+      weight: 0.95,
+    },
     // The three walking lanes across the open festival ground, from the
     // bazaar's east aisle out to the promenade. These REPLACE the single line
     // that used to run from the trunk to the park's west entrance: the park has
@@ -234,8 +334,22 @@ function desireLines(): DesireLine[] {
       core: LANE_CORE_HALF,
       weight: LANE_WEAR,
     })),
-    // DJ rig to the promenade, round the south of the dance floor.
-    { points: [[-52, -74], [-20, -66], [10, -64], [36, -66]], core: 1.9, weight: 0.8 },
+    /*
+     * ALSO GONE: "DJ rig to the promenade, round the south of the dance
+     * floor", `[[-52, -74], [-20, -66], [10, -64], [36, -66]]`. Same defect,
+     * same reason — it started at the old rig and ran 88 m east across ground
+     * that is now plain open maidan, which the three `maidanLanes` above
+     * already wear correctly.
+     *
+     * What replaces it is the fringe of trodden ground round the two stall
+     * aprons flanking the lane, where the queues stand. Derived from the
+     * aprons, so it cannot be left behind the next time the stage moves.
+     */
+    ...STALL_APRONS.map((apron) => ({
+      points: [...apron.map((p) => toWorld([p[0], p[1]])), toWorld([apron[0][0], apron[0][1]])],
+      core: 1.5,
+      weight: 0.65,
+    })),
     // The bank walk along the channel, down to the bridge approach.
     { points: [[-60, -166], [-20, -168], [16, -170], [36, -176]], core: 1.7, weight: 0.7 },
     // Round the edge of the dance floor, where people stand to watch.
@@ -262,6 +376,13 @@ function hardRuns(): DesireLine[] {
   }
   return runs
 }
+
+/**
+ * How far short of a counter the queue stands, metres. `STALL_STATIONS`'s
+ * furthest customer is 1.62 m out from the stall centre; 2 m is that plus a
+ * shoulder, which is where the grass actually stops.
+ */
+const QUEUE_STANDOFF = 2
 
 /** Paved half-width of the promenade, plus its kerb and railing plinth. */
 const WALK_HALF = 6.9

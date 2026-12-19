@@ -263,6 +263,52 @@ export const JETTY_GATE = {
   depth: 10,
 } as const
 
+/**
+ * The name painted on the gateway over that gate.
+ *
+ * Bilingual, as asked for. Malayalam first, which is how Kochi's own jetty
+ * boards are painted and the same order `shops/shopfronts.ts` and
+ * `stage/ledWall.ts` already use. A device with no Malayalam font falls back to
+ * Latin and the English line still carries the name, so the board never goes
+ * blank.
+ *
+ * MERGED IN from `marine/boatjetty`, the small bridge-foot landing this pier
+ * replaced. The arch and the lit board were already here; the lettering was
+ * the one thing only that module had, and it came across with the brief rather
+ * than being invented twice.
+ */
+export const GATE_SIGN = {
+  malayalam: 'ബോട്ട് ജെട്ടി',
+  english: 'BOAT JETTY',
+} as const
+
+/** Both lines, in painting order. */
+export const GATE_SIGN_LINES = [GATE_SIGN.malayalam, GATE_SIGN.english] as const
+
+/**
+ * Where the two boards hang, in (s, t), with the face they look at.
+ *
+ * TWO of them, one each way, because this gate is read from both sides: from
+ * the promenade by somebody walking up to it, and from the water and the bridge
+ * by somebody looking back at the shore. `facing` is +1 out towards the head
+ * and -1 back at the promenade.
+ *
+ * `s` straddles the arch's own board box — `JettyPier` draws that at s = 0.6,
+ * 0.14 m thick — so each quad sits 0.01 m proud of its own face and neither
+ * z-fights with it.
+ */
+export const GATE_SIGN_BOARDS: readonly {
+  readonly s: number
+  readonly t: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly facing: 1 | -1
+}[] = [
+  { s: 0.68, t: 0, y: DECK_Y + 3.4 - 0.55, width: 7, height: 0.72, facing: 1 },
+  { s: 0.52, t: 0, y: DECK_Y + 3.4 - 0.55, width: 7, height: 0.72, facing: -1 },
+]
+
 /* ----------------------------------------------------------- the berths --- */
 
 /**
@@ -391,7 +437,20 @@ export const BERTHS: readonly Berth[] = [
     length: 18,
     waterSide: direction(0, 1),
     bow: direction(1, 0),
-    entry: fromJettyFrame(37, 46),
+    /*
+     * RE-PUBLISHED when the pier moved to the bridge end of the promenade.
+     *
+     * It used to be `fromJettyFrame(37, 46)` -- 46 m out on the same side as the
+     * hull, which at the old seat was open backwaters. At this seat up-frame is
+     * the CANAL: 46 m lands at z = -160.45, inside `CHANNEL` and 100 m east of
+     * the bridge. An entry point in the navigation channel is not an entry
+     * point, whatever the berth is for.
+     *
+     * 24 m instead, which is as far out as the water goes on this side: the
+     * channel's south edge is z = -145 and this sits 6.55 m down-frame of it.
+     * Still 18 m off the quay face and clear of the whole structure.
+     */
+    entry: fromJettyFrame(37, 24),
     edgeY: DECK_Y,
     freeboard: DECK_FREEBOARD,
     maxBeam: 8,

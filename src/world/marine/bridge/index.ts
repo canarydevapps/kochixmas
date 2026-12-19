@@ -1,5 +1,12 @@
 /**
- * Rainbow Hanging Bridge, Marine Drive, Ernakulam — the public surface.
+ * Rainbow Bridge, Marine Drive, Ernakulam — the public surface.
+ *
+ * A CROSSED-ARCH (leaning-arch) CABLE-STAYED FOOTBRIDGE, not a truss arch: two
+ * tubular steel arches spring from the same abutments at each end, lean inward
+ * over the deck, cross each other below their apexes and splay their tips out
+ * past the crossing, with a fan of fine stays down to the deck edges. Every
+ * proportion is a ratio of the span taken from the Agent 0 reference sheet —
+ * see `REFERENCE_RATIOS` — and the span itself is the canal's own width.
  *
  *   import RainbowBridge, { DEFAULT_SPAN, DEFAULT_DECK_SURFACE_Y } from
  *     './world/marine/bridge'
@@ -14,19 +21,37 @@
  * out at world y = 0, flush with the walkway's deck. `night` is 0 by day and 1
  * at night; nothing in here reads a clock.
  *
- * WHAT IT OCCUPIES: `walkLength` = 55.1 m along the deck axis, not the 31.1 m
+ * WHAT IT OCCUPIES: `walkLength` = 55.2 m along the deck axis, not the 31.2 m
  * of deck plate — the approach aprons run 12 m past each end and are part of
  * this module. Anything that needs clear ground at a bridge end has to clear
  * `approachFootX`, not the deck.
  *
- * The dimensions come from the survey (`../survey`, RAINBOW_BRIDGE) and are
- * exported here so they can be reconciled against it rather than guessed at.
+ * The dimensions come from the reference sheet's ratios against the canal's
+ * own width, and are exported here so they can be reconciled against both the
+ * sheet and the survey (`SURVEY_SPAN`) rather than guessed at.
  */
 
 export { default, RainbowBridge } from './RainbowBridge'
 export type { RainbowBridgeProps } from './RainbowBridge'
 
-/** The real dimensions, for reconciling against the survey. */
+/**
+ * The reference sheet itself: the ratios every dimension is derived from, the
+ * paint, and the two figures that are NOT CONFIRMED and need a person
+ * (`STAYS_PER_ARCH_FACE`, and the camber in `DECK_CAMBER_RISE`, which is
+ * measured and deliberately not applied).
+ */
+export {
+  REFERENCE_RATIOS,
+  REFERENCE_PAINT,
+  ARCH_LEAN_DEGREES,
+  ARCH_LEAN,
+  STAYS_PER_ARCH_FACE,
+  DECK_CAMBER_RISE,
+  CROSSING_FRACTION_OF_RISE,
+  SURVEY_SPAN,
+} from './bridgeGeometry'
+
+/** The resolved dimensions, for reconciling against the sheet and the survey. */
 export {
   DEFAULT_SPAN,
   DEFAULT_ARCH_RISE,
@@ -35,15 +60,13 @@ export {
   DEFAULT_SEED,
   DEFAULT_DECK_LENGTH,
   DEFAULT_CROWN_Y,
-  DEFAULT_ARCH_OFFSET_Z,
   ABUTMENT_OVERLAP,
   DECK_THICKNESS,
   RAILING_HEIGHT,
   ARCH_SHAPE,
-  ARCH_OFFSET_MARGIN,
-  HANGER_SPACING,
-  RIB_RADIUS_CROWN,
-  RIB_RADIUS_SPRINGING,
+  ARCH_TUBE_RADIUS,
+  STAY_ANCHOR_DROP_RATIO,
+  MIN_STAY_LENGTH_RATIO,
 } from './bridgeGeometry'
 
 /**
@@ -61,7 +84,7 @@ export {
   deckSurfaceY,
   walkableWidth,
   deckLength,
-  archOffsetZ,
+  archSpringingZ,
 } from './bridgeGeometry'
 
 /**
@@ -126,17 +149,31 @@ export {
  */
 export { DEFAULT_NAVIGATION_CLEARANCE, navigationClearance } from './bridgeGeometry'
 
-/** The arch itself, if anything needs to hang from it or line up with it. */
+/**
+ * THE ARCHES, for anything that has to hang from them, line up with them or
+ * LIGHT them.
+ *
+ * `archCentreline` is the one the night lighting wants: the real centreline of
+ * one leaning arch, sampled evenly along the curve, because §5 of the sheet
+ * says the tubes themselves glow as continuous lines. `archLandmarks` gives the
+ * two crossing points and the two splayed tips — the four places that decide
+ * the silhouette. Neither should be re-derived from a rise and an offset.
+ */
 export {
   archHeightAt,
   archSlopeAt,
   archPoint,
+  archCrossingY,
+  archCrossingStations,
+  archTipZ,
+  archCentreline,
+  archLandmarks,
   ribRadiusAt,
   ribStations,
   ribCurveStations,
   arcLengthStations,
-  hangerStations,
-  hangerRadiusAt,
+  stayStations,
+  stayRadiusAt,
   bridgeBoundingSphere,
   type BridgeDims,
   resolveDims,

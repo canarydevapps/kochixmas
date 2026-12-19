@@ -363,6 +363,12 @@ export default function Fireworks({
       seed,
       barges,
       waterLevel,
+      // The same `origin` the barges were just converted out of, handed back so
+      // the engine can convert a break the other way for the audio layer. See
+      // `FireworksEngineOptions.origin` — the bang is measured in world metres,
+      // the particles are drawn in local ones, and only this component knows
+      // both numbers.
+      origin,
     })
 
     const sparkGeometry = new BufferGeometry()

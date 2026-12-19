@@ -57,8 +57,75 @@ import {
   BRIDGE,
   CHANNEL,
   OPEN_WATER,
-  TREE as COMPOSED_TREE,
 } from '../../marine/composition'
+import {
+  BRIDGE_FOOT_TREE_SIDE,
+  CANAL_ARM_EAST,
+  CANAL_EDGE_Z,
+  PARK_GATES,
+  PARK_BOUNDS,
+  PARK_GROUND_Y,
+  PARK_LENGTH,
+  PARK_OUTLINE,
+  TREE,
+  isInsideOutline,
+} from './outline'
+import type { Gate } from './outline'
+import {
+  CANAL_RUN,
+  onCanalArm,
+  onCanalBenchRow,
+  onCanalRail,
+  onCanalWalk,
+  onWalkwayArm,
+  seat,
+} from './plan'
+
+/**
+ * THE OUTLINE IS THE CONTRACT. Every boundary fact about this park — its
+ * shape, its ground height, its two arms, its three gates, the rain tree's
+ * keep-out — now lives in `./outline.ts` and is re-exported from here so that
+ * every existing import path still resolves. Change the shape there; this file
+ * is the build kit that fills it.
+ */
+export {
+  CANAL_ARM_EAST,
+  CANAL_ARM_WEST,
+  CANAL_EDGE_Z,
+  EDGE_INSET,
+  PARK_BOUNDS,
+  PARK_GATES,
+  PARK_GROUND_Y,
+  PARK_LENGTH,
+  PARK_OUTLINE,
+  PARK_OUTLINE_WORLD,
+  TREE,
+  TREE_KEEPOUT_RADIUS,
+  TREE_LIGHT_CLEARANCE,
+  TREE_LIGHT_REACH,
+  UNDER_CANOPY_HEIGHT_LIMIT,
+  WALKWAY_ARM_SOUTH,
+  ARM_DEPTH,
+  ARM_LANE,
+  BRIDGE_FOOT_TREE_SIDE,
+  MIN_ARM_DEPTH,
+  PAPPANJI_X,
+  VELI_TO_WORLD,
+  canalArmReport,
+  distanceToOutline,
+  distanceToTrunk,
+  groundEastEdgeAt,
+  isInsideOutline,
+  parkArea,
+  parkEastEdgeAt,
+  parkNorthEdgeAt,
+  parkToWorld,
+  treeKeepOutXAt,
+  treeKeepOutZAt,
+  walkwayArmReport,
+  worldToPark,
+} from './outline'
+export type { ArmReport, Gate } from './outline'
 
 export type Vec3 = readonly [number, number, number]
 export type Vec2 = readonly [number, number]
@@ -66,35 +133,6 @@ export type Vec2 = readonly [number, number]
 /* ------------------------------------------------------------------ *
  * The ground itself
  * ------------------------------------------------------------------ */
-
-/**
- * The rain tree, re-measured against the reference photographs: a 31 m canopy
- * radius whose lumpy crown reaches 34.6 m at its widest, with the rim hanging
- * between 6.97 m and 10.56 m above the ground and rising towards the apex.
- *
- * The park's west strip (the spine walk, the main entrance and three lamp
- * posts) sits UNDER that crown, which is the whole point of a rain tree — it
- * is the shade people queue in. Nothing of ours reaches the underside: see
- * `UNDER_CANOPY_HEIGHT_LIMIT` and the audit note on LAMPS.
- */
-export const TREE = {
-  x: 294.9,
-  z: 1576.8,
-  canopyRadius: 31,
-  /** Widest reach of the crown, lumps included. */
-  halfSpread: 34.6,
-  /** Lowest and highest the rim hangs, around the circle. */
-  rimHeightMin: 6.97,
-  rimHeightMax: 10.56,
-  /** Trunk and buttress roots: build nothing, and walk nobody, inside this. */
-  trunkKeepOut: 4.5,
-} as const
-
-/**
- * The most a structure may stand inside the crown. The rim is at 6.97 m at its
- * lowest, so 6.5 m leaves half a metre of air even under the lowest lump.
- */
-export const UNDER_CANOPY_HEIGHT_LIMIT = 6.5
 
 /** Is this point beneath the rain tree's crown? */
 export function underCanopy(x: number, z: number): boolean {
@@ -114,30 +152,13 @@ export function canopyClearanceAt(x: number, z: number): number {
   return TREE.rimHeightMin + (25 - TREE.rimHeightMin) * (1 - r) * 0.5
 }
 
-/**
- * Veli Ground's real eastern boundary is NOT the bounding box — the polygon
- * runs from (353.2, 1490.6) in the north to (368.2, 1752) in the south, so the
- * usable east edge slides ~15 m eastwards over the length of the ground. Build
- * to this line, never to the bbox, or the park ends up in the street.
- */
-const EAST_EDGE_FROM = { x: 353.2, z: 1490.6 } as const
-const EAST_EDGE_TO = { x: 368.2, z: 1752 } as const
-
-/** True eastern boundary of the ground at a given z. */
-export function groundEastEdgeAt(z: number): number {
-  const t = (z - EAST_EDGE_FROM.z) / (EAST_EDGE_TO.z - EAST_EDGE_FROM.z)
-  return EAST_EDGE_FROM.x + t * (EAST_EDGE_TO.x - EAST_EDGE_FROM.x)
-}
-
-/** The park's own edge sits this far inside the surveyed ground boundary. */
-export const EDGE_INSET = 1.6
-
 /* ------------------------------------------------------------------ *
  * THE LAYOUT FRAME, and where it now stands
  * ------------------------------------------------------------------ */
 
 /**
- * The park's own length, along its spine, metres. FROZEN.
+ * The park's own length, along its spine, metres. Re-exported from the
+ * outline, which is where the walkway arm's extent is derived from it. FROZEN.
  *
  * It used to be a consequence of where the channel ran: the north edge came
  * from `composition.PARK_NORTH_LIMIT` so that a bridge moving down-frame ate
@@ -148,18 +169,16 @@ export const EDGE_INSET = 1.6
  * left it with on the day it crossed, so nothing in the layout shifted by a
  * millimetre.
  */
-export const PARK_LENGTH = 132
-
 /** Down-frame edge of the layout, and its width datum. */
 const LAYOUT_SOUTH = 1660
 
 /**
  * The park as drawn, in the LAYOUT FRAME. Nothing is built outside it.
  *
- * `west` is the straight long edge the spine runs behind; the opposite long
- * edge follows the surveyed Veli Ground boundary and therefore SLIDES — see
- * `layoutEastEdgeAt`. That trapezoid is the park's authored shape and it
- * travelled with it.
+ * `west` is the straight long edge the spine used to run behind. KEPT FOR THE
+ * PLANTING SAMPLER AND THE MOVE TESTS ONLY: the park's real shape is the L in
+ * `outline.ts`, and every table in this file is now derived from that rather
+ * than drawn inside this box.
  */
 const LAYOUT = {
   west: 318,
@@ -175,39 +194,6 @@ const LAYOUT = {
  * `PARK`.
  */
 export const PARK_LAYOUT = LAYOUT
-
-/** The layout's sliding long edge, at a layout z. Internal: a layout number. */
-function layoutEastEdgeAt(z: number): number {
-  return groundEastEdgeAt(z) - EDGE_INSET
-}
-
-/**
- * The offset `Scene.tsx` carries the whole Veli cluster by, recomputed from
- * the two points it is the difference of rather than copied. Everything in the
- * composition — the bridge, the channel, the open water — is a WORLD number;
- * everything this module publishes is a SURVEY number; these convert.
- */
-const VELI_TO_WORLD: Vec2 = [COMPOSED_TREE[0] - TREE.x, COMPOSED_TREE[1] - TREE.z]
-
-/** The Veli survey x of a composed-world x. */
-function veliXOf(worldX: number): number {
-  return worldX - VELI_TO_WORLD[0]
-}
-
-/** The Veli survey z of a composed-world z. */
-function veliZOf(worldZ: number): number {
-  return worldZ - VELI_TO_WORLD[1]
-}
-
-/** A placed (survey-frame) park point, in composed world metres. */
-export function parkToWorld(x: number, z: number): Vec2 {
-  return [x + VELI_TO_WORLD[0], z + VELI_TO_WORLD[1]]
-}
-
-/** A composed-world point in the Veli survey frame. Inverse of `parkToWorld`. */
-export function worldToPark(x: number, z: number): Vec2 {
-  return [veliXOf(x), veliZOf(z)]
-}
 
 /**
  * Where someone who has crossed the bridge sets foot on Land 2, world metres.
@@ -253,43 +239,43 @@ export const LAND2_WATER_EDGE_X = Math.min(
 export const BANK_CLEARANCE = 6
 
 /**
- * The quarter turn the park took on its way across, radians, as a plan
- * HEADING offset (0 = +x east, +PI/2 = +z south).
+ * The turn between the layout frame and the frame the park stands in,
+ * radians, as a plan HEADING offset (0 = +x east, +PI/2 = +z south).
  *
- * Land 2 is about 90 m deep between the canal and the end of the terrain and
- * the park is 132 m long, so it only fits with its long side running ALONG the
- * canal — which is also what the brief asks for. Turning by -90 degrees is the
- * one quarter turn that brings the park's main edge (the west one, the side
- * the paths and the entrance apron are on) round to FACE the bridge.
+ * ZERO, and it is zero on purpose rather than by neglect. The park spent a
+ * spell on Party Side, where it only fitted with its long side turned a
+ * quarter circle along the canal; it is back on Tree Side now, in the
+ * orientation it was drawn in, so there is no turn to apply.
+ *
+ * THIS IS A BUG THAT WAS HERE AND IS NOT ANY MORE, recorded because it cost a
+ * day. When the park came back, `PARK_TURN` was set to 0 but `placePoint` kept
+ * the quarter-turn formula that sent layout (dx, dz) to (dz, -dx). So every
+ * POSITION was rotated and every HEADING and YAW was not: the lawn ran
+ * east-west, 132 m of it, from the bridge out over the backwaters, while each
+ * slide and bench on it still faced the way it had faced on the old plan. The
+ * two have to be the same transform or they are not a transform at all, which
+ * is why all three are written here together, against each other.
  */
-export const PARK_TURN = -Math.PI / 2
+export const PARK_TURN = 0
+
+/** The layout frame's origin, which is also where it stands. */
+const ANCHOR_X = LAYOUT.west
+const ANCHOR_Z = LAYOUT.north
 
 /**
- * Where the layout's (west, north) corner landed: the park's south-west
- * corner on Land 2, survey metres.
+ * A layout point, placed. THE move — which is now no move at all.
  *
- * x: the far end of the park is `BANK_CLEARANCE` short of the water, and the
- *    park is `PARK_LENGTH` long, so this is both of those back from the bank.
- * z: `GATE_APPROACH` up-frame of the bridge foot.
- */
-const ANCHOR_X = veliXOf(LAND2_WATER_EDGE_X - BANK_CLEARANCE - PARK_LENGTH)
-const ANCHOR_Z = veliZOf(BRIDGE_FOOT_WORLD[1] - GATE_APPROACH)
-
-/**
- * A layout point, placed. THE move, in two lines.
- *
- * The turn is -90 degrees, which sends layout (dx, dz) to (dz, -dx): the
- * layout's long axis (+z) comes out along +x, so the park lies east-west along
- * the canal, and the layout's west edge comes out facing +z — towards the
- * bridge.
+ * Kept as a function rather than deleted so that the day the park is asked to
+ * travel again, there is one place to put the transform back, and `placeYaw`
+ * and `placeHeading` next to it to keep honest.
  */
 export function placePoint(x: number, z: number): Vec2 {
-  return [ANCHOR_X + (z - LAYOUT.north), ANCHOR_Z - (x - LAYOUT.west)]
+  return [ANCHOR_X + (x - LAYOUT.west), ANCHOR_Z + (z - LAYOUT.north)]
 }
 
 /** The exact inverse of `placePoint`. */
 export function layoutPoint(x: number, z: number): Vec2 {
-  return [LAYOUT.west - (z - ANCHOR_Z), LAYOUT.north + (x - ANCHOR_X)]
+  return [LAYOUT.west + (x - ANCHOR_X), LAYOUT.north + (z - ANCHOR_Z)]
 }
 
 /** A layout plan heading, placed. */
@@ -314,40 +300,37 @@ export function placeYaw(yaw: number): number {
  * ------------------------------------------------------------------ */
 
 /**
- * The park's four corners, placed, in layout order — so corner 0 is still the
- * one the layout calls (west, north), whichever compass corner that now is.
- * The renderer's lawn quad, its kerb band and its hedge are all laid off this
- * one list.
+ * The park's boundary, placed: THE L OUTLINE, in survey metres, clockwise in
+ * plan. Not four corners any more — the park is an L in the corner where the
+ * Pappanji canal meets the palm walkway, with bends down its edges and a
+ * rounded inside corner, so it is however many vertices `outline.ts` draws it
+ * with. The renderer's lawn, its kerb band and its hedge are all laid off this
+ * one list, and every one of them follows the shape for free.
  */
-export const PARK_CORNERS: readonly Vec2[] = [
-  placePoint(LAYOUT.west, LAYOUT.north),
-  placePoint(layoutEastEdgeAt(LAYOUT.north), LAYOUT.north),
-  placePoint(layoutEastEdgeAt(LAYOUT.south), LAYOUT.south),
-  placePoint(LAYOUT.west, LAYOUT.south),
-]
+export const PARK_CORNERS: readonly Vec2[] = PARK_OUTLINE
 
 /**
  * Unit vector pointing INTO the park from edge `i`, the edge from corner `i`
- * to corner `i + 1`. Derived from the polygon rather than written down: the
- * move turned every one of them, and a hand-kept table of axis directions is
- * precisely the kind of copy that goes stale here.
+ * to corner `i + 1`.
+ *
+ * DERIVED FROM THE POLYGON, and it has to be derived the hard way now. The old
+ * version kept whichever normal pointed at the CENTROID, which is correct for
+ * a convex shape and silently wrong for a concave one: on the L's inside
+ * corner the centroid lies outside the park, so every hedge segment along the
+ * arc would have been planted on the wrong side of its own boundary — outward,
+ * into the tree's clearing. This asks the outline itself instead: step half a
+ * metre along each candidate normal and keep the one that lands inside.
  */
 export const PARK_EDGE_INWARD: readonly Vec2[] = PARK_CORNERS.map((a, i) => {
   const b = PARK_CORNERS[(i + 1) % PARK_CORNERS.length]
   const dx = b[0] - a[0]
   const dz = b[1] - a[1]
   const len = Math.hypot(dx, dz) || 1
-  // Both normals of the edge; keep the one that points at the centroid.
   const nx = -dz / len
   const nz = dx / len
-  let cx = 0
-  let cz = 0
-  for (const corner of PARK_CORNERS) {
-    cx += corner[0] / PARK_CORNERS.length
-    cz += corner[1] / PARK_CORNERS.length
-  }
-  const towards = (cx - (a[0] + dx / 2)) * nx + (cz - (a[1] + dz / 2)) * nz
-  return (towards >= 0 ? [nx, nz] : [-nx, -nz]) as Vec2
+  const mx = a[0] + dx / 2
+  const mz = a[1] + dz / 2
+  return (isInsideOutline(mx + nx * 0.5, mz + nz * 0.5) ? [nx, nz] : [-nx, -nz]) as Vec2
 })
 
 /**
@@ -355,44 +338,40 @@ export const PARK_EDGE_INWARD: readonly Vec2[] = PARK_CORNERS.map((a, i) => {
  *
  * Still the same four field names — `audio/site` hangs the children's-voices
  * emitter on their centre and the renderer's lawn sampler reads them — but
- * they are now DERIVED from the placed corners instead of being the layout's
- * own edges. The park is axis-aligned either way: a quarter turn maps a
- * bounding box onto a bounding box.
+ * they are the OUTLINE's bounds now. For culling and LOD only: the park is an
+ * L, so most of this box is not park, and anything asking "is this the park?"
+ * must ask `isInsidePark`.
  */
 export const PARK = {
-  west: Math.min(...PARK_CORNERS.map((c) => c[0])),
-  north: Math.min(...PARK_CORNERS.map((c) => c[1])),
-  south: Math.max(...PARK_CORNERS.map((c) => c[1])),
+  west: PARK_BOUNDS.west,
+  north: PARK_BOUNDS.north,
+  south: PARK_BOUNDS.south,
   /** Only for culling / LOD maths — the real far edge varies. */
-  eastApprox: Math.max(...PARK_CORNERS.map((c) => c[0])),
+  eastApprox: PARK_BOUNDS.east,
 } as const
 
-/**
- * The park's sliding boundary — the layout's east edge — as a placed z at a
- * placed x. This is the north edge now: the park is wider at its bridge end
- * than at its far end, by the same 7.6 m it always was.
- */
-export function parkNorthEdgeAt(x: number): number {
-  const lz = LAYOUT.north + (x - ANCHOR_X)
-  return placePoint(layoutEastEdgeAt(lz), lz)[1]
-}
-
-/** Centre of the park, used for LOD distance tests and bounding spheres. */
+/** Centre of the park's bounding box, used for LOD distance and bounding spheres. */
 export const PARK_CENTRE: Vec3 = [
   (PARK.west + PARK.eastApprox) / 2,
-  0,
+  PARK_GROUND_Y,
   (PARK.north + PARK.south) / 2,
 ]
 
-/** Radius of a sphere that contains the whole park, for frustum culling. */
-export const PARK_RADIUS = 92
+/**
+ * Radius of a sphere that contains the whole park, for frustum culling.
+ * Measured off the outline rather than written down, because the outline is
+ * now the thing that changes.
+ */
+export const PARK_RADIUS = Math.max(
+  ...PARK_OUTLINE.map((p) => Math.hypot(p[0] - PARK_CENTRE[0], p[1] - PARK_CENTRE[2])),
+)
 
 /**
  * Is this point inside the park's extent and clear of the rain tree?
  *
- * Asked and answered in the LAYOUT frame, by mapping the point back through
- * `layoutPoint`. That is why the move cost this function nothing: the shape it
- * tests is the shape that was drawn, wherever that shape has been put.
+ * Asked of the OUTLINE now, not of a rectangle in the layout frame. `margin`
+ * keeps its old sense exactly: positive means "this far inside", negative
+ * means "no further than this outside".
  *
  * EXTENT, NOT ENCLOSURE — still. The hedge on the boundary is solid and
  * `festivalSolids` makes it so, but this predicate answers "is this the
@@ -400,12 +379,10 @@ export const PARK_RADIUS = 92
  * open-ground test all actually ask. Use `hedgeRuns` for the barrier.
  */
 export function isInsidePark(x: number, z: number, margin = 0): boolean {
-  const [lx, lz] = layoutPoint(x, z)
-  if (lz < LAYOUT.north + margin || lz > LAYOUT.south - margin) return false
-  if (lx < LAYOUT.west + margin || lx > layoutEastEdgeAt(lz) - margin) return false
-  // The rain tree is 200 m away on Land 1 now, so this never fires — it is
-  // kept because it is the park's rule, not the tree's, and the day anything
-  // is parked under a crown again it should still hold.
+  if (!isInsideOutline(x, z, margin)) return false
+  // The park's own rule, kept although the outline now stands 49.6 m off the
+  // trunk and this can never fire: the day anything is parked under a crown
+  // again it should still hold.
   const dx = x - TREE.x
   const dz = z - TREE.z
   return dx * dx + dz * dz > TREE.trunkKeepOut * TREE.trunkKeepOut
@@ -707,80 +684,101 @@ export function distanceToFort(x: number, z: number): number {
   return best
 }
 
+/* ------------------------------------------------------------------ *
+ * THE SCHEDULE, DERIVED
+ *
+ * Every table from here to the end of this section used to be a list of
+ * hand-typed survey coordinates drawn against a 132 x 42 m rectangle. The park
+ * is an L now — 1,722 m2 in two arms 14-15 m deep — and those coordinates put
+ * the climber, nine benches, three canopies, nine lamps and forty crowd zones
+ * outside it, most of them in the canal.
+ *
+ * So nothing below is typed. Each piece is placed by WHICH ARM it belongs to,
+ * HOW FAR along that arm, and HOW FAR ACROSS it, and `plan.ts` turns that into
+ * survey metres by MEASURING the outline. Re-strike `ARM_DEPTH` or
+ * `TREE_LIGHT_CLEARANCE` in `outline.ts` — which the client has already been
+ * offered — and the whole schedule follows the new shape instead of staying
+ * behind in the old one.
+ *
+ * WHERE THINGS GO, in the client's words: "Playground in the walkway arm,
+ * quiet seating and gazebos in the canal arm", and "along the canal edge, a
+ * railing and benches facing the water and the Pappanji".
+ * ------------------------------------------------------------------ */
+
 /**
- * The schedule as drawn, in LAYOUT coordinates. `EQUIPMENT` below is this list
- * placed; read that one unless you are the move itself.
+ * How wide the L's three gates stand open, metres. Wide enough for a pram and
+ * somebody coming the other way, which is what a municipal park gate is.
+ * Declared here because the entrance table below is built from it.
  */
-const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = [
-  {
-    id: 'play-fort',
-    kind: 'structure',
-    x: 336.5,
-    z: 1540.5,
-    // A few degrees off the grid: nothing in a real park is laid out square.
-    yaw: 0.07,
-    bays: 3,
-    size: 2.4,
-    toddler: false,
-    label: 'adventure fort',
-  },
-  {
-    id: 'swings-main',
-    kind: 'swings',
-    /**
-     * MOVED OUT OF THE NORTH COURT, to the open south-east lawn.
-     *
-     * Four bays make 7.8 m of frontage and 5.7 m of swept matting, and once
-     * the channel took the park's northern 28 m the court between the new
-     * boundary and the fort's safety surface was 10 m deep — enough for one
-     * big piece, not two. The tall slide kept the court (it lies flat along
-     * the court's width); the swings took the lawn, which had 20 m of nothing
-     * between the sand pit and the perimeter loop.
-     */
-    x: 345,
-    z: 1644,
-    yaw: 0.1,
-    bays: 4,
-    size: 2.2,
-    toddler: false,
-    label: 'big swings',
-  },
+export const GATE_WIDTH = 4.6
+
+/**
+ * A piece of play kit, as a position on an arm rather than a coordinate.
+ *
+ * `t` is distance along the walkway arm, 0 at the canal corner and 1 at the far
+ * end. `across` is -1 at the walkway edge, +1 at the inner edge. `clear` is
+ * how far inside the boundary the piece's centre must stand — its own
+ * footprint plus its safety matting plus the hedge and kerb band — and is what
+ * `seat` enforces when a bend in the outline takes the nominal spot away.
+ */
+type EquipmentPlacement = Omit<EquipmentPiece, 'x' | 'z'> & {
+  t: number
+  across: number
+  clear: number
+}
+
+/**
+ * The play kit, down the walkway arm.
+ *
+ * ORDERED NORTH TO SOUTH, and spread over the arm's whole 104 m run so the
+ * walk down it passes something new every twenty metres instead of arriving at
+ * one dense court. The kit sits on the WALKWAY side of the spine (negative
+ * `across`) where the arm is widest and the view is of the palms; the spine
+ * itself runs up the inner side (see `WALKWAY_SPINE`).
+ *
+ * THE FORT IS THE EXCEPTION, and it is worth saying why. Its own published
+ * obstacle union is 12.8 x 10.1 m, which is most of an arm that averages
+ * 14.2 m across: there is no latitude on this arm where a path can pass it on
+ * BOTH sides. It is therefore seated where the arm is widest below the corner
+ * — and turned a quarter circle, so its long axis runs ALONG the arm rather
+ * than across it — and the spine passes on its inner side alone. The corner
+ * itself, which is the only part of the park wider still, is kept clear: it is
+ * where the bridge gate lands and where both arms' paving meets.
+ */
+const EQUIPMENT_PLAN: readonly EquipmentPlacement[] = [
   {
     id: 'slide-big',
     kind: 'slide',
-    /**
-     * Pulled south out of the lost strip and turned a quarter: the chute now
-     * runs EAST, so its 8.5 m of matting lies along the court's width rather
-     * than across the 10 m that is left between the boundary and the fort.
-     * Children slide out towards the water, which is the view.
-     */
-    x: 343.5,
-    z: 1533,
-    yaw: 0,
+    t: 0.08,
+    across: -0.3,
+    clear: 4.2,
+    // A few degrees off the grid: nothing in a real park is laid out square.
+    yaw: 0.07,
     bays: 1,
     size: 2.6,
     toddler: false,
     label: 'tall slide',
   },
   {
-    id: 'climber',
-    kind: 'climber',
-    // Moved out of the north court to make room for the fort, which now owns
-    // that block. The monkey bars read as a second-string piece beside it, so
-    // they earn more of the eye down on the south lawn.
-    x: 330.8,
-    z: 1610,
-    yaw: 0.25,
-    bays: 1,
-    size: 2.4,
+    id: 'swings-main',
+    kind: 'swings',
+    t: 0.19,
+    across: -0.26,
+    clear: 4.4,
+    // Four bays make 7.8 m of frontage; the arc sweeps along the arm, not
+    // across it, so the matting lies in the arm's length.
+    yaw: Math.PI / 2 + 0.06,
+    bays: 4,
+    size: 2.2,
     toddler: false,
-    label: 'jungle gym',
+    label: 'big swings',
   },
   {
     id: 'roundabout',
     kind: 'roundabout',
-    x: 342.5,
-    z: 1557,
+    t: 0.29,
+    across: -0.2,
+    clear: 3.2,
     yaw: 0,
     bays: 1,
     size: 2.3,
@@ -790,9 +788,10 @@ const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = [
   {
     id: 'seesaw-north',
     kind: 'seesaw',
-    x: 327.5,
-    z: 1554.5,
-    yaw: 0.08,
+    t: 0.37,
+    across: -0.24,
+    clear: 2.6,
+    yaw: Math.PI / 2 + 0.08,
     bays: 1,
     size: 1.8,
     toddler: false,
@@ -801,41 +800,61 @@ const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = [
   {
     id: 'seesaw-south',
     kind: 'seesaw',
-    x: 327.5,
-    z: 1561.5,
-    yaw: -0.06,
+    t: 0.43,
+    across: -0.24,
+    clear: 2.6,
+    yaw: Math.PI / 2 - 0.06,
     bays: 1,
     size: 1.8,
     toddler: false,
     label: 'seesaw',
   },
   {
-    id: 'rockers',
-    kind: 'rockers',
-    x: 338.6,
-    z: 1573,
-    yaw: 0.12,
-    bays: 3,
-    size: 0.55,
-    toddler: true,
-    label: 'spring rockers',
+    id: 'climber',
+    kind: 'climber',
+    t: 0.51,
+    across: -0.2,
+    clear: 3.4,
+    yaw: 0.25,
+    bays: 1,
+    size: 2.4,
+    toddler: false,
+    label: 'jungle gym',
   },
   {
     id: 'swings-tots',
     kind: 'swings',
-    x: 330,
-    z: 1596,
-    yaw: -0.12,
+    t: 0.58,
+    across: -0.22,
+    clear: 3.0,
+    yaw: Math.PI / 2 - 0.12,
     bays: 3,
     size: 1.5,
     toddler: true,
     label: 'baby swings',
   },
   {
+    /* THE CENTREPIECE. `t` picks the widest stretch of the arm below the
+     * corner (the outline is 15.3 m across here against a 14.2 m mean) and the
+     * quarter turn lays its 12.8 m length along the arm. `across` is measured,
+     * then `seat` guarantees the 5.4 m its own geometry needs. */
+    id: 'play-fort',
+    kind: 'structure',
+    t: 0.665,
+    across: -0.12,
+    clear: 5.4,
+    yaw: -Math.PI / 2 + 0.07,
+    bays: 3,
+    size: 2.4,
+    toddler: false,
+    label: 'adventure fort',
+  },
+  {
     id: 'slide-tots',
     kind: 'slide',
-    x: 342,
-    z: 1599,
+    t: 0.77,
+    across: -0.3,
+    clear: 2.6,
     yaw: Math.PI / 2,
     bays: 1,
     size: 1.5,
@@ -843,10 +862,23 @@ const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = [
     label: 'small slide',
   },
   {
+    id: 'rockers',
+    kind: 'rockers',
+    t: 0.83,
+    across: -0.3,
+    clear: 2.2,
+    yaw: 0.12,
+    bays: 3,
+    size: 0.55,
+    toddler: true,
+    label: 'spring rockers',
+  },
+  {
     id: 'rockers-lawn',
     kind: 'rockers',
-    x: 330.5,
-    z: 1626,
+    t: 0.89,
+    across: -0.26,
+    clear: 2.0,
     yaw: -0.3,
     bays: 2,
     size: 0.5,
@@ -856,8 +888,9 @@ const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = [
   {
     id: 'sandpit',
     kind: 'sandpit',
-    x: 336,
-    z: 1631,
+    t: 0.96,
+    across: -0.14,
+    clear: 4.6,
     yaw: 0,
     bays: 1,
     size: 4.2,
@@ -867,8 +900,33 @@ const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = [
 ]
 
 /**
- * The equipment, placed on Land 2. Same twelve pieces, same spacing, same
- * relative bearings — one rigid transform away from where they were drawn.
+ * The schedule as drawn, in LAYOUT coordinates.
+ *
+ * The layout frame and the placed frame are the same frame today — see
+ * `PARK_TURN` — so this is `EQUIPMENT_PLAN` evaluated against the outline. It
+ * is kept as a separate step rather than folded away because `placePoint`,
+ * `layoutPoint` and `placeYaw` are the one place a future move goes, and a
+ * table that skipped them would be the piece that did not travel.
+ */
+const EQUIPMENT_LAYOUT: readonly EquipmentPiece[] = EQUIPMENT_PLAN.map((plan) => {
+  const [nx, nz] = onWalkwayArm(plan.t, plan.across)
+  const [x, z] = seat(nx, nz, plan.clear)
+  return {
+    id: plan.id,
+    kind: plan.kind,
+    x,
+    z,
+    yaw: plan.yaw,
+    bays: plan.bays,
+    size: plan.size,
+    toddler: plan.toddler,
+    label: plan.label,
+  }
+})
+
+/**
+ * The equipment, placed. Same twelve pieces and the same ids the crowd, the
+ * animation and the audio key off; new ground under them.
  */
 export const EQUIPMENT: readonly EquipmentPiece[] = EQUIPMENT_LAYOUT.map((piece) => {
   const [x, z] = placePoint(piece.x, piece.z)
@@ -880,30 +938,93 @@ export function equipmentById(id: string): EquipmentPiece | undefined {
 }
 
 /* ------------------------------------------------------------------ *
- * Paths, benches, lamps — fixed tables so the crowd simulation and the
- * renderer place people on the paving, not in the flower beds.
+ * Paths — curving runs that follow the L and join both arms through
+ * the corner.
  * ------------------------------------------------------------------ */
 
-/**
- * The spine, 4.3 m inside the layout's west edge — A LAYOUT NUMBER.
- *
- * On Land 2 that edge faces the bridge, so the spine now runs EAST-WEST along
- * the park's near side. `PARK_SPINE` below is the placed line; use that if you
- * want to put something on it.
- */
-export const SPINE_X = 322.3
-export const SPINE_WIDTH = 3.2
+/** Paved width of the arm spines, the corner, the gate aprons and the spurs. */
+export const SPINE_WIDTH = 3
+const CANAL_WALK_WIDTH = 2.6
+const CORNER_WIDTH = 3.4
+const APRON_WIDTH = 4.6
+const SPUR_WIDTH = 2.4
 
 /**
- * Where the main gate stands, as a layout z on the west edge.
+ * Where the walkway spine runs ACROSS its arm: hard over towards the inner
+ * edge.
  *
- * Chosen so the placed gate comes out beside the bridge: the layout's west
- * edge runs from the park's far end to its bridge end as z grows, and 1650
- * puts the gate 10 m short of that end — close enough to the bridge for the
- * brief's 20-30 m walk, far enough from the corner for its piers and a hedge
- * return. The spine passes it at right angles, so the apron is 4 m long.
+ * Not a taste decision. The fort's obstacle union reaches 5.0 m west of its
+ * own centre, and the arm is 15.3 m wide where it stands, so the spine has to
+ * commit to one side of it. The inner side is the right one: it leaves the
+ * wide, walkway-facing half for the play kit and its matting, and it puts the
+ * walk where the hedge looks out over the tree's clearing.
  */
-const GATE_LAYOUT_Z = 1650
+const SPINE_ACROSS = 0.68
+
+/** How far the spine keeps off the fort's plan obstacle, metres. */
+const FORT_STANDOFF = 1.1
+
+/**
+ * The spine's x at a survey z, pulled west of the fort wherever the fort
+ * reaches the centre line.
+ *
+ * MEASURED against `distanceToFort`, which is the fort's own published
+ * obstacle union, rather than against a radius: the fort is an L and a circle
+ * big enough to hold it would push the spine out of the park.
+ */
+function spineXAt(z: number, baseX: number): number {
+  let x = baseX
+  for (let step = 0; step < 80 && distanceToFort(x, z) < FORT_STANDOFF; step += 1) {
+    x -= 0.2
+  }
+  return x
+}
+
+/**
+ * The spine down the walkway arm, as a polyline. Nine vertices: enough that a
+ * straight run between two of them stays on an arm that bends by 5 m over its
+ * length, and that the dodge round the fort reads as a curve rather than a
+ * dog-leg.
+ */
+const WALKWAY_SPINE_VERTICES = 9
+
+export const WALKWAY_SPINE: readonly Vec2[] = Array.from(
+  { length: WALKWAY_SPINE_VERTICES },
+  (_, i) => {
+    const t = i / (WALKWAY_SPINE_VERTICES - 1)
+    const [baseX, z] = onWalkwayArm(t, SPINE_ACROSS)
+    return seat(spineXAt(z, baseX), z, SPINE_WIDTH / 2 + 0.4)
+  },
+)
+
+/** The canal walk, as a polyline: the promenade along the water's edge. */
+const CANAL_WALK_VERTICES = 4
+
+export const CANAL_WALK: readonly Vec2[] = Array.from(
+  { length: CANAL_WALK_VERTICES },
+  (_, i) => {
+    const t = i / (CANAL_WALK_VERTICES - 1)
+    const [x, z] = onCanalWalk(t)
+    return seat(x, z, CANAL_WALK_WIDTH / 2 + 0.4)
+  },
+)
+
+/**
+ * The corner: where the canal walk and the walkway spine meet.
+ *
+ * Seated between the two so the join is a real piece of paving a person can
+ * stand on rather than a vertex, and so the client's "joining both arms
+ * through the corner" is one continuous surface.
+ */
+export const PARK_CORNER: Vec2 = (() => {
+  const canalEnd = CANAL_WALK[CANAL_WALK.length - 1]
+  const spineHead = WALKWAY_SPINE[0]
+  return seat(
+    (canalEnd[0] + spineHead[0]) / 2,
+    (canalEnd[1] + spineHead[1]) / 2,
+    CORNER_WIDTH / 2 + 0.4,
+  )
+})()
 
 export type Entrance = {
   id: string
@@ -913,56 +1034,110 @@ export type Entrance = {
   width: number
   /** Heading INTO the park: radians, 0 = +x (east), +PI/2 = +z (south). */
   into: number
-  /** The one that looks straight back at the rain tree. */
+  /** The one that looks straight back at the bridge. */
   main: boolean
 }
 
+/** How far inside the boundary an entrance's standing point sits, metres. */
+const ENTRANCE_INSET = 0.9
+
 /**
- * Every way in, in LAYOUT coordinates. `ENTRANCES` below is this list placed.
+ * How deep a point `into` must still find park, metres. The heading is taken
+ * towards the nearest point this far in, which is the only derivation that
+ * works on a concave outline: on the L's rounded inside corner a normal taken
+ * off the nearest EDGE can point along the arc rather than into the park.
+ */
+const ENTRANCE_SIGHT = 5
+
+/**
+ * An entrance, from a point ON the boundary.
  *
- * ONE OF THEM IS A GATE NOW. `main-gate` is real: masonry piers, a lintel and
- * a "Park" signboard (see `GATE`), facing the bridge, because that is what the
- * client asked for in writing. The other nine are what they have been since
- * the compound wall came down — the places the paving arrives at the edge, on
- * all four sides — and they stay OPEN gaps in the hedge, because nothing in
- * the new instruction asks for them to be closed and the older instruction
- * ("accessible freely from everywhere") still governs where the two do not
- * conflict. `hedgeRuns` leaves a gap at every one of them.
+ * `into` is the bearing from that point to the nearest ground `ENTRANCE_SIGHT`
+ * metres inside — point-tested, so it is right on the arc and at the bends —
+ * and the published position is `ENTRANCE_INSET` along it, which puts the
+ * standing area on park ground rather than half in the hedge.
+ */
+function entranceFrom(id: string, on: Vec2, width: number, main = false): Entrance {
+  const deep = seat(on[0], on[1], ENTRANCE_SIGHT)
+  const into = Math.atan2(deep[1] - on[1], deep[0] - on[0])
+  const [x, z] = seat(
+    on[0] + Math.cos(into) * ENTRANCE_INSET,
+    on[1] + Math.sin(into) * ENTRANCE_INSET,
+    0.6,
+  )
+  return { id, x, z, width, into, main }
+}
+
+/** The same, but keeping a gate's own published heading. */
+function entranceAtGate(gate: Gate, width: number, main: boolean): Entrance {
+  const [x, z] = seat(
+    gate.x + Math.cos(gate.into) * ENTRANCE_INSET,
+    gate.z + Math.sin(gate.into) * ENTRANCE_INSET,
+    0.6,
+  )
+  return { id: gate.id, x, z, width, into: gate.into, main }
+}
+
+/** The nearest point of the outline to a survey point. */
+function nearestOnOutline(x: number, z: number): Vec2 {
+  let best: Vec2 = PARK_OUTLINE[0]
+  let bestD = Number.POSITIVE_INFINITY
+  const n = PARK_OUTLINE.length
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [ax, az] = PARK_OUTLINE[j]
+    const [bx, bz] = PARK_OUTLINE[i]
+    const vx = bx - ax
+    const vz = bz - az
+    const len2 = vx * vx + vz * vz
+    let t = len2 > 0 ? ((x - ax) * vx + (z - az) * vz) / len2 : 0
+    t = t < 0 ? 0 : t > 1 ? 1 : t
+    const px = ax + vx * t
+    const pz = az + vz * t
+    const d = Math.hypot(x - px, z - pz)
+    if (d < bestD) {
+      bestD = d
+      best = [px, pz]
+    }
+  }
+  return best
+}
+
+/**
+ * Every way in.
  *
- * Each sits 0.8 m inside the line, so the standing area is on park ground.
+ * THE FIRST THREE ARE THE CLIENT'S GATES, and they are Agent 1's, not this
+ * file's: `PARK_GATES` seats them on the outline by deriving each from the
+ * thing it faces — the bridge's Tree-Side apron foot, the rain tree, and the
+ * far end of the walkway arm — and they already cut real 4.6 m gaps in the
+ * hedge. This file does not move them; it only publishes the standing point
+ * just inside each.
+ *
+ * The rest are the open gaps where paving reaches the edge, on all four sides,
+ * which is the older instruction ("accessible freely from everywhere") still
+ * governing where the two do not conflict. Each is derived from a point ON the
+ * boundary, so a change of shape slides them along it instead of stranding
+ * them.
  */
 const ENTRANCES_LAYOUT: readonly Entrance[] = [
-  /* THE MAIN GATE, on the edge that faces the bridge. The walk from the far
-   * ramp foot to this point is `GATE_APPROACH` plus the 0.8 m setback and a
-   * little sideways: 24 m, inside the 20-30 m the brief asks for, measured in
-   * `tests/unit/park-water.test.ts` rather than asserted here. */
-  { id: 'main-gate', x: LAYOUT.west + 0.8, z: GATE_LAYOUT_Z, width: 5.2, into: 0, main: true },
-  // The old main approach, with its apron and its festoon arch. It kept both
-  // and lost only the title: on Land 2 it opens onto the open ground at the
-  // park's far end rather than onto the rain tree.
-  { id: 'west-main', x: LAYOUT.west + 0.8, z: 1577, width: 5.2, into: 0, main: false },
-  { id: 'west-north', x: LAYOUT.west + 0.8, z: 1541, width: 3.4, into: 0, main: false },
-  { id: 'west-south', x: LAYOUT.west + 0.8, z: 1630, width: 3.4, into: 0, main: false },
-  { id: 'north-court', x: 331, z: LAYOUT.north + 0.8, width: 6, into: Math.PI / 2, main: false },
-  { id: 'north-east', x: 346, z: LAYOUT.north + 0.8, width: 6, into: Math.PI / 2, main: false },
-  {
-    id: 'east-court',
-    x: layoutEastEdgeAt(1558) - 0.8,
-    z: 1558,
-    width: 4,
-    into: Math.PI,
-    main: false,
-  },
-  {
-    id: 'east-lawn',
-    x: layoutEastEdgeAt(1612) - 0.8,
-    z: 1612,
-    width: 4,
-    into: Math.PI,
-    main: false,
-  },
-  { id: 'south-west', x: 330, z: LAYOUT.south - 0.8, width: 5, into: -Math.PI / 2, main: false },
-  { id: 'south-east', x: 348, z: LAYOUT.south - 0.8, width: 5, into: -Math.PI / 2, main: false },
+  entranceAtGate(PARK_GATES[0], 5.2, true),
+  entranceAtGate(PARK_GATES[1], GATE_WIDTH, false),
+  entranceAtGate(PARK_GATES[2], GATE_WIDTH, false),
+  // The canal bank, facing the water and the effigy: two of them, so the bank
+  // the client asked to keep open has somewhere to arrive from.
+  entranceFrom('bank-west', nearestOnOutline(...onCanalRail(0.2)), 3.6),
+  entranceFrom('bank-east', nearestOnOutline(...onCanalRail(0.62)), 3.6),
+  // The canal arm's west end, looking down the bank towards the Pappanji.
+  entranceFrom(
+    'canal-west-end',
+    nearestOnOutline(CANAL_RUN[0] - 2, onCanalArm(0)[1]),
+    3.4,
+  ),
+  // The walkway edge: where the promenade's own crowd steps across.
+  entranceFrom('walkway-north', nearestOnOutline(...onWalkwayArm(0.3, -1.2)), 4),
+  entranceFrom('walkway-mid', nearestOnOutline(...onWalkwayArm(0.56, -1.2)), 4),
+  entranceFrom('walkway-south', nearestOnOutline(...onWalkwayArm(0.86, -1.2)), 4),
+  // The inner edge, facing the tree's clearing, south of the tree gate.
+  entranceFrom('clearing-side', nearestOnOutline(...onWalkwayArm(0.44, 1.2)), 3.4),
 ]
 
 /** Every way in, placed. */
@@ -971,60 +1146,123 @@ export const ENTRANCES: readonly Entrance[] = ENTRANCES_LAYOUT.map((entrance) =>
   return { ...entrance, x, z, into: placeHeading(entrance.into) }
 })
 
-/** The one entrance that is a built gate. */
+/** The one entrance that is a built gate with piers and a lintel. */
 export const MAIN_ENTRANCE: Entrance =
   ENTRANCES.find((entrance) => entrance.main) ?? ENTRANCES[0]
 
 export type PathRun = {
-  /** Start and end in world metres; paths are axis-ish rectangles. */
+  /** Start and end in world metres; paths are straight runs with a width. */
   from: readonly [number, number]
   to: readonly [number, number]
   width: number
 }
 
-const PATHS_LAYOUT: readonly PathRun[] = [
-  // Spine. Its north end stops 1 m inside the new boundary.
-  { from: [SPINE_X, LAYOUT.north + 1], to: [SPINE_X, 1656], width: SPINE_WIDTH },
-  /* The main gate's apron: the gate line out to the spine, four metres of it.
-   * Same 5.2 m width as the old main approach, because it is now the way in
-   * that every visitor off the bridge uses. */
-  { from: [LAYOUT.west + 0.4, GATE_LAYOUT_Z], to: [SPINE_X + 0.3, GATE_LAYOUT_Z], width: 5.2 },
-  // Entrance apron on the west side, widening towards the tree. It runs to the
-  // boundary and stops; there is nothing at the end of it to open.
-  { from: [318.4, 1577], to: [327.5, 1577], width: 5.2 },
-  /* The riverside walk along the new north edge. This is what the park gained
-   * for the strip it lost: the boundary is now a channel bank 5.2 m from the
-   * water, and a walk along it is somewhere to stand and watch the boats. */
-  { from: [SPINE_X, LAYOUT.north + 2], to: [351, LAYOUT.north + 1.8], width: 2 },
-  // The fort. The old spur ran straight through where it now stands, so the
-  // approach stops at the edge of its safety matting and two flank paths carry
-  // the walkers round it, north and south, to the perimeter loop.
-  { from: [SPINE_X, 1541], to: [328.8, 1541], width: 2.4 },
-  { from: [SPINE_X, 1533.2], to: [340, 1532.8], width: 2.2 },
-  { from: [SPINE_X, 1550], to: [345, 1549], width: 2.2 },
-  { from: [SPINE_X, 1558], to: [346, 1558], width: 2.4 },
-  { from: [327.5, 1577], to: [345, 1575], width: 2.6 },
-  { from: [SPINE_X, 1598], to: [345, 1600], width: 2.4 },
-  { from: [SPINE_X, 1630], to: [342, 1632], width: 2.2 },
-  // ...and on to the big swings, which now stand on the south-east lawn.
-  { from: [342, 1632], to: [349, 1637], width: 2.2 },
-  /* Perimeter loop, just inside the east edge, for the evening walkers. Its
-   * north end used to start at z = 1512, which is open water now; it starts on
-   * the riverside walk instead, so the loop still closes. */
-  { from: [351, LAYOUT.north + 1.8], to: [352, 1580], width: 2 },
-  { from: [352, 1580], to: [356, 1650], width: 2 },
-  { from: [356, 1650], to: [330, 1654], width: 2 },
-]
+/** A paved route: an ordered polyline and the width it is laid at. */
+export type PathRoute = { readonly line: readonly Vec2[]; readonly width: number }
 
-/** The park's paving, placed. */
-export const PATHS: readonly PathRun[] = PATHS_LAYOUT.map((run) => ({
-  from: placePoint(run.from[0], run.from[1]),
-  to: placePoint(run.to[0], run.to[1]),
-  width: run.width,
+/**
+ * THE PAVED NETWORK, as routes rather than as loose runs.
+ *
+ * `PATHS` below is this list cut into straight runs and `PARK_WALKWAYS` in
+ * `playZones` is this list's polylines, so the crowd's routes and the paving
+ * under them are the same thing by construction. They used to be two tables
+ * that had to be kept in step by hand, and one of them had already drifted
+ * 0.795 m off the other.
+ *
+ * Both arms are joined through the corner, which is the client's requirement,
+ * and every gate has an apron onto the network, which is what makes all three
+ * reachable from inside.
+ */
+const ROUTES_LAYOUT: readonly PathRoute[] = (() => {
+  const canalEnd = CANAL_WALK[CANAL_WALK.length - 1]
+  const spineHead = WALKWAY_SPINE[0]
+  const spineTail = WALKWAY_SPINE[WALKWAY_SPINE.length - 1]
+  const gateCorner = ENTRANCES_LAYOUT[0]
+  const gateTree = ENTRANCES_LAYOUT[1]
+  const gateFar = ENTRANCES_LAYOUT[2]
+  // The gate aprons run to the nearest vertex of the network, so each one is a
+  // real connection rather than a stub that happens to touch.
+  const nearestOnSpine = (x: number, z: number): Vec2 => {
+    let best = spineHead
+    let bestD = Number.POSITIVE_INFINITY
+    for (const p of [...WALKWAY_SPINE, ...CANAL_WALK, PARK_CORNER]) {
+      const d = Math.hypot(p[0] - x, p[1] - z)
+      if (d < bestD) {
+        bestD = d
+        best = p
+      }
+    }
+    return best
+  }
+  // One spur across the play side, from the spine out to the courts, so the
+  // kit is reached on paving and not only over the grass.
+  const spurFrom = WALKWAY_SPINE[3]
+  const spurTo = seat(...onWalkwayArm(0.39, -0.62), SPUR_WIDTH / 2 + 0.4)
+  return [
+    { line: [...CANAL_WALK, PARK_CORNER], width: CANAL_WALK_WIDTH },
+    { line: [PARK_CORNER, ...WALKWAY_SPINE], width: SPINE_WIDTH },
+    { line: [[canalEnd[0], canalEnd[1]], [spineHead[0], spineHead[1]]], width: CORNER_WIDTH },
+    { line: [[gateCorner.x, gateCorner.z], nearestOnSpine(gateCorner.x, gateCorner.z)], width: 5.2 },
+    { line: [[gateTree.x, gateTree.z], nearestOnSpine(gateTree.x, gateTree.z)], width: APRON_WIDTH },
+    { line: [[gateFar.x, gateFar.z], [spineTail[0], spineTail[1]]], width: APRON_WIDTH },
+    { line: [[spurFrom[0], spurFrom[1]], spurTo], width: SPUR_WIDTH },
+  ]
+})()
+
+/** The paved routes, placed. */
+export const PATH_ROUTES: readonly PathRoute[] = ROUTES_LAYOUT.map((route) => ({
+  line: route.line.map((p) => placePoint(p[0], p[1])),
+  width: route.width,
 }))
 
+/**
+ * The park's paving, as straight runs — the form the renderer, the planting
+ * sampler, the footstep surface and the hedge-opening test all read.
+ */
+export const PATHS: readonly PathRun[] = PATH_ROUTES.flatMap((route) =>
+  route.line.slice(0, -1).map((from, i) => ({
+    from,
+    to: route.line[i + 1],
+    width: route.width,
+  })),
+)
+
 /** The spine walk as a placed line, for anything that wants to stand on it. */
-export const PARK_SPINE: readonly [Vec2, Vec2] = [PATHS[0].from, PATHS[0].to]
+export const PARK_SPINE: readonly [Vec2, Vec2] = [
+  placePoint(WALKWAY_SPINE[0][0], WALKWAY_SPINE[0][1]),
+  placePoint(
+    WALKWAY_SPINE[WALKWAY_SPINE.length - 1][0],
+    WALKWAY_SPINE[WALKWAY_SPINE.length - 1][1],
+  ),
+]
+
+/**
+ * THE CANAL-EDGE RAILING, in the client's words: "along the canal edge, a
+ * railing and benches facing the water and the Pappanji".
+ *
+ * A railing rather than the hedge, along this stretch alone, because the point
+ * of this edge is the view: a 1.15 m clipped hedge between a bench and the
+ * effigy would be the one place in the park where the boundary hides what the
+ * boundary is for. `hedgeRuns` tags these runs `rail` and the renderer and
+ * `navigation/festivalSolids` both build from that one list, so the barrier
+ * you see and the barrier you walk into are still the same object.
+ */
+export const RAIL = {
+  /** Top rail height, metres: a leaning rail, not a screen. */
+  height: 1.05,
+  /** Thickness across the line — posts and two rails. */
+  thickness: 0.12,
+  /** Post pitch along the run. */
+  pitch: 2.2,
+} as const
+
+/** The stretch of boundary that is railed rather than hedged, as survey z. */
+const RAIL_Z_LIMIT = CANAL_EDGE_Z + 3.2
+
+/** Is this boundary point on the canal edge, where the railing goes? */
+export function isCanalEdge(x: number, z: number): boolean {
+  return z <= RAIL_Z_LIMIT && x <= CANAL_ARM_EAST + 1
+}
 
 export type BenchSpec = {
   id: string
@@ -1034,29 +1272,59 @@ export type BenchSpec = {
   lookAt: readonly [number, number]
 }
 
-const BENCHES_LAYOUT: readonly BenchSpec[] = [
-  // b01..b03 were in the strip the channel took. All three moved south into
-  // what is left of the north court; b03 also swapped sides of the slide.
-  { id: 'b01', x: 325.5, z: 1537.5, lookAt: [330.3, 1536.3] },
-  { id: 'b02', x: 339.5, z: 1536.5, lookAt: [343.5, 1533] },
-  { id: 'b03', x: 348, z: 1539, lookAt: [343.5, 1533] },
-  // b04, b05 and b07 were pushed clear of the fort and its two tube slides;
-  // all three still look straight at it, which is what a parent wants.
-  { id: 'b04', x: 327.5, z: 1534.5, lookAt: [332, 1537] },
-  { id: 'b05', x: 334.5, z: 1546.5, lookAt: [338.5, 1543] },
-  { id: 'b06', x: 346.5, z: 1552, lookAt: [342.5, 1557] },
-  { id: 'b07', x: 332, z: 1552.6, lookAt: [327.5, 1554.5] },
-  { id: 'b08', x: 325, z: 1566.5, lookAt: [327.5, 1561.5] },
-  { id: 'b09', x: 334, z: 1578.5, lookAt: [338.6, 1573] },
-  { id: 'b10', x: 344.5, z: 1577.5, lookAt: [338.6, 1573] },
-  { id: 'b11', x: 326, z: 1591.5, lookAt: [330, 1596] },
-  { id: 'b12', x: 335.5, z: 1604, lookAt: [342, 1599] },
-  { id: 'b13', x: 326, z: 1620, lookAt: [334, 1630] },
-  { id: 'b14', x: 340.5, z: 1620.5, lookAt: [336, 1631] },
-  { id: 'b15', x: 328.5, z: 1645, lookAt: [336, 1636] },
-  // Pushed clear of the big swings' matting, and turned to watch them.
-  { id: 'b16', x: 350.5, z: 1639, lookAt: [345, 1644] },
-]
+/** How far out over the water a bank bench looks, metres. */
+const WATER_VIEW = 26
+
+/**
+ * The benches.
+ *
+ * SIX ON THE BANK, facing the water and the Pappanji, in the row between the
+ * railing and the canal walk — the client asked for those by name. FOUR more
+ * are the quiet seating in the canal arm, set back on the lawn under the
+ * gazebos. The remaining SIX are in the playground, each aimed at a piece of
+ * kit so a parent sitting down is watching their own child.
+ */
+const BENCHES_LAYOUT: readonly BenchSpec[] = (() => {
+  const out: BenchSpec[] = []
+  const aimAt = (id: string, at: Vec2, target: readonly [number, number], clear: number) => {
+    const [x, z] = seat(at[0], at[1], clear)
+    out.push({ id, x, z, lookAt: target })
+  }
+  // b01..b06 — the bank row, looking north over the canal at the effigy.
+  for (let i = 0; i < 6; i += 1) {
+    const t = 0.08 + (i / 5) * 0.72
+    const at = onCanalBenchRow(t)
+    aimAt(`b0${i + 1}`, at, [at[0], at[1] - WATER_VIEW], 1.1)
+  }
+  // b07..b10 — quiet seating on the canal arm's lawn, under the gazebos,
+  // turned back towards the water so the whole arm faces one way.
+  for (let i = 0; i < 4; i += 1) {
+    const t = 0.18 + (i / 3) * 0.48
+    const at = onCanalArm(t, 0.52)
+    aimAt(
+      i === 3 ? 'b10' : `b0${i + 7}`,
+      at,
+      [at[0] + 1.2, at[1] - 9],
+      1.4,
+    )
+  }
+  // b11..b16 — the playground, each one aimed at the kit it serves.
+  const watched: readonly (readonly [string, string, number])[] = [
+    ['b11', 'slide-big', 0.1],
+    ['b12', 'swings-main', 0.22],
+    ['b13', 'roundabout', 0.31],
+    ['b14', 'climber', 0.52],
+    ['b15', 'play-fort', 0.7],
+    ['b16', 'sandpit', 0.94],
+  ]
+  for (const [id, target, t] of watched) {
+    const piece = EQUIPMENT_LAYOUT.find((item) => item.id === target)
+    /* istanbul ignore next -- every id above is in EQUIPMENT_PLAN */
+    if (!piece) continue
+    aimAt(id, onWalkwayArm(t, 0.34), [piece.x, piece.z], 1.6)
+  }
+  return out
+})()
 
 /** The benches, placed. Each still looks at exactly what it was aimed at. */
 export const BENCHES: readonly BenchSpec[] = BENCHES_LAYOUT.map((bench) => {
@@ -1072,48 +1340,54 @@ export type LampSpec = {
 }
 
 /**
- * CLEARANCE AUDIT — the fort's tallest finial, at 5.66 m (5.30 m to the roof
- * apex under it), is now the highest thing in this park; the 5 m spine lamps
- * come second. Two of those
- * lamps stand inside the rain tree's 34.6 m crown, at 25.9 m and 32.1 m from
- * the trunk (the next is at 35.7 m, in the open). The canopy underside there
- * is 7 m or more, so each has at least 2 m of air above it and both are well
- * under UNDER_CANOPY_HEIGHT_LIMIT. The only other thing beneath the crown is
- * the pair of 4.4 m festoon-arch posts at 23.9 m; the 1.5 m compound wall that
- * used to stand at 23.1 m is gone, and nothing replaced it above ankle height.
- *
- * Everything added for the reference image is in the open: the fort stands
- * 55.5 m from the trunk, the nearest shade canopy (4.54 m to its finial) 36.7 m,
- * and the palms are height-capped against `canopyClearanceAt` where they fall
- * inside the crown. A child swinging at a full 45-degree arc peaks about 2.2 m
- * up, 69 m from the trunk. Nothing in the park touches the tree.
+ * CLEARANCE AUDIT. The fort's tallest finial, at 5.66 m, is the highest thing
+ * in the park; the 5 m spine lamps come second. The rain tree is a different
+ * matter here from what it was: the park's outline stands
+ * `TREE_LIGHT_CLEARANCE` (15 m) clear of the lit crown's widest reach, so
+ * NOTHING in this park is under the canopy at all and `canopyClearanceAt`
+ * returns Infinity everywhere inside the outline. The planting sampler still
+ * asks — the day the clearance dial is re-struck it will start to matter
+ * again, and a check that only exists while it fires is a check that is not
+ * there when it is needed.
  */
-const LAMPS_LAYOUT: readonly LampSpec[] = [
-  /* Spine, every 22 m. The old northernmost post at z = 1508 is open water
-   * now; the run simply starts one bay further down. These must stay FIRST and
-   * in order — `Lighting` strings its festoons between consecutive 5 m posts. */
-  { x: 320.6, z: 1530, height: 5 },
-  { x: 320.6, z: 1552, height: 5 },
-  { x: 320.6, z: 1574, height: 5 },
-  { x: 320.6, z: 1596, height: 5 },
-  { x: 320.6, z: 1618, height: 5 },
-  { x: 320.6, z: 1640, height: 5 },
-  { x: 320.6, z: 1656, height: 5 },
-  // North court: the two that used to light it were at z = 1511 and 1537.
-  { x: 337.5, z: 1535.8, height: 4.2 },
-  { x: 349.5, z: 1536.5, height: 4.2 },
-  { x: 348.5, z: 1566, height: 4.2 },
-  { x: 346, z: 1592, height: 4.2 },
-  { x: 350, z: 1620, height: 4.2 },
-  // The lawn post, and a new one over the relocated big swings.
-  { x: 339, z: 1639, height: 4.2 },
-  { x: 341, z: 1650, height: 4.2 },
-]
+const LAMP_SPINE_COUNT = 7
 
 /**
- * The lamp posts, placed. ORDER IS PRESERVED, which matters: `Lighting`
- * strings its festoons between consecutive 5 m posts, so a re-sort here is a
- * festoon strung diagonally across the park.
+ * The lamp posts.
+ *
+ * ORDER MATTERS AND IT IS LOAD-BEARING: `Lighting` strings its festoons
+ * between CONSECUTIVE posts of height >= 5, so the seven 5 m posts come first
+ * and in walking order down the spine. A re-sort here is a festoon strung
+ * diagonally across the park; putting a tall post in the canal arm is a string
+ * hanging over open water.
+ */
+const LAMPS_LAYOUT: readonly LampSpec[] = (() => {
+  const out: LampSpec[] = []
+  // Seven tall posts down the walkway spine, just off its play side, so the
+  // festoons hang over the walk.
+  for (let i = 0; i < LAMP_SPINE_COUNT; i += 1) {
+    const t = 0.03 + (i / (LAMP_SPINE_COUNT - 1)) * 0.94
+    const [baseX, z] = onWalkwayArm(t, SPINE_ACROSS - 0.16)
+    const [x, zz] = seat(spineXAt(z, baseX), z, 1.4)
+    out.push({ x, z: zz, height: 5 })
+  }
+  // Three on the canal walk, lighting the bank and the bench row.
+  for (let i = 0; i < 3; i += 1) {
+    const t = 0.15 + (i / 2) * 0.6
+    const [cx, cz] = onCanalWalk(t)
+    const [x, z] = seat(cx + 1.6, cz + 1.4, 1.4)
+    out.push({ x, z, height: 4.2 })
+  }
+  // Four over the play courts, on the walkway side of the kit.
+  for (const t of [0.14, 0.33, 0.6, 0.87]) {
+    const [x, z] = seat(...onWalkwayArm(t, -0.66), 1.4)
+    out.push({ x, z, height: 4.2 })
+  }
+  return out
+})()
+
+/**
+ * The lamp posts, placed. ORDER IS PRESERVED — see above.
  */
 export const LAMPS: readonly LampSpec[] = LAMPS_LAYOUT.map((lamp) => {
   const [x, z] = placePoint(lamp.x, lamp.z)
@@ -1121,11 +1395,10 @@ export const LAMPS: readonly LampSpec[] = LAMPS_LAYOUT.map((lamp) => {
 })
 
 /* ------------------------------------------------------------------ *
- * Shade canopies — the open-sided, pale-roofed shelters dotted round a
+ * Shade canopies — the open-sided, pale-roofed gazebos dotted round a
  * Kerala park. Visually they do a lot of work: a peaked white roof is the
  * one surface here that catches whatever light there is, so after dark
- * they read as bright shapes floating over the dark lawn, which is exactly
- * how they look in the reference photograph.
+ * they read as bright shapes floating over the dark lawn.
  * ------------------------------------------------------------------ */
 
 export type CanopySpec = {
@@ -1144,56 +1417,67 @@ export type CanopySpec = {
   lookAt: readonly [number, number]
 }
 
-const CANOPIES_LAYOUT: readonly CanopySpec[] = [
-  /* c1 stood at (331, 1525), which is 8 m out into the channel now. What is
-   * left of the north court is too tight for a 6 m shelter between the
-   * riverside walk, the tall slide and the fort's tube corridor, so it moved to
-   * the east flank, where the loop walk passes and there was 10 m of bare lawn
-   * between canopies c4 and c5. */
-  {
-    id: 'c1',
-    x: 347.5,
-    z: 1583,
-    radius: 3,
-    eaves: 2.55,
-    rise: 1.3,
-    sides: 6,
-    lookAt: [339.5, 1577],
-  },
-  {
-    id: 'c2',
-    x: 345.6,
-    z: 1544.5,
-    radius: 3,
-    eaves: 2.55,
-    rise: 1.3,
-    sides: 6,
-    lookAt: [338, 1541],
-  },
-  // The big one, on the main approach: the first thing a visitor walks under.
-  {
-    id: 'c3',
-    x: 331,
-    z: 1570,
-    radius: 3.4,
-    eaves: 2.7,
-    rise: 1.5,
-    sides: 6,
-    lookAt: [338.6, 1573],
-  },
-  {
-    id: 'c4',
-    x: 339.5,
-    z: 1587,
-    radius: 3,
-    eaves: 2.55,
-    rise: 1.3,
-    sides: 6,
-    lookAt: [336, 1595],
-  },
-  { id: 'c5', x: 348, z: 1608, radius: 2.8, eaves: 2.4, rise: 1.2, sides: 4, lookAt: [340, 1608] },
-  { id: 'c6', x: 333, z: 1648, radius: 3, eaves: 2.55, rise: 1.3, sides: 6, lookAt: [336, 1636] },
-]
+/**
+ * The gazebos.
+ *
+ * THREE IN THE CANAL ARM — the client's "quiet seating and gazebos in the
+ * canal arm" — set on the lawn behind the bench row and looking back out over
+ * the water. THREE in the walkway arm, each beside a play court, which is
+ * where a parent actually wants shade.
+ *
+ * Each is seated with its own eaves radius plus the kerb band as clearance, so
+ * a 3 m roof never overhangs the hedge.
+ */
+const CANOPIES_LAYOUT: readonly CanopySpec[] = (() => {
+  const out: CanopySpec[] = []
+  const add = (
+    id: string,
+    at: Vec2,
+    radius: number,
+    eaves: number,
+    rise: number,
+    sides: number,
+    look: readonly [number, number],
+  ) => {
+    const [x, z] = seat(at[0], at[1], radius + 0.5)
+    out.push({ id, x, z, radius, eaves, rise, sides, lookAt: look })
+  }
+  // c1..c3 — the canal arm, looking out at the water.
+  for (let i = 0; i < 3; i += 1) {
+    const t = 0.24 + (i / 2) * 0.4
+    const at = onCanalArm(t, 0.26)
+    add(
+      `c${i + 1}`,
+      at,
+      i === 1 ? 3.4 : 3,
+      i === 1 ? 2.7 : 2.55,
+      i === 1 ? 1.5 : 1.3,
+      6,
+      [at[0], at[1] - WATER_VIEW],
+    )
+  }
+  // c4..c6 — the walkway arm, each looking at the nearest court.
+  const beside: readonly (readonly [string, string, number, number])[] = [
+    ['c4', 'swings-main', 0.25, 3],
+    ['c5', 'climber', 0.47, 2.8],
+    ['c6', 'rockers', 0.86, 3],
+  ]
+  for (const [id, target, t, radius] of beside) {
+    const piece = EQUIPMENT_LAYOUT.find((item) => item.id === target)
+    /* istanbul ignore next */
+    if (!piece) continue
+    add(
+      id,
+      onWalkwayArm(t, 0.18),
+      radius,
+      radius === 2.8 ? 2.4 : 2.55,
+      radius === 2.8 ? 1.2 : 1.3,
+      radius === 2.8 ? 4 : 6,
+      [piece.x, piece.z],
+    )
+  }
+  return out
+})()
 
 /** The shade canopies, placed. */
 export const CANOPIES: readonly CanopySpec[] = CANOPIES_LAYOUT.map((canopy) => {
@@ -1252,6 +1536,20 @@ const MIN_HEDGE_RUN = 1.5
 
 /** Is the boundary OPEN here — an entrance, or a path arriving at the edge? */
 export function isHedgeOpening(x: number, z: number): boolean {
+  /*
+   * THE THREE GATES OF THE L COME FIRST, and they are the reason this function
+   * is the only place the question is asked. The renderer plants from
+   * `hedgeRuns`, `navigation/festivalSolids` makes those same runs solid, so a
+   * gap in the planting and a gap in the collision are the same gap by
+   * construction. This file's history records a cycle spent with a wall the
+   * renderer drew and the raster did not know about, then a cycle with the
+   * reverse; the gates the client asked for at the bridge foot, facing the
+   * tree and at the far end would be the third if they were listed anywhere
+   * but here.
+   */
+  for (const gate of PARK_GATES) {
+    if (Math.hypot(x - gate.x, z - gate.z) < GATE_WIDTH / 2 + OPENING_FLARE) return true
+  }
   for (const entrance of ENTRANCES) {
     if (Math.hypot(x - entrance.x, z - entrance.z) < entrance.width / 2 + OPENING_FLARE) {
       return true
@@ -1322,8 +1620,21 @@ export function hedgeRuns(): HedgeRun[] {
  * the gate and the crowd's arrival point cannot drift apart.
  */
 export const GATE = {
-  at: placePoint(LAYOUT.west, GATE_LAYOUT_Z),
-  into: placeHeading(0),
+  /*
+   * ON THE L'S CORNER GATE, which is the outline's own nearest point to the
+   * bridge's Tree-Side apron foot. It used to be a layout point on the park's
+   * west edge, and when the park became an L that point ended up 26.5 m
+   * outside its own park — a masonry gate, a lintel and a signboard standing
+   * in open ground with no hedge either side of them, and the client's
+   * tree-to-park walk-through arriving at it and stopping.
+   *
+   * `PARK_GATES[0]` is derived from the bridge, so the main gate now follows
+   * the bridge the way the brief says it should ("close to the bridge, so a
+   * person crossing reaches the park gate within about 20-30 m") instead of
+   * following a corner of a rectangle that no longer exists.
+   */
+  at: [PARK_GATES[0].x, PARK_GATES[0].z] as Vec2,
+  into: PARK_GATES[0].into,
   /** Clear opening between the piers. */
   width: MAIN_ENTRANCE.width,
   /** Each pier, in plan. */
@@ -1356,7 +1667,13 @@ const APPROACH_WIDTH = 4
  * means the walker is lined up with the gate before they reach it.
  */
 export const APPROACH_PATHS: readonly PathRun[] = (() => {
-  const foot: Vec2 = [veliXOf(BRIDGE_FOOT_WORLD[0]), veliZOf(BRIDGE_FOOT_WORLD[1])]
+  /*
+   * THE TREE-SIDE FOOT, not the Party-Side one. `BRIDGE_FOOT_WORLD` below is
+   * the north apron, which is what the park hung off while it stood across the
+   * water; the park is back on Tree Side, so the approach has to start at the
+   * other end of the deck or it begins over the channel.
+   */
+  const foot: Vec2 = BRIDGE_FOOT_TREE_SIDE
   const gate = GATE.at
   // The last stretch runs along the gate's own axis, so "square into the gate"
   // survives the gate moving.

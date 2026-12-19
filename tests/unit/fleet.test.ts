@@ -431,34 +431,20 @@ describe('the composed layout, run for two simulated minutes', () => {
 
 describe('calling at the jetty', () => {
   /*
-   * THE LANE IS A PROPOSAL, not yet in the composition — the coordinator owns
-   * `composition.ts` and will land it. It is pinned here because the geometry
-   * is derived from the pier's published berth and from this module's own
-   * movement model, and neither end would notice if the other moved.
+   * THE LANE HAS LANDED, so this reads it instead of pinning it.
    *
-   * WHEN IT LANDS: delete the literal and read the lane out of `BOAT_LANES`.
-   * The pier's own suite has the mirror of this test (`reports honestly that
-   * no lane calls here yet`), which is pinned to fail the moment a lane comes
-   * within 150 m — that failure is the handshake, not a regression.
+   * It used to be a fifteen-vertex literal with a note saying "WHEN IT LANDS:
+   * delete the literal and read the lane out of `BOAT_LANES`". It had landed as
+   * `BOAT_LANES[3]` and the literal was still an exact copy — which went stale
+   * the moment the pier moved to the bridge foot: the berths below come from
+   * `jettyFleetBerths()` and follow the pier, the copy did not, and `findCall`
+   * went looking for a pontoon 151 m from the lane it was given.
+   *
+   * A copy that agrees with the source is not a test of anything; a copy that
+   * disagrees is a false failure. So: one source.
    */
-  const JETTY_LOOP_HALF = 7
-  const JETTY_LOOP: readonly (readonly [number, number])[] = [
-    [84, 58.4],
-    [200, 58.4],
-    [202.5, 59.1],
-    [204.3, 60.9],
-    [205, 63.4],
-    [204.3, 65.9],
-    [202.5, 67.7],
-    [200, 68.4],
-    [84, 68.4],
-    [81.5, 67.7],
-    [79.7, 65.9],
-    [79, 63.4],
-    [79.7, 60.9],
-    [81.5, 59.1],
-    [84, 58.4],
-  ]
+  const JETTY_LOOP_HALF = LANE_HALF_WIDTH[3]
+  const JETTY_LOOP: readonly (readonly [number, number])[] = BOAT_LANES[3]
 
   const berths = jettyFleetBerths()
 

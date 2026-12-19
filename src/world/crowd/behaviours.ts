@@ -53,12 +53,14 @@ import { stallKeepOut, stallSites } from '../shops/stallLayout'
 import {
   ARTICULATED_BUDGET,
   DANCE_ZONE_CENTRE,
-  DANCE_ZONE_POLYGON,
+  FLOOR,
+  clampOntoDanceFloor,
   crowdTierSplit,
   danceIntensityAt,
   isOnDanceFloor,
   sampleDanceFloorPoint,
   suggestedCrowdCount,
+  veliToRig,
   yawTowardsRig,
 } from '../veli/dj/danceZone'
 import {
@@ -242,23 +244,22 @@ const FLOOR_ARTICULATED_CAP = 200
 /* The dance floor's own geometry                                              */
 /* -------------------------------------------------------------------------- */
 
-/**
- * The floor's trapezoid, read back off the published polygon rather than
- * re-declared.
+/*
+ * THE FLOOR'S SHAPE IS IMPORTED, IN THE RIG'S OWN FRAME.
  *
- * `danceZone` keeps FRONT_X, BACK_X, the axis and the two half widths private
- * and exports the wound polygon. Deriving them back from it is four lines and
- * it CANNOT drift: move the barricade and this moves with it, whereas a second
- * copy of `const FRONT_X = 246` would be wrong the first time anyone touched
- * the rig. The winding is front-left, back-left, back-right, front-right.
+ * This used to read the trapezoid back off `DANCE_ZONE_POLYGON` by component —
+ * `frontX = polygon[0][0]`, `axisZ` from the mean of two z values — on the
+ * grounds that deriving it back could not drift. It could, and it did: those
+ * four lines are only an identity while the rig's yaw is zero, and reading
+ * "x is depth into the floor, z is across it" off a polygon that has since
+ * been turned a quarter turn gives a 30 m-wide floor 13 m deep lying at right
+ * angles to the real one. Nothing would have thrown; the dancers would simply
+ * have stood in a field beside the stage, clamped to the wrong rectangle.
+ *
+ * `danceZone.FLOOR` is the shape in RIG-LOCAL metres (forward, lateral) and
+ * `veliToRig` / `clampOntoDanceFloor` are the transform. There is now one
+ * description of the trapezoid in the project and no decomposition anywhere.
  */
-const FLOOR = {
-  frontX: DANCE_ZONE_POLYGON[0][0],
-  backX: DANCE_ZONE_POLYGON[1][0],
-  axisZ: (DANCE_ZONE_POLYGON[0][1] + DANCE_ZONE_POLYGON[3][1]) / 2,
-  frontHalf: Math.abs(DANCE_ZONE_POLYGON[3][1] - DANCE_ZONE_POLYGON[0][1]) / 2,
-  backHalf: Math.abs(DANCE_ZONE_POLYGON[2][1] - DANCE_ZONE_POLYGON[1][1]) / 2,
-} as const
 
 /**
  * Closest two dancers' centres may stand, in metres.
@@ -304,15 +305,9 @@ function clampToDanceFloor(
   z: number,
   out: [number, number],
 ): void {
-  const lo = FLOOR.frontX + FLOOR_EDGE_MARGIN
-  const hi = FLOOR.backX - FLOOR_EDGE_MARGIN
-  const cx = x < lo ? lo : x > hi ? hi : x
-  const depth = (cx - FLOOR.frontX) / (FLOOR.backX - FLOOR.frontX)
-  const half =
-    FLOOR.frontHalf + (FLOOR.backHalf - FLOOR.frontHalf) * depth - FLOOR_EDGE_MARGIN
-  const dz = z - FLOOR.axisZ
+  const [cx, cz] = clampOntoDanceFloor(x, z, FLOOR_EDGE_MARGIN)
   out[0] = cx
-  out[1] = FLOOR.axisZ + (dz > half ? half : dz < -half ? -half : dz)
+  out[1] = cz
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1702,10 +1697,14 @@ function allocateDanceFloor(build: Build, budget: number, world: number[]): void
   type Spot = { x: number; z: number }
   const spots: Spot[] = []
   for (let i = 0; i < budget; i++) spots.push({ x: xs[i], z: zs[i] })
-  // Front of the floor first. FRONT_X (246) is nearest the decks. Sorted AFTER
-  // the relaxation, because relaxing a crush against the barricade is exactly
-  // the operation that moves people back a row.
-  spots.sort((a, b) => a.x - b.x)
+  // Front of the floor first, so the articulated budget is spent on the crush
+  // at the barricade. BY DEPTH INTO THE RIG'S FRAME, not by world x: that used
+  // to be `a.x - b.x`, which is the same ordering only while the rig faces
+  // east, and silently became "sorted west to east across the floor" the
+  // moment it was turned. Sorted AFTER the relaxation, because relaxing a
+  // crush against the barricade is exactly the operation that moves people
+  // back a row.
+  spots.sort((a, b) => veliToRig(a.x, a.z).forward - veliToRig(b.x, b.z).forward)
 
   const centre = DANCE_ZONE_CENTRE
   const group = addGroup(build, {
@@ -3565,10 +3564,14 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
   if (player.active && world.danceAgents.length > 0) {
     const lx = player.x - offsetX
     const lz = player.z - offsetZ
+    // In the RIG's frame, not the world's: the floor is a trapezoid lying at
+    // whatever angle the rig faces, so a world-axis box test round it either
+    // misses the player or fires across half of Party Side.
+    const near = veliToRig(lx, lz)
     floorNear =
-      lx > FLOOR.frontX - PLAYER_NOTICE &&
-      lx < FLOOR.backX + PLAYER_NOTICE &&
-      Math.abs(lz - FLOOR.axisZ) < FLOOR.backHalf + PLAYER_NOTICE
+      near.forward > FLOOR.frontForward - PLAYER_NOTICE &&
+      near.forward < FLOOR.backForward + PLAYER_NOTICE &&
+      Math.abs(near.lateral) < FLOOR.backHalfWidth + PLAYER_NOTICE
     if (floorNear) {
       const floorGroup = world.groups[agents[world.danceAgents[0]].group]
       danceCos = Math.cos(floorGroup.facing)

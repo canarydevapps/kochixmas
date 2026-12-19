@@ -9,7 +9,7 @@
  * placements are data and not literals in a JSX tree.
  *
  * ---------------------------------------------------------------------------
- * DRAW-CALL BUDGET: 3, and no per-frame work at all.
+ * DRAW-CALL BUDGET: 5, and no per-frame work at all.
  *
  *   1. structure  deck slabs, piles, railings, kiosk, awning, benches,
  *                 bollards and pontoon tanks, merged into one vertex-coloured
@@ -18,6 +18,11 @@
  *                 canopy liner, the sign face, the deck-edge strip — as a
  *                 second mesh with a high emissive and tone mapping off.
  *   3. lamps      one additive Points system for the bulbs themselves.
+ *   4-5. signs    the two bilingual gate boards. They cannot join the merged
+ *                 meshes — those are vertex-coloured and these carry painted
+ *                 lettering on a canvas texture — so two quads it is. They
+ *                 came across with `marine/boatjetty` when the two piers were
+ *                 merged into this one.
  *
  * NO three.js LIGHTS, the same rule the rest of the marine modules keep. A
  * light here would cost every other lit surface in the scene a slot.
@@ -34,6 +39,8 @@ import {
   AdditiveBlending,
   CanvasTexture,
   Color,
+  DoubleSide,
+  SRGBColorSpace,
   type BufferGeometry,
   type Mesh,
   type MeshStandardMaterial,
@@ -50,6 +57,8 @@ import {
   APRON_HALF_WIDTH,
   DECK_Y,
   GANGWAY_WIDTH,
+  GATE_SIGN_BOARDS,
+  GATE_SIGN_LINES,
   JETTY_AXIS,
   JETTY_BENCHES,
   JETTY_BOLLARDS,
@@ -407,6 +416,50 @@ function platformParts(): { structure: Part[]; glow: Part[] } {
  * and the fix is `jettyShare`, not a row of boxes here.
  */
 
+/* -------------------------------------------------------- the sign ----- */
+
+/**
+ * The painted gate board, as a canvas.
+ *
+ * Plain lettering only, the rule `shops/signAtlas.ts` keeps: a place name on an
+ * enamel-on-ply board and nothing more. Malayalam first in the font stack as
+ * well as first on the board — the fallbacks run down to a generic sans, so a
+ * device with no Malayalam face still paints the English line rather than a row
+ * of boxes over the whole sign.
+ *
+ * ONE texture for both boards. Two quads share it, which is why this is a
+ * module-level cache and not a per-instance one.
+ */
+let signSprite: Texture | null = null
+function signTexture(): Texture | null {
+  if (signSprite) return signSprite
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 512
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.fillStyle = '#123f4a'
+  ctx.fillRect(0, 0, 512, 128)
+  ctx.strokeStyle = GLOW.sign
+  ctx.globalAlpha = 0.5
+  ctx.lineWidth = 4
+  ctx.strokeRect(8, 8, 496, 112)
+  ctx.globalAlpha = 1
+  ctx.fillStyle = '#ffeec6'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font =
+    '700 46px "Noto Sans Malayalam", "Manjari", "Nirmala UI", "Segoe UI", sans-serif'
+  ctx.fillText(GATE_SIGN_LINES[0], 256, 42, 460)
+  ctx.font = '700 38px "Segoe UI", "Noto Sans", sans-serif'
+  ctx.fillText(GATE_SIGN_LINES[1], 256, 92, 460)
+  const texture = new CanvasTexture(canvas)
+  texture.colorSpace = SRGBColorSpace
+  signSprite = texture
+  return signSprite
+}
+
 /* ------------------------------------------------------------- lamps ---- */
 
 let lampSprite: Texture | null = null
@@ -436,6 +489,7 @@ export default function JettyPier({ night }: JettyPierProps) {
   const glowRef = useRef<Mesh>(null)
   const lampsRef = useRef<Points>(null)
   const sprite = useMemo(() => lampTexture(), [])
+  const board = useMemo(() => signTexture(), [])
 
   const built = useMemo(() => {
     const { structure, glow } = platformParts()
@@ -560,6 +614,39 @@ export default function JettyPier({ night }: JettyPierProps) {
           opacity={0.14 + 0.86 * night}
         />
       </points>
+
+      {/*
+        The gate boards. Two quads, one material, one texture, and `DoubleSide`
+        so the pair reads from the promenade and from the water without a third.
+        They are NOT part of the glow mesh: a sign that glows at noon looks like
+        a screen, so this one lifts after dark and sits nearly flat by day.
+
+        Two extra draw calls on top of the three merged meshes, which is the
+        honest cost of painted lettering: a texture cannot be merged into a
+        vertex-coloured mesh.
+      */}
+      {GATE_SIGN_BOARDS.map((sign, i) => {
+        const at = fromJettyFrame(sign.s, sign.t)
+        return (
+          <mesh
+            key={i}
+            position={[at[0], sign.y, at[1]]}
+            rotation={[0, DECK_YAW + (sign.facing > 0 ? 0 : Math.PI), 0]}
+          >
+            <planeGeometry args={[sign.width, sign.height]} />
+            <meshStandardMaterial
+              map={board ?? null}
+              side={DoubleSide}
+              transparent={false}
+              roughness={0.7}
+              toneMapped={false}
+              emissive={GLOW.sign}
+              emissiveIntensity={0.08 + 0.5 * night}
+              emissiveMap={board ?? null}
+            />
+          </mesh>
+        )
+      })}
     </group>
   )
 }
@@ -597,7 +684,13 @@ export function jettyPierBudget(): {
   const { structure, glow } = platformParts()
   const structureGeometry = merge(structure)
   const glowGeometry = merge(glow)
-  const triangles = triangleCount(structureGeometry) + triangleCount(glowGeometry)
+  const triangles =
+    triangleCount(structureGeometry) +
+    triangleCount(glowGeometry) +
+    // The two gate boards. They are quads outside the merge, so `triangleCount`
+    // over the merged meshes cannot see them and the number would otherwise be
+    // four triangles short of what is actually submitted.
+    GATE_SIGN_BOARDS.length * 2
 
   const bounds = {
     minX: Infinity,
@@ -638,7 +731,8 @@ export function jettyPierBudget(): {
   structureGeometry.dispose()
   glowGeometry.dispose()
   return {
-    drawCalls: 3,
+    // 3 merged meshes plus the two painted gate boards; see the header.
+    drawCalls: 5,
     triangles,
     lamps: JETTY_LAMPS.length,
     piles: JETTY_PILES.length,

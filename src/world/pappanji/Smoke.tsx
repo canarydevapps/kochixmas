@@ -10,7 +10,7 @@ import {
   Vector3,
 } from 'three'
 import { createRng } from '../layout'
-import { EFFIGY_HEIGHT, SMOKE_EMISSION_END, burnStateAt } from './burn'
+import { EFFIGY_HEIGHT, EFFIGY_SCALE, SMOKE_EMISSION_END, burnStateAt } from './burn'
 import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
 
 /*
@@ -110,11 +110,15 @@ const vertexShader = /* glsl */ `
     // Released from wherever the fire had reached when this wisp was born:
     // early smoke comes off the boots, later smoke off the whole figure. Tied
     // to the birth time rather than randomly, so the plume grows up the body.
-    float reach = min(aBirth * 0.75, ${EFFIGY_HEIGHT.toFixed(1)});
+    // 0.75 m/s of char front was right for a 16.4 m figure, which it cleared in
+    // about 22 s. At triple height the SAME 0.75 would have the plume still
+    // coming off the knees when the hat is alight -- the rate is scaled so the
+    // smoke's reach keeps pace with the burn front it is supposed to follow.
+    float reach = min(aBirth * ${(0.75 * EFFIGY_SCALE).toFixed(2)}, ${EFFIGY_HEIGHT.toFixed(2)});
     vec3 origin = vec3(
-      (aSeed - 0.5) * 3.4,
-      1.0 + fract(aSeed * 7.3) * reach,
-      (fract(aSeed * 13.1) - 0.5) * 3.4
+      (aSeed - 0.5) * ${(3.4 * EFFIGY_SCALE).toFixed(2)},
+      ${EFFIGY_SCALE.toFixed(1)} + fract(aSeed * 7.3) * reach,
+      (fract(aSeed * 13.1) - 0.5) * ${(3.4 * EFFIGY_SCALE).toFixed(2)}
     );
 
     vec3 displaced = origin + vec3(0.0, lift, 0.0) + drift + curl;
@@ -211,11 +215,12 @@ export default function Smoke({ wind = INLAND_WIND, burnSeconds = IDLE_T }: Smok
       births[i] = birth
       // Minutes, not seconds. This is the "hangs around for a long time" part.
       lives[i] = 70 + rng() * 170
-      rises[i] = 14 + rng() * 26
+      // A column three times as tall lifts its smoke three times as far.
+      rises[i] = (14 + rng() * 26) * EFFIGY_SCALE
       spreads[i] = 1.5 + rng() * 4.5
       // ~0.29 m of world width per unit, expanding up to 2.75x over its life:
       // a wisp that starts 4 m across and ends as a 25 m smudge.
-      sizes[i] = 13 + rng() * 15
+      sizes[i] = (13 + rng() * 15) * EFFIGY_SCALE
       positions[i * 3 + 1] = 10
     }
 
@@ -229,7 +234,12 @@ export default function Smoke({ wind = INLAND_WIND, burnSeconds = IDLE_T }: Smok
     geom.setAttribute('aSize', new BufferAttribute(sizes, 1))
     // The plume ends up a long way downwind, so the bounds have to cover the
     // whole drift. Positions in the buffer are meaningless to the shader.
-    geom.boundingSphere = new Sphere(new Vector3(60, 40, 180), 420)
+    // Scaled with the plume. Positions in the buffer are meaningless to the
+    // shader, so this is the only statement of where the smoke actually is.
+    geom.boundingSphere = new Sphere(
+      new Vector3(60, 40 * EFFIGY_SCALE, 180),
+      420 * EFFIGY_SCALE,
+    )
 
     // Wind starts at zero and is written from the prop every frame below, so
     // changing the breeze never rebuilds nine hundred particles.

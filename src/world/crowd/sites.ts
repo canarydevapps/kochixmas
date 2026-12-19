@@ -15,7 +15,7 @@
  *
  * NOTHING HERE INVENTS A POSITION. The bridge corridor comes from `BRIDGE_NAV`,
  * the jetty from `JETTY_NAV`, the water from `WATER_RINGS`, the land from
- * `LAND_SQUARE` and the promenade from the walkway's own published corridor.
+ * `onLand` and the promenade from the walkway's own published corridor.
  * Candidate spots are GENERATED from an axis and then FILTERED by the owning
  * module's own predicate (`inBridgeCorridor`, `inJettyFootprint`), so when a
  * parallel agent moves a ramp or widens a pier the people move with it instead
@@ -38,12 +38,12 @@ import {
 import {
   BRIDGE_NAV,
   JETTY_NAV,
-  LAND_SQUARE,
   bridgeHeightAt,
   inBridgeCorridor,
   inJettyFootprint,
   inWater,
   jettyHeightAt,
+  onLand,
 } from '../navigation/festivalSolids'
 
 /* -------------------------------------------------------------------------- */
@@ -90,8 +90,19 @@ export function standingSurfaceY(x: number, z: number): number | null {
     const deck = jettyHeightAt(x, z)
     if (deck !== null) return deck
   }
-  if (x < LAND_SQUARE.minX || x > LAND_SQUARE.maxX) return null
-  if (z < LAND_SQUARE.minZ || z > LAND_SQUARE.maxZ) return null
+  /*
+   * `onLand`, not the bounding box. The land has its own shoreline since
+   * `city/extent.ts` landed, and `LAND_SQUARE` is that shoreline's BOUNDING
+   * BOX: it reaches up to 18 m past the water on three sides. Agents are placed
+   * by sampling and then filtered by this very function, so a box here would
+   * not merely let one walk out -- it would SPAWN people standing on the sea
+   * off every shore.
+   *
+   * It costs no more than the test it replaces in the common case: `onLand`
+   * rejects on the same outer box and accepts on an inner one, and only pays
+   * for the polygon in the strip between the two, which almost no agent is in.
+   */
+  if (!onLand(x, z)) return null
   if (inWater(x, z)) return null
   return 0
 }

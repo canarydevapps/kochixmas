@@ -3,31 +3,72 @@
  * it. The crowd simulation is another agent's; this module is the only thing
  * either side has to agree on.
  *
- * COORDINATES — everything here is WORLD metres, not rig-local:
- *   1 unit = 1 metre, origin = Parade Ground centre, +x = east, +z = south.
- *   Veli Ground (OSM way/90344043) spans x 220.5..368.2, z 1490.6..1752.0.
+ * COORDINATES — everything exported here is VELI-FRAME metres, which is the
+ * frame `Scene.tsx` mounts this cluster in:
+ *   1 unit = 1 metre, +x = east, +z = south.
  *   The great rain tree stands at RAIN_TREE_CENTRE with a 34.6 m half-spread.
+ * The scene carries the whole cluster onto the composed site with one offset,
+ * `TREE - RAIN_TREE_CENTRE`; `fromWorld()` below is that same offset inverted,
+ * and it is the ONLY place in this file that knows about it.
  *
- * This setup occupies the strip WEST of the tree. Its western edge is set by the
- * real park boundary, which is not axis-aligned: the outline runs
- * (220.5, 1495.6) -> (235.2, 1570.3) -> (242.9, 1743.8), so across our z range
- * the fence sits at x ~229 (z 1540) to x ~237 (z 1615). Nothing we place goes
- * west of x = 239, which clears the fence everywhere in the strip.
+ * ## THE SETUP IS ON PARTY SIDE NOW, NOT BESIDE THE TREE
  *
- * CANOPY CLEARANCE — the crown reaches 34.6 m from the trunk and its rim hangs
- * between 6.97 m and 10.56 m above the ground, so anything taller than ~7 m
- * inside that radius punches through it. The rig is deliberately parked
- * RIG_OFFSET_FROM_TREE = 52.9 m west of the trunk, 18.3 m clear of the crown,
- * which is what lets it stand 12.85 m tall without fouling anything. The BACK
- * of the dance floor does run under the rim, which is intended: see
- * DANCE_ZONE_POLYGON.
+ * It used to stand `RIG_OFFSET_FROM_TREE = (-52.9, 0.2)` — 52.9 m due west of
+ * the trunk — facing east at the tree, with the back of its floor under the
+ * canopy rim. That whole paragraph of reasoning (canopy clearance, the park
+ * fence at x ~229, beams raking in under the crown) described the OLD site and
+ * is gone with it.
+ *
+ * The setup now stands on PARTY SIDE: the land across the canal, reached by
+ * the arch bridge, on the ground the play park vacated. TREE SIDE — the tree,
+ * the palm walkway, the stalls — keeps nothing of it at all.
+ *
+ * ## WHY THE ANCHOR IS DERIVED AND NOT TYPED
+ *
+ * `RIG_ORIGIN` is solved from three published facts and nothing else:
+ *
+ *   1. `BRIDGE_FOOT` — the far (Party Side) foot of the arch bridge's
+ *      approach, from `composition.BRIDGE` and the bridge module's own
+ *      `deckLength()` / `APPROACH_LENGTH`. Everyone arrives here.
+ *   2. `LANE_LENGTH` — the clear walking lane the brief requires between that
+ *      foot and the back of the crowd.
+ *   3. `WATER_BANK_X` — where the backwaters actually start, read off
+ *      `composition.OPEN_WATER` across the floor's own z band.
+ *
+ * So: the floor's BACK edge sits one lane length up-frame of the bridge foot,
+ * the deck sits one floor-depth beyond that, and the whole thing is pushed
+ * west only as far as the water bank forces it. Re-span the bridge, move it
+ * down-frame again, or redraw the backwaters, and this corner follows without
+ * anyone editing a number.
+ *
+ * This project has been bitten twice by hand-copied constants: a bridge deck
+ * height that walked the player 2.4 m above the handrails with every test
+ * green, and a market LOD that compared survey metres against world metres so
+ * no vendor was ever drawn. Hence: no literals that are somebody else's fact.
+ *
+ * ## THE RIG IS ROTATED NOW
+ *
+ * `RIG_YAW` was zero by construction and every consumer quietly relied on it:
+ * the footprint was an axis-aligned box, the floor was "x is depth, z is
+ * across", `DANCE_ZONE_CENTRE[0] + 24` was "behind the floor". The brief needs
+ * the stage FACING THE BRIDGE AND THE CANAL, so the rig is turned a quarter
+ * turn to look down-frame (world +z, south) and those assumptions are now
+ * wrong.
+ *
+ * Rather than leave them to fail silently, this module now publishes the rig
+ * FRAME itself — `rigToVeli` / `veliToRig`, forward and lateral metres — and
+ * every derived position goes through it. Consumers that used to decompose the
+ * polygon by component read the frame instead. `FLOOR` below is the floor in
+ * that frame and is the single description of its shape.
  *
  * NOTHING IN THIS FILE MAY CHANGE WITHOUT TELLING THE OTHER TWO SYSTEMS. The
  * crowd layer (`world/crowd/behaviours.ts`) and the navigation layer
  * (`world/navigation/veliSite.ts`) both read these numbers; the rig is built to
- * fit them, not the other way round. The one value that has moved since the
- * contract was first published is RIG_MAX_HEIGHT — see the note on it.
+ * fit them, not the other way round.
  */
+
+import { APPROACH_LENGTH, DEFAULT_SPAN, deckLength } from '../../marine/bridge/bridgeGeometry'
+import { BRIDGE, OPEN_WATER, TREE as TREE_WORLD } from '../../marine/composition'
 
 export type Vec2 = readonly [number, number]
 
@@ -40,9 +81,11 @@ const smoothstep01 = (v: number): number => {
 /* ------------------------------------------------------------------ rig --- */
 
 /**
- * The rain tree, surveyed. Everything here is derived from it rather than from
- * absolute numbers, so if the trunk is re-surveyed again the whole corner moves
- * with it instead of drifting apart.
+ * The rain tree, surveyed. Still here because the world's whole Veli frame is
+ * pinned to it and because `fromWorld` below is defined as the difference
+ * between this and the tree's composed world position.
+ *
+ * It is NO LONGER what the rig is placed relative to. See the file header.
  */
 export const RAIN_TREE_CENTRE: Vec2 = [294.9, 1576.8]
 
@@ -51,142 +94,387 @@ export const CANOPY_HALF_SPREAD = 34.6
 export const CANOPY_RIM_MIN_HEIGHT = 6.97
 
 /**
- * Where the rig stands relative to the trunk: 52.9 m due west, on the tree's own
- * z line.
- *
- * WEST, because the park east of the tree is the playground. ON THE Z LINE, so
- * the setup faces the trunk square on and the moving beams sweep straight up the
- * dance floor and in under the crown — the shot the whole corner exists for.
- * 52.9 m, because that is 18.3 m clear of the 34.6 m crown: the 4.55 m truss and
- * the 2.9 m speaker stacks are nowhere near the 6.97 m rim.
+ * World frame → Veli frame: the exact inverse of the single offset `Scene.tsx`
+ * carries this cluster by, recomputed from the two numbers it is the
+ * difference of rather than copied. Delete the transform in the scene and this
+ * is the one line to change.
  */
-export const RIG_OFFSET_FROM_TREE: Vec2 = [-52.9, 0.2]
-
-/** Absolute rig origin. Prefer the offset above; this is the resolved value. */
-export const RIG_ORIGIN: Vec2 = [
-  RAIN_TREE_CENTRE[0] + RIG_OFFSET_FROM_TREE[0],
-  RAIN_TREE_CENTRE[1] + RIG_OFFSET_FROM_TREE[1],
+const VELI_FROM_WORLD: Vec2 = [
+  RAIN_TREE_CENTRE[0] - TREE_WORLD[0],
+  RAIN_TREE_CENTRE[1] - TREE_WORLD[1],
 ]
 
-/**
- * The tallest thing in the whole setup, in metres above the ground: the sky-beam
- * fixture in the yoke on top of a tower. Asserted here so a later change to
- * `djLights` that grows the structure shows up as an obviously wrong number next
- * to the clearance figures above.
- *
- * CHANGED from 5.1 when the setup was rebuilt around a 13.2 x 7.2 m LED video
- * wall: the towers went from 4.55 m to 11.6 m, and the top of this figure is
- * the kingpost standing 1.5 m over a tower head to guy the header's cantilever.
- * Nothing in the codebase reads this value — it is here to be checked against
- * the canopy figures by a human — and the clearance still holds with 15.7 m of
- * horizontal margin between the rig's east face and the crown's west rim. Every
- * number below it, including RIG_FOOTPRINT, is UNCHANGED: the rig is wide by
- * cantilevering its header truss and flying its side structure off that
- * cantilever, not by planting more feet.
- */
-export const RIG_MAX_HEIGHT = 12.85
+/** A composed-site world point, in the Veli frame this module publishes in. */
+export function fromWorld(x: number, z: number): Vec2 {
+  return [x + VELI_FROM_WORLD[0], z + VELI_FROM_WORLD[1]]
+}
 
 /**
- * Rig heading in radians, as a Y rotation for a model whose forward is local
- * +X. Zero: the rig faces due east, straight at the tree, so rig-local +x is
- * world +x and rig-local +z is world +z. Everything in `DjSetup` is authored in
- * that frame, which is why no rotation is applied anywhere.
+ * The PARTY SIDE foot of the arch bridge, in the Veli frame: where the far
+ * approach apron meets the bank and the visitor steps off the crossing.
+ *
+ * Derived, not measured off a screenshot. `composition.BRIDGE` is mid-span;
+ * the deck plate reaches `deckLength()/2` either side of it and the apron a
+ * further `APPROACH_LENGTH`. Party Side is up-frame, hence the subtraction.
+ * `navigation/festivalSolids` computes the identical number from the identical
+ * three imports, and the test suite asserts the two agree.
  */
-export const RIG_YAW = 0
+export const BRIDGE_FOOT: Vec2 = fromWorld(
+  BRIDGE[0],
+  BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - APPROACH_LENGTH,
+)
+
+/**
+ * Clear walking lane between the bridge foot and the back of the crowd, metres.
+ *
+ * The brief: "Keep a clear lane from the bridge foot to the crowd, and space
+ * behind the crowd for food stalls." Fourteen metres is about ten seconds at a
+ * walking pace — long enough that stepping off the bridge is arriving
+ * somewhere and not being dropped into a crush, and short enough that the
+ * crowd is plainly the thing you have arrived at. `BRIDGE_LANE` below is the
+ * corridor itself and the navigation sweep asserts it is clear.
+ */
+export const LANE_LENGTH = 14
+
+/**
+ * Half width of that lane. The bridge's own walking corridor is 3.8 m wide
+ * (`BRIDGE_NAV.halfWidth` is 1.90), so 8 m is the crossing opening out into a
+ * field rather than narrowing into one, and it still leaves `BANK_MARGIN` of
+ * dry ground between its east kerb and the backwaters.
+ */
+export const LANE_HALF_WIDTH = 4
+
+/** Metres of dry bank kept between the floor's far corner and the water. */
+const BANK_MARGIN = 4
+
+/**
+ * How far west the backwaters' edge forces us, between two z lines.
+ *
+ * Read off `composition.OPEN_WATER` rather than from the "x = 54" everybody
+ * quotes: that is one vertex of a fourteen-sided ring and it is only the bank
+ * over part of its height. A segment whose z span overlaps the band
+ * contributes its own x over the overlap; the smallest wins.
+ */
+function westWaterEdgeX(zMin: number, zMax: number): number {
+  let edge = Infinity
+  for (let i = 0; i < OPEN_WATER.length; i++) {
+    const a = OPEN_WATER[i]
+    const b = OPEN_WATER[(i + 1) % OPEN_WATER.length]
+    if (!a || !b) continue
+    const lo = Math.min(a[1], b[1])
+    const hi = Math.max(a[1], b[1])
+    if (hi < zMin || lo > zMax) continue
+    // Only the x the segment actually reaches inside the band matters. For the
+    // axis-aligned bank runs this is just the shared x; the general case is
+    // handled so a redrawn, slanted bank is still read correctly.
+    if (a[1] === b[1]) {
+      edge = Math.min(edge, a[0], b[0])
+      continue
+    }
+    const t0 = clamp01((Math.max(zMin, lo) - a[1]) / (b[1] - a[1]))
+    const t1 = clamp01((Math.min(zMax, hi) - a[1]) / (b[1] - a[1]))
+    edge = Math.min(edge, a[0] + (b[0] - a[0]) * t0, a[0] + (b[0] - a[0]) * t1)
+  }
+  return edge
+}
+
+/* --------------------------------------------------------------- floor --- */
+
+/**
+ * The dance floor, in RIG-LOCAL metres: `forward` out from the deck towards the
+ * crowd, `lateral` across. This is the one description of its shape; the world
+ * polygon below is this put through the rig frame.
+ *
+ * A trapezoid, not a rectangle, because that is the shape a pair of speaker
+ * stacks actually throws: 13 m wide pressed against the barricade, fanning to
+ * 30 m at the back, 22 m deep, 473 m² in all. Unchanged by the move — the
+ * floor is a property of the PA, not of the field it stands in.
+ *
+ * `frontForward` is 1.4 m of working space past the barricade at forward 2.6.
+ */
+export const FLOOR = {
+  frontForward: 4.0,
+  backForward: 26.0,
+  frontHalfWidth: 6.5,
+  backHalfWidth: 15.0,
+} as const
+
+/* ---------------------------------------------------------- the anchor --- */
+
+/**
+ * Rig heading, radians, as a Y rotation for a model whose forward is local +X.
+ *
+ * −π/2: the rig faces world +z, which is DOWN-FRAME — at the canal, the bridge
+ * and Tree Side beyond it. That is the brief's requirement and it buys three
+ * things at once: people crossing the bridge walk straight into the back of
+ * the crowd, the crowd between them and the deck faces back over the water,
+ * and the 13.2 m LED wall — the brightest object on site — is square-on to
+ * Tree Side across the channel.
+ *
+ * A QUARTER TURN, NOT AN ARBITRARY ANGLE, AND THAT IS LOAD-BEARING. Four
+ * consumers (`navigation/veliSite`, `navigation/festivalSolids`,
+ * `avatar/camera/festivalObstacles`, `audio/site`) take `RIG_FOOTPRINT` as an
+ * AXIS-ALIGNED box, which is exact only at multiples of π/2. At any other yaw
+ * that box silently inflates to the rotated quad's bounding box and the player
+ * is stopped by a collider with no geometry in it — this project has shipped
+ * that failure once already, as parapet colliders on a bridge approach that
+ * drew no parapets. `RIG_FOOTPRINT_QUAD` is the honest shape, and the test
+ * suite compares the two areas so a future nudge to this angle fails a test
+ * instead of growing an invisible wall.
+ */
+export const RIG_YAW = -Math.PI / 2
 
 /** Deck height of the platform, in metres above the ground. */
 export const RIG_DECK_HEIGHT = 0.9
 
 /**
- * Keep-out box for the rig itself, in world coordinates: platform, speaker
- * stacks, tower feet and ballast, and the banner behind. Nobody should be
- * simulated inside it. Given as min/max because it is axis-aligned at
- * `RIG_YAW = 0`.
+ * Where the rig stands, solved rather than typed.
  *
- * This box is the binding constraint on how the rig is built, not a description
- * of it after the fact. The towers sit at z = ±3.95 rig-local with 0.86 m base
- * plates, so their feet reach ±4.38 against the ±4.4 allowed here, and their
- * ballast is stacked inboard for the same reason. The wide side structure — the
- * header's 3.35 m cantilever, the wing ladders and the line arrays — is FLOWN
- * and touches nothing.
+ * z: the floor's back edge lands `LANE_LENGTH` up-frame of the bridge foot, so
+ * the deck is a further `FLOOR.backForward` beyond it.
+ * x: on the bridge's own axis if the bank allows it, and otherwise exactly as
+ * far west as the water forces and no further — so the lane out of the bridge
+ * still runs into the crowd rather than past its shoulder.
  */
-export const RIG_FOOTPRINT = {
-  minX: 239.6,
-  maxX: 244.6,
-  minZ: 1572.6,
-  maxZ: 1581.4,
-} as const
+export const RIG_ORIGIN: Vec2 = (() => {
+  const z = BRIDGE_FOOT[1] - LANE_LENGTH - FLOOR.backForward
+  // The floor's z band in the Veli frame, which is where the bank matters.
+  const bandMin = z + FLOOR.frontForward
+  const bandMax = z + FLOOR.backForward
+  const bank = westWaterEdgeX(
+    bandMin - VELI_FROM_WORLD[1],
+    bandMax - VELI_FROM_WORLD[1],
+  ) + VELI_FROM_WORLD[0]
+  const x = Math.min(BRIDGE_FOOT[0], bank - FLOOR.backHalfWidth - BANK_MARGIN)
+  return [x, z]
+})()
 
 /**
- * The two speaker stacks, world centres at the ground. Useful for the crowd
- * agent in two ways: nobody stands inside ~1.2 m of a stack, and people in the
- * first few metres directly in front of one shout rather than talk.
+ * Where the rig stands relative to the trunk. DERIVED now, and kept only
+ * because `DjSetup` places its group with it and because "how far is the DJ
+ * from the tree" is the first question anyone asks about this site. It is a
+ * CONSEQUENCE of `RIG_ORIGIN`, not its cause: writing a number here no longer
+ * moves anything.
  */
-export const SPEAKER_STACKS: readonly Vec2[] = [
-  [242.45, 1573.95],
-  [242.45, 1580.05],
+export const RIG_OFFSET_FROM_TREE: Vec2 = [
+  RIG_ORIGIN[0] - RAIN_TREE_CENTRE[0],
+  RIG_ORIGIN[1] - RAIN_TREE_CENTRE[1],
 ]
 
 /**
- * The barricade line. A real ground setup fences off a metre or two in front of
- * the speakers so the stacks do not get pushed over; the front row leans on it.
- * Given as the two end points of the line, world coordinates.
+ * The tallest thing in the whole setup, in metres above the ground: the
+ * sky-beam fixture in the yoke on top of a tower, which is the kingpost
+ * standing 1.5 m over a tower head to guy the header's cantilever.
+ *
+ * It used to be checked against the rain tree's canopy, because the rig stood
+ * 52.9 m from the trunk with the crown's rim 18.3 m away. It is on the far
+ * side of the canal now and there is nothing overhead on Party Side at all, so
+ * the clearance question has gone away rather than been answered. The figure
+ * stays because `avatar/camera/festivalObstacles` raises the camera over it.
+ */
+export const RIG_MAX_HEIGHT = 12.85
+
+/**
+ * Rig frame → Veli frame. `forward` is metres out of the deck towards the
+ * crowd, `lateral` is metres to the DJ's right.
+ *
+ * Written out as the rotation it is rather than hidden behind a matrix, so
+ * that `veliToRig` is visibly its inverse. three.js rotates a point about +Y
+ * by θ to (x cos θ + z sin θ, y, −x sin θ + z cos θ), and the rig's forward is
+ * its local +x — which is why `forward` multiplies the first column.
+ */
+export function rigToVeli(forward: number, lateral: number): Vec2 {
+  const c = Math.cos(RIG_YAW)
+  const s = Math.sin(RIG_YAW)
+  return [
+    RIG_ORIGIN[0] + forward * c + lateral * s,
+    RIG_ORIGIN[1] - forward * s + lateral * c,
+  ]
+}
+
+/** Veli frame → rig frame. The exact inverse of `rigToVeli`. */
+export function veliToRig(x: number, z: number): { forward: number; lateral: number } {
+  const dx = x - RIG_ORIGIN[0]
+  const dz = z - RIG_ORIGIN[1]
+  const c = Math.cos(RIG_YAW)
+  const s = Math.sin(RIG_YAW)
+  return { forward: dx * c - dz * s, lateral: dx * s + dz * c }
+}
+
+/** Unit vector, in the Veli frame, from the deck towards the crowd. */
+export const RIG_FORWARD: Vec2 = (() => {
+  const tip = rigToVeli(1, 0)
+  return [tip[0] - RIG_ORIGIN[0], tip[1] - RIG_ORIGIN[1]]
+})()
+
+/* ------------------------------------------------------------ footprint --- */
+
+/**
+ * The rig's ground footprint in RIG-LOCAL metres: platform, speaker stacks,
+ * tower feet and ballast, and the banner behind.
+ *
+ * This box is the binding constraint on how the rig is built, not a
+ * description of it after the fact. The towers sit at lateral ±3.95 with
+ * 0.86 m base plates, so their feet reach ±4.38 against the ±4.4 allowed here,
+ * and their ballast is stacked inboard for the same reason. The wide side
+ * structure — the header's 3.35 m cantilever, the wing ladders and the line
+ * arrays — is FLOWN and touches nothing.
+ */
+const FOOTPRINT_LOCAL = {
+  minForward: -2.4,
+  maxForward: 2.6,
+  halfLateral: 4.4,
+} as const
+
+/** The footprint as it really is: four corners in the Veli frame, wound. */
+export const RIG_FOOTPRINT_QUAD: readonly Vec2[] = [
+  rigToVeli(FOOTPRINT_LOCAL.minForward, -FOOTPRINT_LOCAL.halfLateral),
+  rigToVeli(FOOTPRINT_LOCAL.maxForward, -FOOTPRINT_LOCAL.halfLateral),
+  rigToVeli(FOOTPRINT_LOCAL.maxForward, FOOTPRINT_LOCAL.halfLateral),
+  rigToVeli(FOOTPRINT_LOCAL.minForward, FOOTPRINT_LOCAL.halfLateral),
+]
+
+/**
+ * Keep-out box for the rig itself, in the Veli frame. Nobody should be
+ * simulated inside it.
+ *
+ * Still given as min/max because four consumers rasterise it that way, and
+ * still EXACT because `RIG_YAW` is a quarter turn — see the note there, and
+ * `RIG_FOOTPRINT_QUAD` above for the shape this is the bounding box of.
+ */
+export const RIG_FOOTPRINT = (() => {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (const [x, z] of RIG_FOOTPRINT_QUAD) {
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
+  }
+  return { minX, maxX, minZ, maxZ } as const
+})()
+
+/**
+ * The two speaker stacks, Veli-frame centres at the ground. Useful for the
+ * crowd agent in two ways: nobody stands inside ~1.2 m of a stack, and people
+ * in the first few metres directly in front of one shout rather than talk.
+ *
+ * Rig-local (0.45, ±3.05), matching `STACK_X` / `STACK_Z` in `rigGeometry`.
+ */
+export const SPEAKER_STACKS: readonly Vec2[] = [
+  rigToVeli(0.45, -3.05),
+  rigToVeli(0.45, 3.05),
+]
+
+/**
+ * The barricade line. A real ground setup fences off a metre or two in front
+ * of the speakers so the stacks do not get pushed over; the front row leans on
+ * it. Given as the two end points of the line, Veli frame.
+ *
+ * Rig-local forward 2.6 — `BARRIER_X` in `rigGeometry` — across the full
+ * footprint width.
  */
 export const BARRIER_LINE: readonly [Vec2, Vec2] = [
-  [244.6, 1572.6],
-  [244.6, 1581.4],
+  rigToVeli(2.6, -FOOTPRINT_LOCAL.halfLateral),
+  rigToVeli(2.6, FOOTPRINT_LOCAL.halfLateral),
 ]
 
 /* ----------------------------------------------------------- dance zone --- */
 
-/** Near edge of the floor: 1.4 m of working space past the barricade. */
-const FRONT_X = 246.0
 /**
- * Far edge. The crown's nearest rim is at x = 260.3, so the back 7.7 m of the
- * floor is UNDER the canopy — deliberately: the rim hangs 6.97 m up, which is
- * four metres of headroom over a dancing crowd, and the reference photographs
- * show the ground used right in under the crown. It also puts the back rows
- * directly beneath the patch of canopy the moving heads rake, which is the best
- * place on the floor to stand.
- */
-const BACK_X = 268.0
-/** The floor is symmetric about the rig's own z line. */
-const AXIS_Z = 1577.0
-/** Half width at the barricade — the crush in front of the decks. */
-const FRONT_HALF_WIDTH = 6.5
-/** Half width at the back — the floor fans out as the sound spreads. */
-const BACK_HALF_WIDTH = 15.0
-
-/**
- * The dance floor, as a closed convex quadrilateral in world [x, z], wound in
- * order front-left, back-left, back-right, front-right.
+ * The dance floor, as a closed convex quadrilateral in Veli-frame [x, z],
+ * wound front-left, back-left, back-right, front-right — the same winding it
+ * has always had, because a rotation preserves winding.
  *
- * It is a trapezoid, not a rectangle, because that is the shape a pair of
- * speaker stacks actually throws: 13 m wide pressed against the barricade,
- * fanning to 30 m at the back, 22 m deep. 473 m² in all.
- *
- * Entirely inside the real park polygon and inside the zone assigned to this
- * setup (x 225..272, z 1540..1615). It stops 26.9 m short of the trunk, so no
- * part of it fouls the tree itself, but its back third does sit under the
- * overhanging rim — see BACK_X.
+ * Shape and area are `FLOOR`'s; only the frame has changed. The back of the
+ * floor no longer sits under the rain tree's canopy, because the canopy is
+ * across the water: what is behind the back rows now is the lane out of the
+ * bridge and the food stalls flanking it.
  */
 export const DANCE_ZONE_POLYGON: readonly Vec2[] = [
-  [FRONT_X, AXIS_Z - FRONT_HALF_WIDTH], // 246.0, 1570.5
-  [BACK_X, AXIS_Z - BACK_HALF_WIDTH], //  268.0, 1562.0
-  [BACK_X, AXIS_Z + BACK_HALF_WIDTH], //  268.0, 1592.0
-  [FRONT_X, AXIS_Z + FRONT_HALF_WIDTH], // 246.0, 1583.5
+  rigToVeli(FLOOR.frontForward, -FLOOR.frontHalfWidth),
+  rigToVeli(FLOOR.backForward, -FLOOR.backHalfWidth),
+  rigToVeli(FLOOR.backForward, FLOOR.backHalfWidth),
+  rigToVeli(FLOOR.frontForward, FLOOR.frontHalfWidth),
 ]
 
 /** Area of the floor in square metres (trapezoid, exact). */
 export const DANCE_ZONE_AREA =
-  (FRONT_HALF_WIDTH + BACK_HALF_WIDTH) * (BACK_X - FRONT_X)
+  (FLOOR.frontHalfWidth + FLOOR.backHalfWidth) * (FLOOR.backForward - FLOOR.frontForward)
 
 /** Centroid of the floor — a reasonable place to aim a camera or a beam. */
-export const DANCE_ZONE_CENTRE: Vec2 = [
-  FRONT_X + ((BACK_X - FRONT_X) * (FRONT_HALF_WIDTH + 2 * BACK_HALF_WIDTH)) /
-    (3 * (FRONT_HALF_WIDTH + BACK_HALF_WIDTH)),
-  AXIS_Z,
-]
+export const DANCE_ZONE_CENTRE: Vec2 = rigToVeli(
+  FLOOR.frontForward +
+    ((FLOOR.backForward - FLOOR.frontForward) *
+      (FLOOR.frontHalfWidth + 2 * FLOOR.backHalfWidth)) /
+      (3 * (FLOOR.frontHalfWidth + FLOOR.backHalfWidth)),
+  0,
+)
+
+/**
+ * The clear lane the brief asks for: bridge foot to the back of the crowd,
+ * nothing in it.
+ *
+ * Published as a polygon so the navigation sweep can walk it rather than take
+ * anyone's word. It is centred on the bridge's own axis, which is NOT the
+ * rig's axis when the bank has pushed the rig west — that offset is real and
+ * is exactly why the lane is published separately instead of being assumed to
+ * run up the floor's centre line.
+ */
+export const BRIDGE_LANE: readonly Vec2[] = (() => {
+  const nearZ = BRIDGE_FOOT[1]
+  const farZ = BRIDGE_FOOT[1] - LANE_LENGTH
+  return [
+    [BRIDGE_FOOT[0] - LANE_HALF_WIDTH, nearZ],
+    [BRIDGE_FOOT[0] - LANE_HALF_WIDTH, farZ],
+    [BRIDGE_FOOT[0] + LANE_HALF_WIDTH, farZ],
+    [BRIDGE_FOOT[0] + LANE_HALF_WIDTH, nearZ],
+  ]
+})()
+
+/**
+ * Ground reserved behind the crowd for food stalls, Veli frame.
+ *
+ * The brief asks for "space behind the crowd for food stalls". This module
+ * does not place stalls — `world/shops` does, and it is another owner's — so
+ * what is published here is the GROUND, as two aprons flanking `BRIDGE_LANE`
+ * between the bridge foot and the back of the floor. Keeping them either side
+ * of the lane rather than across it is what keeps the lane clear.
+ */
+export const STALL_APRONS: readonly (readonly Vec2[])[] = (() => {
+  const nearZ = BRIDGE_FOOT[1]
+  const farZ = BRIDGE_FOOT[1] - LANE_LENGTH
+  const bank =
+    westWaterEdgeX(farZ - VELI_FROM_WORLD[1], nearZ - VELI_FROM_WORLD[1]) +
+    VELI_FROM_WORLD[0] -
+    BANK_MARGIN
+  // Two candidates, one either side of the lane, each trimmed to the land that
+  // is there. ONLY THE WEST ONE SURVIVES, and it is worth saying why rather
+  // than silently returning one polygon: the bridge lands near the EAST edge
+  // of Party Side, and between the lane's east kerb and the backwaters there
+  // are `BANK_MARGIN` metres and no more. A stall row east of the lane would
+  // be a row of stalls in the water. Party Side opens out to the west, which
+  // is where the floor and the stalls both go.
+  const candidates: { minX: number; maxX: number }[] = [
+    { minX: BRIDGE_FOOT[0] - LANE_HALF_WIDTH - 13, maxX: BRIDGE_FOOT[0] - LANE_HALF_WIDTH },
+    { minX: BRIDGE_FOOT[0] + LANE_HALF_WIDTH, maxX: bank },
+  ]
+  const out: Vec2[][] = []
+  for (const { minX, maxX } of candidates) {
+    // A stall pitch is 3 m deep with a metre of counter in front of it, so
+    // anything under 4 m of width cannot hold one and is not published.
+    if (maxX - minX < 4) continue
+    out.push([
+      [minX, nearZ],
+      [minX, farZ],
+      [maxX, farZ],
+      [maxX, nearZ],
+    ])
+  }
+  return out
+})()
 
 /** Point-in-polygon, for a crowd agent that wants to reject a sampled point. */
 export function isOnDanceFloor(x: number, z: number): boolean {
@@ -203,6 +491,35 @@ export function isOnDanceFloor(x: number, z: number): boolean {
     }
   }
   return inside
+}
+
+/**
+ * Half width of the floor at a given depth into it, rig-local metres. The one
+ * place the trapezoid's taper is computed; `danceIntensityAt`, the sampler and
+ * the crowd layer's clamp all read it.
+ */
+export function floorHalfWidthAt(forward: number): number {
+  const depth = clamp01(
+    (forward - FLOOR.frontForward) / (FLOOR.backForward - FLOOR.frontForward),
+  )
+  return FLOOR.frontHalfWidth + (FLOOR.backHalfWidth - FLOOR.frontHalfWidth) * depth
+}
+
+/**
+ * Pull a point onto the floor, keeping `margin` metres inside its edge.
+ * Returns Veli-frame [x, z]. Lives here rather than in the crowd layer because
+ * it has to agree with `isOnDanceFloor` exactly, and because the crowd layer's
+ * old copy worked by clamping x and z separately — which was only ever correct
+ * while the rig was axis-aligned.
+ */
+export function clampOntoDanceFloor(x: number, z: number, margin = 0): Vec2 {
+  const { forward, lateral } = veliToRig(x, z)
+  const lo = FLOOR.frontForward + margin
+  const hi = FLOOR.backForward - margin
+  const f = forward < lo ? lo : forward > hi ? hi : forward
+  const half = Math.max(floorHalfWidthAt(f) - margin, 0)
+  const l = lateral > half ? half : lateral < -half ? -half : lateral
+  return rigToVeli(f, l)
 }
 
 /**
@@ -268,10 +585,12 @@ export const YAW_FORWARD_X_OFFSET = -Math.PI / 2
  * arm raising and step rate.
  */
 export function danceIntensityAt(x: number, z: number): number {
-  const depth = clamp01((x - FRONT_X) / (BACK_X - FRONT_X))
+  const { forward, lateral } = veliToRig(x, z)
+  const depth = clamp01(
+    (forward - FLOOR.frontForward) / (FLOOR.backForward - FLOOR.frontForward),
+  )
   // Falls off with depth, and also towards the wings where the sound is weaker.
-  const halfWidth = FRONT_HALF_WIDTH + (BACK_HALF_WIDTH - FRONT_HALF_WIDTH) * depth
-  const across = clamp01(Math.abs(z - AXIS_Z) / halfWidth)
+  const across = clamp01(Math.abs(lateral) / floorHalfWidthAt(forward))
   return clamp01((1 - 0.6 * depth) * (1 - 0.3 * across * across))
 }
 
@@ -280,16 +599,16 @@ export function danceIntensityAt(x: number, z: number): number {
  * crowd packs — the front fills first and stays fullest.
  *
  * Pass a deterministic RNG (`createRng` from `world/layout`) so the floor is the
- * same on every reload. Returns world [x, z].
+ * same on every reload. Returns Veli-frame [x, z].
  */
 export function sampleDanceFloorPoint(rng: () => number): Vec2 {
-  // Square-rooted towards the front: more samples land near FRONT_X.
+  // Square-rooted towards the front: more samples land near the barricade.
   const depth = Math.pow(rng(), 1.7)
-  const x = FRONT_X + (BACK_X - FRONT_X) * depth
-  const halfWidth = FRONT_HALF_WIDTH + (BACK_HALF_WIDTH - FRONT_HALF_WIDTH) * depth
+  const forward = FLOOR.frontForward + (FLOOR.backForward - FLOOR.frontForward) * depth
+  const halfWidth = floorHalfWidthAt(forward)
   // Two rolls averaged: a gentle centre bias, because people face the decks.
   const across = rng() + rng() - 1
-  return [x, AXIS_Z + across * halfWidth]
+  return rigToVeli(forward, across * halfWidth)
 }
 
 /**
@@ -301,18 +620,28 @@ export const DANCE_ZONE = {
   area: DANCE_ZONE_AREA,
   centre: DANCE_ZONE_CENTRE,
   treeCentre: RAIN_TREE_CENTRE,
+  bridgeFoot: BRIDGE_FOOT,
+  lane: BRIDGE_LANE,
+  stallAprons: STALL_APRONS,
   rigOrigin: RIG_ORIGIN,
   rigOffsetFromTree: RIG_OFFSET_FROM_TREE,
   rigYaw: RIG_YAW,
+  rigForward: RIG_FORWARD,
   rigMaxHeight: RIG_MAX_HEIGHT,
   rigFootprint: RIG_FOOTPRINT,
+  rigFootprintQuad: RIG_FOOTPRINT_QUAD,
   speakerStacks: SPEAKER_STACKS,
   barrier: BARRIER_LINE,
   articulatedBudget: ARTICULATED_BUDGET,
   contains: isOnDanceFloor,
+  clampOnto: clampOntoDanceFloor,
   densityForPhase: crowdDensityForPhase,
   suggestedCount: suggestedCrowdCount,
   tierSplit: crowdTierSplit,
+  toRig: veliToRig,
+  fromRig: rigToVeli,
+  floor: FLOOR,
+  halfWidthAt: floorHalfWidthAt,
   yawTowardsRig,
   intensityAt: danceIntensityAt,
   samplePoint: sampleDanceFloorPoint,

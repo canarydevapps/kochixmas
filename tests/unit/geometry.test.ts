@@ -27,7 +27,7 @@ import {
   expectUnitNormals,
 } from '../helpers/numeric'
 
-import { BRIDGE, CHANNEL, WALKWAY } from '../../src/world/marine/composition'
+import { BRIDGE, CHANNEL, CHANNEL_WIDTH, WALKWAY } from '../../src/world/marine/composition'
 // The pedestrian contract, so the geometry can be measured against the thing
 // that walks on it rather than only against itself.
 import { BRIDGE_NAV, BRIDGE_APPROACH_FEET, bridgeHeightAt } from '../../src/world/navigation'
@@ -57,13 +57,28 @@ import {
 
 import {
   ABUTMENT_OVERLAP,
+  ARCH_LEAN,
+  ARCH_TUBE_RADIUS,
+  CROSSING_FRACTION_OF_RISE,
+  DECK_CAMBER_RISE,
   DEFAULT_ARCH_RISE,
+  DEFAULT_DECK_WIDTH,
   DEFAULT_SPAN,
+  REFERENCE_PAINT,
+  REFERENCE_RATIOS,
+  STAYS_PER_ARCH_FACE,
+  SURVEY_SPAN,
+  archCrossingStations,
+  archCrossingY,
   archHeightAt,
-  archOffsetZ,
+  archLandmarks,
   archPoint,
+  archSpringingZ,
+  archTipZ,
+  archCentreline,
   bridgeBoundingSphere,
   bridgeReflectors,
+  bridgeSurfaceY,
   buildDeckGeometry,
   buildGlowGeometry,
   buildLightPoints,
@@ -77,11 +92,11 @@ import {
   createPainter,
   deckLength,
   deckSurfaceY,
-  hangerStations,
   lightPointCount,
   navigationClearance,
   resolveDims,
   ribStations,
+  stayStations,
   sweepTube,
   walkableWidth,
   waterPoolSize,
@@ -889,29 +904,229 @@ describe('paving.buildPavingTexture', () => {
  * ================================================================== */
 
 describe('bridgeGeometry pure functions', () => {
-  it('resolves dimensions to the surveyed defaults', () => {
+  /*
+   * EVERY DIMENSION IS A RATIO OF THE SPAN, and the span is the canal's.
+   *
+   * This block is the reason the suite can be trusted after a re-cut of the
+   * channel: it asserts the PROPORTIONS off the reference sheet rather than the
+   * metres they happen to come to today, so widening the canal cannot quietly
+   * change the shape of the bridge. The metre figures are still shown, in the
+   * assertion messages, because somebody reading a failure wants both.
+   */
+  it('derives every dimension as a ratio of the canal span', () => {
     const dims = resolveDims()
-    expect(dims).toEqual({ span: 25.9, archRise: 20, deckHeight: 2.4, deckWidth: 4.2 })
+    const S = dims.span
+    const ground = deckSurfaceY(dims.deckHeight)
+
+    // The span is MEASURED off composition.CHANNEL, not typed here...
+    expect(S).toBeCloseTo(CHANNEL_WIDTH, 12)
+    // ...and it reconciles with the surveyed span of the real bridge.
+    expect(Math.abs(S - SURVEY_SPAN), 'canal and survey disagree').toBeLessThan(0.2)
+
+    expect(dims.archRise / S).toBeCloseTo(REFERENCE_RATIOS.archTip, 9)
+    expect((archCrossingY(dims) - ground) / S).toBeCloseTo(REFERENCE_RATIOS.archCrossing, 9)
+    expect(dims.deckWidth / S).toBeCloseTo(REFERENCE_RATIOS.deckWidth, 9)
+    expect((2 * ARCH_TUBE_RADIUS) / S).toBeCloseTo(REFERENCE_RATIOS.archTubeDiameter, 9)
+    expect(DECK_CAMBER_RISE / S).toBeCloseTo(REFERENCE_RATIOS.deckCamber, 9)
+
+    // The crossing is below the tips, which is what leaves something to splay.
+    expect(CROSSING_FRACTION_OF_RISE).toBeLessThan(1)
+    expect(archCrossingY(dims)).toBeLessThan(ground + dims.archRise)
+
+    // And the sheet's own confidence band on the stays is respected.
+    expect(STAYS_PER_ARCH_FACE).toBeGreaterThanOrEqual(14)
+    expect(STAYS_PER_ARCH_FACE).toBeLessThanOrEqual(20)
+
+    // A different span scales the whole structure and keeps every ratio.
+    const wide = resolveDims({ span: 60, archRise: REFERENCE_RATIOS.archTip * 60 })
+    expect(wide.archRise / wide.span).toBeCloseTo(REFERENCE_RATIOS.archTip, 9)
     expect(resolveDims({ span: 40 })).toEqual({ ...dims, span: 40 })
-    expect(DEFAULT_SPAN).toBe(25.9)
-    expect(DEFAULT_ARCH_RISE).toBe(20)
+  })
+
+  it('keeps the deck FLAT, with the measured camber recorded and not applied', () => {
+    /*
+     * The sheet measures a 0.025 S camber. It is deliberately not built: the
+     * walked surface is published to navigation, the crowd and the footstep
+     * audio as a plane, and cambering the drawing alone is the exact defect
+     * this module is worst for. The number is kept so a person can resolve it.
+     * DO NOT "fix" this test by cambering the deck here only.
+     */
+    expect(DECK_CAMBER_RISE).toBeGreaterThan(0)
+    const dims = resolveDims()
+    const deckTop = deckSurfaceY(dims.deckHeight)
+    for (const x of [-15, -8, -3, 0, 3, 8, 15]) {
+      expect(bridgeSurfaceY(dims, x)).toBe(deckTop)
+    }
   })
 
   it('derives the published scalars', () => {
+    const dims = resolveDims()
     expect(deckSurfaceY()).toBe(2.4)
-    expect(walkableWidth()).toBeCloseTo(3.8, 12)
-    expect(archOffsetZ()).toBeCloseTo(2.55, 12)
-    expect(deckLength()).toBeCloseTo(31.1, 12)
+    expect(walkableWidth()).toBeCloseTo(DEFAULT_DECK_WIDTH - 0.4, 12)
     expect(deckLength()).toBeCloseTo(DEFAULT_SPAN + 2 * ABUTMENT_OVERLAP, 12)
     expect(navigationClearance()).toBeCloseTo(2.1, 12)
     // The clearance is what the boat fleet is sized against: positive, and
     // strictly below the walking surface.
     expect(navigationClearance()).toBeGreaterThan(0)
     expect(navigationClearance()).toBeLessThan(deckSurfaceY())
-    expect(walkableWidth()).toBeLessThan(resolveDims().deckWidth)
-    // The ribs stand OUTSIDE the deck edge, which is what keeps the hangers
-    // vertical and the walkway clear.
-    expect(archOffsetZ()).toBeGreaterThan(resolveDims().deckWidth / 2)
+    expect(walkableWidth()).toBeLessThan(dims.deckWidth)
+    // The springings stand well OUTSIDE the deck edge: both arches leave the
+    // same abutment and lean in over the deck from there.
+    expect(archSpringingZ(dims)).toBeGreaterThan(dims.deckWidth / 2)
+    // And the springing offset is the lean, not a chosen margin: an arch
+    // leaning at ARCH_LEAN from that z arrives at the centreline exactly at the
+    // crossing height.
+    expect(archSpringingZ(dims)).toBeCloseTo(
+      (archCrossingY(dims) - deckSurfaceY(dims.deckHeight)) * Math.tan(ARCH_LEAN),
+      9,
+    )
+  })
+
+  /*
+   * THE DEFINING SILHOUETTE, and a negative control for it.
+   *
+   * The real bridge is a crossed-arch footbridge: two arches that genuinely
+   * MEET above the deck and whose tips splay out past the crossing. Flatten
+   * that to one arch, or to two parallel ribs, and the whole likeness is gone
+   * while every other assertion in this file still passes — which is precisely
+   * what happened before, for an entire development cycle. These three tests
+   * exist to fail in that case.
+   */
+  it('crosses its two arches, and they really touch', () => {
+    const dims = resolveDims()
+    const stations = archCrossingStations()
+    expect(stations, 'the arches never cross').toHaveLength(2)
+    expect(stations[0]).toBeCloseTo(-stations[1], 12)
+
+    for (const t of stations) {
+      const a = archPoint(dims, t, 1)
+      const b = archPoint(dims, t, -1)
+      // Same point in space, to the millimetre: that is a crossing, not a
+      // near miss.
+      expect(a.distanceTo(b), `arches miss each other at t = ${t}`).toBeLessThan(0.002)
+      // On the deck centreline, at the height the sheet measures.
+      expect(a.z).toBeCloseTo(0, 9)
+      expect(a.y).toBeCloseTo(archCrossingY(dims), 9)
+      expect(Math.abs(a.x)).toBeLessThan(dims.span / 2)
+    }
+
+    // Swept densely, the closest the two centrelines ever come is zero, and it
+    // happens at a crossing station rather than somewhere else.
+    let best = Infinity
+    let bestT = NaN
+    for (let i = -1000; i <= 1000; i++) {
+      const t = i / 1000
+      const d = archPoint(dims, t, 1).distanceTo(archPoint(dims, t, -1))
+      if (d < best) {
+        best = d
+        bestT = t
+      }
+    }
+    expect(best).toBeLessThan(0.01)
+    expect(Math.abs(Math.abs(bestT) - Math.abs(stations[1]))).toBeLessThan(0.01)
+  })
+
+  it('splays the tips past the crossing, onto the far side', () => {
+    const dims = resolveDims()
+    const { crossings, tips } = archLandmarks(dims)
+    expect(crossings).toHaveLength(2)
+    expect(tips).toHaveLength(2)
+
+    for (const { side, point } of tips) {
+      // THE SIGN FLIP IS THE WHOLE THING: an arch springing on +z has its tip
+      // over -z, because it has leaned clean across the deck. A plain pair of
+      // parallel ribs never changes sign, and this is what fails if the form
+      // reverts.
+      expect(
+        Math.sign(point.z),
+        `the ${side > 0 ? '+z' : '-z'} arch no longer leans across the deck`,
+      ).toBe(-side)
+      expect(point.z).toBeCloseTo(archTipZ(dims, side), 9)
+      // The tips are the highest points of the structure.
+      expect(point.y).toBeCloseTo(deckSurfaceY(dims.deckHeight) + dims.archRise, 9)
+      expect(point.y).toBeGreaterThan(archCrossingY(dims))
+    }
+
+    // And they are APART: two horns, not one apex.
+    const splay = Math.abs(tips[0].point.z - tips[1].point.z)
+    expect(splay, 'the two tips have collapsed into one apex').toBeGreaterThan(
+      2 * ARCH_TUBE_RADIUS,
+    )
+
+    // Below the crossing the arches are on their own side; above it they have
+    // swapped. Sampled, not asserted from the formula.
+    const belowT = Math.min(...archCrossingStations().map(Math.abs)) + 0.3
+    expect(archPoint(dims, belowT, 1).z).toBeGreaterThan(0)
+    expect(archPoint(dims, belowT, -1).z).toBeLessThan(0)
+  })
+
+  it('is NOT a plain arch: the negative control', () => {
+    const dims = resolveDims()
+    /*
+     * Three properties no single arch and no pair of parallel ribs can have.
+     * If a later change flattens the crossed form back to the white truss arch
+     * this module used to draw, at least one of these fails loudly.
+     */
+    // 1. The two arches are NOT at a constant z offset from each other.
+    const offsets = [-0.9, -0.45, 0, 0.45, 0.9].map(
+      (t) => archPoint(dims, t, 1).z - archPoint(dims, t, -1).z,
+    )
+    const spread = Math.max(...offsets) - Math.min(...offsets)
+    expect(spread, 'the arches are parallel: this is not a crossed arch').toBeGreaterThan(1)
+    // 2. That offset changes SIGN, which is the crossing itself.
+    expect(Math.min(...offsets)).toBeLessThan(0)
+    expect(Math.max(...offsets)).toBeGreaterThan(0)
+    // 3. Each arch leans: its z at the springing and at the tip differ by the
+    //    whole lean, so a vertical rib fails here too.
+    for (const side of [1, -1] as const) {
+      const foot = archPoint(dims, 1, side).z
+      const tip = archPoint(dims, 0, side).z
+      expect(Math.abs(foot - tip)).toBeCloseTo(dims.archRise * Math.tan(ARCH_LEAN), 6)
+    }
+  })
+
+  it('publishes arch paths the lighting can trace without re-deriving them', () => {
+    /*
+     * §5 of the sheet: the arch TUBES THEMSELVES are the light source — they
+     * read as continuous glowing lines. So the lighting has to walk the real
+     * centreline of the real leaning arch, and this is the contract it walks.
+     * Colours, order and sequence timing are NOT this module's business.
+     */
+    const dims = resolveDims()
+    for (const side of [1, -1] as const) {
+      const path = archCentreline(dims, side, 40)
+      expect(path.length).toBeGreaterThanOrEqual(40)
+      // Every sample is ON the arch: same height and z as `archPoint` at the
+      // station its own x implies.
+      for (const p of path) {
+        const t = (2 * p.x) / dims.span
+        const onArch = archPoint(dims, t, side)
+        expect(p.distanceTo(onArch), `light path leaves the arch at x = ${p.x}`).toBeLessThan(0.01)
+      }
+      // Springing to springing, ends included.
+      expect(path[0].x).toBeCloseTo(-dims.span / 2, 6)
+      expect(path[path.length - 1].x).toBeCloseTo(dims.span / 2, 6)
+      // Evenly along the curve: no chord more than 1.5x any other.
+      const chords: number[] = []
+      for (let i = 1; i < path.length; i++) chords.push(path[i].distanceTo(path[i - 1]))
+      expect(Math.max(...chords) / Math.min(...chords)).toBeLessThan(1.5)
+    }
+  })
+
+  it('states its paint in one correctable table', () => {
+    // The sheet's colours are EYEBALL ESTIMATES, not pipetted samples, and the
+    // whole point of the table is that correcting them is one edit. So: every
+    // value is a hex colour, and there are no others anywhere in the module.
+    const values = Object.values(REFERENCE_PAINT)
+    expect(values.length).toBeGreaterThanOrEqual(5)
+    for (const hex of values) expect(hex).toMatch(/^#[0-9a-f]{6}$/i)
+    const source = readFileSync(
+      new URL('../../src/world/marine/bridge/bridgeGeometry.ts', import.meta.url),
+      'utf8',
+    )
+    const literals = source.match(/'#[0-9a-fA-F]{6}'/g) ?? []
+    // The five paints, plus the two night colours the lighting agent owns.
+    expect(literals.length, `stray colour literals: ${literals.join(' ')}`).toBeLessThanOrEqual(7)
   })
 
   it('normalises the arch catenary at the crown and both springings', () => {
@@ -942,29 +1157,96 @@ describe('bridgeGeometry pure functions', () => {
   it('places arch points in the documented local frame and mutates its target', () => {
     const dims = resolveDims()
     const target = new Vector3(99, 99, 99)
+    // The TIP of the +z arch: over the centre of the span, at full rise, and
+    // leaned across to the -z side.
     const returned = archPoint(dims, 0, 1, target)
     expect(returned).toBe(target)
     expect(target.x).toBeCloseTo(0, 12)
     expect(target.y).toBeCloseTo(dims.deckHeight + DEFAULT_ARCH_RISE, 12)
-    expect(target.z).toBeCloseTo(archOffsetZ(dims.deckWidth), 12)
+    expect(target.z).toBeCloseTo(archTipZ(dims, 1), 12)
+    expect(target.z).toBeLessThan(0)
 
+    // A SPRINGING of the -z arch: at the abutment, on the deck, and out at the
+    // springing offset on its own side.
     archPoint(dims, 1, -1, target)
     expect(target.x).toBeCloseTo(dims.span / 2, 12)
     expect(target.y).toBeCloseTo(dims.deckHeight, 12)
-    expect(target.z).toBeCloseTo(-archOffsetZ(dims.deckWidth), 12)
+    expect(target.z).toBeCloseTo(-archSpringingZ(dims), 12)
   })
 
-  it('lays hanger stations symmetrically about the crown', () => {
+  it('fans its stays evenly along the curve, inside the sheet\'s own band', () => {
     const dims = resolveDims()
-    const stations = hangerStations(dims)
-    expect(stations).toHaveLength(11)
-    expect(stations[0]).toBeCloseTo(-12, 12)
-    expect(stations[stations.length - 1]).toBeCloseTo(12, 12)
-    stations.forEach((x, i) => {
-      expect(x).toBeCloseTo(-stations[stations.length - 1 - i], 12)
-      if (i > 0) expect(x - stations[i - 1]).toBeCloseTo(2.4, 9)
-      expect(Math.abs(x)).toBeLessThanOrEqual(dims.span / 2)
+    const stations = stayStations(dims)
+
+    /*
+     * COUNT. The sheet could not count the stays off a photograph and gives
+     * 14-20 per arch face; `STAYS_PER_ARCH_FACE` is the midpoint and the two
+     * shortest at each foot fall under `MIN_STAY_LENGTH_RATIO`, so fewer are
+     * built than are sampled. Anything inside the band is honest; a count
+     * outside it is not. NEEDS A PERSON TO CHECK against the video.
+     */
+    expect(stations.length).toBeGreaterThanOrEqual(14)
+    expect(stations.length).toBeLessThanOrEqual(20)
+    expect(stations.length).toBeLessThanOrEqual(STAYS_PER_ARCH_FACE)
+
+    // Symmetric about the crown, inside the span, never on a springing.
+    stations.forEach((t, i) => {
+      expect(t).toBeCloseTo(-stations[stations.length - 1 - i], 9)
+      expect(Math.abs(t)).toBeLessThan(1)
     })
+
+    /*
+     * EVEN SPACING ALONG THE CURVE, which is what the sheet says and is NOT an
+     * even step in x: at this rise the arch turns through 67 degrees, so equal
+     * steps in x bunch the cables badly at the haunches. Measured as the arc
+     * between consecutive stations, lean included.
+     */
+    const arcTo = (t: number): number => {
+      let total = 0
+      const steps = 4000
+      for (let i = 0; i < steps; i++) {
+        const a = archPoint(dims, -1 + ((t + 1) * i) / steps, 1)
+        const b = archPoint(dims, -1 + ((t + 1) * (i + 1)) / steps, 1)
+        total += a.distanceTo(b)
+      }
+      return total
+    }
+    const gaps: number[] = []
+    for (let i = 1; i < stations.length; i++) {
+      gaps.push(arcTo(stations[i]) - arcTo(stations[i - 1]))
+    }
+    const spread = (Math.max(...gaps) - Math.min(...gaps)) / Math.min(...gaps)
+    expect(spread, `stay spacing varies by ${(spread * 100).toFixed(1)}% along the arch`).toBeLessThan(
+      0.08,
+    )
+  })
+
+  it('keeps every stay and arch clear of the walking envelope', () => {
+    /*
+     * The stays' lower anchor is NOT CONFIRMED by the sheet — it says only
+     * that they "fan down to the deck edges", and this module lands each arch's
+     * stays on the edge beam on its own springing side. Whichever end they land
+     * on, nothing may hang into the space a body occupies, and this is the
+     * assertion that would catch the other choice going wrong.
+     */
+    const dims = resolveDims()
+    const deckTop = deckSurfaceY(dims.deckHeight)
+    const half = walkableWidth(dims.deckWidth) / 2
+    const positions = attr(buildSteelGeometry(dims), 'position')
+    let lowest = Infinity
+    let at = ''
+    for (let i = 0; i < positions.length; i += 3) {
+      const [x, y, z] = [positions[i], positions[i + 1], positions[i + 2]]
+      if (Math.abs(z) > half) continue
+      if (Math.abs(x) > deckLength(dims.span) / 2) continue
+      if (y <= deckTop + 0.02) continue
+      if (y < lowest) {
+        lowest = y
+        at = `(${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)})`
+      }
+    }
+    // 2.2 m of headroom over the clear width, measured, not assumed.
+    expect(lowest - deckTop, `steel hangs into the footway at ${at}`).toBeGreaterThan(2.2)
   })
 
   it('samples rib stations evenly across [-1, 1]', () => {
@@ -992,7 +1274,7 @@ describe('bridgeGeometry pure functions', () => {
 
     const pool = waterPoolSize(dims)
     expect(pool.length).toBeGreaterThan(deckLength(dims.span))
-    expect(pool.width).toBeGreaterThan(archOffsetZ(dims.deckWidth) * 2)
+    expect(pool.width).toBeGreaterThan(archSpringingZ(dims) * 2)
 
     /*
      * FINDING (documentation, not geometry): `bridgeReflectors`' own comment
@@ -1033,7 +1315,7 @@ describe('bridgeGeometry emitters', () => {
     const normals = attr(steel, 'normal')
     const indices = steel.index?.array
     expect(indices, 'steel must be indexed').toBeDefined()
-    expect(steel.getAttribute('position').count).toBe(11946)
+    expect(steel.getAttribute('position').count).toBe(11916)
     expect(indices).toBeInstanceOf(Uint16Array)
     expectSaneIndexedGeometry({ positions, normals, indices: indices as Uint16Array }, 'bridge steel')
     expectUnitNormals(normals, 'bridge steel normals')

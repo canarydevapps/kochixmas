@@ -47,7 +47,7 @@ const {
   minTurnRadius,
 } = craft
 const { planFleet, stepFleet, hullCorners, hullGap, defaultWaterHeight } = sailing
-const { BOAT_LANES, CHANNEL, OPEN_WATER, BRIDGE } = composition
+const { BOAT_LANES, CHANNEL, OPEN_WATER, BRIDGE, LANE_HALF_WIDTH, CRUISE_LANE } = composition
 
 /**
  * The clearance this fleet is SIZED against: the measured headroom to the
@@ -138,18 +138,21 @@ const insidePier = (x, z) => jettySite.inJettyFootprint(x, z)
  * jetty loop, 200 m from the channel mouth, and in the opening camera's
  * right-hand third where the reference image puts the open water.
  */
-const LOOP_VERTICES = 24
+/*
+ * BOTH PROPOSALS HAVE LANDED. This script generated the cruise ellipse and
+ * wrote the jetty loop out by hand while they were still a recommendation to
+ * the composition's owner; the owner mounted both, verbatim, as BOAT_LANES[4]
+ * and BOAT_LANES[3]. Two copies of a lane is how a report ends up verifying a
+ * layout the scene does not run -- which is exactly what happened when the pier
+ * moved to the bridge foot and the composition's loop moved with it while these
+ * literals stayed 160 m down the promenade.
+ *
+ * So they are read, not kept. The long notes below are the DERIVATION, and they
+ * are still worth reading before anyone moves either line; the numbers in them
+ * are the ones from the old seat and `composition.ts` carries the current ones.
+ */
 function cruiseLoop() {
-  const out = []
-  for (let k = 0; k < LOOP_VERTICES; k++) {
-    const theta = (k / LOOP_VERTICES) * Math.PI * 2
-    out.push([
-      Math.round((230 + 80 * Math.cos(theta)) * 10) / 10,
-      Math.round((-54 + 55 * Math.sin(theta)) * 10) / 10,
-    ])
-  }
-  out.push(out[0])
-  return out
+  return BOAT_LANES[4]
 }
 
 /**
@@ -184,24 +187,8 @@ function cruiseLoop() {
  * would need open water out to x = 42 and the bank is at 66.5. She works the
  * open water instead, which is the lane above.
  */
-const JETTY_LOOP_HALF = 7
-const JETTY_LOOP = [
-  [84, 58.4],
-  [200, 58.4],
-  [202.5, 59.1],
-  [204.3, 60.9],
-  [205, 63.4],
-  [204.3, 65.9],
-  [202.5, 67.7],
-  [200, 68.4],
-  [84, 68.4],
-  [81.5, 67.7],
-  [79.7, 65.9],
-  [79, 63.4],
-  [79.7, 60.9],
-  [81.5, 59.1],
-  [84, 58.4],
-]
+const JETTY_LOOP_HALF = LANE_HALF_WIDTH[3]
+const JETTY_LOOP = BOAT_LANES[3]
 
 /* ------------------------------------------------------------------ *
  * 1. Air draft
@@ -483,16 +470,29 @@ function simulate(name, request) {
  * nothing calls anywhere and the cruise vessel takes whichever lane has the
  * sea room for her.
  */
-simulate('as composed today: BOAT_LANES, laneHalfWidth [9, 13, 13]', {
+simulate(
+  `as composed today: BOAT_LANES, laneHalfWidth [${LANE_HALF_WIDTH.map((h) => h.toFixed(2)).join(', ')}]`,
+  {
   routes: BOAT_LANES,
-  laneHalfWidth: [9, 13, 13],
+  // IMPORTED, not pinned. This script used to hard-code [9, 13, 13], and the
+  // moment the canal lane was widened to 9.75 for the soil island it was
+  // verifying twenty-one minutes of a layout the scene does not mount.
+  laneHalfWidth: LANE_HALF_WIDTH,
   // Lane 0 is the channel: it runs along z = -158, under the bridge. The
   // renderer measures this off the bridge's published soffit; here it is
   // declared, because a Node script has no scene graph to read it from.
-  routeClearance: [MEASURED_CLEARANCE, Infinity, Infinity],
+  routeClearance: BOAT_LANES.map((_, i) => (i === 0 ? MEASURED_CLEARANCE : Infinity)),
   launches: 14,
   seed: 20261231,
-})
+  // NAMED, because the composition names it and the scene passes it. Left to
+  // choose she takes the JETTY LOOP -- measured, not feared: `pickCruiseLane`
+  // finds no lane with her 38 m turning room, returns -1, and the fallback puts
+  // her on the shortest closed circuit there is. A 26 m vessel on a loop with
+  // 12 m turns grounds, and this script used to omit the argument and then
+  // report the grounding as a property of the layout.
+  cruiseLane: CRUISE_LANE,
+  },
+)
 
 /*
  * SCENARIO B -- the proposed layout: the three existing lanes, a spur past the
@@ -500,18 +500,23 @@ simulate('as composed today: BOAT_LANES, laneHalfWidth [9, 13, 13]', {
  * for the cruise vessel. This is what the report asks the composition owner to
  * mount.
  */
-const PROPOSED = [...BOAT_LANES, JETTY_LOOP, cruiseLoop()]
-const PROPOSED_HALF = [9, 13, 13, JETTY_LOOP_HALF, 8]
-simulate('proposed: + jetty loop + cruise loop', {
+// ALL OF IT comes from the layout now; see the note on `cruiseLoop`. Appending
+// the two proposals to BOAT_LANES, as this line used to, ran seven lanes against
+// five half-widths -- lanes 5 and 6 read `undefined`, every assertion about them
+// was asserted on NaN, and two of the five lanes were duplicates of lanes the
+// simulation was already running.
+const PROPOSED = BOAT_LANES
+const PROPOSED_HALF = LANE_HALF_WIDTH
+simulate('as composed, with the pier\'s real berths published', {
   routes: PROPOSED,
   laneHalfWidth: PROPOSED_HALF,
-  routeClearance: [MEASURED_CLEARANCE, Infinity, Infinity, Infinity, Infinity],
+  routeClearance: PROPOSED.map((_, i) => (i === 0 ? MEASURED_CLEARANCE : Infinity)),
   launches: 14,
   seed: 20261231,
   // The REAL berths, as `JettyPier` publishes them on mount -- not a guess at
   // them. `fleetBerths.ts` is plain `.ts` for exactly this reason.
   berths: jettyBerths.jettyFleetBerths(),
-  cruiseLane: 4,
+  cruiseLane: CRUISE_LANE,
 })
 
 /* ------------------------------------------------------------------ *

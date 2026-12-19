@@ -99,7 +99,15 @@ const fragmentShader = /* glsl */ `
     colour = mix(colour, mix(vec3(1.0, 0.95, 0.72), colour * 2.0, 0.35), bar * 0.55);
 
     // --- a horizontal sweep line on every downbeat, like a video trigger ---
-    float sweep = smoothstep(0.08, 0.0, abs(uvCell.y - (1.0 - uBarPhase)));
+// REVERSED SMOOTHSTEP, FIXED. smoothstep(hi, lo, x) is UNDEFINED in GLSL --
+    // the spec says results are undefined when edge0 >= edge1 -- and only works
+    // because most drivers happen to compute the ratio anyway. The well-defined
+    // spelling is 1.0 - smoothstep(lo, hi, x), which is ALGEBRAICALLY IDENTICAL:
+    // with u = (x-lo)/(hi-lo) and t = 1-u, t*t*(3-2t) == 1 - u*u*(3-2u).
+    // A portability fix with no visual change, not a retune.
+    // NOTE: no backticks in here. This comment lives inside a GLSL template
+    // literal, and a backtick ends the string and breaks the build.
+    float sweep = 1.0 - smoothstep(0.0, 0.08, abs(uvCell.y - (1.0 - uBarPhase)));
     colour += sweep * uBarPulse * 0.6 * mix(0.3, 1.0, uEnergy);
 
     // --- random panel flicker, because real walls always have one bad tile ---

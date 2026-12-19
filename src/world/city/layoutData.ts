@@ -395,10 +395,29 @@ export function clipPolylineToRadius(
 
 /** Sutherland-Hodgman against an axis-aligned square centred on `center`. */
 export function clipPolygonToSquare(points: Ring, center: Center, half: number): Point[] {
-  const minX = center[0] - half
-  const maxX = center[0] + half
-  const minZ = center[1] - half
-  const maxZ = center[1] + half
+  return clipPolygonToBounds(points, {
+    minX: center[0] - half,
+    maxX: center[0] + half,
+    minZ: center[1] - half,
+    maxZ: center[1] + half,
+  })
+}
+
+/**
+ * Sutherland-Hodgman against an axis-aligned RECTANGLE.
+ *
+ * The square version above is this with four numbers derived from a centre and
+ * a radius, and was the only version for as long as the world was a square
+ * about the rain tree. It is not any more -- see `city/extent.ts` -- and the
+ * terrain now has to clip the survey to a rectangle that is not centred on
+ * anything in particular, so the general case is the implementation and the
+ * square is the caller that still wants a centre and a radius.
+ */
+export function clipPolygonToBounds(
+  points: Ring,
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+): Point[] {
+  const { minX, maxX, minZ, maxZ } = bounds
 
   const insideTests: ((p: Point) => boolean)[] = [
     (p) => p[0] >= minX,

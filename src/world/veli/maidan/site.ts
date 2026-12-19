@@ -12,13 +12,34 @@
  *    clear walking lanes to the walkway. Leave no leftover park pieces, paths
  *    or invisible walls."
  *
- * So this module publishes almost nothing to BUILD and a great deal to LEAVE
- * ALONE. Concretely it owns four things:
+ * THE PARK HAS SINCE COME BACK, into a CORNER of this ground, and that is the
+ * change this file last carried. Not the rectangle it left: an L along the
+ * canal bank and down the palm-walkway edge, drawn by `park/outline`, 1 722 m2
+ * of the 4 820 this ground had. Everything above still stands for the 3 098 m2
+ * that remain — the brief was for the ground the park freed, and most of it is
+ * still freed — but three things had to move with the boundary, and they are
+ * the reason to read this file rather than skim it:
  *
- *   MAIDAN             the extent of the freed ground.
- *   MAIDAN_LANES       the trodden lanes from the tree out to the promenade.
- *   maidanStallRuns()  where the food frontage stands along the east edge.
- *   MAIDAN_APRON       the polygon the ground shader wears down to bare earth.
+ *   the EXTENT      `isOnMaidan` is the rectangle LESS the park, so no reader
+ *                   can mistake the park's lawn for open ground.
+ *   the FRONTAGE    the food stalls stood on the walkway edge, which is now the
+ *                   middle of the park's arm. They stand on the park's INNER
+ *                   edge, counters still facing west into the open ground and
+ *                   the tree.
+ *   the LANES       all three aimed at promenade openings the park's arm now
+ *                   stands in front of. They run down the open side of the
+ *                   frontage and out through `FAR_LANE`, the clear lane across
+ *                   the far end of the arm.
+ *
+ * So this module publishes almost nothing to BUILD and a great deal to LEAVE
+ * ALONE. Concretely it owns five things:
+ *
+ *   MAIDAN             the extent of the freed ground, less the park.
+ *   FAR_LANE           the clear lane between the walkway and the open ground
+ *                      at the far end of the park's walkway arm.
+ *   maidanLanes()      the trodden lanes from the tree out to the promenade.
+ *   maidanStallRuns()  where the food frontage stands on the park's inner edge.
+ *   maidanApron()      the polygon the ground shader wears down to bare earth.
  *
  * There is no geometry here and there is no collider here. The surface is the
  * terrain's own `recreation_ground` fill (which renders as grass and is
@@ -38,10 +59,10 @@
  * silence, and which has already had to be rewritten once.
  *
  * It is NOT `park/site.PARK`. That was the obvious reading of "the space the
- * park freed" and it is now wrong: `PARK` is the park's PLACED footprint and
- * the park is placed on Land 2, so a maidan that read it would have followed
- * the swings across the canal and laid 5 200 m2 of trodden earth on the far
- * bank. Neither is it copied out of the park's old values — this project has
+ * park freed" and it is now wrong twice over: `PARK` is the park's own
+ * BOUNDING BOX, and the park is an L, so most of that box is not park. The
+ * EXTENT below is this ground's; the park is subtracted from it as a shape,
+ * through `isInsideOutline`, never as a box. Neither is it copied out of the park's old values — this project has
  * been burned by hand-copied constants (a copied bridge deck height walked the
  * player 2.4 m above the handrails for a whole development cycle, and every
  * test passed because every test was derived from the same wrong number).
@@ -59,11 +80,34 @@
 import { PARK_NORTH_LIMIT } from '../../marine/composition'
 import {
   EDGE_INSET,
+  HEDGE,
   PARK_LENGTH,
   TREE,
   groundEastEdgeAt,
   worldToPark,
 } from '../park/site'
+/*
+ * THE OUTLINE, IMPORTED FROM THE MODULE THAT OWNS IT.
+ *
+ * The park has come BACK onto this ground — not as the rectangle it left, but
+ * as an L in the corner where the Pappanji canal meets the palm walkway. So
+ * this module can no longer treat its rectangle as open ground: the L is a
+ * HOLE in it, and every number about that hole is read from `park/outline`,
+ * which is the one file allowed to say where the park's edge is.
+ *
+ * Imported from `../park/outline` and not from `../park/site`: `site.ts`
+ * re-exports most of the outline but not `ARM_DEPTH`'s companions, and a second
+ * copy of an arm bound here is precisely the hand-copied constant this project
+ * has been bitten by three times. One import, from the source.
+ */
+import {
+  ARM_DEPTH,
+  ARM_LANE,
+  CANAL_EDGE_Z,
+  PARK_OUTLINE,
+  WALKWAY_ARM_SOUTH,
+  isInsideOutline,
+} from '../park/outline'
 
 export type Vec2 = readonly [number, number]
 
@@ -111,11 +155,108 @@ export const MAIDAN = {
   eastAt: (z: number) => groundEastEdgeAt(z) - EDGE_INSET,
 } as const
 
-/** Is this point on the open festival ground? */
+/* ------------------------------------------------------------------ *
+ * The park, which is a HOLE in this ground
+ * ------------------------------------------------------------------ */
+
+/**
+ * How far off the park's hedge the open ground starts, metres.
+ *
+ * The hedge is planted ON the outline and `festivalSolids` grows it to
+ * `HEDGE.thickness / 2` either side, so the first half-thickness of "outside
+ * the park" is the hedge itself. 0.6 m on top of that is a body's shoulder: it
+ * is the margin that makes "on the open ground" mean "standable", which is what
+ * every caller actually asks.
+ *
+ * DERIVED FROM THE HEDGE, not typed: the day the boundary is replaced by a wall
+ * of another thickness, this follows it.
+ */
+export const PARK_CLEARANCE = HEDGE.thickness / 2 + 0.6
+
+/**
+ * The park's WEST-most boundary at a survey z, or `null` where the park does
+ * not reach that latitude at all: where the open ground ends and the park
+ * begins.
+ *
+ * Read off `PARK_OUTLINE` by horizontal crossings rather than off the arm
+ * bounds, because the drawn outline carries bends and a rounded inside corner
+ * that the arm bounds do not — and it is the DRAWN edge the hedge is planted
+ * on, so it is the drawn edge the open ground has to stop at.
+ */
+export function parkWestEdgeAt(z: number): number | null {
+  let west: number | null = null
+  const n = PARK_OUTLINE.length
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const a = PARK_OUTLINE[j]
+    const b = PARK_OUTLINE[i]
+    if (a[1] > z === b[1] > z) continue
+    const x = a[0] + ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1])
+    if (west === null || x < west) west = x
+  }
+  return west
+}
+
+/**
+ * Is this point on the open festival ground?
+ *
+ * TWO TESTS NOW, and the second one is the whole of this cycle's change: the
+ * rectangle, LESS the park. `isInsideOutline` with a negative margin answers
+ * "inside the park, or within `PARK_CLEARANCE` of it", so the ground stops at
+ * the outside face of the hedge rather than at the planting line.
+ *
+ * It is still an EXTENT test and still owns no barrier: the park's hedge is
+ * solid because `park/site.hedgeRuns()` says so and `festivalSolids` reads it,
+ * and nothing here adds a second one.
+ */
 export function isOnMaidan(x: number, z: number, margin = 0): boolean {
   if (z < MAIDAN.north + margin || z > MAIDAN.south - margin) return false
-  return x >= MAIDAN.west + margin && x <= MAIDAN.eastAt(z) - margin
+  if (x < MAIDAN.west + margin || x > MAIDAN.eastAt(z) - margin) return false
+  return !isInsideOutline(x, z, -(PARK_CLEARANCE + margin))
 }
+
+/* ---- the clear lane across the far end of the walkway arm --------- */
+
+/**
+ * THE CLEAR WALKING LANE AT THE FAR END OF THE WALKWAY ARM — the user's own
+ * requirement, and the only way between this ground and the palm walkway now
+ * that the park's arm fills the whole east edge between the canal and here.
+ *
+ * It is the strip between the arm's south edge and this ground's own south
+ * edge. Its width is `ARM_LANE`, which `park/outline` publishes and derives its
+ * arm's far edge FROM — so the lane cannot be squeezed by the park without the
+ * park's own outline changing, and the two can never disagree about how wide
+ * it is.
+ */
+export const FAR_LANE = {
+  /** Up-frame edge: the park's far hedge, plus its clearance. */
+  north: WALKWAY_ARM_SOUTH + PARK_CLEARANCE,
+  /** Down-frame edge: the festival ground's own south boundary. */
+  south: MAIDAN.south,
+  /**
+   * The lane the outline RESERVES, before the hedge is planted in it. The clear
+   * width below is this less `PARK_CLEARANCE`; publishing both is what makes it
+   * impossible to quote the reserved figure as if a body could use all of it.
+   */
+  reserved: ARM_LANE,
+  /** Clear width between them, metres. */
+  get width() {
+    return this.south - this.north
+  },
+} as const
+
+/**
+ * Where the lane meets the promenade, survey z.
+ *
+ * MEASURED, like `LANE_PROMENADE_Z` below and for the same reason: the walkway
+ * carries a clipped hedge broken every 24 m and the openings are declared in
+ * the walkway renderer, not here. Walking a 0.25 m lattice east through the
+ * published solids, the openings north of the park's far corner come out at
+ * 1612.1 and 1637.1 and the next one at 1661.1 — which is the one this lane
+ * uses, 1.1 m past this ground's south edge and 13.2 m clear of the park's far
+ * hedge. `maidan.test.ts` walks the lane through `canStand` and fails the day
+ * the hedge moves.
+ */
+export const FAR_LANE_PROMENADE_Z = 1661.1
 
 /**
  * Does the imported extent still describe the ground east of the rain tree?
@@ -141,14 +282,34 @@ export function maidanFollowsTheTree(): boolean {
  * The footprint as a polygon, for anything that wants an area rather than a
  * pair of bounds — the ground bake, most of all.
  */
+/** Sampling step down the park's inner edge, metres. See `maidanApron`. */
+const APRON_STEP = 4
+
 export function maidanApron(): Vec2[] {
-  return [
-    [MAIDAN.west, MAIDAN.north],
-    [MAIDAN.eastAt(MAIDAN.north), MAIDAN.north],
-    [MAIDAN.eastAt(MAIDAN.south), MAIDAN.south],
-    [MAIDAN.west, MAIDAN.south],
-  ]
+  const pts: Vec2[] = [[MAIDAN.west, MAIDAN.north]]
+  /*
+   * Down the park's inner edge, which is this ground's new east boundary for
+   * the whole length of the walkway arm. Sampled at `APRON_STEP` rather than
+   * cornered, because the drawn outline bends: a four-corner apron here would
+   * either bleed over the hedge or leave a wedge of park-side ground unworn,
+   * and both read as a boundary that nothing stands on.
+   *
+   * The step is a cost decision and is stated as one. `detail/groundField`
+   * tests this ring per texel with an AABB reject; at 4 m the arm contributes
+   * 31 edges rather than the 480 a 0.25 m walk would, and the shape it misses
+   * is under 0.1 m of bend between samples — a tenth of the 3.5 m feather.
+   */
+  for (let z = MAIDAN.north; z <= WALKWAY_ARM_SOUTH; z += APRON_STEP) {
+    const west = parkWestEdgeAt(z)
+    if (west !== null) pts.push([west - PARK_CLEARANCE, z])
+  }
+  // Round the arm's far end, through the clear lane, out to the east edge.
+  pts.push([MAIDAN.eastAt(FAR_LANE.north), FAR_LANE.north])
+  pts.push([MAIDAN.eastAt(MAIDAN.south), MAIDAN.south])
+  pts.push([MAIDAN.west, MAIDAN.south])
+  return pts
 }
+
 
 /**
  * How bare a crowd standing on dry December grass wears it.
@@ -222,30 +383,69 @@ export const LANE_PROMENADE_Z: readonly number[] = [1539.4, 1588.3, 1637.1]
 /**
  * The three lanes from the bazaar out to the promenade.
  *
- * The WEST end of each sits in the bazaar ring's east aisle — the ring
- * deliberately leaves ±38° about due east open — so a person under the tree
- * steps straight into a lane without threading the market. Those ends are
+ * The WEST end of each still sits in the bazaar ring's east aisle — the ring
+ * deliberately leaves +-38 degrees about due east open — so a person under the
+ * tree steps straight into a lane without threading the market. Those ends are
  * anchored on the TRUNK, which is the thing the crowd is walking away from and
- * the one point the client listed under "do not touch". The EAST end is the
- * promenade opening it is aimed at.
+ * the one point the client listed under "do not touch".
  *
- * The lanes therefore run slightly askew, which is right: they are desire lines
- * between two fixed things, not an avenue. The intermediate points carry the
- * bow smoothly so the wear does not kink.
+ * THE EAST ENDS HAVE ALL MOVED TO ONE OPENING, and that is geometry rather than
+ * a preference. The park's walkway arm now fills this ground's whole east edge
+ * from the canal bank at z 1528 to its far corner at `WALKWAY_ARM_SOUTH`, and
+ * the arm is hedged: `LANE_PROMENADE_Z`'s three openings at 1539.4, 1588.3 and
+ * 1637.1 are all BEHIND it now. Three lanes that still aimed at them would end
+ * against a hedge, which is the exact failure the block comment above records
+ * from the last time this was laid out — so they are re-aimed at the one
+ * opening the park does not stand in front of, through `FAR_LANE`.
+ *
+ * So each lane is now three legs: east across the open ground, south down the
+ * open side of the food frontage, and out through the clear lane at the arm's
+ * far end. They CONVERGE, which is what desire lines do at a gate, and the
+ * ground bake takes the maximum wear rather than summing it, so the shared leg
+ * is one worn track and not three.
+ *
+ * `lane[2]` is deliberately still the mid-point of the EAST-WEST leg. The
+ * ground bake's own test reads it as "mid-lane, where nothing else reaches" and
+ * samples 7 m down-frame of it expecting plain apron; put the turn west of that
+ * point and the sample lands on the lane's own southbound leg instead.
  */
 export function maidanLanes(): Vec2[][] {
   const starts = [TREE.z - 28, TREE.z, TREE.z + 31]
-  return starts.map((startZ, i) => {
-    const endZ = LANE_PROMENADE_Z[i]
-    const at = (t: number) => startZ + (endZ - startZ) * t * t * (3 - 2 * t)
+  /*
+   * Where the southbound leg runs: on the OPEN side of the food frontage, far
+   * enough west that a queue standing at a counter is not standing in the lane.
+   *
+   * CLAMPED TO THE FRONTAGE BAND. `frontageLineAt` falls back to the maidan's
+   * own east edge where the park does not reach — which is exactly the far
+   * lane — so an unclamped walk would swing 17 m east as it crossed
+   * `WALKWAY_ARM_SOUTH` and cut the corner of the park's far hedge. It did, and
+   * the sweep caught it two points from the end of the lane.
+   */
+  const walkX = (z: number) =>
+    frontageLineAt(Math.min(Math.max(z, FRONTAGE_FROM), FRONTAGE_TO)) -
+    LANE_CORE_HALF -
+    LANE_CLEAR_HALF
+  return starts.map((startZ) => {
+    const at = (t: number) => startZ + (FAR_LANE.north - startZ) * t * t * (3 - 2 * t)
+    const midZ = at(0.4)
+    const turnZ = at(0.7)
     return [
       // In the bazaar's east aisle, 6 m short of the maidan's west edge.
       [MAIDAN.west - 6, startZ],
-      [MAIDAN.west + 8, at(0.2)],
-      [(MAIDAN.west + MAIDAN.eastAt(at(0.55))) / 2, at(0.55)],
-      [MAIDAN.eastAt(endZ) - 4, endZ],
+      [MAIDAN.west + 8, at(0.12)],
+      // Mid-lane, out on the open ground, still running east.
+      [(MAIDAN.west + 8 + walkX(midZ) * 2) / 3, midZ],
+      // Onto the walk down the open side of the frontage...
+      [walkX(turnZ), turnZ],
+      // ...and down it, into the clear lane across the arm's far end.
+      [walkX(FRONTAGE_TO), FAR_LANE.north + 1.5],
+      // East along the lane, past the park's far hedge corner.
+      [MAIDAN.eastAt(MAIDAN.south) - 4, MAIDAN.south - 1],
       // Through the opening in the promenade's hedge, onto its paving.
-      [MAIDAN.eastAt(endZ) + LANE_OVERRUN, endZ],
+      [
+        MAIDAN.eastAt(FAR_LANE_PROMENADE_Z) + LANE_OVERRUN,
+        FAR_LANE_PROMENADE_Z,
+      ],
     ]
   })
 }
@@ -281,25 +481,47 @@ const FRONTAGE_TRADES: readonly MaidanTrade[] = [
 ]
 
 /**
- * How far inside the east edge a pitch stands, to its centre.
+ * How far WEST OF THE PARK'S INNER EDGE a pitch stands, to its centre.
  *
- * A stall frame is 1.8 m deep, so at 2.6 m its back face is 1.7 m inside the
- * maidan's edge and its counter 3.5 m inside — the whole pitch, and the queue
- * in front of it, stands on the festival ground rather than on the promenade.
- * Measured against what is already there, which matters because the client
- * asked for the palm walkway not to be touched: the nearest walkway palm or
- * railing to any pitch on this line is 8.1 m away, and the promenade's own
- * clipped hedge — the closest thing of all, 0.9 m outside the maidan's edge at
- * the south end — is still 2.3 m clear of the nearest stall's back face.
- * `maidan.test.ts` asserts all three.
+ * THE FRONTAGE HAS MOVED OFF THE WALKWAY EDGE, which is this cycle's change and
+ * the user's own words for it: "move the stalls that now stand along the
+ * walkway edge to the inner edge of the park, facing the tree and the open
+ * ground". They had to move — the park's walkway arm now stands exactly where
+ * they stood, and eleven of the thirteen pitches were inside its hedge.
+ *
+ * 3.4 m, and every centimetre of it is paying for something measured. A stall
+ * frame is 1.8 m deep, so its back face stands 2.5 m clear of the drawn
+ * boundary and 2.1 m clear of the planted hedge's outer face; its keep-out
+ * circle, which is what the crowd raster and the collider both use, has a
+ * radius of 1.58 m and so clears the hedge's own capsule by 1.4 m. At the old
+ * 2.6 m that clearance came out at 0.6 m and the pitches brushed the planting.
+ * `maidan.test.ts` measures the nearest hedge, palm and railing to any pitch
+ * through the published solids and asserts all three.
  */
-export const FRONTAGE_SETBACK = 2.6
+export const FRONTAGE_SETBACK = 3.4
+
+/**
+ * The frontage line at a survey z: where a counter stands.
+ *
+ * Derived from the park's drawn inner edge, so the row follows the arm's bends
+ * instead of cutting across them — which is the difference between a frontage
+ * that faces the open ground and one that pinches shut against the hedge
+ * halfway along.
+ */
+export function frontageLineAt(z: number): number {
+  const west = parkWestEdgeAt(z)
+  if (west === null) return MAIDAN.eastAt(z) - FRONTAGE_SETBACK
+  return west - FRONTAGE_SETBACK
+}
 
 /** Centre-to-centre along a run. Must match the stall kit's `RUN_PITCH`. */
 const FRONTAGE_PITCH = 3.2
 
 /** Pitches in one run. Short runs on purpose — see `maidanStallRuns`. */
 const FRONTAGE_RUN_LENGTH = 4
+
+/** Runs along the band, spread evenly down it. */
+const FRONTAGE_RUNS = 3
 
 /** Margin kept off the maidan's own north and south edges. */
 const FRONTAGE_END_MARGIN = 3.5
@@ -312,56 +534,62 @@ export type MaidanStallRun = {
 }
 
 /**
- * The food frontage along the maidan's east edge, in runs with the lanes
+ * Where the frontage band begins and ends, survey z.
+ *
+ * NORTH: south of the canal arm. The park's two arms overlap in the corner, and
+ * north of `CANAL_EDGE_Z + ARM_DEPTH` the park's west-most edge is the canal
+ * arm's, 25 m further west — a pitch set back from THAT would stand in the
+ * middle of the open ground facing nothing. South of it the walkway arm's inner
+ * edge is the only edge, which is the edge the frontage belongs on.
+ *
+ * SOUTH: short of the arm's far corner, so the clear lane across `FAR_LANE`
+ * stays clear. This is the user's "keep a clear walking lane between the
+ * walkway and the open ground at the far end of the walkway arm" as it bears on
+ * the stalls: not one pitch stands in it.
+ */
+const FRONTAGE_FROM = CANAL_EDGE_Z + ARM_DEPTH + FRONTAGE_END_MARGIN
+const FRONTAGE_TO = WALKWAY_ARM_SOUTH - FRONTAGE_END_MARGIN
+
+/**
+ * The food frontage along the park's inner edge, in runs with open ground
  * between them.
  *
- * WHY RUNS AND NOT A CONTINUOUS ROW. A 132 m unbroken row of stalls between the
- * festival ground and the promenade is a wall with stalls painted on it: it
- * would turn "clear walking lanes to the walkway" into three doorways. Instead
- * the lanes come first and the frontage fills what is left between them, so the
- * gaps in the row ARE the lanes and are 5.2 m of clear ground wide at the
- * frontage line.
+ * WHY RUNS AND NOT A CONTINUOUS ROW — unchanged, and the reason has got
+ * stronger. A 97 m unbroken row of stalls between the festival ground and the
+ * park is a wall with stalls painted on it: it would turn the park's whole
+ * inner boundary into three doorways and nobody on the open ground could reach
+ * the hedge, never mind a gap in it. Three runs of four leave 22.7 m of open
+ * ground between them, so the inner edge is approachable along two thirds of
+ * its length.
  *
- * WHY ONLY FOUR PITCHES A RUN, AND ONE VAN. Twelve stalls and a van is half the
- * bazaar's twenty-six and reads as a food frontage. Filling the spans would
- * have fitted thirty-odd, doubled the market's triangles (measured: 635
- * triangles a pitch) and walled off the open ground this change exists to
- * create. The spans between the lanes are 43 m, 43 m and 17 m, so three runs
- * fit and the frontage is spread over the whole 132 m with long open stretches
- * between — which is what a ground looks like the night before it fills.
+ * WHY FOUR PITCHES A RUN, AND ONE VAN. Twelve stalls and a van is half the
+ * bazaar's twenty-six and reads as a food frontage. Filling the band would have
+ * fitted thirty, doubled the market's triangles (measured: 635 triangles a
+ * pitch) and walled off the open ground this change exists to keep.
  *
- * Derived from `MAIDAN` and `maidanLanes()`, so the frontage follows the ground
- * and the lanes rather than drifting off them. The gaps are the lanes.
+ * WHERE THE LANES ARE NOW. They no longer pass THROUGH this row — the park
+ * stands behind it, so there is nothing on its far side to walk to, and the
+ * three lanes run down the open side of it instead and out through `FAR_LANE`.
+ * `maidanLanes` keeps `LANE_CORE_HALF + LANE_CLEAR_HALF` between its southbound
+ * leg and this line, so a queue at a counter is not standing in a lane.
+ *
+ * Derived from `MAIDAN`, `FAR_LANE` and the park's drawn inner edge, so the
+ * frontage follows the ground and the park rather than drifting off either.
  */
 export function maidanStallRuns(): MaidanStallRun[] {
-  const lanes = maidanLanes()
-  // Where each lane crosses the frontage line, which is what the gaps are for.
-  const laneZ = lanes
-    .map((lane) => lane[lane.length - 1][1])
-    .sort((a, b) => a - b)
-
-  // The frontage line split into the spans between the lanes.
-  const edges = [MAIDAN.north + FRONTAGE_END_MARGIN]
-  for (const z of laneZ) {
-    edges.push(z - LANE_CLEAR_HALF)
-    edges.push(z + LANE_CLEAR_HALF)
-  }
-  edges.push(MAIDAN.south - FRONTAGE_END_MARGIN)
+  const needed = (FRONTAGE_RUN_LENGTH - 1) * FRONTAGE_PITCH
+  const span = (FRONTAGE_TO - FRONTAGE_FROM) / FRONTAGE_RUNS
 
   const runs: MaidanStallRun[] = []
   let trade = 0
-  for (let s = 0; s + 1 < edges.length; s += 2) {
-    const from = edges[s]
-    const to = edges[s + 1]
-    const span = to - from
-    const needed = (FRONTAGE_RUN_LENGTH - 1) * FRONTAGE_PITCH
-    if (span < needed) continue
+  for (let r = 0; r < FRONTAGE_RUNS; r += 1) {
+    const from = FRONTAGE_FROM + r * span
     const start = from + (span - needed) / 2
     const pitches: { x: number; z: number; kind: MaidanTrade }[] = []
     for (let i = 0; i < FRONTAGE_RUN_LENGTH; i += 1) {
       const z = start + i * FRONTAGE_PITCH
       pitches.push({
-        x: MAIDAN.eastAt(z) - FRONTAGE_SETBACK,
+        x: frontageLineAt(z),
         z,
         // Stride 2 against 5 trades: coprime, so the cycle visits every trade
         // and no two neighbours share one.
@@ -369,12 +597,13 @@ export function maidanStallRuns(): MaidanStallRun[] {
       })
       trade += 2
     }
-    // One van, in the first span with room for 4.6 m of vehicle clear of a lane.
-    // A van a run is three vans on 132 m of frontage, which is a depot.
+    // One van, at the end of the first run with 4.6 m of vehicle still clear of
+    // the next run. A van a run is three vans on 97 m of frontage, which is a
+    // depot. Parked 0.6 m further out, because it is 2.2 m deep and not 1.8.
     const vanZ = start + needed + 7.4
     const van =
-      runs.every((r) => r.van === null) && vanZ + 2.4 < to
-        ? { x: MAIDAN.eastAt(vanZ) - FRONTAGE_SETBACK - 0.6, z: vanZ }
+      runs.every((run) => run.van === null) && vanZ + 2.4 < from + span
+        ? { x: frontageLineAt(vanZ) - 0.6, z: vanZ }
         : null
     runs.push({ pitches, van })
   }
@@ -382,7 +611,17 @@ export function maidanStallRuns(): MaidanStallRun[] {
 }
 
 /**
- * Which way a frontage counter faces: WEST, into the festival ground.
+ * Which way a frontage counter faces: WEST, into the festival ground — which
+ * is also, now the row stands on the park's inner edge, straight at the rain
+ * tree. The user asked for both in one phrase ("facing the tree and the open
+ * ground") and on this line they are the same direction: the trunk is 50 m due
+ * west of the middle of the frontage, with nothing but open ground between.
+ *
+ * UNCHANGED BY THE MOVE, and that is worth saying: the row turned through no
+ * angle at all. On the old walkway-edge line the counters faced west with their
+ * backs to the promenade; on the inner edge they face west with their backs to
+ * the park. The stalls swapped which side their backs are to, and the crowd
+ * they serve is standing in the same place it was.
  *
  * The stall kit's yaw convention is `forward = (sin yaw, cos yaw)`, so due west
  * is `atan2(-1, 0)`. Written as the atan2 rather than as `-Math.PI / 2` so it

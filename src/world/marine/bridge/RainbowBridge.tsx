@@ -30,8 +30,12 @@ import {
 } from './bridgeGeometry'
 
 /**
- * The Rainbow Hanging Bridge at Marine Drive, Ernakulam — a white steel arch
- * footbridge over the channel, lit along the arch and the deck at night.
+ * The Rainbow Bridge at Marine Drive, Ernakulam — a crossed-arch cable-stayed
+ * footbridge over the channel, lit along the arches at night.
+ *
+ * Two leaning tubular arches that cross above the deck and splay their tips
+ * past the crossing, with a fan of fine stays down to the deck edges. See
+ * `bridgeGeometry` for the reference sheet the proportions come from.
  *
  * LOCAL COORDINATES. The origin is the centre of the bridge ON THE WATER
  * SURFACE (y = 0), the deck runs along +x and the arch rises in +y. Mount the
@@ -42,7 +46,7 @@ import {
  *
  * COST: five draw calls at night, three by day, plus one real light.
  *
- *   1  steel      arch ribs, bracing, hangers, outriggers, handrails
+ *   1  steel      the two arches, their shoes, the stays, outriggers, rails
  *   2  concrete   deck slab, kerbs, bank seats
  *   3  glow       lamp lenses, soffit strips, crown beacon (night only)
  *   4  bulbs      every light on the bridge, one Points cloud (night only)
@@ -54,9 +58,9 @@ import {
 export type RainbowBridgeProps = {
   /** 0 in daylight, 1 at night. Required, and never read from a clock. */
   night: number
-  /** Metres between abutments. Defaults to the surveyed 25.9 m. */
+  /** Metres between abutments. Defaults to the canal's own width. */
   span?: number
-  /** Metres from the deck to the arch crown. */
+  /** Metres from the deck to the splayed arch tips. */
   archRise?: number
   /** Metres from the water to the walking surface. */
   deckHeight?: number

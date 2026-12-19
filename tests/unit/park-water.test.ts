@@ -814,7 +814,7 @@ describe('park site data integrity', () => {
     const outside = EQUIPMENT
       .filter((piece) => !isInsidePark(piece.x, piece.z))
       .map((piece) =>
-        `${piece.id} at (${piece.x}, ${piece.z}); north edge here is ${parkNorthEdgeAt(piece.x).toFixed(2)}`,
+        `${piece.id} at (${piece.x}, ${piece.z}); north edge here is ${parkNorthEdgeAt(piece.x)?.toFixed(2) ?? 'off the arm'}`,
       )
     expect(outside, `equipment outside the park: ${outside.join(', ')}`).toEqual([])
   })
@@ -917,25 +917,23 @@ describe('park site data integrity', () => {
   })
 
   it('describes the park envelope consistently', () => {
-    // The sliding edge slides: that is the whole reason isInsidePark cannot be
-    // a bbox test. It is the NORTH edge now — the park took a quarter turn on
-    // its way to Land 2 — and it runs away from the water as x grows.
-    expect(parkNorthEdgeAt(PARK.west)).toBeGreaterThan(parkNorthEdgeAt(PARK.eastApprox))
-    expect(parkNorthEdgeAt((PARK.west + PARK.eastApprox) / 2)).toBeLessThan(PARK.south)
-    // Well inside, by way of the layout frame the park is still drawn in.
-    expect(isInsidePark(...placePoint(330, 1540))).toBe(true)
+    // THE PARK IS AN L NOW, so the envelope is a polygon and the bounding box
+    // is only a bounding box: most of it is not park. `parkNorthEdgeAt` answers
+    // for the canal arm and returns null where the park does not reach.
+    const midX = (PARK.west + PARK.eastApprox) / 2
+    const northHere = parkNorthEdgeAt(midX)
+    expect(northHere).not.toBeNull()
+    expect(northHere as number).toBeLessThan(PARK.south)
+    // The bounding box's own south-west corner is OUTSIDE the park: that is the
+    // notch of the L, and it is the negative control for the shape being a
+    // shape rather than a box.
+    expect(isInsidePark(PARK.west + 1, PARK.south - 1)).toBe(false)
     expect(isInsidePark(0, 0)).toBe(false)
-    // Just outside each of the four edges, named in the layout frame so the
-    // four are unambiguous whichever compass direction they now face.
     const outside: readonly (readonly [string, number, number])[] = [
-      ['past the spine side', ...placePoint(318 - 0.1, 1540)],
-      ['past the near end', ...placePoint(330, 1528 - 0.1)],
-      ['past the far end', ...placePoint(330, 1660 + 0.1)],
-      [
-        'past the sliding edge',
-        (PARK.west + PARK.eastApprox) / 2,
-        parkNorthEdgeAt((PARK.west + PARK.eastApprox) / 2) - 0.2,
-      ],
+      ['past the canal berm', midX, PARK.north - 2],
+      ['past the far end', midX, PARK.south + 2],
+      ['past the walkway edge', PARK.eastApprox + 2, (PARK.north + PARK.south) / 2],
+      ['in the notch', PARK.west - 2, (PARK.north + PARK.south) / 2],
     ] as const
     for (const [label, x, z] of outside) {
       expect(isInsidePark(x, z), `${label} at (${x.toFixed(2)}, ${z.toFixed(2)})`).toBe(false)

@@ -14,16 +14,10 @@ import {
   Sphere,
   SphereGeometry,
   Vector3,
+  type Group,
   type PerspectiveCamera,
   type ShaderMaterial,
 } from 'three'
-import { createRng } from '../layout'
-import {
-  createFigureParts,
-  createPose,
-  writeFigure,
-  type Palette,
-} from '../stage/humanRig'
 import { buildSignAtlas, createSignMesh, STALL_SIGN_LAYOUT } from './signAtlas'
 import {
   glowFragmentShader,
@@ -32,20 +26,9 @@ import {
   lightVertexShader,
 } from './stallShaders'
 import { buildStalls } from './stallBuild'
-import { STALL_STATIONS, stallSites, type StallRing, type StallSite } from './stallLayout'
-import {
-  PROP_BOXES_PER_PERSON,
-  PROP_CYLINDERS_PER_PERSON,
-  PROP_SPHERES_PER_PERSON,
-  createVendorFrame,
-  drawCustomerProps,
-  drawVendorProps,
-  phoneIsOut,
-  poseCustomer,
-  poseVendor,
-  stallPalette,
-  type CustomerRole,
-} from './vendorWork'
+import { cameraInStallFrame, createStallPeople, drawStallPeople } from './stallPeople'
+import { stallSites, type StallRing } from './stallLayout'
+import { createVendorFrame } from './vendorWork'
 
 /**
  * The night market: tarpaulin pitches, the trade going on behind each counter,
@@ -90,38 +73,14 @@ import {
 export type { StallKind, StallSite, StallRing, Station } from './stallLayout'
 export { stallSites, STALL_MAX_HEIGHT, VELI_TREE_CENTRE } from './stallLayout'
 
-/**
- * How far away a stall still gets its vendor posed with full IK, and how many
- * stalls at a time. Posing is 24 matrix composes a figure, so this is the knob.
- *
- * Nine is chosen against the bazaar's own geometry rather than plucked: standing
- * in the lane you can see the four pitches on each side of you plus the van at
- * the end, and standing at the ring you can see about five of a six-pitch run.
- * Nine therefore covers everything a person can actually look at, and the
- * remaining pitches cost nothing until you walk to them.
+/*
+ * WHO IS AT THE STALLS and how far out they are posed now lives in
+ * `stallPeople.ts` -- VENDOR_STALLS, CUSTOMER_STALLS, PEOPLE_CUT, FIGURE_BUDGET
+ * and the posing itself. It was moved there so that it could be run, and
+ * counted, without a WebGL context: for the whole life of this module the only
+ * way to find out whether anybody was being drawn was to look at the screen, and
+ * nobody was. See `drawStallPeople`.
  */
-const VENDOR_STALLS = 9
-/**
- * Customers are three bodies a pitch, so they are capped harder. Five pitches
- * of queue is still fifteen people, which at a counter is a crowd.
- */
-const CUSTOMER_STALLS = 5
-/** Past this, nobody at a stall is posed at all. */
-const PEOPLE_CUT = 52
-
-/** Figures the rig has to have room for, worst case. */
-const FIGURE_BUDGET = VENDOR_STALLS + CUSTOMER_STALLS * STALL_STATIONS.length
-
-/**
- * Every third pitch has somebody walking away from it with what they bought,
- * on a slow circuit in front of the counter. A queue where nobody ever leaves
- * is a waxwork; this is the cheapest possible fix for it.
- */
-const LEAVER_EVERY = 3
-const LEAVER_PERIOD = 9.4
-const LEAVER_CENTRE_OUT = 3.6
-const LEAVER_RADIUS_ALONG = 2.0
-const LEAVER_RADIUS_OUT = 1.3
 
 export type StallsProps = {
   /** 0 = day, 1 = night. Bulbs and the pools of light follow it. */
@@ -145,11 +104,6 @@ export type StallsProps = {
    */
   rings?: readonly StallRing[]
   seed?: number
-}
-
-type PersonRuntime = {
-  pose: ReturnType<typeof createPose>
-  palette: Palette
 }
 
 export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 }: StallsProps) {
@@ -223,53 +177,12 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
     if (balloons.instanceColor) balloons.instanceColor.needsUpdate = true
 
     /* ---- people ---------------------------------------------------------- */
-    const figureParts = createFigureParts(FIGURE_BUDGET, {
-      cylinders: FIGURE_BUDGET * PROP_CYLINDERS_PER_PERSON,
-      spheres: FIGURE_BUDGET * PROP_SPHERES_PER_PERSON,
-      boxes: FIGURE_BUDGET * PROP_BOXES_PER_PERSON,
-    })
-    // Palettes are drawn from a stream of their own so that adding a pitch does
-    // not restyle everybody downstream of it.
-    const paletteRng = createRng((seed * 7919 + 13) >>> 0)
-    const palettes: Palette[] = []
-    // Our own palette, not the stage band's: measured through the night grade,
-    // humanRig's navy shirt and black trousers resolve to 0.1% and 0.0% display
-    // luminance under a tarpaulin. See the note in vendorWork.ts.
-    for (let i = 0; i < 64; i++) palettes.push(stallPalette(paletteRng))
-
-    const vendorRuntime: PersonRuntime[] = market.vendors.map((vendor) => ({
-      pose: createPose(),
-      palette: palettes[vendor.palette % palettes.length],
-    }))
-    const customerRuntime: PersonRuntime[] = market.customers.map((customer) => ({
-      pose: createPose(),
-      palette: palettes[customer.palette % palettes.length],
-    }))
-
-    // Customers grouped by stall, so a frame can pick the nearest pitches
-    // without scanning the whole list. Built once.
-    const customersByStall = new Map<number, number[]>()
-    market.customers.forEach((customer, i) => {
-      const list = customersByStall.get(customer.stall)
-      if (list) list.push(i)
-      else customersByStall.set(customer.stall, [i])
-    })
-
-    // Which vendor belongs to which pitch. The builder pushes exactly one per
-    // site, in site order, so this is the identity today -- and an explicit map
-    // rather than that assumption, because a pitch that ever pushes two vendors
-    // or none would otherwise silently pose the wrong body at the wrong stall.
-    const vendorByStall: number[] = []
-    market.vendors.forEach((vendor, i) => {
-      vendorByStall[vendor.stall] = i
-    })
-
-    const order = sites.map((_unused, i) => i)
-    const distances = new Float64Array(sites.length)
+    // Built by `stallPeople.ts`, which also poses them, so a unit test can
+    // construct exactly this and count what one frame actually draws.
+    const people = createStallPeople(sites, market, seed)
 
     return {
-      sites,
-      market,
+      ...people,
       marketMaterial,
       atlas,
       signs,
@@ -277,13 +190,6 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
       glowGeometry,
       balloonGeometry,
       balloons,
-      figureParts,
-      vendorRuntime,
-      customerRuntime,
-      customersByStall,
-      vendorByStall,
-      order,
-      distances,
       glowCount: market.glows.length,
     }
   }, [rings, seed])
@@ -313,6 +219,9 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
   const glowMesh = useRef<InstancedMesh>(null)
   const dummy = useMemo(() => new Object3D(), [])
   const vendorFrame = useMemo(() => createVendorFrame(), [])
+  /** The mounted market group, and scratch for the camera it converts. */
+  const stallGroup = useRef<Group>(null)
+  const camLocal = useMemo(() => new Vector3(), [])
 
   // The glow quads never move, so they are written the first frame they exist
   // rather than every frame.
@@ -371,29 +280,24 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
     if (market.balloons.length > 0) balloons.instanceMatrix.needsUpdate = true
 
     /* ---- people: nearest pitches only ---------------------------------- */
-    const { sites, order, distances, figureParts } = build
-    const camera = state.camera.position
-    for (let i = 0; i < sites.length; i++) {
-      const dx = sites[i].position.x - camera.x
-      const dz = sites[i].position.z - camera.z
-      distances[i] = dx * dx + dz * dz
+    /*
+     * THE CAMERA COMES INTO THE STALL FRAME FIRST. `sites[i].position` is Veli
+     * survey metres (x ~ 295, z ~ 1577); `state.camera.position` is composed
+     * world metres (x ~ -22, z ~ -91), because this group is mounted inside
+     * `VELI_TO_MARINE`. Subtracting one from the other -- which is what this
+     * did -- made every pitch ~1700 m away, so the cut below fired at rank 0
+     * and not one vendor and not one customer was ever drawn, anywhere, for the
+     * whole life of the module. The conversion is the group's own world matrix,
+     * so it cannot disagree with the mount. See `cameraInStallFrame`.
+     */
+    if (stallGroup.current) {
+      const cam = cameraInStallFrame(stallGroup.current, state.camera.position, camLocal)
+      drawStallPeople(build, cam.x, cam.z, time, vendorFrame)
     }
-    order.sort((a, b) => distances[a] - distances[b])
-
-    figureParts.begin()
-    const cut = PEOPLE_CUT * PEOPLE_CUT
-    const vendorLimit = Math.min(VENDOR_STALLS, order.length)
-    for (let rank = 0; rank < vendorLimit; rank++) {
-      const stall = order[rank]
-      if (distances[stall] > cut) break
-      poseStallVendor(build, stall, time, vendorFrame)
-      if (rank < CUSTOMER_STALLS) poseStallQueue(build, stall, time)
-    }
-    figureParts.end()
   })
 
   return (
-    <group name="stalls">
+    <group name="stalls" ref={stallGroup}>
       <mesh
         geometry={build.market.geometry}
         material={build.marketMaterial}
@@ -433,82 +337,4 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
       </points>
     </group>
   )
-}
-
-/** Only the parts of the memoised build the posing functions below touch. */
-type Build = {
-  sites: StallSite[]
-  market: ReturnType<typeof buildStalls>
-  figureParts: ReturnType<typeof createFigureParts>
-  vendorRuntime: PersonRuntime[]
-  customerRuntime: PersonRuntime[]
-  customersByStall: Map<number, number[]>
-  vendorByStall: number[]
-}
-
-/** Pose and draw the vendor behind one counter. */
-function poseStallVendor(
-  build: Build,
-  stall: number,
-  time: number,
-  frame: ReturnType<typeof createVendorFrame>,
-): void {
-  const which = build.vendorByStall[stall]
-  if (which === undefined) return
-  const vendor = build.market.vendors[which]
-  const runtime = build.vendorRuntime[which]
-  const site = build.sites[vendor.stall]
-  build.figureParts.sink.setPlacement(vendor.x, 0, vendor.z, vendor.yaw)
-  poseVendor(runtime.pose, site.craft, time, vendor.phase, frame)
-  writeFigure(build.figureParts.sink, runtime.pose, runtime.palette)
-  drawVendorProps(build.figureParts.sink, runtime.pose, site.craft, frame)
-}
-
-/** Pose and draw everybody queueing at one counter. */
-function poseStallQueue(build: Build, stall: number, time: number): void {
-  const indices = build.customersByStall.get(stall)
-  if (!indices) return
-  const site = build.sites[stall]
-  const forwardX = Math.sin(site.yaw)
-  const forwardZ = Math.cos(site.yaw)
-  const rightX = forwardZ
-  const rightZ = -forwardX
-
-  for (const index of indices) {
-    const customer = build.market.customers[index]
-    const runtime = build.customerRuntime[index]
-    const station = STALL_STATIONS[customer.station]
-    let role: CustomerRole = station.role
-    // Every third pitch sends the back of its queue away with what they bought,
-    // on a slow circuit in front of the counter.
-    const leaves = customer.station === 2 && stall % LEAVER_EVERY === 0
-    let x = customer.x
-    let z = customer.z
-    let yaw = customer.yaw
-    let walk = 0
-
-    if (leaves) {
-      role = 'leaving'
-      const t = ((time + customer.phase * (LEAVER_PERIOD / (Math.PI * 2))) % LEAVER_PERIOD) /
-        LEAVER_PERIOD
-      const angle = t * Math.PI * 2
-      const along = Math.sin(angle) * LEAVER_RADIUS_ALONG
-      const out = LEAVER_CENTRE_OUT - Math.cos(angle) * LEAVER_RADIUS_OUT
-      x = site.position.x + rightX * along + forwardX * out
-      z = site.position.z + rightZ * along + forwardZ * out
-      // Face the way they are going: the tangent of the circuit.
-      const dAlong = Math.cos(angle) * LEAVER_RADIUS_ALONG
-      const dOut = Math.sin(angle) * LEAVER_RADIUS_OUT
-      yaw = Math.atan2(rightX * dAlong + forwardX * dOut, rightZ * dAlong + forwardZ * dOut)
-      // Stride at roughly 1.05 m/s: the circuit is 10.5 m and takes 9.4 s.
-      walk = (time * 0.95 + customer.phase) % 1
-    }
-
-    const carries = role === 'leaving' || customer.station === 0
-    const phone = phoneIsOut(role, time, customer.phase)
-    build.figureParts.sink.setPlacement(x, 0, z, yaw)
-    poseCustomer(runtime.pose, role, time, customer.phase, walk, carries)
-    writeFigure(build.figureParts.sink, runtime.pose, runtime.palette)
-    drawCustomerProps(build.figureParts.sink, runtime.pose, role, carries, phone)
-  }
 }

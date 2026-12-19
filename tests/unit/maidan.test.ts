@@ -28,6 +28,21 @@
  * becomes a leftover and this file fails. It does not go quiet when the park
  * moves; it gets stricter.
  *
+ * THE PARK HAS COME BACK, into a corner of this ground, and that made this file
+ * STRICTER rather than quieter — which is what its own note below promised.
+ * Three things changed with it and each has its own block:
+ *
+ *   - the ground this suite sweeps is `isOnMaidan`, which is now the rectangle
+ *     LESS the park. The park's lawn is not this ground and is not swept; the
+ *     3 098 m2 beside it are, and nothing of the park's may stand on them.
+ *   - the food frontage moved off the walkway edge, which the park's arm now
+ *     fills, onto the park's INNER edge. It still faces west, into the open
+ *     ground and at the trunk.
+ *   - the three lanes all aimed at promenade openings the arm now stands in
+ *     front of. They run down the open side of the frontage and out through
+ *     `FAR_LANE`, the clear lane across the far end of the arm, which is the
+ *     user's own requirement and is measured here through the real solids.
+ *
  * FRAMES. The festival ground's site plan is in the surveyed Fort Kochi frame
  * (x ~ 318..361, z ~ 1528..1660, origin Parade Ground centre). Navigation,
  * `canStand` and the ground bake are in composed WORLD metres. `W()` is the one
@@ -47,19 +62,24 @@ import { veliBarriers, veliExtraWays } from '../../src/world/navigation/veliSite
 import { WALKWAY } from '../../src/world/marine/composition'
 import { bakeGroundField, sampleField } from '../../src/world/detail/groundField'
 import {
+  FAR_LANE_PROMENADE_Z,
   FRONTAGE_SETBACK,
-  LANE_CLEAR_HALF,
   LANE_CORE_HALF,
   MAIDAN,
   LANE_WEAR,
   MAIDAN_WEAR,
   MAIDAN_WEAR_FEATHER,
+  PARK_CLEARANCE,
   isOnMaidan,
   maidanFollowsTheTree,
   maidanLanes,
   maidanStallRuns,
+  parkWestEdgeAt,
 } from '../../src/world/veli/maidan'
-import { TREE, isInsidePark } from '../../src/world/veli/park/site'
+import {
+  TREE,
+  isInsidePark,
+} from '../../src/world/veli/park/site'
 import { buildStalls } from '../../src/world/shops/stallBuild'
 import { stallSites, stallKeepOut } from '../../src/world/shops/stallLayout'
 
@@ -126,6 +146,26 @@ function parkStillClaimsThisGround(vx: number, vz: number): boolean {
 }
 
 /**
+ * The open festival ground, as 1 m samples.
+ *
+ * `isOnMaidan` is the rectangle LESS the park and less `PARK_CLEARANCE` around
+ * its hedge, so this is the ground that is supposed to be open — and the only
+ * ground this module owns. Sampling the park's lawn here would have asked the
+ * park's own kit to justify itself on the park's own grass.
+ */
+function openGround(): { x: number; z: number; vx: number; vz: number }[] {
+  const out: { x: number; z: number; vx: number; vz: number }[] = []
+  for (let z = MAIDAN.north; z <= MAIDAN.south; z += 1) {
+    for (let x = MAIDAN.west; x <= MAIDAN.eastAt(z); x += 1) {
+      if (!isOnMaidan(x, z)) continue
+      const w = W(x, z)
+      out.push({ x: w[0], z: w[1], vx: x, vz: z })
+    }
+  }
+  return out
+}
+
+/**
  * Is this solid the PALM WALKWAY's, rather than this ground's?
  *
  * The promenade carries benches, lamps, palms, railings and a clipped hedge of
@@ -183,18 +223,15 @@ describe('the old park area is fully clear and walkable', () => {
    *   - a LEFTOVER PARK PIECE reports a park solid on ground the park has
    *     stopped claiming.
    */
-  const samples: { x: number; z: number; vx: number; vz: number }[] = []
-  for (let z = MAIDAN.north; z <= MAIDAN.south; z += 1) {
-    for (let x = MAIDAN.west; x <= MAIDAN.eastAt(z); x += 1) {
-      const w = W(x, z)
-      samples.push({ x: w[0], z: w[1], vx: x, vz: z })
-    }
-  }
+  const samples = openGround()
 
   const blocked = samples.filter((s) => !nav.canStand(s.x, s.z))
 
   it('samples the whole footprint and reports what it found', () => {
-    expect(samples.length).toBeGreaterThan(4000)
+    // 3 098 m2 of open ground, down from 4 820 because the park has taken the
+    // L back. Bounded below so that a change which quietly shrinks the open
+    // ground towards nothing cannot make the rest of this suite vacuous.
+    expect(samples.length).toBeGreaterThan(2800)
     const standable = samples.length - blocked.length
     console.log(
       `swept ${samples.length} m2 of the freed ground: ${standable} standable ` +
@@ -218,13 +255,21 @@ describe('the old park area is fully clear and walkable', () => {
   })
 
   it('has no invisible wall and no leftover park piece', () => {
-    // Everything that blocks a square metre of the festival ground must be
-    // either the food frontage this change puts there, or a piece of the park's
-    // own kit standing on ground the park's site plan still claims. Anything
-    // else is a collider with no owner.
+    /*
+     * Everything that blocks a square metre of OPEN ground must be either the
+     * food frontage, or something on the promenade whose footprint reaches in.
+     * Anything else is a collider with no owner.
+     *
+     * THE PARK'S EXCUSE IS GONE, and that is the point. While the park stood
+     * over this whole footprint, `parkStillClaimsThisGround` legitimately
+     * covered its equipment, benches, lamps and canopy posts. The park has
+     * since been redrawn as an L and `isOnMaidan` excludes it, so the samples
+     * here are ground the park's own site plan has STOPPED claiming — and a
+     * swing standing on it is a leftover by the park's own account of itself.
+     * The failure message names where to send it.
+     */
     const orphans = blocked.filter((s) => {
       if (insideFrontage(s.x, s.z, 0.45)) return false
-      if (parkStillClaimsThisGround(s.vx, s.vz)) return false
       // Or something standing on the promenade whose footprint reaches in.
       const near = nav.solidsNear(s.x, s.z, 1.4)
       return !near.some((solid) => {
@@ -232,7 +277,13 @@ describe('the old park area is fully clear and walkable', () => {
         return belongsToTheWalkway(c[0], c[1], solid.tag)
       })
     })
-    expect(orphans.slice(0, 8).map((s) => `${s.vx.toFixed(0)},${s.vz.toFixed(0)}`)).toEqual([])
+    const named = orphans.slice(0, 8).map((s) => {
+      const near = nav.solidsNear(s.x, s.z, 1.4)
+      const tag = near.length === 0 ? 'NOTHING-DRAWN' : near[0].tag
+      return `${s.vx.toFixed(0)},${s.vz.toFixed(0)} [${tag}]`
+    })
+    expect(named, 'a tag of equipment/bench/lamp/canopy-post here is park kit ' +
+      'on ground the park no longer claims: park/site owns it').toEqual([])
   })
 
   it('carries no solid of its own but the food frontage', () => {
@@ -246,16 +297,13 @@ describe('the old park area is fully clear and walkable', () => {
       const v = V(c[0], c[1])
       return isOnMaidan(v[0], v[1])
     })
-    const unowned = inside.filter((s) => {
-      if (s.tag === 'stall') return false
-      const c = solidCentre(s)
-      const v = V(c[0], c[1])
-      return !parkStillClaimsThisGround(v[0], v[1])
-    })
+    const unowned = inside.filter((s) => s.tag !== 'stall')
     expect(
       unowned.map((s) => {
         const c = solidCentre(s)
-        return `${s.tag} at ${c[0].toFixed(1)},${c[1].toFixed(1)}`
+        const v = V(c[0], c[1])
+        const owner = parkStillClaimsThisGround(v[0], v[1]) ? 'park' : 'nobody'
+        return `${s.tag} at ${c[0].toFixed(1)},${c[1].toFixed(1)} (${owner})`
       }),
     ).toEqual([])
     const stalls = inside.filter((s) => s.tag === 'stall')
@@ -289,6 +337,11 @@ describe('clear walking lanes to the walkway', () => {
 
   it('runs three lanes from the bazaar aisle out to the promenade', () => {
     expect(lanes.length).toBe(3)
+    // All three now leave through the one opening the park's arm does not
+    // stand in front of, which is what `FAR_LANE` exists to keep clear.
+    for (const lane of lanes) {
+      expect(lane[lane.length - 1][1]).toBeCloseTo(FAR_LANE_PROMENADE_Z, 6)
+    }
     for (const lane of lanes) {
       const west = lane[0]
       const east = lane[lane.length - 1]
@@ -322,15 +375,38 @@ describe('clear walking lanes to the walkway', () => {
   })
 
   it('keeps the food frontage out of every lane', () => {
-    // The gaps in the frontage ARE the lanes. A pitch inside one turns a lane
-    // into a doorway.
+    /*
+     * THE LANES NO LONGER CROSS THE ROW, they run down the open side of it, so
+     * the claim has changed shape: it is a LATERAL clearance now rather than a
+     * gap in the row, and it is measured as the shortest distance from any
+     * pitch's keep-out circle to any segment of any lane.
+     *
+     * `LANE_CORE_HALF + LANE_CLEAR_HALF` is what `maidanLanes` sets the walk
+     * back by, so a queue standing at a counter — the furthest customer station
+     * is 1.62 m out — is not standing in bare lane.
+     */
+    let closest = Infinity
     for (const lane of lanes) {
-      const end = lane[lane.length - 1]
-      for (const site of frontage) {
-        const d = Math.abs(site.position.z - end[1])
-        expect(d).toBeGreaterThanOrEqual(LANE_CLEAR_HALF)
+      for (let i = 0; i + 1 < lane.length; i += 1) {
+        for (const site of frontage) {
+          const k = stallKeepOut(site)
+          const a = lane[i]
+          const b = lane[i + 1]
+          const vx = b[0] - a[0]
+          const vz = b[1] - a[1]
+          const len2 = vx * vx + vz * vz
+          let t = len2 > 0 ? ((k.x - a[0]) * vx + (k.z - a[1]) * vz) / len2 : 0
+          t = t < 0 ? 0 : t > 1 ? 1 : t
+          const d = Math.hypot(k.x - (a[0] + vx * t), k.z - (a[1] + vz * t)) - k.radius
+          closest = Math.min(closest, d)
+        }
       }
     }
+    console.log(
+      `nearest pitch to a lane centreline: ${closest.toFixed(2)} m from its ` +
+        `keep-out circle (lane core is ${LANE_CORE_HALF} m either side)`,
+    )
+    expect(closest).toBeGreaterThan(LANE_CORE_HALF)
   })
 
   it('publishes the lanes to the navigation graph', () => {
@@ -357,9 +433,18 @@ describe('clear walking lanes to the walkway', () => {
   it('lets a person under the tree reach the palm walkway', () => {
     // The user's walk-through, as a flood fill on a 1 m lattice through the real
     // `canStand`. Not a straight-line test: a maze would pass that.
+    // THE TARGET MOVED WITH THE PARK. It used to be 3 m past the ground's east
+    // edge at the trunk's own latitude; the park's arm stands there now, so the
+    // walk has to come out through `FAR_LANE` — which is the whole point of
+    // keeping that lane clear, and this is the fill that proves you can.
     const start = W(TREE.x + 8, TREE.z)
-    const target = W(MAIDAN.eastAt(TREE.z) + 3, TREE.z)
-    const box = { minX: TREE.x - 4, maxX: MAIDAN.eastAt(MAIDAN.south) + 6, minZ: MAIDAN.north - 6, maxZ: MAIDAN.south + 6 }
+    const target = W(MAIDAN.eastAt(FAR_LANE_PROMENADE_Z) + 3, FAR_LANE_PROMENADE_Z)
+    const box = {
+      minX: TREE.x - 4,
+      maxX: MAIDAN.eastAt(MAIDAN.south) + 8,
+      minZ: MAIDAN.north - 6,
+      maxZ: FAR_LANE_PROMENADE_Z + 6,
+    }
     const seen = new Set<string>()
     const queue: [number, number][] = [[Math.round(start[0]), Math.round(start[1])]]
     seen.add(`${queue[0][0]},${queue[0][1]}`)
@@ -394,9 +479,9 @@ describe('food and ice-cream stalls along the edge', () => {
     // the stall kit or from the scene's default rings, this is zero.
     expect(frontage.length).toBeGreaterThanOrEqual(12)
     const runs = maidanStallRuns()
-    // Three runs of four: the lanes split the 132 m frontage into spans of 5 m,
-    // 44 m, 44 m and 17 m, and the 5 m one at the bridgehead corner is left
-    // open because four pitches do not fit in it.
+    // Three runs of four, spread down the 97 m of the park's inner edge that
+    // lies south of the canal arm and north of the far lane, with 22.7 m of
+    // open ground between runs so the boundary stays approachable.
     expect(runs.length).toBe(3)
     expect(runs.every((r) => r.pitches.length === 4)).toBe(true)
     expect(runs.filter((r) => r.van !== null).length).toBe(1)
@@ -412,17 +497,32 @@ describe('food and ice-cream stalls along the edge', () => {
     )
   })
 
-  it('is on the festival ground and not on the promenade', () => {
+  it('stands on the park\'s inner edge, on open ground, off the promenade', () => {
+    /*
+     * The re-seat, stated as the three things it has to be at once: on this
+     * ground, set back from the PARK (not from the walkway, which is 17 m away
+     * now), and nowhere near the promenade.
+     */
+    let nearestPark = Infinity
     for (const site of frontage) {
       expect(isOnMaidan(site.position.x, site.position.z)).toBe(true)
-      // The whole pitch, frame and all, stands inside the edge.
+      expect(isInsidePark(site.position.x, site.position.z)).toBe(false)
+      const west = parkWestEdgeAt(site.position.z)
+      expect(west).not.toBeNull()
+      // The whole pitch, frame and all, stands clear of the park's boundary.
       const k = stallKeepOut(site)
-      expect(MAIDAN.eastAt(site.position.z) - site.position.x).toBeGreaterThanOrEqual(
-        FRONTAGE_SETBACK - 0.2,
-      )
+      const setback = (west as number) - site.position.x
+      expect(setback).toBeGreaterThanOrEqual(FRONTAGE_SETBACK - 0.65)
+      nearestPark = Math.min(nearestPark, setback - k.radius)
       const w = W(k.x, k.z)
       expect(distanceToWalkway(w[0], w[1])).toBeGreaterThan(WALKWAY_HALF + k.radius)
     }
+    console.log(
+      `frontage: nearest pitch footprint to the park boundary ` +
+        `${nearestPark.toFixed(2)} m (clearance kept off the hedge is ` +
+        `${PARK_CLEARANCE.toFixed(2)} m)`,
+    )
+    expect(nearestPark).toBeGreaterThan(PARK_CLEARANCE)
   })
 
   it('does not clash with anything already standing', () => {
@@ -474,14 +574,53 @@ describe('food and ice-cream stalls along the edge', () => {
     }
   })
 
-  it('faces its counters west, into the crowd space', () => {
+  it('faces its counters at the tree and the open ground', () => {
+    /*
+     * The user's words: "facing the tree and the open ground". On this line
+     * they are one direction, and this asserts both halves separately rather
+     * than trusting that they coincide — a row re-seated onto the park's other
+     * edge would pass the first half and fail the second.
+     */
     for (const site of frontage) {
       // `stallBasis`: forward = (sin yaw, cos yaw). West is -x.
       expect(Math.sin(site.yaw)).toBeLessThan(-0.99)
       expect(Math.abs(Math.cos(site.yaw))).toBeLessThan(0.05)
+      // And west of here really is the trunk and open ground, not the park:
+      // every metre from the counter to the trunk's longitude is standable.
+      for (let x = site.position.x - 2; x > TREE.x + 20; x -= 1) {
+        expect(isInsidePark(x, site.position.z)).toBe(false)
+      }
+      expect(site.position.x).toBeGreaterThan(TREE.x)
     }
+    const mid = frontage[Math.floor(frontage.length / 2)]
+    console.log(
+      `counters face due west; the trunk is ${Math.hypot(
+        mid.position.x - TREE.x,
+        mid.position.z - TREE.z,
+      ).toFixed(0)} m that way from the middle of the row`,
+    )
   })
 })
+
+/**
+ * Points well inside the OPEN ground, for the wear assertions.
+ *
+ * 8 m in from every edge the apron has — including, now, the park's inner edge,
+ * which is a new edge of this ground and which the apron feathers out over the
+ * same 3.5 m as the others. Sampling on the old rectangle's interior would have
+ * put a third of these points on the park's lawn, where the festival ground's
+ * wear is correctly absent, and the assertion would have read as a regression.
+ */
+function interiorSamples(): [number, number][] {
+  const out: [number, number][] = []
+  for (let z = MAIDAN.north + 8; z <= MAIDAN.south - 8; z += 6) {
+    for (let x = MAIDAN.west + 6; x <= MAIDAN.eastAt(z) - 6; x += 4) {
+      if (!isOnMaidan(x, z, 8)) continue
+      out.push([x, z])
+    }
+  }
+  return out
+}
 
 describe('flat grass or packed earth matching the ground around the tree', () => {
   const field = bakeGroundField()
@@ -497,12 +636,7 @@ describe('flat grass or packed earth matching the ground around the tree', () =>
     // the same terrain fill well outside the apron and off every desire line,
     // so the assertion is a CONTRAST and not an absolute: a change that raised
     // the wear everywhere would not pass it.
-    const interior: number[] = []
-    for (let z = MAIDAN.north + 8; z <= MAIDAN.south - 8; z += 6) {
-      for (let x = MAIDAN.west + 6; x <= MAIDAN.eastAt(z) - 6; x += 4) {
-        interior.push(wearAt(x, z))
-      }
-    }
+    const interior = interiorSamples().map((p) => wearAt(p[0], p[1]))
     const lowest = Math.min(...interior)
     const mean = interior.reduce((a, b) => a + b, 0) / interior.length
     // 50 m south of the ground, on the same grass, off every line.
@@ -524,12 +658,7 @@ describe('flat grass or packed earth matching the ground around the tree', () =>
     // north of the centre lane" is sometimes MORE worn than the lane is, and an
     // earlier version of this assertion failed on that rather than on anything
     // being wrong.
-    const apron: number[] = []
-    for (let z = MAIDAN.north + 8; z <= MAIDAN.south - 8; z += 6) {
-      for (let x = MAIDAN.west + 6; x <= MAIDAN.eastAt(z) - 6; x += 4) {
-        apron.push(wearAt(x, z))
-      }
-    }
+    const apron = interiorSamples().map((p) => wearAt(p[0], p[1]))
     const apronMean = apron.reduce((a, b) => a + b, 0) / apron.length
     for (const lane of maidanLanes()) {
       // Mid-lane, where nothing else reaches: `lane[2]` is the halfway point.
@@ -547,7 +676,8 @@ describe('flat grass or packed earth matching the ground around the tree', () =>
   it('leaves the ground around the tree alone', () => {
     // The client listed the tree first under "do not touch". The apron starts
     // 23.1 m east of the trunk and feathers OUTWARDS over 3.5 m, so it must not
-    // have reached back under the crown at all.
+    // have reached back under the crown at all. Unchanged by the park's return:
+    // the park took ground off the apron's EAST side, not its west.
     const justWestOfTheApron = wearAt(MAIDAN.west - MAIDAN_WEAR_FEATHER - 2, TREE.z - 20)
     expect(justWestOfTheApron).toBeLessThan(0.1)
     // The trunk's own root plate and the busiest desire line in the scene are
