@@ -107,12 +107,35 @@ const speakerMid: Vec2 = [
  * outline's dials rather than having to be refitted after each one.
  */
 const parkVoice: Vec2 = (() => {
-  const z = (PARK.north + PARK.south) / 2
-  for (let x = (PARK.west + PARK.eastApprox) / 2; x <= PARK.eastApprox; x += 0.25) {
-    if (isInsidePark(x, z, 8)) return [x, z]
+  /*
+    SCAN THE WHOLE PARK, AND NEVER THROW.
+
+    This used to walk east along the BOX's centre latitude looking for a point
+    8 m inside, and threw if it found none. It threw -- at module load, taking
+    the whole app down with it, because `audio/site` is imported by the entry
+    chunk. The reason is the shape itself: the L's arms are about 15 m deep, so
+    a point 8 m inside needs 8 m of clearance in EVERY direction, and the box's
+    centre latitude crosses the notch, where there is no park at all. A line
+    scan cannot find what a line does not cross.
+
+    So: scan the box on a 1 m lattice and keep the first point at the deepest
+    margin that any point achieves, trying 8 m first and easing off. The park
+    is small and this runs once at module load. The margin is a PREFERENCE now,
+    not a preconditionL an emitter slightly nearer the hedge than ideal is a
+    mix nit; a world that does not boot is not.
+  */
+  let fallback: Vec2 | null = null
+  for (const margin of [8, 6, 4, 2, 1, 0]) {
+    for (let z = PARK.north; z <= PARK.south; z += 1) {
+      for (let x = PARK.west; x <= PARK.eastApprox; x += 1) {
+        if (isInsidePark(x, z, margin)) return [x, z]
+        if (fallback === null && isInsidePark(x, z, 0)) fallback = [x, z]
+      }
+    }
   }
-  /* istanbul ignore next -- an L with no 16 m-wide arm is not a park. */
-  throw new Error('audio/site: no point 8 m inside the park on its centre latitude')
+  /* The park is non-empty by construction, so this is the belt-and-braces
+     branch: seat the voice anywhere inside rather than refusing to start. */
+  return fallback ?? [(PARK.west + PARK.eastApprox) / 2, (PARK.north + PARK.south) / 2]
 })()
 
 /** Everything the soundscape is hung on, in world metres. */
