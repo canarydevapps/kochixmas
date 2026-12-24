@@ -1,6 +1,6 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo } from 'react'
-import { Color, Vector3 } from 'three'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Color, Vector3, type Group } from 'three'
 import { createRng } from '../layout'
 import {
   advanceBeatClock,
@@ -23,6 +23,9 @@ import {
 } from './humanRig'
 import { STAGE_DECK_HEIGHT } from './audienceZones'
 import type { PerformerRole } from './programme'
+import { createRealPerformers, placeRealPerformer } from './realPerformers'
+import { loadPeople, type People } from '../people/assets'
+import { STAND_IN_RADIUS } from '../people/standIns'
 
 /**
  * The team actually performing on the Parade Ground stage.
@@ -42,6 +45,12 @@ import type { PerformerRole } from './programme'
  *
  * Everything reads the shared beat clock, so the band, the lights and the LED
  * wall are on the same bar.
+ *
+ * NEAR THE CAMERA THEY ARE REAL PEOPLE. Within `STAND_IN_RADIUS` each performer
+ * is a scanned, motion-captured person (`realPerformers.ts`) standing on the
+ * same spot at the same gear, and the jointed figure is not written for them.
+ * Further out, and until the real people have loaded, and for good if they
+ * fail to, the band is exactly the rig described above.
  */
 
 /** Deck surface — all performer coordinates are relative to it. */
@@ -630,13 +639,18 @@ function posePercussionist(performer: Performer, beat: BeatState): void {
 const CHENDA_Y = 0.78
 const CHENDA_Z = 0.3
 
-function drawChenda(sink: FigureSink, pose: FigurePose): void {
+/** The drum itself: the shell and its head. Belongs to nobody's hands. */
+function drawChendaDrum(sink: FigureSink): void {
   target.set(0, CHENDA_Y, CHENDA_Z)
   targetB.set(0, CHENDA_Y + 0.3, CHENDA_Z)
   sink.bone(target, targetB, 0.19, CHENDA_WOOD)
   target.set(0, CHENDA_Y + 0.3, CHENDA_Z)
   targetB.set(0, CHENDA_Y + 0.312, CHENDA_Z)
   sink.bone(target, targetB, 0.195, HEAD)
+}
+
+function drawChenda(sink: FigureSink, pose: FigurePose): void {
+  drawChendaDrum(sink)
   // Sling round the neck.
   target.set(0, CHENDA_Y + 0.3, CHENDA_Z)
   sink.bone(pose.neck, target, 0.012, HEAD)
@@ -693,44 +707,105 @@ export default function Performers({
 
   useEffect(() => parts.dispose, [parts])
 
+  /**
+   * The real people. They load after the world is up, so until they arrive --
+   * and for good if they fail to -- `real` is null and the band is jointed.
+   */
+  const [loaded, setLoaded] = useState<People | null>(null)
+  useEffect(() => {
+    let alive = true
+    loadPeople().then(
+      (people) => {
+        if (alive) setLoaded(people)
+      },
+      (error: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[stage] real people did not load; keeping the built figures.', error)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [])
+  const real = useMemo(() => (loaded ? createRealPerformers(loaded) : null), [loaded])
+  useEffect(() => () => real?.set.dispose(), [real])
+
+  /** The group the band is drawn in, and the camera brought into it. */
+  const deck = useRef<Group>(null)
+  const camLocal = useMemo(() => new Vector3(), [])
+
   useFrame((state) => {
-    const beat = advanceBeatClock(state.clock.elapsedTime, bpm, energy)
+    const now = state.clock.elapsedTime
+    const beat = advanceBeatClock(now, bpm, energy)
     const sink = parts.sink
     parts.begin()
+
+    /*
+     * The camera, in the STAGE's own frame, by the scene graph: this group sits
+     * inside the stage's placed-and-turned group inside the cluster offset, and
+     * the inverse of its own world matrix undoes all three whatever they are.
+     * Comparing `state.camera.position` against `PLACEMENTS` directly would be
+     * the market's old bug -- every performer 1.7 km away, nobody ever real.
+     */
+    let near = false
+    if (real && deck.current) {
+      deck.current.updateWorldMatrix(true, false)
+      deck.current.worldToLocal(camLocal.copy(state.camera.position))
+      real.set.setFill(night)
+      real.set.begin()
+      near = true
+    }
 
     for (const performer of performers) {
       if (!cast.includes(performer.role)) continue
       const { x, z, yaw, floor } = performer.placement
       sink.setPlacement(x, floor, z, yaw)
 
+      // A real person on this spot, if they are near enough to be worth one.
+      // When there is, the gear is still drawn and the jointed figure is not.
+      const stoodIn =
+        near &&
+        real !== null &&
+        Math.hypot(x - camLocal.x, z - camLocal.z) <= STAND_IN_RADIUS &&
+        placeRealPerformer(real, performer.role, x, floor, z, yaw, beat.bar, beat.energy, now, KIT.seat)
+
       switch (performer.role) {
         case 'drummer':
-          poseDrummer(performer, beat)
           drawDrumKit(sink)
+          if (stoodIn) break
+          poseDrummer(performer, beat)
           writeFigure(sink, performer.pose, performer.palette)
           drawSticks(sink, performer.pose)
           break
         case 'guitarist':
+          if (stoodIn) break
           poseGuitarist(performer, beat)
           writeFigure(sink, performer.pose, performer.palette)
           drawGuitar(sink, performer.pose)
           break
         case 'keyboardist':
-          poseKeyboardist(performer, beat)
           drawKeyboard(sink)
+          if (stoodIn) break
+          poseKeyboardist(performer, beat)
           writeFigure(sink, performer.pose, performer.palette)
           break
         case 'singer':
-          poseSinger(performer, beat)
           drawMicStand(sink)
+          if (stoodIn) break
+          poseSinger(performer, beat)
           writeFigure(sink, performer.pose, performer.palette)
           break
         case 'dj':
-          poseDj(performer, beat)
           drawDjConsole(sink)
+          if (stoodIn) break
+          poseDj(performer, beat)
           writeFigure(sink, performer.pose, performer.palette)
           break
         case 'percussionist':
+          if (stoodIn) {
+            drawChendaDrum(sink)
+            break
+          }
           posePercussionist(performer, beat)
           writeFigure(sink, performer.pose, performer.palette)
           drawChenda(sink, performer.pose)
@@ -739,6 +814,7 @@ export default function Performers({
     }
 
     parts.end()
+    if (near && real) real.set.end()
   })
 
   // The gear's own indicator lights: emissive, never a real light source.
@@ -746,8 +822,10 @@ export default function Performers({
   gearGlow.setScalar(0.25 + 0.75 * night)
 
   return (
-    <group>
+    <group ref={deck}>
       <primitive object={parts.group} />
+      {/* Same group, same stage coordinates, as the figures they stand in for. */}
+      {real && <primitive object={real.set.group} />}
       {cast.includes('dj') && (
         <mesh
           position={[

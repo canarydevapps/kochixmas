@@ -1,4 +1,4 @@
-import { DEFAULT_AVATAR_ID, findAvatarPreset } from './avatarPresets'
+import { resolveAvatarId } from './avatarPresets'
 
 /**
  * The visitor's saved identity: who they are and who they look like.
@@ -16,7 +16,21 @@ import { DEFAULT_AVATAR_ID, findAvatarPreset } from './avatarPresets'
 
 export type PlayerProfile = {
   name: string
+  /**
+   * WHO THEY ARE: the id of a real person in `AVATAR_PRESETS`, such as
+   * `male-09`. Always one that ships — a read never hands back anything else.
+   *
+   * The stored value can be older than that. Before the people were real this
+   * key held `kochi-man` or `kochi-woman`; those still load, as the nearest
+   * real person of the SAME sex, with `chosen` false. See `resolveAvatarId`.
+   */
   avatarId: string
+  /**
+   * Whether the visitor picked `avatarId` themselves. False when it was filled
+   * in for them from an older or unknown stored value. Never stored: it is a
+   * fact about the read, and it is true of everything `saveProfile` writes.
+   */
+  chosen: boolean
   /** Epoch ms. Kept so a later build can expire or migrate stale profiles. */
   updatedAt: number
 }
@@ -82,19 +96,17 @@ function parseProfile(value: unknown): PlayerProfile | null {
   const name = normalizeName(rawName)
   if (name.length < NAME_MIN_LENGTH) return null
 
-  // An avatar that no longer ships (renamed preset, older build) falls back
-  // rather than invalidating a perfectly good name.
-  const rawAvatarId = record.avatarId
-  const avatarId =
-    typeof rawAvatarId === 'string' && findAvatarPreset(rawAvatarId) !== null
-      ? rawAvatarId
-      : DEFAULT_AVATAR_ID
+  // An avatar that no longer ships (an older build's look, a renamed preset)
+  // falls back rather than invalidating a perfectly good name — to a person of
+  // the same sex where the old value says which, and flagged as not chosen so
+  // the panel offers the picker rather than assuming.
+  const look = resolveAvatarId(record.avatarId)
 
   const rawUpdatedAt = record.updatedAt
   const updatedAt =
     typeof rawUpdatedAt === 'number' && Number.isFinite(rawUpdatedAt) ? rawUpdatedAt : 0
 
-  return { name, avatarId, updatedAt }
+  return { name, avatarId: look.id, chosen: look.chosen, updatedAt }
 }
 
 /** Null means "we have nothing usable" — missing, blocked, or corrupt alike. */
@@ -125,12 +137,17 @@ export function loadProfile(): PlayerProfile | null {
 export function saveProfile(name: string, avatarId: string): PlayerProfile {
   const profile: PlayerProfile = {
     name: normalizeName(name),
-    avatarId: findAvatarPreset(avatarId) !== null ? avatarId : DEFAULT_AVATAR_ID,
+    avatarId: resolveAvatarId(avatarId).id,
+    // Saving is the visitor saying "this one": it only happens from the panel,
+    // with the person on screen.
+    chosen: true,
     updatedAt: Date.now(),
   }
 
   try {
-    window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile))
+    // Three keys, the same three as ever. `chosen` is derived on read.
+    const stored = { name: profile.name, avatarId: profile.avatarId, updatedAt: profile.updatedAt }
+    window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(stored))
   } catch {
     // Quota, private mode, or storage turned off. Not worth telling anyone.
   }

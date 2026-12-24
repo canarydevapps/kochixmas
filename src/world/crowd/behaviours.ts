@@ -78,6 +78,7 @@ import {
 import { strideFrequency, type Behaviour } from './gait'
 import { createPerson, pickArchetype, type Archetype, type Person, type Rng } from './person'
 import { createPlayerPresence, type PlayerPresence } from './player'
+import { pushOutOfPlanting } from './plantingKeepOut'
 import {
   createPromenadeProjection,
   createPromenadeSample,
@@ -3259,6 +3260,12 @@ function repairAfterShove(world: CrowdWorld, agent: Agent, group: Group): void {
     agent.z = post[1] + offsetZ
     return
   }
+  const planted = pushOutOfPlanting(localX, localZ)
+  if (planted) {
+    agent.x = planted[0] + offsetX
+    agent.z = planted[1] + offsetZ
+    return
+  }
   // The surveyed boundary of the ground, so nobody is shoved into the street.
   const east = groundEastEdgeAt(localZ) - GROUND.eastInset
   const cx = clamp(localX, GROUND.west, east)
@@ -3987,6 +3994,12 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
       if (escape) {
         agent.x = escape[0] + offsetX
         agent.z = escape[1] + offsetZ
+      }
+      // ...nor inside one of its shrubs, which are solid to the player too.
+      const planted = pushOutOfPlanting(agent.x - offsetX, agent.z - offsetZ)
+      if (planted) {
+        agent.x = planted[0] + offsetX
+        agent.z = planted[1] + offsetZ
       }
     }
 

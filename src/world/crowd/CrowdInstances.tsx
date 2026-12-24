@@ -50,7 +50,7 @@
  */
 
 import { useFrame } from '@react-three/fiber'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Color,
   DynamicDrawUsage,
@@ -85,6 +85,8 @@ import {
   type PersonBody,
 } from './person'
 import { updatePlayerPresence, type PlayerPose } from './player'
+import { loadPeople, type People } from '../people/assets'
+import { RealCrowd } from '../people/crowdBridge'
 
 /* -------------------------------------------------------------------------- */
 /* Skeleton                                                                    */
@@ -390,6 +392,34 @@ export default function CrowdInstances({
   const geometry = useMemo(() => buildCrowdGeometry(), [])
 
   /**
+   * The real people: scanned, motion-captured figures that stand in for the
+   * code-built ones near the camera (see ../people/crowdBridge.ts). They load
+   * after the world is up, so until they arrive — and for everyone further out
+   * than the real-people radius — the crowd is drawn exactly as it always was.
+   */
+  const [people, setPeople] = useState<People | null>(null)
+  useEffect(() => {
+    let alive = true
+    loadPeople().then(
+      (loaded) => {
+        if (alive) setPeople(loaded)
+      },
+      (error: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[crowd] real people did not load; keeping the built figures.', error)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [])
+  const real = useMemo(
+    () => (people ? new RealCrowd(people, world.agents.length) : null),
+    [people, world],
+  )
+  useEffect(() => () => real?.dispose(), [real])
+
+  /**
    * Instance slots. Body parts use a FIXED slot per person (index i, or 2i+side
    * for the paired limbs), which means per-instance colours are written exactly
    * once at mount instead of being churned as people cross LOD bands.
@@ -456,6 +486,8 @@ export default function CrowdInstances({
       matrix: new Matrix4(),
       input,
       needsPose: new Uint8Array(layout.n).fill(1),
+      // 1 where a real person is standing in for the built figure this frame.
+      isReal: new Uint8Array(layout.n),
       // Last spawnVersion whose colours we wrote, per slot.
       colorVersion: new Uint16Array(layout.n),
       cursor: 0,
@@ -624,6 +656,32 @@ export default function CrowdInstances({
     let reserveUsed = 0
     const reserveRadiusSq = scratch.reserveRadius * scratch.reserveRadius
 
+    /**
+     * The real people get a pass of their own, over EVERYBODY, before the pose
+     * loop. That loop stops early when its pose budget runs out and picks up
+     * from there next frame, which is fine for a figure whose instance matrix
+     * persists; a real person is re-submitted every frame, so being skipped for
+     * a frame would make them blink out.
+     */
+    const isReal = scratch.isReal
+    if (real) {
+      real.setFill(nightFill)
+      real.begin()
+      const cullSq = LOD_CULL * LOD_CULL
+      for (let i = 0; i < n; i++) {
+        const agent = agents[i]
+        isReal[i] = 0
+        if (!agent.visible) continue
+        const dx = agent.x - camX
+        const dz = agent.z - camZ
+        const dy = agent.groundY + agent.person.body.height * 0.5 - camY
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > cullSq) continue
+        if (real.draw(i, agent, effectiveBehaviour(agent), distSq, delta)) isReal[i] = 1
+      }
+      real.end()
+    }
+
     for (let k = 0; k < n; k++) {
       const i = (scratch.cursor + k) % n
       const agent = agents[i]
@@ -633,7 +691,9 @@ export default function CrowdInstances({
       const dz = agent.z - camZ
       const dy = agent.groundY + body.height * 0.5 - camY
       const distSq = dx * dx + dy * dy + dz * dz
-      const hide = !agent.visible || distSq > LOD_CULL * LOD_CULL
+      // Near the camera a real person stands here instead (see the pass above),
+      // and the built figure is parked exactly as if it had been culled.
+      const hide = !agent.visible || distSq > LOD_CULL * LOD_CULL || isReal[i] === 1
 
       if (hide) {
         if (!agent.parked) {
@@ -1007,6 +1067,7 @@ export default function CrowdInstances({
       <instancedMesh ref={bind('shadow')} args={[geometry.shadow, undefined, n]}>
         <meshBasicMaterial color="#000000" transparent opacity={0.26} depthWrite={false} />
       </instancedMesh>
+      {real && <primitive object={real.crowd.group} />}
     </group>
   )
 }

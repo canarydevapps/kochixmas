@@ -59,8 +59,13 @@ export const EFFIGY_HEIGHT = LEGACY_EFFIGY_HEIGHT * EFFIGY_SCALE
 const up = (unitMetres: number) => unitMetres * EFFIGY_SCALE
 
 /**
- * The body in UNIT space — the 16.4 m figure's proportions, which the new one
- * keeps exactly. `BODY` below is this table scaled, and is what everything
+ * The body in UNIT space — metres on a 16.4 m figure.
+ *
+ * RE-MEASURED on 2026-12-24 off a photograph of the real 2027 Fort Kochi
+ * Pappanji, unveiled that day: a tall robed figure about eight heads high, not
+ * the stocky stuffed suit these numbers used to describe. The head is smaller
+ * and sits higher, the shoulders are higher, and where there were trousers and
+ * boots there is one long robe flaring to a hem 3.45 unit-m out. `BODY` below is this table scaled, and is what everything
  * outside the mesh builder reads. `Pappanji.tsx` builds against THIS one,
  * because it hands the builder a uniform scale instead of pre-multiplied
  * coordinates.
@@ -72,23 +77,42 @@ const up = (unitMetres: number) => unitMetres * EFFIGY_SCALE
  */
 export const BODY_UNIT = {
   platformTop: 0.8,
-  bootTop: 2.4,
+  /** Top of the boots, which is all of them the robe's hem leaves showing. */
+  bootTop: 1.5,
+  /** Hip height. Nothing is cut here any more: it is where the back frame stops. */
   legTop: 7.4,
-  bellyY: 9.4,
-  shoulderY: 12.0,
-  neckTop: 12.9,
-  headY: 13.95,
-  headRadius: 1.35,
-  hatBrimY: 15.0,
+  /** The belt. */
+  bellyY: 9.9,
+  shoulderY: 13.4,
+  neckTop: 14.3,
+  headY: 15.05,
+  headRadius: 0.8,
+  /** Where the red cap's fur band sits on the brow. */
+  hatBrimY: 15.5,
   hatTop: LEGACY_EFFIGY_HEIGHT,
-  armSpan: 8.1,
+  /**
+   * How far the shoulders and upper arms carry fire out from the body, past
+   * the 1.4 unit-m the body lane already covers. It was 8.1 when the arms were
+   * held straight out; they hang at his sides now, so the "arm" lanes in
+   * `Fire.tsx` burn along the shoulder cape instead of along empty air.
+   */
+  armSpan: 1.5,
   radius: {
-    boots: 1.1,
-    legs: 2.3,
-    belly: 2.7,
-    chest: 2.5,
-    head: 1.5,
-    hat: 2.5,
+    /**
+     * The footing: the trestle and the pyre under the hem. This is the fire's
+     * base ring AND what `islandBurnSite` keeps the floodlights outside of, so
+     * it is the footprint on the SOIL — not the hem, which hangs 2.4 m up and
+     * reaches further out than the floodlights stand.
+     */
+    boots: 1.8,
+    /** The skirt of the robe. */
+    legs: 2.9,
+    /** The waist, at the belt. */
+    belly: 2.0,
+    /** Shoulders, cape included. */
+    chest: 2.3,
+    head: 1.0,
+    hat: 0.95,
   },
 } as const
 

@@ -3,13 +3,14 @@
  *
  * ## What this file is for
  *
- * Mostly it is a NEGATIVE CONTROL. The brief for this change was "three times
- * the current height, bright red suit" — two properties that are trivially easy
- * to revert by accident, because the figure still renders perfectly well at the
- * old size in the old navy, and nothing else in the suite would notice. A
- * merge that resolves `EFFIGY_SCALE` back to 1, a palette tweak that drifts the
- * red back towards blue, an "optimisation" that drops the uniform scale out of
- * `createBuilder.merge()` — all three leave a working world and a wrong one.
+ * Mostly it is a NEGATIVE CONTROL. The figure is modelled on the real 2027
+ * Fort Kochi Pappanji — blue robe, white panel, red cloak and cap, crescent
+ * staff — at twice the height of the one before it. Both are trivially easy to
+ * revert by accident, because the figure still renders perfectly well at the
+ * old size in the old red suit, and nothing else in the suite would notice. A
+ * merge that resolves `EFFIGY_SCALE` back to 1, a palette that drifts back, an
+ * "optimisation" that drops the uniform scale out of `createBuilder.merge()` —
+ * all three leave a working world and a wrong one.
  *
  * So the assertions below are deliberately about the OUTPUT and not about the
  * inputs: the height is measured off the merged geometry's bounding box, not
@@ -114,7 +115,7 @@ describe('the Pappanji stands twice as tall', () => {
     expect(cloth.maxY).toBeGreaterThan(LEGACY_EFFIGY_HEIGHT * 1.6)
   })
 
-  it('keeps the old figure\u2019s proportions exactly', () => {
+  it('scales every published proportion by the same factor', () => {
     for (const key of ['bootTop', 'legTop', 'bellyY', 'shoulderY', 'headY', 'hatBrimY'] as const) {
       expect(BODY[key]).toBeCloseTo(BODY_UNIT[key] * EFFIGY_SCALE, 9)
     }
@@ -170,109 +171,206 @@ describe('it towers over the bridge railings', () => {
   })
 })
 
-describe('the suit is red', () => {
+describe('he is dressed as the real 2027 Pappanji', () => {
+  // The figure unveiled at Fort Kochi on 24 December 2026: royal-blue robe,
+  // white front panel, red cloak and cap, gold trim. Measured off the vertex
+  // colours that are actually drawn, never read from the palette — a revert to
+  // the red suit this replaced still renders a perfectly good effigy, and
+  // nothing else in the suite would notice.
   const colours = palette(built.cloth)
-  const isBrightRed = (c: { r: number; g: number; b: number }) =>
-    c.r > 0.45 && c.r > c.g * 2.5 && c.r > c.b * 2.5
+  type Rgb = { r: number; g: number; b: number }
+  const isRoyalBlue = (c: Rgb) => c.b > 0.35 && c.b > c.r * 4 && c.b > c.g * 4
+  const isRed = (c: Rgb) => c.r > 0.35 && c.r > c.g * 2.5 && c.r > c.b * 2.5
+  const isWhite = (c: Rgb) => c.r > 0.75 && c.g > 0.75 && c.b > 0.7 && c.r - c.b < 0.12
+  const isGold = (c: Rgb) => c.r > 0.45 && c.g > 0.25 && c.g < c.r && c.b < c.g * 0.35
+  const total = built.cloth.getAttribute('color').count
 
-  it('has bright red in it at all', () => {
-    expect(colours.some(isBrightRed)).toBe(true)
-  })
-
-  it('is red over a LOT of the figure \u2014 jacket and trousers both', () => {
-    // A red button and a red hatband would satisfy "has red in it". The suit is
-    // the single largest thing on the figure, so it has to be a large share of
-    // the vertices. Measured at 38% when this was written.
-    const total = built.cloth.getAttribute('color').count
-    expect(countWhere(built.cloth, isBrightRed) / total).toBeGreaterThan(0.2)
-  })
-
-  it('is NOT the navy suit it used to be', () => {
-    // The negative control, stated as the thing that must not come back. The
-    // old suit was #2b3350 — blue-dominant and dark.
-    const navyish = countWhere(
-      built.cloth,
-      (c) => c.b > c.r * 1.3 && c.b > 0.15 && c.r < 0.3 && c.g < 0.3,
-    )
-    const total = built.cloth.getAttribute('color').count
-    expect(navyish / total).toBeLessThan(0.02)
-  })
-
-  it('wears a white shirt, a dark tie, a black hat and black shoes', () => {
-    const near = (c: { r: number; g: number; b: number }, v: number, tol: number) =>
-      Math.abs(c.r - v) < tol && Math.abs(c.g - v) < tol && Math.abs(c.b - v) < tol
-    // White shirt: a bright near-neutral.
-    expect(colours.some((c) => c.r > 0.8 && c.g > 0.8 && c.b > 0.75)).toBe(true)
-    // Black hat and black shoes: near-neutral and very dark. Two of them.
-    expect(colours.filter((c) => near(c, 0.01, 0.035)).length).toBeGreaterThanOrEqual(2)
-    // Dark tie: dark, and NOT red, so it cannot be the suit counted twice.
-    expect(colours.some((c) => c.r < 0.06 && c.g < 0.06 && c.b < 0.12 && c.b >= c.r)).toBe(true)
-  })
-
-  it('bands the black hat in the suit\u2019s own red', () => {
-    // Both must be present for the band to read: near-black and bright red.
-    const hatY = BODY.hatBrimY
+  /** Vertices matching `match` whose height (world metres) is in [from, to). */
+  const countBetween = (match: (c: Rgb) => boolean, from: number, to: number) => {
     const colour = built.cloth.getAttribute('color')
     const position = built.cloth.getAttribute('position')
-    let redUpThere = 0
-    let blackUpThere = 0
+    let n = 0
     for (let i = 0; i < position.count; i++) {
-      if (position.getY(i) < hatY) continue
-      const c = { r: colour.getX(i), g: colour.getY(i), b: colour.getZ(i) }
-      if (isBrightRed(c)) redUpThere++
-      if (c.r < 0.04 && c.g < 0.04 && c.b < 0.04) blackUpThere++
+      const y = position.getY(i)
+      if (y < from || y >= to) continue
+      if (match({ r: colour.getX(i), g: colour.getY(i), b: colour.getZ(i) })) n++
     }
-    expect(redUpThere).toBeGreaterThan(0)
-    expect(blackUpThere).toBeGreaterThan(0)
+    return n
+  }
+
+  it('wears a royal-blue robe, and it is the largest thing on him', () => {
+    expect(colours.some(isRoyalBlue)).toBe(true)
+    // More blue than red: the robe and both sleeves against the cloak and cap.
+    // Counted on the BODY, below the shoulders, where both of them are.
+    const blue = countBetween(isRoyalBlue, 0, BODY.shoulderY)
+    const red = countBetween(isRed, 0, BODY.shoulderY)
+    expect(blue).toBeGreaterThan(1500)
+    expect(blue).toBeGreaterThan(red)
+  })
+
+  it('is blue from the hem to the shoulders, not a jacket over trousers', () => {
+    // One robe: blue in every 4 m band from just above the hem to the chest.
+    for (let y = 4; y < BODY.shoulderY - 2; y += 4) {
+      expect(countBetween(isRoyalBlue, y, y + 4), `no blue at ${y} m`).toBeGreaterThan(40)
+    }
+  })
+
+  it('is NOT the red suit it used to be', () => {
+    // The negative control, stated as the thing that must not come back. The
+    // old jacket and trousers were red over 38% of the cloth; red is now the
+    // cloak, the cape and the cap, and a minority of it.
+    expect(countWhere(built.cloth, isRed) / total).toBeLessThan(0.3)
+    expect(countWhere(built.cloth, isRoyalBlue) / total).toBeGreaterThan(0.1)
+  })
+
+  it('wears a red cap, and a red cloak that reaches the hem', () => {
+    expect(countBetween(isRed, BODY.hatBrimY, Infinity)).toBeGreaterThan(50)
+    // The cloak: red low down, where the suit had black shoes and nothing else.
+    expect(countBetween(isRed, 2, 8)).toBeGreaterThan(100)
+    // And no black hat: nothing near-black from the brow up.
+    expect(
+      countBetween((c) => c.r < 0.04 && c.g < 0.04 && c.b < 0.04, BODY.hatBrimY, Infinity),
+    ).toBe(0)
+  })
+
+  it('has the white panel down the front of the robe', () => {
+    // White, in FRONT of the axis (he faces -z), in a narrow strip, at every
+    // height between the hem and the beard.
+    const colour = built.cloth.getAttribute('color')
+    const position = built.cloth.getAttribute('position')
+    for (let y = 6; y < BODY.bellyY - 2; y += 3) {
+      let n = 0
+      for (let i = 0; i < position.count; i++) {
+        const py = position.getY(i)
+        if (py < y || py >= y + 3) continue
+        if (position.getZ(i) > -1 || Math.abs(position.getX(i)) > 2) continue
+        if (isWhite({ r: colour.getX(i), g: colour.getY(i), b: colour.getZ(i) })) n++
+      }
+      expect(n, `no white panel at ${y} m`).toBeGreaterThan(5)
+    }
+  })
+
+  it('is trimmed in gold and white fur, with a tan belt', () => {
+    expect(colours.some(isGold)).toBe(true)
+    expect(colours.some(isWhite)).toBe(true)
+    // Gold at the belt (the buckle) and white fur at the hem.
+    expect(countBetween(isGold, BODY.bellyY - 1.2, BODY.bellyY + 1.2)).toBeGreaterThan(100)
+    expect(countBetween(isWhite, 1.5, 4)).toBeGreaterThan(200)
+    // The belt itself: a warm mid-brown, neither the gold nor the boots.
+    expect(colours.some((c) => c.r > 0.45 && c.g > 0.12 && c.g < 0.3 && c.b < 0.08)).toBe(true)
   })
 })
 
 describe('the face is a generic old man', () => {
-  it('has a white beard and moustache below the eyes', () => {
-    // White hair-coloured vertices in the lower half of the head, in front of
-    // its centre. The moustache alone sat above y = headY - 1; the beard is the
-    // reason there is anything below it.
+  it('has a long white beard and moustache below the eyes', () => {
+    // White hair-coloured vertices from the chin down to the chest, in front
+    // of the head's centre. The real figure's beard reaches the middle of the
+    // chest, so it has to be there four metres below the face as well.
     const colour = built.cloth.getAttribute('color')
     const position = built.cloth.getAttribute('position')
     let beard = 0
+    let low = 0
     for (let i = 0; i < position.count; i++) {
       const y = position.getY(i)
-      if (y > BODY.headY - 2.4 || y < BODY.headY - 7.5) continue
+      if (y > BODY.headY - 0.6 || y < BODY.headY - 7.5) continue
       if (position.getZ(i) > -0.6) continue
+      if (Math.abs(position.getX(i)) > 2.4) continue
       const r = colour.getX(i)
       const g = colour.getY(i)
       const b = colour.getZ(i)
-      // Hair white: bright and near-neutral, distinct from skin (which is warm).
-      if (r > 0.75 && g > 0.75 && b > 0.7 && r - b < 0.12) beard++
+      // Hair white or its shade: bright and near-neutral, unlike skin (warm).
+      if (r > 0.6 && g > 0.6 && b > 0.55 && r - b < 0.12) {
+        beard++
+        if (y < BODY.headY - 4) low++
+      }
     }
-    expect(beard).toBeGreaterThan(100)
+    expect(beard).toBeGreaterThan(300)
+    expect(low).toBeGreaterThan(30)
   })
 })
 
 describe('the pose', () => {
-  it('raises one arm and not the other', () => {
-    // Asserted as asymmetry in the mesh, which is what "one arm slightly
-    // raised" means: the highest cloth on one side of the axis is well above
-    // the highest cloth at the same distance out on the other.
+  const staff = PAPPANJI_CONTRACT.staff
+
+  it('keeps both arms down, not held out', () => {
+    // The suit held its arms straight out to 20 m either side. Nothing on this
+    // figure above the hips reaches further than the sleeves and the staff.
     const position = built.cloth.getAttribute('position')
-    let maxLeft = -Infinity
-    let maxRight = -Infinity
+    let widest = 0
     for (let i = 0; i < position.count; i++) {
-      const x = position.getX(i)
-      if (Math.abs(x) < BODY.radius.chest * 1.4) continue
-      const y = position.getY(i)
-      if (x > 0) maxRight = Math.max(maxRight, y)
-      else maxLeft = Math.max(maxLeft, y)
+      if (position.getY(i) < BODY.legTop) continue
+      widest = Math.max(widest, Math.abs(position.getX(i)))
     }
-    expect(Math.abs(maxRight - maxLeft)).toBeGreaterThan(5)
+    expect(widest).toBeLessThan(9)
+    expect(widest).toBeGreaterThan(BODY.radius.chest)
   })
 
-  it('puts the raised hand where the contract says it is', () => {
-    const hand = PAPPANJI_CONTRACT.raisedHand
-    expect(hand[1]).toBeGreaterThan(BODY.shoulderY)
-    expect(hand[1]).toBeLessThan(EFFIGY_HEIGHT)
-    // Out to the side, not overhead: "slightly raised", not a salute.
-    expect(Math.abs(hand[0])).toBeGreaterThan(hand[1] - BODY.shoulderY)
+  it('holds a staff in his right hand with a gold crescent above the cap', () => {
+    // His right is +x: the model faces -z.
+    expect(staff.x).toBeGreaterThan(BODY.radius.belly)
+    expect(staff.z).toBeLessThan(0)
+    expect(staff.gripY).toBeGreaterThan(BODY.bellyY)
+    expect(staff.gripY).toBeLessThan(BODY.shoulderY)
+    // The crescent is the highest point of the figure, by a little.
+    expect(staff.topY).toBeGreaterThan(EFFIGY_HEIGHT)
+    expect(staff.topY).toBeLessThan(EFFIGY_HEIGHT * 1.03)
+    expect(Math.abs(cloth.maxY - staff.topY)).toBeLessThan(0.3)
+
+    // And it is THERE, in the geometry: a thin column of vertices at the
+    // staff's position, from the trestle to above his shoulders, gold on top.
+    const colour = built.cloth.getAttribute('color')
+    const position = built.cloth.getAttribute('position')
+    let low = Infinity
+    let high = -Infinity
+    let goldUpTop = 0
+    for (let i = 0; i < position.count; i++) {
+      if (Math.hypot(position.getX(i) - staff.x, position.getZ(i) - staff.z) > 0.5) continue
+      const y = position.getY(i)
+      low = Math.min(low, y)
+      high = Math.max(high, y)
+      const r = colour.getX(i)
+      const g = colour.getY(i)
+      const b = colour.getZ(i)
+      if (y > BODY.shoulderY + 1 && r > 0.45 && g > 0.25 && b < g * 0.35) goldUpTop++
+    }
+    expect(low).toBeLessThan(staff.footY + 0.3)
+    expect(high).toBeGreaterThan(BODY.shoulderY + 1)
+    expect(goldUpTop).toBeGreaterThan(20)
+  })
+
+  it('stands the staff on the trestle, because there is no soil under it', () => {
+    // 7.2 m from the axis, forward and to his right — which is past the
+    // island's waterline on that side. So it must NOT reach the ground band.
+    const cos = Math.cos(PAPPANJI_FACING)
+    const sin = Math.sin(PAPPANJI_FACING)
+    const ground = islandHeightAt(
+      PAPPANJI_ISLAND_MOUNT[0] + staff.x * cos + staff.z * sin,
+      PAPPANJI_ISLAND_MOUNT[2] - staff.x * sin + staff.z * cos,
+    )
+    const dry = ground !== null && ground > PAPPANJI_ISLAND_MOUNT[1] - 1.2
+    expect(dry).toBe(false)
+    expect(staff.footY).toBeCloseTo(PAPPANJI_CONTRACT.footingTopY, 6)
+  })
+
+  it('stands the pole frame behind him, on soil, with the bar over his head', () => {
+    const { uprights, barY, sinkY } = PAPPANJI_CONTRACT.scaffold
+    expect(uprights).toHaveLength(2)
+    expect(barY).toBeGreaterThan(EFFIGY_HEIGHT)
+    const cos = Math.cos(PAPPANJI_FACING)
+    const sin = Math.sin(PAPPANJI_FACING)
+    for (const [x, , z] of uprights) {
+      // Behind him (+z in his own frame), and on the bank.
+      expect(z).toBeGreaterThan(0)
+      const ground = islandHeightAt(
+        PAPPANJI_ISLAND_MOUNT[0] + x * cos + z * sin,
+        PAPPANJI_ISLAND_MOUNT[2] - x * sin + z * cos,
+      )
+      expect(ground, 'an upright stands in the canal').not.toBeNull()
+      // Dry: above still water, which is 2.4 m below the promenade.
+      expect(ground!).toBeGreaterThan(-2.4)
+      // And driven in: its foot is below the soil it stands on.
+      expect(PAPPANJI_ISLAND_MOUNT[1] + sinkY).toBeLessThan(ground!)
+    }
   })
 })
 
@@ -511,9 +609,11 @@ describe('he fits inside the opening shot, hat included', () => {
         const closest = new Vector3().copy(CAM).addScaledVector(d, along)
         const lateral = Math.hypot(closest.x - axis.x, closest.z - axis.z)
         if (
-          lateral < PAPPANJI_CONTRACT.silhouetteRadius &&
           closest.y > axis.y &&
-          closest.y < axis.y + PAPPANJI_CONTRACT.totalHeight
+          closest.y < axis.y + PAPPANJI_CONTRACT.totalHeight &&
+          // His width AT THAT HEIGHT: the hem is more than twice the belt, so
+          // one radius for the whole figure would be a 17 m cylinder.
+          lateral < PAPPANJI_CONTRACT.silhouetteRadiusAt(closest.y - axis.y)
         ) {
           occluded++
         }

@@ -35,7 +35,7 @@
  * packed room does not hand the garbage collector 500 objects a second.
  */
 
-import type { Appearance, PlayerState } from './protocol'
+import type { Appearance, PersonId, PlayerState } from './protocol'
 import { STATE } from './protocol'
 
 /**
@@ -232,6 +232,9 @@ export type RemotePlayerView = {
   id: string
   name: string
   appearance: Appearance
+  /** The real person they chose to be, or null when they sent none this build
+   *  knows — in which case the renderer picks one from `id`. */
+  person: PersonId | null
   x: number
   z: number
   yaw: number
@@ -258,6 +261,7 @@ type Track = {
   id: string
   name: string
   appearance: Appearance
+  person: PersonId | null
   /** Ring buffer, oldest-to-newest around `head`. */
   samples: Sample[]
   head: number
@@ -413,17 +417,19 @@ export class RemoteTracks {
 
   /** Called on welcome/join, and defensively on the first snapshot row for an
    *  unknown id (a snapshot can overtake its join frame on reconnect). */
-  upsert(id: string, name: string, appearance: Appearance): void {
+  upsert(id: string, name: string, appearance: Appearance, person: PersonId | null = null): void {
     const existing = this.tracks.get(id)
     if (existing !== undefined) {
       existing.name = name
       existing.appearance = appearance
+      existing.person = person
       return
     }
     this.tracks.set(id, {
       id,
       name,
       appearance,
+      person,
       samples: emptySamples(),
       head: -1,
       count: 0,
@@ -699,11 +705,21 @@ export class RemoteTracks {
 
       const view = out[written]
       if (view === undefined) {
-        out.push({ id: track.id, name: track.name, appearance: track.appearance, x, z, yaw, state })
+        out.push({
+          id: track.id,
+          name: track.name,
+          appearance: track.appearance,
+          person: track.person,
+          x,
+          z,
+          yaw,
+          state,
+        })
       } else {
         view.id = track.id
         view.name = track.name
         view.appearance = track.appearance
+        view.person = track.person
         view.x = x
         view.z = z
         view.yaw = yaw

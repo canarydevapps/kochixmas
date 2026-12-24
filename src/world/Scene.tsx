@@ -12,6 +12,8 @@ import { useCountdown } from '../hooks/useCountdown'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
+// For its side effect, and before anything can compile a shader: see the file.
+import './grade/lightCulling'
 import { BRIDGE_NAV, getPlayerNav, safeSpawn } from './navigation'
 import { Backwaters } from './marine/water'
 import { Island } from './marine/island'
@@ -243,6 +245,13 @@ type SceneProps = {
   room: RoomApi
   /** Players this visitor has blocked: neither heard nor seen. */
   blockedIds: ReadonlySet<string>
+  /**
+   * Called once, when the first frame of the world has been drawn. The canvas
+   * is empty until then while the shaders compile in the background; App shows
+   * a still backdrop in the meantime and takes it down on this. Must be a
+   * stable function -- Scene is memoised on its props.
+   */
+  onFirstFrame?: () => void
 }
 
 /*
@@ -283,6 +292,7 @@ function Scene({
   phase,
   room,
   blockedIds,
+  onFirstFrame,
 }: SceneProps) {
   const night = daylight.nightFactor
 
@@ -563,7 +573,7 @@ function Scene({
         post-processing belongs inside its chain rather than in a second pass.
         Below nightFactor 0.04 it short-circuits and daylight costs nothing.
       */}
-      <NightGrade night={night} />
+      <NightGrade night={night} onFirstFrame={onFirstFrame} />
 
       {/*
         The water sits 2.4 m BELOW the promenade, not 6 cm above it. The

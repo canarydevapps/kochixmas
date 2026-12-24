@@ -20,8 +20,9 @@
  */
 
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { NightBloom, type BloomSettings } from './bloom'
+import { ShaderWarmup } from './shaderWarmup'
 
 export type NightGradeProps = {
   /**
@@ -43,13 +44,33 @@ export type NightGradeProps = {
    * caller can say so rather than leaving a flat night unexplained.
    */
   onSupport?: (supported: boolean) => void
+  /**
+   * Called once, when the first frame of the world has reached the screen
+   * (see FRAMES_BEFORE_ANNOUNCING). Until then the canvas is empty -- the scene's shader programs are still
+   * compiling in the background (see `shaderWarmup.ts`) -- so this is the
+   * moment a caller can take down whatever it was showing in the meantime.
+   */
+  onFirstFrame?: () => void
 }
+
+/**
+ * How many frames to draw before telling the caller the world is on screen.
+ *
+ * Not one, because drawing a frame and SHOWING it are different moments. The
+ * first frame carries every vertex buffer and texture in the world, and the
+ * GPU takes a while to get through them -- 2 s measured on a quiet Intel UHD
+ * laptop, 10 s on a busy one -- during which the browser holds further frames
+ * back. By the third frame the first has been presented, so a caller that
+ * takes its placeholder down on this never uncovers an empty canvas.
+ */
+const FRAMES_BEFORE_ANNOUNCING = 3
 
 export default function NightGrade({
   night,
   enabled = true,
   overrides,
   onSupport,
+  onFirstFrame,
 }: NightGradeProps) {
   const gl = useThree((state) => state.gl)
   const scene = useThree((state) => state.scene)
@@ -58,6 +79,14 @@ export default function NightGrade({
   const dpr = useThree((state) => state.viewport.dpr)
 
   const bloom = useMemo(() => new NightBloom(gl), [gl])
+  const warmup = useMemo(() => new ShaderWarmup(gl, 'world'), [gl])
+  const drawn = useRef(0)
+  // Held in a ref so a caller passing a new function does not re-subscribe
+  // the frame callback; written in an effect, never during render.
+  const onFirstFrameRef = useRef(onFirstFrame)
+  useEffect(() => {
+    onFirstFrameRef.current = onFirstFrame
+  }, [onFirstFrame])
 
   useEffect(() => {
     onSupport?.(bloom.supported)
@@ -79,14 +108,39 @@ export default function NightGrade({
    * since we are about to draw it.
    */
   useFrame(() => {
-    if (!enabled) {
-      gl.setRenderTarget(null)
-      gl.render(scene, camera)
-      return
+    if (enabled) {
+      bloom.setNight(night)
+      if (overrides) bloom.configure(overrides)
     }
-    bloom.setNight(night)
-    if (overrides) bloom.configure(overrides)
-    bloom.render(scene, camera)
+
+    /*
+     * Nothing is drawn until the programs it needs exist. `prepare` hands any
+     * object it has not seen before to the driver to compile in the background
+     * and says whether the frame can go ahead; see `shaderWarmup.ts` for the
+     * 22-85 second freeze this replaces.
+     */
+    const drawable = warmup.prepare(scene, (root) =>
+      bloom.compile(scene, camera, root, !enabled),
+    )
+    if (!drawable) return
+
+    try {
+      if (!enabled) {
+        gl.setRenderTarget(null)
+        gl.render(scene, camera)
+      } else {
+        bloom.render(scene, camera)
+      }
+    } finally {
+      warmup.release()
+    }
+
+    if (drawn.current < FRAMES_BEFORE_ANNOUNCING) {
+      // Beside `world:shaders-start` / `-ready`, for reading the load back.
+      if (drawn.current === 0) performance.mark('world:first-frame')
+      drawn.current++
+      if (drawn.current === FRAMES_BEFORE_ANNOUNCING) onFirstFrameRef.current?.()
+    }
   }, 1)
 
   return null

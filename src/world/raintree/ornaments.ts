@@ -1,7 +1,8 @@
 /**
  * The things hung on the Veli rain tree, built as objects rather than as
  * symbols: 150 clay bells, 170 stars, and the pool of dappled light the crown
- * throws on the ground underneath it.
+ * throws on the ground underneath it. This file is their shapes; where each
+ * one hangs, and from what, is `hangers.ts`.
  *
  * All three existed before as the cheapest possible stand-in — an open cone,
  * a flat pentagram, and nothing at all — which is defensible from the air and
@@ -67,28 +68,37 @@ export function buildCordGeometry() {
  * ---------------------------------------------------------------------- */
 
 /**
- * A five-pointed star with a raised centre: a shallow double pyramid, so each
- * of its ten arms is a pair of facets meeting on a ridge.
+ * A five-pointed paper star with a raised centre: a shallow double pyramid, so
+ * each of its ten arms is a pair of facets meeting on a ridge. One point up,
+ * the way a nakshatram hangs.
  *
  * The flat `ShapeGeometry` this replaces was invisible edge-on and had no
- * shading at any angle, which at ten metres is a white pentagram sticker. The
- * facets here are vertex-coloured rather than lit, because the material is
- * unlit on purpose (these read as light sources, not as objects), and a
- * constant-coloured solid is just a flat star with extra triangles.
+ * shading at any angle, which at ten metres is a white pentagram sticker.
+ *
+ * The facets carry real normals AND a baked tone. By day the stars are lit
+ * like the paper they are, so the normals do the work and a white star is a
+ * white star with a shaded side. At night they glow from inside, the lighting
+ * no longer says anything about their shape, and the alternating tone is what
+ * keeps the ridges. Both faces carry the same tones: a hanging star turns, and
+ * one that showed a bright face and a grey back read as two different stars.
+ *
+ * `hang` puts the origin at the tip of the top point instead of the centre, so
+ * an instance matrix can swing the star about the end of its string.
  */
-export function buildStarGeometry(outer: number, inner: number, depth: number) {
+export function buildStarGeometry(outer: number, inner: number, depth: number, hang = false) {
   const rim = 10
   const positions: number[] = []
   const colors: number[] = []
   const normals: number[] = []
+  const lift = hang ? -outer : 0
 
   const rx: number[] = []
   const ry: number[] = []
   for (let i = 0; i < rim; i++) {
     const radius = i % 2 === 0 ? outer : inner
-    const angle = (i / rim) * Math.PI * 2 - Math.PI / 2
+    const angle = (i / rim) * Math.PI * 2 + Math.PI / 2
     rx.push(Math.cos(angle) * radius)
-    ry.push(Math.sin(angle) * radius)
+    ry.push(Math.sin(angle) * radius + lift)
   }
 
   const face = (
@@ -97,7 +107,7 @@ export function buildStarGeometry(outer: number, inner: number, depth: number) {
     cx: number, cy: number, cz: number,
     tone: number,
   ) => {
-    // Flat normal, so the facet shades as one plane if anyone ever lights it.
+    // Flat normal, so the facet shades as one plane.
     const ux = bx - ax, uy = by - ay, uz = bz - az
     const vx = cx - ax, vy = cy - ay, vz = cz - az
     let nx = uy * vz - uz * vy
@@ -114,12 +124,11 @@ export function buildStarGeometry(outer: number, inner: number, depth: number) {
 
   for (let i = 0; i < rim; i++) {
     const j = (i + 1) % rim
-    // Front and back facets. Adjacent facets alternate brightness, which is
-    // what makes the ridges read; the back is dimmer, as a back is.
-    const front = i % 2 === 0 ? 1.0 : 0.76
-    const back = i % 2 === 0 ? 0.6 : 0.46
-    face(0, 0, depth, rx[i], ry[i], 0, rx[j], ry[j], 0, front)
-    face(0, 0, -depth, rx[j], ry[j], 0, rx[i], ry[i], 0, back)
+    // Adjacent facets alternate brightness, which is what makes the ridges
+    // read once the star is its own light.
+    const tone = i % 2 === 0 ? 1.0 : 0.8
+    face(0, lift, depth, rx[i], ry[i], 0, rx[j], ry[j], 0, tone)
+    face(0, lift, -depth, rx[j], ry[j], 0, rx[i], ry[i], 0, tone)
   }
 
   const geometry = new BufferGeometry()

@@ -4,6 +4,7 @@ import {
   DEFAULT_AVATAR_ID,
   avatarPresetOrDefault,
 } from '../player/avatarPresets'
+import { setLocalIdentity } from '../player/localIdentity'
 import {
   NAME_MAX_LENGTH,
   isValidName,
@@ -13,7 +14,7 @@ import {
   type PlayerProfile,
 } from '../player/profile'
 import AvatarPicker from './AvatarPicker'
-import { AvatarSwatch } from './AvatarPreview'
+import { PersonPortrait } from './AvatarPreview'
 
 /**
  * The way in.
@@ -21,12 +22,19 @@ import { AvatarSwatch } from './AvatarPreview'
  * The whole point of this panel is the second visit: the client's complaint was
  * being made to type a name every time. So a returning visitor sees who they
  * already are and one button — no form, no picker, no typing — while a first
- * visitor gets the avatar choice and the name field.
+ * visitor gets the choice of person and the name field.
  *
  * Three views, one panel:
  *   setup     — first visit, or "change your look": picker + name + Enter.
- *   saved     — returning: thumbnail, name, "Enter as X", edit button.
+ *   saved     — returning: their face, name, "Enter as X", edit button.
  *   editName  — saved, with the name swapped for an inline field.
+ *
+ * WHO YOU ARE is a real person, chosen in the picker (AvatarPicker.tsx), and
+ * the face on the saved card and the in-world chip is that person's. A visitor
+ * whose saved profile predates the real people — it names one of the two old
+ * code-built looks — is shown the picker once instead of the one-button card,
+ * with a person of the same sex already selected: they keep their name, and
+ * they see who they are about to be before they are.
  *
  * TOUCH: every control here is sized from the thumb up, not the cursor down.
  * The `pointer-coarse:` variants push each hit area past 44px on a phone while
@@ -82,7 +90,10 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
   // it happens before first paint so there is never a flash of the empty form.
   const [profile, setProfile] = useState<PlayerProfile | null>(loadProfile)
   // Derived from the initial read above, not a second one — one storage hit.
-  const [view, setView] = useState<View>(profile === null ? 'setup' : 'saved')
+  // `chosen` is false for a profile saved before the people were real.
+  const [view, setView] = useState<View>(
+    profile === null || !profile.chosen ? 'setup' : 'saved',
+  )
 
   const [draftName, setDraftName] = useState(() => profile?.name ?? '')
   const [avatarId, setAvatarId] = useState(() => profile?.avatarId ?? DEFAULT_AVATAR_ID)
@@ -114,6 +125,9 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
     setAvatarId(saved.avatarId)
     setView('saved')
     setShowNameError(false)
+    // Before `onEnter`, which is what switches the room on: the handshake
+    // reads this to tell everyone else which person just walked in.
+    setLocalIdentity(saved.avatarId)
     onEnter(saved)
   }
 
@@ -126,7 +140,7 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
         className={`${PANEL} flex items-center gap-2 py-1.5 pr-1.5 pl-2.5 text-xs`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <AvatarSwatch preset={preset} className="h-5 w-5" />
+          <PersonPortrait preset={preset} className="h-6 w-6" />
           {/*
             Short on a phone on purpose: this chip and the clock pill opposite
             have to share 320px between them, and a name is the only part of
@@ -173,7 +187,17 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
           Who are you?
         </p>
 
-        <AvatarPicker value={avatarId} onChange={setAvatarId} className="mt-2.5 justify-center" />
+        {/*
+          A returning visitor lands here only when their saved look is one of
+          the old code-built pair. Say why they are being asked, once.
+        */}
+        {profile !== null && !profile.chosen && (
+          <p className="mt-1 text-[0.68rem] leading-snug text-white/70">
+            Welcome back, {profile.name}. Everyone here is a real person now — pick yours.
+          </p>
+        )}
+
+        <AvatarPicker value={avatarId} onChange={setAvatarId} className="mt-2.5" />
 
         <div className="mt-3 flex items-start gap-2">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -273,7 +297,7 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
       className={`${PANEL} flex w-[15.5rem] max-w-full flex-col p-3 sm:w-60`}
     >
       <div className="flex items-center gap-2.5">
-        <AvatarSwatch preset={preset} className="h-10 w-10" />
+        <PersonPortrait preset={preset} className="h-12 w-12" />
 
         {editing ? (
           <input

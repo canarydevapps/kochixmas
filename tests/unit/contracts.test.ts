@@ -17,6 +17,7 @@ import {
   appearanceOf,
   avatarPresetOrDefault,
   findAvatarPreset,
+  resolveAvatarId,
 } from '../../src/player/avatarPresets'
 import {
   NAME_MAX_LENGTH,
@@ -381,6 +382,89 @@ describe('player profile and localStorage', () => {
     expect(loaded?.avatarId).toBe(DEFAULT_AVATAR_ID)
   })
 
+  it('a chosen person round-trips, and is stored under the same three keys as ever', () => {
+    const saved = saveProfile('Ravi', 'male-09')
+    expect(saved.avatarId).toBe('male-09')
+    expect(saved.chosen).toBe(true)
+
+    const loaded = loadProfile()
+    expect(loaded?.avatarId).toBe('male-09')
+    expect(loaded?.chosen).toBe(true)
+
+    // `chosen` is a fact about the read, not something to persist: an older
+    // build must still be able to read what a newer one wrote.
+    const stored = JSON.parse(storage.getItem(PROFILE_STORAGE_KEY) ?? '{}') as object
+    expect(Object.keys(stored).sort()).toEqual(['avatarId', 'name', 'updatedAt'])
+  })
+
+  it('a profile saved before the people were real keeps loading, as the SAME sex', () => {
+    /*
+     * The two ids this app stored when the body was built from code. Neither
+     * ships now. Each still says which sex the visitor chose, and the whole
+     * point of the picker is that nobody is handed the other one — so the old
+     * id maps to a real person of that sex, marked as not chosen so the panel
+     * shows the picker rather than walking them in.
+     */
+    const legacy = [
+      ['kochi-man', 'm'],
+      ['kochi-woman', 'f'],
+    ] as const
+    for (const [stored, sex] of legacy) {
+      storage.setItem(
+        PROFILE_STORAGE_KEY,
+        JSON.stringify({ name: 'Ravi', avatarId: stored, updatedAt: 1 }),
+      )
+      const loaded = loadProfile()
+      expect(loaded?.name, `${stored} lost the name`).toBe('Ravi')
+      expect(loaded?.chosen, `${stored} treated as a choice`).toBe(false)
+      const preset = findAvatarPreset(loaded?.avatarId ?? '')
+      expect(preset, `${stored} did not load as a real person`).not.toBeNull()
+      expect(preset?.sex, `${stored} came back as the other sex`).toBe(sex)
+      expect(preset?.child, `${stored} came back as a child`).toBe(false)
+    }
+  })
+
+  it('a real person who was withdrawn from the set still loads, as one like them', () => {
+    // Stored by a build that shipped them. The visitor chose a man, or a girl;
+    // they come back as a man, or a girl, and are shown the picker.
+    const withdrawn = [
+      ['male-11', 'm', false],
+      ['male-16', 'm', false],
+      ['female-child-01', 'f', true],
+    ] as const
+    for (const [stored, sex, child] of withdrawn) {
+      expect(findAvatarPreset(stored), `${stored} is back in the set: drop it from here`).toBeNull()
+      storage.setItem(
+        PROFILE_STORAGE_KEY,
+        JSON.stringify({ name: 'Ravi', avatarId: stored, updatedAt: 1 }),
+      )
+      const loaded = loadProfile()
+      expect(loaded?.name).toBe('Ravi')
+      expect(loaded?.chosen).toBe(false)
+      const preset = findAvatarPreset(loaded?.avatarId ?? '')
+      expect(preset, `${stored} did not load as anybody`).not.toBeNull()
+      expect(preset?.sex, `${stored} changed sex`).toBe(sex)
+      expect(preset?.child, `${stored} changed age`).toBe(child)
+    }
+  })
+
+  it('a profile with no usable look gets the default person, and is not called a choice', () => {
+    for (const avatarId of [undefined, null, 7, '', 'removed-in-a-later-build', 'constructor']) {
+      storage.setItem(PROFILE_STORAGE_KEY, JSON.stringify({ name: 'Ravi', avatarId, updatedAt: 1 }))
+      const loaded = loadProfile()
+      expect(loaded?.name).toBe('Ravi')
+      expect(loaded?.avatarId).toBe(DEFAULT_AVATAR_ID)
+      expect(loaded?.chosen).toBe(false)
+    }
+  })
+
+  it('saving never stores a person who does not exist', () => {
+    expect(saveProfile('Ravi', 'nobody').avatarId).toBe(DEFAULT_AVATAR_ID)
+    // An old id handed to save is upgraded on the way in, to the same sex.
+    expect(findAvatarPreset(saveProfile('Ravi', 'kochi-woman').avatarId)?.sex).toBe('f')
+    expect(loadProfile()?.chosen).toBe(true)
+  })
+
   it('survives storage being blocked entirely', () => {
     ;(globalThis as { window?: unknown }).window = {
       get localStorage(): never {
@@ -488,6 +572,36 @@ describe('avatar presets', () => {
       expect(appearance.height).toBe(preset.heightM)
       expect(appearance.skin).toBe(preset.skin)
     }
+  })
+
+  it('every preset is a real person, and the stand-in body knows which', () => {
+    for (const preset of AVATAR_PRESETS) {
+      // The id IS the figure's id: it is what the profile stores and what the
+      // wire carries, so the two must never drift apart.
+      expect(preset.person, `${preset.id} names a different figure`).toBe(preset.id)
+      expect(appearanceOf(preset).person).toBe(preset.id)
+      expect(['m', 'f']).toContain(preset.sex)
+    }
+  })
+
+  it('the default is an adult, and resolving an id never invents a choice', () => {
+    const fallback = findAvatarPreset(DEFAULT_AVATAR_ID)
+    expect(fallback?.child, 'a visitor who chose nobody is a child').toBe(false)
+
+    expect(resolveAvatarId('male-09')).toEqual({ id: 'male-09', chosen: true })
+    expect(resolveAvatarId('kochi-man').chosen).toBe(false)
+    expect(resolveAvatarId('nope')).toEqual({ id: DEFAULT_AVATAR_ID, chosen: false })
+    expect(resolveAvatarId(undefined)).toEqual({ id: DEFAULT_AVATAR_ID, chosen: false })
+    // A key off Object.prototype is not an old look.
+    expect(resolveAvatarId('constructor')).toEqual({ id: DEFAULT_AVATAR_ID, chosen: false })
+    expect(resolveAvatarId('__proto__')).toEqual({ id: DEFAULT_AVATAR_ID, chosen: false })
+  })
+
+  it('the picker offers adults of both sexes, and children', () => {
+    const adults = AVATAR_PRESETS.filter((preset) => !preset.child)
+    expect(adults.some((preset) => preset.sex === 'm')).toBe(true)
+    expect(adults.some((preset) => preset.sex === 'f')).toBe(true)
+    expect(AVATAR_PRESETS.some((preset) => preset.child)).toBe(true)
   })
 
   it('avatarPresetOrDefault never returns undefined, whatever it is given', () => {

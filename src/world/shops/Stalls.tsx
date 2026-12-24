@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AdditiveBlending,
   BufferAttribute,
@@ -27,6 +27,8 @@ import {
 } from './stallShaders'
 import { buildStalls } from './stallBuild'
 import { cameraInStallFrame, createStallPeople, drawStallPeople } from './stallPeople'
+import { createRealStallPeople } from './stallRealPeople'
+import { loadPeople, type People } from '../people/assets'
 import { stallSites, type StallRing } from './stallLayout'
 import { createVendorFrame } from './vendorWork'
 
@@ -67,6 +69,13 @@ import { createVendorFrame } from './vendorWork'
  * — which is eight, one FEWER than the nine the old arrangement would have cost
  * once signs and glows were added to it, and it carries all of the new detail.
  *
+ * PLUS THE REAL PEOPLE, near the camera only. Within 28 m a vendor or customer
+ * is a scanned, motion-captured person (`stallRealPeople.ts`) and their jointed
+ * figure is not written; that is one draw call per avatar type in use, eight
+ * at the very most (`STALL_CAST_SIZE`), and one for their contact shadows — and
+ * none at all while nobody at a stall is that close. When everybody posed is
+ * near, the three figure meshes above are empty and issue nothing.
+ *
  * NOT ONE THREE.JS LIGHT. See the note at the top of `stallBuild.ts`.
  */
 
@@ -105,6 +114,12 @@ export type StallsProps = {
   rings?: readonly StallRing[]
   seed?: number
 }
+
+/**
+ * How much more night fill a person at a stall gets than one in the open.
+ * Tuned by looking, at 22:00, from the customer's side of a counter.
+ */
+const STALL_FILL_LIFT = 1
 
 export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 }: StallsProps) {
   const build = useMemo(() => {
@@ -209,6 +224,33 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
     }
   }, [build])
 
+  /**
+   * The real people. They load after the world is up (they are megabytes and
+   * not in the bundle), so until they arrive -- and for good if they fail to --
+   * `real` is null and every vendor and customer is the jointed figure.
+   */
+  const [loaded, setLoaded] = useState<People | null>(null)
+  useEffect(() => {
+    let alive = true
+    loadPeople().then(
+      (people) => {
+        if (alive) setLoaded(people)
+      },
+      (error: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[stalls] real people did not load; keeping the built figures.', error)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [])
+  const real = useMemo(
+    () => (loaded ? createRealStallPeople(loaded, build.market) : null),
+    [loaded, build],
+  )
+  useEffect(() => () => real?.set.dispose(), [real])
+
   const lightUniforms = useMemo(
     () => ({ uTime: { value: 0 }, uNight: { value: 1 }, uPixelScale: { value: 1200 } }),
     [],
@@ -292,7 +334,11 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
      */
     if (stallGroup.current) {
       const cam = cameraInStallFrame(stallGroup.current, state.camera.position, camLocal)
-      drawStallPeople(build, cam.x, cam.z, time, vendorFrame)
+      // Lifted over the walking crowd's fill: these people stand under a
+      // tarpaulin whose bulbs are sprites, not lights, and a scanned figure in
+      // its own dark clothes goes to a silhouette there. See `stallPalette`.
+      real?.set.setFill(night, STALL_FILL_LIFT)
+      drawStallPeople(build, cam.x, cam.z, time, vendorFrame, real)
     }
   })
 
@@ -324,6 +370,8 @@ export default function Stalls({ night, rings = ['veli', 'maidan'], seed = 3112 
       </instancedMesh>
       <primitive object={build.balloons} />
       <primitive object={build.figureParts.group} />
+      {/* Same group, same survey metres, as the figures they stand in for. */}
+      {real && <primitive object={real.set.group} />}
       <points geometry={build.lightGeometry} frustumCulled={false}>
         <shaderMaterial
           ref={lightMaterial}

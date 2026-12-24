@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BoxGeometry,
   type BufferGeometry,
@@ -14,6 +14,9 @@ import {
 import { createRng } from '../../layout'
 import type { BeatClock } from './beat'
 import { createPainter } from './geometryKit'
+import { createRealDj, placeRealDj } from './realDj'
+import { loadPeople, type People } from '../../people/assets'
+import { STAND_IN_RADIUS } from '../../people/standIns'
 
 /**
  * The DJ actually working the decks.
@@ -38,6 +41,12 @@ import { createPainter } from './geometryKit'
  * each a single merged vertex-coloured geometry, all seven sharing ONE material.
  * They cannot be instanced because each carries a different animated transform,
  * so seven is the floor for an articulated figure at this level of detail.
+ *
+ * NEAR THE CAMERA HE IS A REAL PERSON. Within `STAND_IN_RADIUS` a scanned,
+ * motion-captured man stands here instead (`realDj.ts`) and this figure is
+ * hidden: two draw calls (him and his contact shadow) in place of the seven.
+ * Further out, until the real people have loaded, and for good if they fail
+ * to, he is the figure built below.
  */
 
 /* ------------------------------------------------------- proportions --- */
@@ -407,8 +416,57 @@ export default function Dj({ night, phase, clock, seed = 4411 }: DjProps) {
     [parts, material],
   )
 
+  /**
+   * The real person. He loads after the world is up, so until he arrives --
+   * and for good if he fails to -- `real` is null and the built figure plays.
+   */
+  const [loaded, setLoaded] = useState<People | null>(null)
+  useEffect(() => {
+    let alive = true
+    loadPeople().then(
+      (people) => {
+        if (alive) setLoaded(people)
+      },
+      (error: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[dj] real people did not load; keeping the built figure.', error)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [])
+  const real = useMemo(() => (loaded ? createRealDj(loaded, seed) : null), [loaded, seed])
+  useEffect(() => () => real?.set.dispose(), [real])
+
+  /** The group both figures stand in, and the camera brought into it. */
+  const spot = useRef<Group>(null)
+  const camLocal = useMemo(() => new Vector3(), [])
+
   useFrame((state, rawDelta) => {
     const beat = clock.advance(state.clock.elapsedTime, phase)
+
+    /*
+     * Real or built, decided each frame by how far the camera is from where he
+     * stands -- measured in THIS group's frame, through the scene graph, so the
+     * rig's placement, its quarter turn and the cluster offset are all undone
+     * by the one matrix that cannot disagree with them.
+     */
+    let stoodIn = false
+    if (real && spot.current) {
+      spot.current.updateWorldMatrix(true, false)
+      spot.current.worldToLocal(camLocal.copy(state.camera.position))
+      real.set.setFill(night)
+      real.set.begin()
+      if (Math.hypot(camLocal.x, camLocal.z) <= STAND_IN_RADIUS) {
+        stoodIn = placeRealDj(real, beat, night, state.clock.elapsedTime)
+      }
+      real.set.end()
+    }
+    if (root.current) root.current.visible = !stoodIn
+    // Nobody can see the built figure, so there is nothing to solve.
+    if (stoodIn) return
+
     const delta = Math.min(rawDelta, 0.05)
     const energy = beat.energy
     const t = (beat.beats * 60) / beat.bpm
@@ -561,23 +619,27 @@ export default function Dj({ night, phase, clock, seed = 4411 }: DjProps) {
   })
 
   return (
-    <group ref={root}>
-      <mesh geometry={parts.legs} material={material} castShadow />
-      <group ref={torso} position={[0, HIP_Y, 0]}>
-        <mesh geometry={parts.torso} material={material} castShadow />
-        <group ref={head} position={[0, NECK_LOCAL_Y + 0.02, 0]}>
-          <mesh geometry={parts.head} material={material} castShadow />
-        </group>
-        <group ref={upperLeft} position={[0, SHOULDER_LOCAL_Y, -SHOULDER_HALF_BREADTH]}>
-          <mesh geometry={parts.upperLeft} material={material} />
-          <group ref={foreLeft} position={[0, -UPPER_ARM, 0]}>
-            <mesh geometry={parts.foreLeft} material={material} />
+    <group ref={spot}>
+      {/* Same group, same origin, as the figure he stands in for. */}
+      {real && <primitive object={real.set.group} />}
+      <group ref={root}>
+        <mesh geometry={parts.legs} material={material} castShadow />
+        <group ref={torso} position={[0, HIP_Y, 0]}>
+          <mesh geometry={parts.torso} material={material} castShadow />
+          <group ref={head} position={[0, NECK_LOCAL_Y + 0.02, 0]}>
+            <mesh geometry={parts.head} material={material} castShadow />
           </group>
-        </group>
-        <group ref={upperRight} position={[0, SHOULDER_LOCAL_Y, SHOULDER_HALF_BREADTH]}>
-          <mesh geometry={parts.upperRight} material={material} />
-          <group ref={foreRight} position={[0, -UPPER_ARM, 0]}>
-            <mesh geometry={parts.foreRight} material={material} />
+          <group ref={upperLeft} position={[0, SHOULDER_LOCAL_Y, -SHOULDER_HALF_BREADTH]}>
+            <mesh geometry={parts.upperLeft} material={material} />
+            <group ref={foreLeft} position={[0, -UPPER_ARM, 0]}>
+              <mesh geometry={parts.foreLeft} material={material} />
+            </group>
+          </group>
+          <group ref={upperRight} position={[0, SHOULDER_LOCAL_Y, SHOULDER_HALF_BREADTH]}>
+            <mesh geometry={parts.upperRight} material={material} />
+            <group ref={foreRight} position={[0, -UPPER_ARM, 0]}>
+              <mesh geometry={parts.foreRight} material={material} />
+            </group>
           </group>
         </group>
       </group>

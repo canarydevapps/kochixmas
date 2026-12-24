@@ -9,7 +9,7 @@
  * cached client can be spotted rather than silently misbehaving.
  *
  * Message catalogue (full prose lives in server/protocol.mjs):
- *   -> h  hello    {t,n,a,v,x,z,k?}         once, right after the socket opens
+ *   -> h  hello    {t,n,a,v,x,z,k?,f?}      once, right after the socket opens
  *   -> m  move     {t,x,z,y,s}              10 Hz, never per frame
  *   -> p  ping     {t,c}                    clock probe; see serverClock.ts
  *   <- w  welcome  {t,i,r,c,p[],k,d}        your id, room id, roster, resume key
@@ -31,8 +31,17 @@
 
 /** v2 added clock sync ('p'/'q') and the resume key on hello/welcome. Both are
  *  additive, so the halves cannot disagree destructively — but a mismatch is
- *  worth spotting, which is what the version is for. */
-export const PROTOCOL_VERSION = 2
+ *  worth spotting, which is what the version is for.
+ *
+ *  v3 added the chosen figure (`f` on hello and on the player record) and the
+ *  WAVE and DANCE pose codes. Additive again, and every pairing of old and new
+ *  still works:
+ *    - an old client sends no `f`, so everyone draws it as the figure picked
+ *      from its player id; it ignores the `f` on other people's records;
+ *    - an old server drops `f` and clamps a pose above CHEER down to CHEER, so
+ *      new clients get the id-picked figure and a plain cheer;
+ *    - an old client reads a pose code it does not know as idle. */
+export const PROTOCOL_VERSION = 3
 
 export const MSG = {
   HELLO: 'h',
@@ -55,6 +64,9 @@ export const STATE = {
   WALK: 1,
   RUN: 2,
   CHEER: 3,
+  /** v3. Before it, every emote travelled as CHEER. */
+  WAVE: 4,
+  DANCE: 5,
 } as const
 
 export type PlayerState = (typeof STATE)[keyof typeof STATE]
@@ -81,11 +93,54 @@ export const PING_INTERVAL_MS = 15_000
 /** [clothPaletteIndex, skinPaletteIndex, heightCm] */
 export type Appearance = [number, number, number]
 
+/**
+ * The real people a player can be: the avatar ids in public/people/people.json.
+ *
+ * The id a player chose travels as `f` on hello and on their record. It comes
+ * off a public socket, so it is only ever accepted when it is one of THESE —
+ * never passed on as a string to look something up with. A missing or unknown
+ * value decodes to null, and whoever draws the player then picks a figure from
+ * the player id instead, the same one on every screen.
+ *
+ * KEEP IN LOCKSTEP with PERSON_IDS in server/protocol.mjs and with the picker's
+ * catalogue in src/player/avatarPresets.ts; tests/unit/protocol.contract.test.ts
+ * compares all three with the asset index.
+ */
+export const PERSON_IDS = [
+  'male-06',
+  'male-07',
+  'male-08',
+  'male-09',
+  'male-12',
+  'male-17',
+  'male-20',
+  'female-03',
+  'female-05',
+  'female-06',
+  'female-07',
+  'female-08',
+  'female-party-02',
+  'male-child-01',
+  'female-child-02',
+] as const
+
+export type PersonId = (typeof PERSON_IDS)[number]
+
+const KNOWN_PERSON_IDS: ReadonlySet<string> = new Set(PERSON_IDS)
+
+/** Narrows anything at all to a known figure id, or null. */
+export function asPersonId(value: unknown): PersonId | null {
+  return typeof value === 'string' && KNOWN_PERSON_IDS.has(value) ? (value as PersonId) : null
+}
+
 /** A player as described in welcome/join — identity plus a starting pose. */
 export type PlayerRecord = {
   id: string
   name: string
   appearance: Appearance
+  /** The figure they chose, or null: an older client, or an id this build does
+   *  not ship. Draw a null as the figure picked from `id`. */
+  person: PersonId | null
   x: number
   z: number
   yaw: number
@@ -173,7 +228,11 @@ export function encodeHello(
   x: number,
   z: number,
   resumeKey: string | null,
+  person: string | null = null,
 ): string {
+  // Checked on the way out as well as on the way in: a value that is not a
+  // known figure is left off the frame rather than sent for the server to drop.
+  const figure = asPersonId(person)
   return JSON.stringify({
     t: MSG.HELLO,
     n: sanitizeName(name),
@@ -190,6 +249,9 @@ export function encodeHello(
     // Omitted entirely rather than sent as null, so a first connection's
     // handshake stays the smallest frame it can be.
     ...(resumeKey === null ? {} : { k: resumeKey }),
+    // The real person this player chose to be. Omitted when there is none, so
+    // the frame an older server sees is exactly the one it always saw.
+    ...(figure === null ? {} : { f: figure }),
   })
 }
 
@@ -237,7 +299,13 @@ function asNumber(value: unknown, fallback = 0): number {
  *  because snapshot rows are decoded as plain numbers in the hot path. */
 export function toPlayerState(value: number): PlayerState {
   const n = Math.round(value)
-  return n === STATE.WALK || n === STATE.RUN || n === STATE.CHEER ? n : STATE.IDLE
+  return n === STATE.WALK ||
+    n === STATE.RUN ||
+    n === STATE.CHEER ||
+    n === STATE.WAVE ||
+    n === STATE.DANCE
+    ? n
+    : STATE.IDLE
 }
 
 function asState(value: unknown): PlayerState {
@@ -256,6 +324,7 @@ function asPlayerRecord(value: unknown): PlayerRecord | null {
     id: raw.i,
     name: typeof raw.n === 'string' ? sanitizeName(raw.n) : 'guest',
     appearance: asAppearance(raw.a),
+    person: asPersonId(raw.f),
     x: dequantPos(asNumber(raw.x)),
     z: dequantPos(asNumber(raw.z)),
     yaw: dequantYaw(asNumber(raw.y)),

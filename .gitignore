@@ -25,3 +25,6 @@ dist-ssr
 
 # Build output from the performance harness; it was committed once by accident.
 dist-perf
+
+# Raw third-party source assets (converted copies live in public/people)
+assets-src/

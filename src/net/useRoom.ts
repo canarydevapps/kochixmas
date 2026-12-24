@@ -41,6 +41,8 @@ import {
 } from './protocol'
 import { resolveServerUrl } from './serverUrl'
 import { serverClock, serverNow } from './serverClock'
+import { localIdentity } from '../player/localIdentity'
+import { localPose } from '../player/localPose'
 
 export type RoomStatus = 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
@@ -48,6 +50,11 @@ export type UseRoomOptions = {
   /** Off by default callers can flip once the player has chosen a name. */
   enabled?: boolean
   name: string
+  /**
+   * The palette tuple. Its third number, the height, is only a default: the
+   * handshake sends the height of the person the visitor entered as when there
+   * is one. See `handshakeLook`.
+   */
   appearance: Appearance
   /** Explicit room. Defaults to `?room=` on the page URL, which is how a shared
    *  link drops friends into the same room. */
@@ -170,6 +177,46 @@ function writeStoredResume(value: StoredResume | null): void {
   } catch {
     /* storage unavailable; resume simply will not survive a reload */
   }
+}
+
+/**
+ * What the handshake says this player looks like.
+ *
+ * The figure, and the height it stands at, come from `localIdentity`: the entry
+ * panel records who the visitor is entering as before it enables the room, and
+ * this is read at the moment each socket opens, so a reconnect after "change
+ * your look" announces the new person. The palette indices still come from the
+ * caller, because an older client in the room draws nothing else.
+ *
+ * With no identity recorded (nothing has entered through the panel) no figure
+ * is sent, and everyone draws this player as the one picked from their id.
+ */
+export function handshakeLook(configured: Appearance): {
+  appearance: Appearance
+  person: string | null
+} {
+  const { person, heightCm } = localIdentity
+  return {
+    appearance:
+      heightCm === null ? configured : [configured[0], configured[1], heightCm],
+    person,
+  }
+}
+
+/**
+ * The pose code to put on the wire for a reported one.
+ *
+ * The move report this hook is given says CHEER for all three of the
+ * controller's emotes. Which one it really is is on `localPose.motion`, written
+ * by the controller on the same frame, so a wave reaches other players as a
+ * wave and a dance as a dance. Anything else passes through untouched, and so
+ * does a CHEER when the controller has reported no emote.
+ */
+export function wirePose(reported: PlayerState): PlayerState {
+  if (reported !== STATE.CHEER) return reported
+  if (localPose.motion === 'wave') return STATE.WAVE
+  if (localPose.motion === 'dance') return STATE.DANCE
+  return reported
 }
 
 /** `?room=` from the page URL, sanitised to what the server will accept. */
@@ -335,13 +382,15 @@ export function useRoom(options: UseRoomOptions): RoomApi {
         attempt = 0
         lastMessageAt = Date.now()
         try {
+          const look = handshakeLook(identity.current.appearance)
           socket.send(
             encodeHello(
               identity.current.name,
-              identity.current.appearance,
+              look.appearance,
               local.current.x,
               local.current.z,
               resumeRef.current?.key ?? null,
+              look.person,
             ),
           )
         } catch {
@@ -437,7 +486,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             tracks.clear()
             for (const player of message.players) {
               if (player.id === message.selfId) continue
-              tracks.upsert(player.id, player.name, player.appearance)
+              tracks.upsert(player.id, player.name, player.appearance, player.person)
               // 0 for the server stamp: a welcome carries no tick time, and the
               // interpolator falls back to arrival spacing for the first sample
               // of a track anyway.
@@ -455,7 +504,12 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             break
           }
           case 'join': {
-            tracks.upsert(message.player.id, message.player.name, message.player.appearance)
+            tracks.upsert(
+              message.player.id,
+              message.player.name,
+              message.player.appearance,
+              message.player.person,
+            )
             tracks.push(
               message.player.id,
               lastMessageAt,
@@ -594,7 +648,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
       local.current.x = x
       local.current.z = z
       local.current.yaw = yawRadians
-      local.current.state = state
+      local.current.state = wirePose(state)
     },
     [],
   )

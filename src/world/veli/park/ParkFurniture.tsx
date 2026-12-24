@@ -19,7 +19,6 @@ import {
   APPROACH_PATHS,
   BENCHES,
   CANOPIES,
-  ENTRANCES,
   EQUIPMENT,
   FORT,
   GATE,
@@ -29,23 +28,17 @@ import {
   PARK_CENTRE,
   PARK_CORNERS,
   PARK_EDGE_INWARD,
-  PARK_LAYOUT,
-  PARK_LENGTH,
   PATHS,
   parkToWorld,
   type EquipmentPiece,
   type PartList,
-  canopyClearanceAt,
   coverPark,
   createPartList,
-  distanceToCanopy,
-  distanceToFort,
   faceTowards,
   hedgeRuns,
-  isInsidePark,
-  placePoint,
 } from './site'
 import { buildCanopy, buildPalm } from './structures'
+import { PARK_BINS, parkPlanting, type ShrubPlan } from './planting'
 
 /**
  * Everything in the park that is not play equipment: the paving, the lawn, the
@@ -213,17 +206,6 @@ function localRect(
     ([lx, lz]) =>
       [piece.x + lx * cos + lz * sin, piece.z - lx * sin + lz * cos] as Vec2,
   )
-}
-
-/** Shortest distance from a point to a line segment, in plan. */
-function distanceToSegment(x: number, z: number, from: Vec2, to: Vec2): number {
-  const dx = to[0] - from[0]
-  const dz = to[1] - from[1]
-  const lengthSquared = dx * dx + dz * dz
-  if (lengthSquared === 0) return Math.hypot(x - from[0], z - from[1])
-  let t = ((x - from[0]) * dx + (z - from[1]) * dz) / lengthSquared
-  t = Math.min(1, Math.max(0, t))
-  return Math.hypot(x - (from[0] + dx * t), z - (from[1] + dz * t))
 }
 
 /* ------------------------------------------------------------------ *
@@ -536,8 +518,9 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     }
 
     /* --- Bins, beside the busier benches --- */
-    for (const bench of BENCHES.filter((_, index) => index % 3 === 0)) {
-      buildBin(steel, [bench.x + 1.3, bench.z + 0.4], rng)
+    // From `planting.PARK_BINS`, which the player's collision reads too.
+    for (const bin of PARK_BINS) {
+      buildBin(steel, bin, rng)
     }
 
     /* --- The main gate: piers, lintel and the "Park" signboard --- */
@@ -558,33 +541,9 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
     /* --- Shade canopies --- */
     for (const canopy of CANOPIES) buildCanopy(steel, masonry, canopy, rng)
 
-    /* --- Planting. Rejection sampling keeps shrubs off the paving and --- *
-     * out of the swept volume of anything that moves.                      */
-    const isClear = (x: number, z: number, clearance: number): boolean => {
-      if (!isInsidePark(x, z, 2.2)) return false
-      for (const piece of EQUIPMENT) {
-        // The fort is an 11 m L; a radius around its centre would be either
-        // far too small or would condemn the whole north court. It measures
-        // itself, below.
-        if (piece.kind === 'structure') continue
-        if (Math.hypot(x - piece.x, z - piece.z) < piece.size * 1.6 + clearance) return false
-      }
-      if (distanceToFort(x, z) < 1.6 + clearance) return false
-      if (distanceToCanopy(x, z) < 0.9 + clearance) return false
-      for (const run of PATHS) {
-        if (distanceToSegment(x, z, run.from, run.to) < run.width / 2 + clearance) return false
-      }
-      for (const bench of BENCHES) {
-        if (Math.hypot(x - bench.x, z - bench.z) < 1.6 + clearance) return false
-      }
-      for (const lamp of LAMPS) {
-        if (Math.hypot(x - lamp.x, z - lamp.z) < 1.2 + clearance) return false
-      }
-      for (const post of FESTOON_POSTS) {
-        if (Math.hypot(x - post.x, z - post.z) < 1.2 + clearance) return false
-      }
-      return true
-    }
+    /* --- Planting. WHERE each shrub, tree and palm stands is decided by --- *
+     * `planting.parkPlanting()`, a pure plan the player's collision reads   *
+     * too, so everything drawn here is also solid. This only draws it.      */
 
     /**
      * ONE batch for every green thing: shrubs, ornamental trees and palms, all
@@ -595,136 +554,46 @@ export default function ParkFurniture({ night }: ParkFurnitureProps) {
      * lets the palms lean individually, which instancing could not.
      */
     const planting = createPartList()
+    const plan = parkPlanting()
+    const addShrub = (shrub: ShrubPlan) =>
+      planting.add(new IcosahedronGeometry(1, 1), shrub.color, {
+        position: [shrub.x, shrub.y, shrub.z],
+        scale: [shrub.sx, shrub.sy, shrub.sz],
+        shade: shrub.shade,
+      })
 
     /* --- The planting verge: the other half of the soft edge --- *
      * A line of low shrubs just inside the kerb, broken at every entrance and
-     * wherever a path reaches the boundary. Knee-high and sampled off the same
-     * four corners the kerb uses, so the green line and the pale line agree.
-     * This is what the railing used to do for the eye, at ankle height.        */
-    for (let edge = 0; edge < EDGE_CORNERS.length; edge++) {
-      const a = EDGE_CORNERS[edge]
-      const b = EDGE_CORNERS[(edge + 1) % EDGE_CORNERS.length]
-      const inward = EDGE_INWARD[edge]
-      const run = Math.hypot(b[0] - a[0], b[1] - a[1])
-      const steps = Math.max(1, Math.round(run / 2.4))
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps
-        const depth = EDGE_KERB_WIDTH + 0.45 + rng() * 0.6
-        const x = a[0] + (b[0] - a[0]) * t + inward[0] * depth
-        const z = a[1] + (b[1] - a[1]) * t + inward[1] * depth
-        // Leave every way in clear, and keep off the paving that reaches it.
-        let blocked = false
-        for (const entrance of ENTRANCES) {
-          if (Math.hypot(x - entrance.x, z - entrance.z) < entrance.width / 2 + 1.6) {
-            blocked = true
-            break
-          }
-        }
-        if (!blocked) {
-          for (const path of PATHS) {
-            if (distanceToSegment(x, z, path.from, path.to) < path.width / 2 + 0.7) {
-              blocked = true
-              break
-            }
-          }
-        }
-        if (blocked) continue
-        const spread = 0.55 + rng() * 0.4
-        planting.add(
-          new IcosahedronGeometry(1, 1),
-          rng() > 0.5 ? PALETTE.shrubDark : PALETTE.shrubLight,
-          {
-            position: [x, spread * 0.42, z],
-            scale: [spread * 1.15, spread * (0.55 + rng() * 0.3), spread],
-            shade: 0.82 + rng() * 0.3,
-          },
-        )
-      }
-    }
+     * wherever a path reaches the boundary.                                   */
+    for (const shrub of plan.verge) addShrub(shrub)
 
     /* --- The boundary hedge, over the verge it grew out of. --- */
     buildHedge(planting, rng)
 
-    /* The verge and the hedge are counted as the baseline so the lawn sampler
-     * below still plants its own quota instead of finding the budget already
-     * spent. */
-    const vergeParts = planting.length
+    /* --- Shrub masses on the lawn. --- */
+    for (const shrub of plan.lawn) addShrub(shrub)
 
-    /* SAMPLED IN THE PARK'S LAYOUT FRAME and then placed.
-     *
-     * The three samplers below walk a box 36 m across and `lawnLength` long,
-     * which is the park's own shape — a long strip with a narrow waist. Written
-     * against the PLACED bounding box it would be a box 132 m across and 43 m
-     * long with the two axes swapped, and the rejection sampler would spend its
-     * 900 attempts mostly outside the park. Sampling where the park was drawn
-     * and placing the result keeps the planting pattern identical to the one
-     * that was tuned, draw for draw, and keeps the rng sequence identical with
-     * it. */
-    const lawnLength = PARK_LENGTH - 4
-    for (let attempt = 0; attempt < 900 && planting.length < vergeParts + 64; attempt++) {
-      const [x, z] = placePoint(PARK_LAYOUT.west + 1 + rng() * 36, PARK_LAYOUT.north + 2 + rng() * lawnLength)
-      if (!isClear(x, z, 0.8)) continue
-      const spread = 0.5 + rng() * 0.55
+    // Ornamental trees: slim Ashoka columns along the edges and a few
+    // round-crowned ones on the lawn. Never another rain tree.
+    for (const tree of plan.trees) {
+      planting.add(new CylinderGeometry(0.1, 0.16, 1, 6, 1), PALETTE.bark, {
+        position: [tree.x, tree.height * 0.22, tree.z],
+        scale: [tree.trunkSX, tree.height * 0.44, tree.trunkSZ],
+      })
       planting.add(
-        new IcosahedronGeometry(1, 1),
-        rng() > 0.45 ? PALETTE.shrubDark : PALETTE.shrubLight,
+        tree.column ? new ConeGeometry(1, 1, 7, 1) : new IcosahedronGeometry(1, 1),
+        tree.crownColor,
         {
-          position: [x, spread * 0.55, z],
-          scale: [spread, spread * (0.7 + rng() * 0.4), spread],
-          shade: 0.85 + rng() * 0.3,
+          position: [tree.x, tree.crownY, tree.z],
+          scale: [tree.crownSX, tree.crownSY, tree.crownSZ],
         },
       )
     }
 
-    // Ornamental trees: slim Ashoka columns along the edges and a few
-    // round-crowned ones on the lawn. Never another rain tree.
-    let trees = 0
-    for (let attempt = 0; attempt < 600 && trees < 18; attempt++) {
-      const [x, z] = placePoint(PARK_LAYOUT.west + 2 + rng() * 34, PARK_LAYOUT.north + 4 + rng() * (lawnLength - 4))
-      if (!isClear(x, z, 2.4)) continue
-      const column = rng() > 0.42
-      const height = column ? 5.2 + rng() * 2.2 : 3.6 + rng() * 1.6
-      // Under the rain tree's crown the sky has a ceiling. Anything that would
-      // grow up through it is simply not planted there.
-      if (height + 0.6 > canopyClearanceAt(x, z)) continue
-      trees += 1
-      planting.add(new CylinderGeometry(0.1, 0.16, 1, 6, 1), PALETTE.bark, {
-        position: [x, height * 0.22, z],
-        scale: [0.5 + rng() * 0.25, height * 0.44, 0.5 + rng() * 0.25],
-      })
-      if (column) {
-        planting.add(new ConeGeometry(1, 1, 7, 1), rng() > 0.5 ? '#2d5f38' : '#356b3d', {
-          position: [x, height * 0.62, z],
-          scale: [0.78 + rng() * 0.2, height * 0.72, 0.78 + rng() * 0.2],
-        })
-      } else {
-        const spread = 1.5 + rng() * 0.8
-        planting.add(new IcosahedronGeometry(1, 1), rng() > 0.5 ? '#3c7340' : '#4a8248', {
-          position: [x, height * 0.72, z],
-          scale: [spread, spread * 0.78, spread],
-        })
-      }
-    }
-
     // Coconut palms. Height-capped against the rain tree's crown, so none of
     // them ever pushes a frond up through its underside.
-    let palms = 0
-    for (let attempt = 0; attempt < 700 && palms < 12; attempt++) {
-      const [x, z] = placePoint(PARK_LAYOUT.west + 3 + rng() * 32, PARK_LAYOUT.north + 6 + rng() * (lawnLength - 8))
-      if (!isClear(x, z, 3.2)) continue
-      const wanted = 6.2 + rng() * 2.8
-      const ceiling = canopyClearanceAt(x, z) - 1.4
-      if (ceiling < 5) continue
-      palms += 1
-      buildPalm(
-        planting,
-        x,
-        z,
-        Math.min(wanted, ceiling),
-        0.5 + rng() * 0.7,
-        rng() * Math.PI * 2,
-        rng,
-      )
+    for (const palm of plan.palms) {
+      buildPalm(planting, palm.x, palm.z, palm.height, palm.lean, palm.bearing, rng)
     }
 
     /* --- Festoon wire, merged into the steel batch rather than a mesh of --- *

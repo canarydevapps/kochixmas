@@ -46,12 +46,23 @@ export const CANOPY_RADIUS = 31
  * tree is placed by its scale about this anchor, and that single fact is what
  * keeps the layering honest:
  *
- *   >= 1.004   bulbs, curtain strands, stars, bells   (always visible)
- *   <= 0.958   leaf clusters                          (never occlude a bulb)
- *   0.78       opaque interior shell                  (stops see-through)
+ *   >= 1.004   bulbs and curtain strands              (always visible)
+ *   <= 0.972   leaf clusters                          (never occlude a bulb)
+ *   0.76       opaque interior shell                  (stops see-through)
  *
  * Nothing in the file may cross those bands without the comment below moving
  * with it.
+ *
+ * The stars and the bells are NOT in that list any more, and that is the fix
+ * for the one thing every visitor asked about. They used to be pinned in the
+ * bulbs' band — the stars at 1.05 — on the reasoning that an ornament should
+ * never be hidden by a leaf. But a band is a statement about the LIT surface,
+ * and the leaves stop well short of it: by the rim taper a leaf may not pass
+ * 0.857, so out there a star at 1.05 stood six to nine metres clear of the
+ * nearest leaf, on the far side of the hanging lights, tied to nothing. By
+ * day, with the bulbs dark, that is a ring of shapes orbiting the tree.
+ * Ornaments are hung from what was actually built — a leaf, a limb, a twig —
+ * and live in `hangers.ts`, which takes the finished foliage as its input.
  */
 export const CANOPY_ANCHOR_Y = 5.5
 
@@ -621,6 +632,24 @@ const up = new Vector3(0, 1, 0)
  * ---------------------------------------------------------------------- */
 
 /**
+ * The innermost radius a free-hanging curtain tail can occupy at a bearing.
+ *
+ * A flat fraction of the rim is not good enough — the crown's radial lumps are
+ * several metres deep, so the tightest tail can sit well inside the rim.
+ * Sampling the band the curtains end in gives the real line. Every leaf that
+ * hangs below the dome stays inboard of it, which is what keeps the wall of
+ * light the outermost thing on the tree.
+ */
+export function tailReach(theta: number) {
+  let tightest = Infinity
+  for (let k = 0; k <= 8; k++) {
+    const r = meridian(TAIL_RIM_U + (1 - TAIL_RIM_U) * (k / 8), theta).r
+    if (r < tightest) tightest = r
+  }
+  return tightest
+}
+
+/**
  * Where a world point sits relative to the lit crown surface: 1.0 means it is
  * exactly on it, less means inside, more means it would stick out past the
  * bulbs.
@@ -654,16 +683,8 @@ export function scaleOf(point: Vector3) {
   const rim = meridian(1, theta)
   if (py * rim.r <= rim.y * horiz) {
     // Under the skirt: measure against the innermost line any curtain tail can
-    // hang on at this azimuth. A flat fraction of the rim is not good enough —
-    // the crown's radial lumps are several metres deep, so the tightest tail
-    // can sit well inside the rim. Sampling the band the curtains end in gives
-    // the real envelope.
-    let tightest = Infinity
-    for (let k = 0; k <= 8; k++) {
-      const r = meridian(TAIL_RIM_U + (1 - TAIL_RIM_U) * (k / 8), theta).r
-      if (r < tightest) tightest = r
-    }
-    return horiz / Math.max(1e-6, tightest)
+    // hang on at this azimuth.
+    return horiz / Math.max(1e-6, tailReach(theta))
   }
 
   // Elevation falls monotonically from the apex to the rim, so bisect.

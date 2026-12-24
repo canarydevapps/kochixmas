@@ -107,6 +107,7 @@ import {
   readMove,
   readVoice,
   sanitizeAppearance,
+  sanitizePerson,
   sanitizeName,
   sanitizeResumeKey,
   sanitizeRoomId,
@@ -536,6 +537,7 @@ wss.on('connection', (ws, req, ip) => {
             {
               name: sanitizeName(message.n),
               appearance: sanitizeAppearance(message.a),
+              person: sanitizePerson(message.f),
               x: spawnX,
               z: spawnZ,
               send,
@@ -591,6 +593,7 @@ wss.on('connection', (ws, req, ip) => {
       const player = joinRoom(room, {
         name: sanitizeName(message.n),
         appearance: sanitizeAppearance(message.a),
+        person: sanitizePerson(message.f),
         x: spawnX,
         z: spawnZ,
         yaw: quantYaw(0),

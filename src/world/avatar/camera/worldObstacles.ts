@@ -33,6 +33,7 @@
 
 import { RAIL_HEIGHT } from '../../marine/jetty/jettySite'
 import { OVERLOOK_TUNING } from '../../marine/overlook/site'
+import { EFFIGY_SITE } from '../../pappanji/islandBurnSite'
 import type { Solid, SolidTag } from '../../navigation/festivalSolids'
 import type { CameraCylinder, CameraPrism, ObstacleSet } from './obstacles'
 import { mergeObstacles } from './obstacles'
@@ -72,6 +73,17 @@ export const SOLID_CAMERA_HEIGHT: Record<SolidTag, number> = {
   railing: Math.max(RAIL_HEIGHT, OVERLOOK_TUNING.PARAPET_HEIGHT),
   /** See the header: solid for a body, open sky for a lens. */
   shore: 0,
+  /**
+   * Foliage. Solid for a body, soft for a lens — the same call the rain tree's
+   * crown gets. Two hundred extra discs in the camera's sweep would cost every
+   * frame to stop the lens brushing a leaf, which nobody would notice.
+   */
+  shrub: 0,
+  tree: 0,
+  /** Deck, towers and roof. */
+  stage: 11,
+  /** The figure itself, from its feet to the top of the hat. */
+  effigy: EFFIGY_SITE.hatTopAboveFeet,
 }
 
 export type WorldObstacleOptions = {

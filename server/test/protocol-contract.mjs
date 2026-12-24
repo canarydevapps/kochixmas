@@ -18,7 +18,8 @@
  *   Timestamps are milliseconds since the epoch, from the SERVER's clock.
  *
  * CLIENT -> SERVER
- *   hello {t:'h', n:name, a:[cloth,skin,heightCm], v:2, x:dm, z:dm, k?:resumeKey}
+ *   hello {t:'h', n:name, a:[cloth,skin,heightCm], v:3, x:dm, z:dm, k?:resumeKey,
+ *          f?:personId}
  *   move  {t:'m', x:dm, z:dm, y:deg, s:state}
  *   ping  {t:'p', c:clientTimeMs}
  *   voice {t:'v', p:{to, type, ...}}
@@ -34,7 +35,10 @@
  *   error   {t:'e', c:code, m:text}
  *   voice   {t:'v', p:signal}
  *
- *   record  {i:id, n:NAME, a:[cloth,skin,heightCm], x:dm, z:dm, y:deg, s:state}
+ *   record  {i:id, n:NAME, a:[cloth,skin,heightCm], x:dm, z:dm, y:deg, s:state,
+ *            f?:personId}
+ *           `f` is the real person the player chose: one of PERSON_IDS, and
+ *           ABSENT (not null) for a player who sent none or sent nonsense.
  *           >>> THE NAME IS `n` ON THE RECORD, reached as `m.p.n` on a join and
  *               `m.p[i].n` in a welcome roster. Not `name`, not `payload.name`.
  *
@@ -303,6 +307,64 @@ try {
   malformed.close()
 
   // -------------------------------------------------------------------------
+  section('the chosen figure (`f`)')
+  // -------------------------------------------------------------------------
+  // The harness's own hello() is a v2 client: it sends no `f` at all. `a` was
+  // opened with it, so `a` is the OLD CLIENT in this room for what follows.
+  a.clearFrames()
+  const chooser = await openClient(server.url, { room: 'contract', label: 'chooser' })
+  chooser.send({ t: 'h', n: 'Chooser', a: [1, 1, 174], v: 3, x: 1500, z: 2000, f: 'male-09' })
+  const chooserWelcome = await chooser.waitFor('w')
+  check('a hello that names a figure is welcomed', chooserWelcome !== null)
+  const chooserRecord = chooserWelcome.p.find((p) => p.i === chooserWelcome.i)
+  equal('RECORD: the chosen figure is relayed at `f`', chooserRecord.f, 'male-09')
+
+  await sleep(150)
+  const chooserJoin = a.of('j').find((frame) => frame.p.i === chooserWelcome.i)
+  equal('...and announced to everyone already here', chooserJoin?.p?.f, 'male-09')
+  const oldClientRecord = chooserWelcome.p.find((p) => p.i === a.selfId)
+  check('an older client is in the same roster', oldClientRecord !== undefined)
+  check(
+    'OLD CLIENT: its record carries no `f` key at all',
+    oldClientRecord !== undefined && !('f' in oldClientRecord),
+    JSON.stringify(oldClientRecord),
+  )
+  const decodedChooser = clientProtocol.decodeServerMessage(JSON.stringify(chooserJoin))
+  equal('the client decodes the figure', decodedChooser.player.person, 'male-09')
+  const decodedOld = clientProtocol.decodeServerMessage(
+    JSON.stringify({ t: 'j', p: oldClientRecord }),
+  )
+  equal('the client decodes an older client as "no figure"', decodedOld.player.person, null)
+
+  // Whatever else arrives where a figure id belongs is dropped at the door, and
+  // the player still gets in.
+  const junk = ['male-99', '', 7, null, ['male-09'], { id: 'male-09' }, '__proto__', 'x'.repeat(300)]
+  for (const value of junk) {
+    const liar = await openClient(server.url, { room: 'contract', label: 'liar' })
+    liar.send({ t: 'h', n: 'Liar', a: [1, 1, 170], v: 3, x: 0, z: 0, f: value })
+    const liarWelcome = await liar.waitFor('w')
+    const liarRecord = liarWelcome?.p.find((p) => p.i === liarWelcome.i)
+    check(
+      `an unknown figure (${JSON.stringify(value).slice(0, 24)}) is not relayed`,
+      liarRecord !== undefined && !('f' in liarRecord),
+      JSON.stringify(liarRecord),
+    )
+    liar.close()
+  }
+
+  // The emote codes added with it survive the relay.
+  chooser.clearFrames()
+  a.move(1500, 2000, 0, 4)
+  await sleep(450)
+  const waveRow = chooser
+    .of('s')
+    .flatMap((frame) => frame.p)
+    .find((row) => row[0] === a.selfId)
+  equal('a WAVE pose code is relayed as sent', waveRow?.[4], 4)
+  chooser.close()
+  await sleep(200)
+
+  // -------------------------------------------------------------------------
   section('interest management')
   // -------------------------------------------------------------------------
   // INTEREST_RADIUS is 80 m. Two players 300 m apart know OF each other (the
@@ -423,7 +485,7 @@ try {
   await sleep(250)
 
   const metrics = await server.metrics()
-  equal('server reports protocol v2', metrics.protocol, 2)
+  equal('server reports protocol v3', metrics.protocol, 3)
   note('pings answered', metrics.sessions.pings)
   note('bytes out', metrics.traffic.bytesOut)
 } finally {

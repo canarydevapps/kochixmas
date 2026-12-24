@@ -110,8 +110,6 @@ const LIMB_BULB_SPACING = 0.55
 /** Bulbs in the knot where every string is gathered at the fork. */
 export const FORK_KNOT = 140
 
-export const STAR_COUNT = 170
-export const BELL_COUNT = 150
 export const BALL_COUNT = 110
 
 /**

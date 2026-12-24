@@ -60,6 +60,7 @@ import {
   BufferAttribute,
   ClampToEdgeWrapping,
   type Camera,
+  type Object3D,
   type TextureDataType,
   type WebGLRenderer,
   Sphere,
@@ -467,6 +468,8 @@ export class NightBloom {
    */
   readonly supported: boolean
   private settings: BloomSettings = DAY
+  /** The chain's own programs have been handed to the driver. See `compile`. */
+  private chainCompiled = false
 
   constructor(renderer: WebGLRenderer) {
     this.renderer = renderer
@@ -605,6 +608,64 @@ export class NightBloom {
     this.quad.material = material
     this.renderer.setRenderTarget(target)
     this.renderer.render(this.quadScene, this.camera)
+  }
+
+  /** Whether `render` will take the bypass and draw straight to the canvas. */
+  private get bypassed(): boolean {
+    return this.settings.strength <= 0 || !this.supported
+  }
+
+  /**
+   * Start compiling every shader program that `render(scene, camera)` would
+   * need to draw `root`, WITHOUT drawing and without waiting for the result.
+   *
+   * It exists for `ShaderWarmup` (see that file for why a frame must never be
+   * the thing that compiles a program). The one job here is to hold the
+   * renderer in exactly the state `render` draws the scene in, because three
+   * keys a program on the output colour space and the tone mapping, and both
+   * differ between a render target and the canvas: compile against the wrong
+   * one and every program is built twice, the second time inside a frame.
+   * So this mirrors `render` branch for branch -- change one, change both.
+   *
+   * `root` is the scene itself, or one object in it that has just appeared.
+   * `direct` is the caller drawing straight to the canvas with this pass
+   * switched off entirely.
+   */
+  compile(scene: Scene, camera: Camera, root: Object3D = scene, direct = false): void {
+    const renderer = this.renderer
+    const previousTarget = renderer.getRenderTarget()
+
+    if (direct || this.bypassed) {
+      renderer.setRenderTarget(null)
+      renderer.compile(root, camera, scene)
+      renderer.setRenderTarget(previousTarget)
+      return
+    }
+
+    const previousToneMapping = renderer.toneMapping
+    renderer.toneMapping = NoToneMapping
+    renderer.setRenderTarget(this.rtScene)
+    renderer.compile(root, camera, scene)
+    renderer.toneMapping = previousToneMapping
+
+    // The chain's own five programs, once, each against the kind of target
+    // `render` draws it into: four to a float target, the composite to the
+    // canvas with the renderer's tone mapping back in place.
+    if (!this.chainCompiled) {
+      this.chainCompiled = true
+      const previousMaterial = this.quad.material
+      for (const material of [this.bright, this.blur, this.down, this.add]) {
+        this.quad.material = material
+        renderer.setRenderTarget(this.rtNear)
+        renderer.compile(this.quadScene, this.camera)
+      }
+      this.quad.material = this.composite
+      renderer.setRenderTarget(null)
+      renderer.compile(this.quadScene, this.camera)
+      this.quad.material = previousMaterial
+    }
+
+    renderer.setRenderTarget(previousTarget)
   }
 
   /**

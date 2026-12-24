@@ -116,9 +116,9 @@ const vertexShader = /* glsl */ `
     r = mix(r, ${BODY.radius.legs.toFixed(2)}, smoothstep(${BODY.bootTop.toFixed(1)}, ${up(4.2)}, h));
     r = mix(r, ${BODY.radius.belly.toFixed(2)}, smoothstep(${up(6.0)}, ${BODY.bellyY.toFixed(1)}, h));
     r = mix(r, ${BODY.radius.chest.toFixed(2)}, smoothstep(${BODY.bellyY.toFixed(1)}, ${BODY.shoulderY.toFixed(1)}, h));
-    r = mix(r, ${BODY.radius.head.toFixed(2)}, smoothstep(${BODY.shoulderY.toFixed(1)}, ${up(13.4)}, h));
-    r = mix(r, ${BODY.radius.hat.toFixed(2)}, smoothstep(${up(14.5)}, ${BODY.hatBrimY.toFixed(1)}, h));
-    r = mix(r, ${up(1.5)}, smoothstep(${BODY.hatBrimY.toFixed(1)}, ${EFFIGY_HEIGHT.toFixed(1)}, h));
+    r = mix(r, ${BODY.radius.head.toFixed(2)}, smoothstep(${BODY.shoulderY.toFixed(1)}, ${BODY.neckTop.toFixed(1)}, h));
+    r = mix(r, ${BODY.radius.hat.toFixed(2)}, smoothstep(${BODY.neckTop.toFixed(1)}, ${BODY.hatBrimY.toFixed(1)}, h));
+    r = mix(r, ${up(0.6)}, smoothstep(${BODY.hatBrimY.toFixed(1)}, ${EFFIGY_HEIGHT.toFixed(1)}, h));
     return r;
   }
 

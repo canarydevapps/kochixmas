@@ -11,24 +11,25 @@ import {
   InstancedMesh,
   Matrix4,
   MeshLambertMaterial,
-  Object3D,
   Points,
   Quaternion,
   Sphere,
   Vector3,
+  type Mesh,
   type ShaderMaterial,
 } from 'three'
 import { createRng } from './layout'
-import {
-  CANOPY_RADIUS,
-  TREE_HEIGHT,
-  buildShellGeometry,
-  canopyPoint,
-  outwardFrom,
-} from './raintree/crown'
+import { CANOPY_RADIUS, TREE_HEIGHT, buildShellGeometry } from './raintree/crown'
 import { buildFoliage, buildTwigs } from './raintree/foliage'
+import {
+  FINIAL_MAST,
+  FINIAL_RADIUS,
+  FINIAL_Y,
+  STAR_RADIUS,
+  buildHangers,
+} from './raintree/hangers'
 import { LEAF_ALPHA_TEST, buildLeafAtlas } from './raintree/leafTexture'
-import { BELL_COUNT, STAR_COUNT, buildLights } from './raintree/lights'
+import { buildLights } from './raintree/lights'
 import {
   buildBellGeometry,
   buildCordGeometry,
@@ -45,8 +46,9 @@ import { buildWoodGeometry } from './raintree/wood'
  * the bole and the limbs in `raintree/wood.ts`; the leaves and the branchlets
  * in `raintree/foliage.ts`; the bipinnate leaf atlas in
  * `raintree/leafTexture.ts`; the bells, stars and the dappled light in
- * `raintree/ornaments.ts`; and every bulb in `raintree/lights.ts`, which is
- * the part of the tree people actually come to see. What is left here is the
+ * `raintree/ornaments.ts`, and what each of them hangs from in
+ * `raintree/hangers.ts`; and every bulb in `raintree/lights.ts`, which is the
+ * part of the tree people actually come to see. What is left here is the
  * assembly: shaders, themes, the swinging ornaments and the tree itself.
  *
  * Decoration follows this season's real plan: ~2,000 string-light sets (the
@@ -114,6 +116,45 @@ const FOLIAGE_GLOW = 1.4
  * dense tree, but unreadable on a screen.
  */
 const FOLIAGE_TRANSLUCENCY = 0.5
+
+/**
+ * The paper the stars are made of. White and red are most of what hangs in
+ * Kochi; cream and yellow are the rest. Repeats are the weighting.
+ *
+ * These are what a star looks like switched off, in daylight, which is how it
+ * spends most of the day and what it never used to have: the old stars were an
+ * unlit white multiplied by 0.18 until nightfall, so by day every one of them
+ * was a mid-grey slab.
+ */
+const STAR_PAPER = [
+  '#f6f2e8',
+  '#d9352e',
+  '#f3dfae',
+  '#f6f2e8',
+  '#f0bd2c',
+  '#d9352e',
+  '#f6f2e8',
+  '#f3dfae',
+  '#d9352e',
+  '#f0bd2c',
+  '#f6f2e8',
+  '#f3dfae',
+] as const
+
+/**
+ * How hard a star glows at full night, as a multiple of its paper colour.
+ * Past 1 on purpose: it has to clear the night grade's bloom threshold to read
+ * as lit from inside rather than as a pale object.
+ */
+const STAR_GLOW = 1.5
+
+/**
+ * Where the camera counts as under the crown, in the tree's own frame: inside
+ * this radius and below this height. Only the leaf draw order hangs on it; see
+ * `FoliageBuild.indexFromInside`.
+ */
+const UNDER_RADIUS = 27
+const UNDER_HEIGHT = 15
 
 /**
  * One theme per year, as the tree has actually been decorated — gold first.
@@ -324,6 +365,8 @@ export default function RainTree({ night }: RainTreeProps) {
   const materialRef = useRef<ShaderMaterial>(null)
   const bellsRef = useRef<InstancedMesh>(null)
   const cordsRef = useRef<InstancedMesh>(null)
+  const starsRef = useRef<InstancedMesh>(null)
+  const foliageRef = useRef<Mesh>(null)
   const dappleRef = useRef<ShaderMaterial>(null)
   const shellRef = useRef<MeshLambertMaterial>(null)
   /** Scratch colours, so the frame loop allocates nothing. */
@@ -340,10 +383,12 @@ export default function RainTree({ night }: RainTreeProps) {
     dappleUniforms,
     foliageUniforms,
     foliageGeometry,
+    foliageOrders,
     foliageMaterial,
     twigGeometry,
     starGeometry,
-    apexGeometry,
+    starMaterial,
+    starUniforms,
     bellGeometry,
     cordGeometry,
     stars,
@@ -482,55 +527,41 @@ export default function RainTree({ night }: RainTreeProps) {
         )
     }
 
-    // --- 170 stars pinned across the whole crown ---------------------------
-    // Area-weighted (sqrt) so they cover the dome evenly from apex to rim,
-    // which is how they are strung in the photographs — not just near the top.
+    // --- 170 stars and 150 clay bells, hung from the tree --------------------
+    // From the tree that was just built, not from the crown's formula: every
+    // one is tied to a leaf cluster or a limb and hangs clear below it. See
+    // `raintree/hangers.ts` for why that distinction is the whole point.
     //
     // Third stream. These used to take whatever the light rig had left the
     // shared sequence on, which made every star and bell in the tree a hostage
     // to the bulb count; pinning them here is what lets the rig be tuned.
-    const rng = createRng(1886 ^ 0x57a5)
-    const dummy = new Object3D()
-    const facing = new Vector3()
-    const starList = Array.from({ length: STAR_COUNT }, (_, i) => {
-      const theta = rng() * Math.PI * 2
-      const u = Math.sqrt(rng()) * 0.97
-      const point = canopyPoint(u, theta, 1.05, new Vector3())
-      dummy.position.copy(point)
-      dummy.lookAt(outwardFrom(point, facing))
-      return {
-        key: `star-${i}`,
-        position: [point.x, point.y, point.z] as [number, number, number],
-        rotation: [dummy.rotation.x, dummy.rotation.y, dummy.rotation.z] as [
-          number,
-          number,
-          number,
-        ],
-        scale: 0.75 + rng() * 0.7,
-      }
-    })
+    const hung = buildHangers(createRng(1886 ^ 0x57a5), foliage)
 
-    // --- 150 clay bells hanging under the crown ----------------------------
-    // Each one is an anchor on the crown, a drop, and a swing: the instance
-    // matrices are rebuilt every frame about the anchor, so the cord and the
-    // bell pivot together from the point the string is actually tied to.
-    const bellList = Array.from({ length: BELL_COUNT }, (_, i) => {
-      const theta = rng() * Math.PI * 2
-      const u = 0.3 + rng() * 0.68
-      const anchor = canopyPoint(u, theta, 1.0, new Vector3())
-      const drop = Math.min(1.2 + rng() * 2.6, Math.max(0.4, anchor.y - 3))
-      return {
-        key: `bell-${i}`,
-        anchor,
-        drop,
-        scale: 0.9 + rng() * 0.6,
-        // Clay bells under a tree are barely stirred; this is a slow, small
-        // conical swing, not a pendulum.
-        amplitude: 0.045 + rng() * 0.075,
-        speed: 0.5 + rng() * 0.45,
-        phase: rng() * Math.PI * 2,
-      }
-    })
+    /**
+     * Paper, lit like paper by day and from inside at night.
+     *
+     * Lambert rather than the unlit material these had: an unlit star has no
+     * form in daylight, and has to be dimmed by hand to stop it glowing at
+     * noon — which is how they came to be grey. The glow is the paper's own
+     * colour pushed into the emissive term, so a red star glows red.
+     */
+    const starGlow = { uStarGlow: { value: 0 } }
+    const paper = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide })
+    paper.customProgramCacheKey = () => 'canary-raintree-star'
+    paper.onBeforeCompile = (shader) => {
+      shader.uniforms.uStarGlow = starGlow.uStarGlow
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uStarGlow;`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+           totalEmissiveRadiance += diffuseColor.rgb * uStarGlow;`,
+        )
+    }
 
     const wood = buildWoodGeometry()
 
@@ -550,14 +581,22 @@ export default function RainTree({ night }: RainTreeProps) {
       },
       foliageUniforms: foliageGlow,
       foliageGeometry: foliage.geometry,
+      foliageOrders: {
+        // `geometry.index` as built is the outside-in order.
+        fromOutside: foliage.geometry.index as BufferAttribute,
+        fromInside: foliage.indexFromInside,
+      },
       foliageMaterial: leafMaterial,
       twigGeometry: twigs.geometry,
-      starGeometry: buildStarGeometry(1.25, 0.5, 0.34),
-      apexGeometry: buildStarGeometry(2.6, 1.05, 0.72),
+      // Origin at the tip of the top point, so a star swings about the end of
+      // its string.
+      starGeometry: buildStarGeometry(STAR_RADIUS, STAR_RADIUS * 0.4, STAR_RADIUS * 0.3, true),
+      starMaterial: paper,
+      starUniforms: starGlow,
       bellGeometry: buildBellGeometry(),
       cordGeometry: buildCordGeometry(),
-      stars: starList,
-      bells: bellList,
+      stars: hung.stars,
+      bells: hung.bells,
     }
   }, [])
 
@@ -571,14 +610,19 @@ export default function RainTree({ night }: RainTreeProps) {
    */
   const foliageGlowRef = useRef(foliageUniforms.uGlow)
 
-  /** Scratch for the bell matrices; 150 of them rebuild every frame. */
+  /** The star glow, held by reference for the same reason. */
+  const starGlowRef = useRef(starUniforms.uStarGlow)
+
+  /** Scratch for the ornament matrices; all of them rebuild every frame. */
   const swing = useMemo(
     () => ({
       matrix: new Matrix4(),
       quaternion: new Quaternion(),
+      turned: new Quaternion(),
       euler: new Euler(),
       position: new Vector3(),
       scale: new Vector3(),
+      camera: new Vector3(),
     }),
     [],
   )
@@ -594,10 +638,30 @@ export default function RainTree({ night }: RainTreeProps) {
     // The leaves breathe with the bulbs that light them.
     foliageGlowRef.current.value = breathe * night * FOLIAGE_GLOW
 
-    // --- The bells swing ---------------------------------------------------
+    starGlowRef.current.value = night * STAR_GLOW
+
+    // --- Leaf draw order ---------------------------------------------------
+    // Front to back, whichever side of the leaves the camera is on, so the
+    // depth test rejects the layers behind before they are shaded. Two index
+    // buffers over one set of vertices; swapping them is a pointer.
+    const leaves = foliageRef.current
+    if (leaves) {
+      const eye = leaves.worldToLocal(swing.camera.copy(state.camera.position))
+      const under =
+        eye.y < UNDER_HEIGHT && eye.x * eye.x + eye.z * eye.z < UNDER_RADIUS * UNDER_RADIUS
+      const order = under ? foliageOrders.fromInside : foliageOrders.fromOutside
+      if (leaves.geometry.index !== order) leaves.geometry.setIndex(order)
+    }
+
+    // --- The stars and the bells swing ---------------------------------------
+    // Each one is an anchor on the tree, a drop, and a swing: the instance
+    // matrices are rebuilt every frame about the anchor, so the string and
+    // the thing on the end of it pivot together from the point the string is
+    // actually tied to.
     const bellMesh = bellsRef.current
     const cordMesh = cordsRef.current
-    if (bellMesh && cordMesh) {
+    const starMesh = starsRef.current
+    if (bellMesh && cordMesh && starMesh) {
       for (let i = 0; i < bells.length; i++) {
         const bell = bells[i]
         const a = bell.amplitude * Math.sin(time * bell.speed + bell.phase)
@@ -619,8 +683,34 @@ export default function RainTree({ night }: RainTreeProps) {
         swing.matrix.compose(swing.position, swing.quaternion, swing.scale)
         bellMesh.setMatrixAt(i, swing.matrix)
       }
+
+      for (let i = 0; i < stars.length; i++) {
+        const star = stars[i]
+        const a = star.amplitude * Math.sin(time * star.speed + star.phase)
+        const b = star.amplitude * 0.62 * Math.cos(time * star.speed * 0.83 + star.phase)
+        swing.euler.set(a, 0, b)
+        swing.quaternion.setFromEuler(swing.euler)
+
+        // The string, a little stouter than a bell's cord.
+        swing.scale.set(3, star.drop, 3)
+        swing.matrix.compose(star.anchor, swing.quaternion, swing.scale)
+        cordMesh.setMatrixAt(bells.length + i, swing.matrix)
+
+        // The star turns slowly on its string as well as swinging with it.
+        swing.position
+          .set(0, -star.drop, 0)
+          .applyQuaternion(swing.quaternion)
+          .add(star.anchor)
+        swing.euler.set(0, star.yaw + 0.3 * Math.sin(time * star.speed * 0.5 + star.phase), 0)
+        swing.turned.setFromEuler(swing.euler).premultiply(swing.quaternion)
+        swing.scale.setScalar(star.scale)
+        swing.matrix.compose(swing.position, swing.turned, swing.scale)
+        starMesh.setMatrixAt(i, swing.matrix)
+      }
+
       bellMesh.instanceMatrix.needsUpdate = true
       cordMesh.instanceMatrix.needsUpdate = true
+      starMesh.instanceMatrix.needsUpdate = true
     }
 
     const material = materialRef.current
@@ -676,11 +766,6 @@ export default function RainTree({ night }: RainTreeProps) {
       shell.emissive.copy(tint).multiplyScalar(0.03 * night)
     }
   })
-
-  const starBrightness = useMemo(
-    () => new Color().setScalar(0.18 + 0.82 * night),
-    [night],
-  )
 
   return (
     <group>
@@ -738,7 +823,7 @@ export default function RainTree({ night }: RainTreeProps) {
       </mesh>
 
       {/* Every leaf in the tree, in one draw call */}
-      <mesh geometry={foliageGeometry} material={foliageMaterial} castShadow />
+      <mesh ref={foliageRef} geometry={foliageGeometry} material={foliageMaterial} castShadow />
 
       {/* The string the bulbs are clipped to. Fades out past ~55 m. */}
       <lineSegments geometry={wireGeometry} frustumCulled={false}>
@@ -764,57 +849,75 @@ export default function RainTree({ night }: RainTreeProps) {
         />
       </points>
 
-      {/* 170 stars across the canopy */}
+      {/*
+        170 paper stars hanging in the tree, and the finial on top of it. The
+        finial is the last two instances rather than a mesh of its own: the
+        same star at twice the size, standing on a mast, which is a draw call
+        saved. Two, crossed at right angles, because a flat star seen edge-on
+        from the side of the maidan is a sliver.
+      */}
       <instancedMesh
-        args={[starGeometry, undefined, STAR_COUNT]}
+        args={[starGeometry, starMaterial, stars.length + 2]}
         frustumCulled={false}
         ref={(mesh) => {
+          starsRef.current = mesh
           if (!mesh) return
-          const dummy = new Object3D()
+          const paper = new Color()
           stars.forEach((star, i) => {
-            dummy.position.set(...star.position)
-            dummy.rotation.set(...star.rotation)
-            dummy.scale.setScalar(star.scale)
-            dummy.updateMatrix()
-            mesh.setMatrixAt(i, dummy.matrix)
+            mesh.setColorAt(i, paper.set(STAR_PAPER[star.tint % STAR_PAPER.length]))
           })
+          // The finial: cream, upright, its lower points down in the top
+          // leaves. The geometry's origin is its top tip, hence the offset.
+          const finial = FINIAL_RADIUS / STAR_RADIUS
+          for (let face = 0; face < 2; face++) {
+            mesh.setColorAt(stars.length + face, paper.set('#f3dfae'))
+            mesh.setMatrixAt(
+              stars.length + face,
+              new Matrix4().compose(
+                new Vector3(0, FINIAL_Y + FINIAL_RADIUS, 0),
+                new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), (face * Math.PI) / 2),
+                new Vector3(finial, finial, finial),
+              ),
+            )
+          }
+          mesh.instanceMatrix.needsUpdate = true
+          if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+        }}
+      />
+
+      {/*
+        The cords the bells hang on, the strings the stars hang on, and the
+        mast under the finial: one more instance each, all the same cylinder.
+      */}
+      <instancedMesh
+        args={[cordGeometry, undefined, bells.length + stars.length + 1]}
+        frustumCulled={false}
+        ref={(mesh) => {
+          cordsRef.current = mesh
+          if (!mesh) return
+          // The mast never moves, so it is set once here and the frame loop
+          // leaves it alone.
+          mesh.setMatrixAt(
+            bells.length + stars.length,
+            new Matrix4().compose(
+              new Vector3(0, FINIAL_Y, 0),
+              new Quaternion(),
+              new Vector3(7, FINIAL_MAST, 7),
+            ),
+          )
           mesh.instanceMatrix.needsUpdate = true
         }}
-      >
-        <meshBasicMaterial
-          toneMapped={false}
-          vertexColors
-          color={starBrightness}
-          side={DoubleSide}
-        />
-      </instancedMesh>
-
-      {/* 150 clay bells, and the cords they hang on */}
-      <instancedMesh
-        ref={cordsRef}
-        args={[cordGeometry, undefined, BELL_COUNT]}
-        frustumCulled={false}
       >
         <meshLambertMaterial color="#6a5a44" side={DoubleSide} />
       </instancedMesh>
       <instancedMesh
         ref={bellsRef}
-        args={[bellGeometry, undefined, BELL_COUNT]}
+        args={[bellGeometry, undefined, bells.length]}
         frustumCulled={false}
         castShadow
       >
         <meshStandardMaterial color="#b4542c" roughness={0.85} side={DoubleSide} />
       </instancedMesh>
-
-      {/* Finial star at the crown, as in the 2023/2024/2025 photographs */}
-      <mesh geometry={apexGeometry} position={[0, TREE_HEIGHT + 1.8, 0]}>
-        <meshBasicMaterial
-          toneMapped={false}
-          vertexColors
-          color={starBrightness}
-          side={DoubleSide}
-        />
-      </mesh>
 
       {/*
         The tree throws real light on the crowd underneath.

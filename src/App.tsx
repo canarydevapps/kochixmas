@@ -1,5 +1,5 @@
 import { Canvas } from '@react-three/fiber'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { stageProximityAt } from './audio/site'
 import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
@@ -105,6 +105,15 @@ export default function App() {
   const [canRender3D] = useState(supportsWebGL)
   const [visitor, setVisitor] = useState<PlayerProfile | null>(null)
   /*
+   * False until the world has drawn its first frame. The scene's shader
+   * programs compile in the background now rather than freezing the page (see
+   * world/grade/shaderWarmup.ts), so for the first seconds the canvas is
+   * transparent and empty; the still backdrop stands in under it until then.
+   * The state setter is stable, which Scene's memo depends on.
+   */
+  const [worldDrawn, setWorldDrawn] = useState(false)
+  const markWorldDrawn = useCallback(() => setWorldDrawn(true), [])
+  /*
    * The mic consent dialog waits for the first tap on Talk instead of opening
    * the moment you arrive. Hearing other people does not wait for it: the
    * Enter click starts voice playback (see onEnter below).
@@ -198,6 +207,8 @@ export default function App() {
 
   return (
     <div className="relative h-full w-full bg-[#050912]">
+      {/* Under the canvas, and gone the moment the canvas has something on it. */}
+      {canRender3D && !worldDrawn && <StaticBackdrop />}
       {canRender3D ? (
         <Canvas
           /*
@@ -219,6 +230,7 @@ export default function App() {
             room={sceneRoom}
             blockedIds={blockedIds}
             phase={phase}
+            onFirstFrame={markWorldDrawn}
           />
         </Canvas>
       ) : (

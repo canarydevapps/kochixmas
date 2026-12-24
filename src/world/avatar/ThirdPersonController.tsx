@@ -1,5 +1,5 @@
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useImperativeHandle, useMemo, useRef } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
 import type { InstancedMesh, Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
@@ -19,7 +19,9 @@ import {
   resetBodyVertical,
   stepBodyVertical,
 } from './physics'
-import { setLocalVertical } from '../../player/localPose'
+import { setLocalMotion, setLocalVertical } from '../../player/localPose'
+import { loadPeople, type People } from '../people/assets'
+import { RealPlayer, resolvePlayerAvatar } from '../people/realPlayer'
 import type { BodyVertical } from './physics'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
 import {
@@ -685,6 +687,39 @@ export default function ThirdPersonController({
     zoom.current = 0
   }, [cfg.distance, cfg.minDistance, cfg.maxDistance])
 
+  /**
+   * The visitor's body as a real person (see ../people/realPlayer.ts). It
+   * arrives after the world is up; until then, and if it fails to load, the
+   * built body below is what is drawn.
+   */
+  const [people, setPeople] = useState<People | null>(null)
+  useEffect(() => {
+    if (!showAvatar) return
+    let alive = true
+    loadPeople().then(
+      (loaded) => {
+        if (alive) setPeople(loaded)
+      },
+      () => {
+        // The built body stays; the crowd reports the failure once.
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [showAvatar])
+  // WHO: the person the visitor chose in the entry panel. An appearance that
+  // names none (or names one that did not load) falls back to a stable pick
+  // from the look itself, so the body is at least the same one every visit.
+  const lookKey = JSON.stringify(appearance ?? {})
+  const person = appearance?.person
+  const realPlayer = useMemo(
+    () =>
+      people ? new RealPlayer(people, resolvePlayerAvatar(people, person, lookKey)) : null,
+    [people, person, lookKey],
+  )
+  useEffect(() => () => realPlayer?.dispose(), [realPlayer])
+
   useFrame((state, rawDelta) => {
     // Clamp: a GC hitch or a backgrounded tab must not teleport the avatar.
     const dt = Math.min(rawDelta, 0.05)
@@ -1001,6 +1036,25 @@ export default function ThirdPersonController({
         rigHandle.group.position.copy(position)
         rigHandle.group.rotation.y = heading.value
       }
+      // The built body is still posed (audio, camera and props read its
+      // joints) but is not drawn while the real one is.
+      const hips = rigHandle.joints?.hips
+      if (hips) hips.visible = realPlayer === null
+    }
+    // What the body is doing, for the room socket: it is what lets a wave
+    // reach other players as a wave. See `localPose.motion`.
+    setLocalMotion(nextState)
+    if (realPlayer) {
+      realPlayer.update(
+        position.x,
+        position.y,
+        position.z,
+        heading.value,
+        appearance?.height ?? AVATAR_BASE_HEIGHT,
+        nextState,
+        speed.current,
+        dt,
+      )
     }
 
     /* ---------------- camera ---------------- */
@@ -1162,8 +1216,11 @@ export default function ThirdPersonController({
   if (!showAvatar) return null
 
   return (
-    <AvatarRig ref={rig} appearance={appearance}>
-      {children}
-    </AvatarRig>
+    <>
+      <AvatarRig ref={rig} appearance={appearance}>
+        {children}
+      </AvatarRig>
+      {realPlayer && <primitive object={realPlayer.group} />}
+    </>
   )
 }

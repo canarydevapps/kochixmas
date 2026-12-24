@@ -10,6 +10,12 @@ import {
 import type { StallBuild } from './stallBuild'
 import { STALL_STATIONS, type StallSite } from './stallLayout'
 import {
+  STALL_REAL_RADIUS,
+  placeRealCustomer,
+  placeRealVendor,
+  type RealStallPeople,
+} from './stallRealPeople'
+import {
   PROP_BOXES_PER_PERSON,
   PROP_CYLINDERS_PER_PERSON,
   PROP_SPHERES_PER_PERSON,
@@ -99,6 +105,40 @@ const LEAVER_CENTRE_OUT = 3.6
 const LEAVER_RADIUS_ALONG = 2.0
 const LEAVER_RADIUS_OUT = 1.3
 
+/**
+ * How far round the leaver's circuit each angle is, in metres.
+ *
+ * The circuit is an ellipse walked at a steady ANGLE, so the ground speed is
+ * not steady: 1.34 m/s down the long sides, 0.87 m/s round the ends. The
+ * jointed figure does not care -- its stride is a sine. A motion-captured walk
+ * does: played at one rate it skates on the fast side and treads water at the
+ * ends. So the real leaver's stride is paced by the ground actually covered,
+ * which is this table: cumulative arc length at 64 steps round the ellipse.
+ */
+const LEAVER_ARC_STEPS = 64
+const LEAVER_ARC = (() => {
+  const table = new Float64Array(LEAVER_ARC_STEPS + 1)
+  const step = (Math.PI * 2) / LEAVER_ARC_STEPS
+  for (let i = 0; i < LEAVER_ARC_STEPS; i++) {
+    const mid = (i + 0.5) * step
+    table[i + 1] =
+      table[i] +
+      Math.hypot(Math.cos(mid) * LEAVER_RADIUS_ALONG, Math.sin(mid) * LEAVER_RADIUS_OUT) * step
+  }
+  return table
+})()
+/** Once round, metres. About 10.5. */
+export const LEAVER_CIRCUIT = LEAVER_ARC[LEAVER_ARC_STEPS]
+
+/** Metres a leaver has walked after `laps` (fractional) times round. */
+export function leaverDistance(laps: number): number {
+  const whole = Math.floor(laps)
+  const at = (laps - whole) * LEAVER_ARC_STEPS
+  const i = Math.min(LEAVER_ARC_STEPS - 1, Math.floor(at))
+  const within = LEAVER_ARC[i] + (LEAVER_ARC[i + 1] - LEAVER_ARC[i]) * (at - i)
+  return whole * LEAVER_CIRCUIT + within
+}
+
 export type PersonRuntime = {
   pose: ReturnType<typeof createPose>
   palette: Palette
@@ -124,6 +164,12 @@ export type PeopleDrawn = {
   stalls: number
   vendors: number
   customers: number
+  /**
+   * How many of those vendors and customers are standing there as REAL people
+   * (`stallRealPeople.ts`) rather than as jointed figures. Each is one or the
+   * other, never both: `vendors + customers - real` is the number of figures.
+   */
+  real: number
 }
 
 /**
@@ -246,6 +292,12 @@ export function cameraInStallFrame(
  * positions are the authored survey numbers that the colliders, the audio knots
  * and the lantern strings all read. The offset is a pure translation, so
  * distances — and therefore `PEOPLE_CUT`'s units — are identical either way.
+ *
+ * `real` is the scanned, motion-captured people, once they have loaded. With
+ * it, everybody within `STALL_REAL_RADIUS` of the camera is one of them and is
+ * NOT also written as a jointed figure; everybody further out, and everybody
+ * when it is null (still loading, or the load failed), is drawn exactly as
+ * before. The pick of pitches is the same either way.
  */
 export function drawStallPeople(
   people: StallPeople,
@@ -253,6 +305,7 @@ export function drawStallPeople(
   camZ: number,
   time: number,
   frame: ReturnType<typeof createVendorFrame>,
+  real: RealStallPeople | null = null,
 ): PeopleDrawn {
   const { sites, order, distances, figureParts } = people
   for (let i = 0; i < sites.length; i++) {
@@ -262,19 +315,39 @@ export function drawStallPeople(
   }
   order.sort((a, b) => distances[a] - distances[b])
 
-  const drawn: PeopleDrawn = { stalls: 0, vendors: 0, customers: 0 }
+  const drawn: PeopleDrawn = { stalls: 0, vendors: 0, customers: 0, real: 0 }
+  const view: RealView | null = real ? { real, camX, camZ, placed: 0 } : null
   figureParts.begin()
+  real?.set.begin()
   const cut = PEOPLE_CUT * PEOPLE_CUT
   const vendorLimit = Math.min(VENDOR_STALLS, order.length)
   for (let rank = 0; rank < vendorLimit; rank++) {
     const stall = order[rank]
     if (distances[stall] > cut) break
     drawn.stalls++
-    drawn.vendors += poseStallVendor(people, stall, time, frame)
-    if (rank < CUSTOMER_STALLS) drawn.customers += poseStallQueue(people, stall, time)
+    drawn.vendors += poseStallVendor(people, stall, time, frame, view)
+    if (rank < CUSTOMER_STALLS) drawn.customers += poseStallQueue(people, stall, time, view)
   }
   figureParts.end()
+  real?.set.end()
+  if (view) drawn.real = view.placed
   return drawn
+}
+
+/** The real people, and the camera that decides who is near enough to be one. */
+type RealView = {
+  real: RealStallPeople
+  camX: number
+  camZ: number
+  /** How many this frame has stood so far. */
+  placed: number
+}
+
+/** True when a person at (x, z) is near enough to be shown as a real one. */
+function isNear(view: RealView, x: number, z: number): boolean {
+  const dx = x - view.camX
+  const dz = z - view.camZ
+  return dx * dx + dz * dz <= STALL_REAL_RADIUS * STALL_REAL_RADIUS
 }
 
 /** Pose and draw the vendor behind one counter. Returns how many bodies. */
@@ -283,12 +356,22 @@ function poseStallVendor(
   stall: number,
   time: number,
   frame: ReturnType<typeof createVendorFrame>,
+  view: RealView | null,
 ): number {
   const which = people.vendorByStall[stall]
   if (which === undefined) return 0
   const vendor = people.market.vendors[which]
   const runtime = people.vendorRuntime[which]
   const site = people.sites[vendor.stall]
+  // Near the camera a real person stands here, and the figure is left out.
+  if (
+    view &&
+    isNear(view, vendor.x, vendor.z) &&
+    placeRealVendor(view.real, which, vendor.x, vendor.z, vendor.yaw, time, vendor.phase)
+  ) {
+    view.placed++
+    return 1
+  }
   people.figureParts.sink.setPlacement(vendor.x, 0, vendor.z, vendor.yaw)
   poseVendor(runtime.pose, site.craft, time, vendor.phase, frame)
   writeFigure(people.figureParts.sink, runtime.pose, runtime.palette)
@@ -297,7 +380,12 @@ function poseStallVendor(
 }
 
 /** Pose and draw everybody queueing at one counter. Returns how many bodies. */
-function poseStallQueue(people: StallPeople, stall: number, time: number): number {
+function poseStallQueue(
+  people: StallPeople,
+  stall: number,
+  time: number,
+  view: RealView | null,
+): number {
   const indices = people.customersByStall.get(stall)
   if (!indices) return 0
   const site = people.sites[stall]
@@ -318,11 +406,13 @@ function poseStallQueue(people: StallPeople, stall: number, time: number): numbe
     let z = customer.z
     let yaw = customer.yaw
     let walk = 0
+    let walked = 0
 
     if (leaves) {
       role = 'leaving'
-      const t = ((time + customer.phase * (LEAVER_PERIOD / (Math.PI * 2))) % LEAVER_PERIOD) /
-        LEAVER_PERIOD
+      const laps = (time + customer.phase * (LEAVER_PERIOD / (Math.PI * 2))) / LEAVER_PERIOD
+      const t = laps - Math.floor(laps)
+      walked = leaverDistance(laps)
       const angle = t * Math.PI * 2
       const along = Math.sin(angle) * LEAVER_RADIUS_ALONG
       const out = LEAVER_CENTRE_OUT - Math.cos(angle) * LEAVER_RADIUS_OUT
@@ -334,6 +424,16 @@ function poseStallQueue(people: StallPeople, stall: number, time: number): numbe
       yaw = Math.atan2(rightX * dAlong + forwardX * dOut, rightZ * dAlong + forwardZ * dOut)
       // Stride at roughly 1.05 m/s: the circuit is 10.5 m and takes 9.4 s.
       walk = (time * 0.95 + customer.phase) % 1
+    }
+
+    // Near the camera a real person stands (or walks) here instead.
+    if (
+      view &&
+      isNear(view, x, z) &&
+      placeRealCustomer(view.real, index, role, x, z, yaw, time, customer.phase, walked)
+    ) {
+      view.placed++
+      continue
     }
 
     const carries = role === 'leaving' || customer.station === 0

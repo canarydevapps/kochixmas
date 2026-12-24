@@ -9,9 +9,12 @@ import {
   CylinderGeometry,
   DoubleSide,
   Euler,
+  ExtrudeGeometry,
   Matrix4,
   MeshStandardMaterial,
+  OctahedronGeometry,
   Quaternion,
+  Shape,
   SphereGeometry,
   Sphere,
   TorusGeometry,
@@ -42,28 +45,34 @@ import {
 /**
  * The Pappanji — Fort Kochi's New Year effigy.
  *
- * Every 31 December a giant old man in a suit is built at Parade Ground and
- * burned at midnight; hundreds of smaller ones go up on street corners, made by
- * local clubs. This is the big one: ~16 m (over 50 ft) of stuffed cloth over a
- * bamboo and timber frame, arms straight out, hat on, moustache enormous.
+ * Every 31 December a giant old man is built at Parade Ground and burned at
+ * midnight; hundreds of smaller ones go up on street corners, made by local
+ * clubs. This is the big one, and since 24 December 2026 it is modelled on the
+ * REAL 2027 figure, unveiled that day: a white-bearded old man in a long
+ * royal-blue velvet robe with a white panel down the front, a red cloak and a
+ * red cap trimmed in white fur, a tan belt with a round gold buckle, and a tall
+ * staff topped with a gold crescent moon in his right hand. Behind him stands
+ * the pole frame he was raised against.
  *
- * It is a GENERIC old man and nothing else. No real person's face, no
+ * It is still a GENERIC old man and nothing else. No real person's face, no
  * recognisable features borrowed from anybody, no brand, no logo, no text
  * anywhere on it. That is a hard requirement, not a style choice.
  *
  * ## Why it is built this way
  *
- * Everything is assembled from lumpy low-poly primitives and merged into ONE
- * geometry for the cloth and ONE for the frame — two draw calls for a landmark
- * you can see from anywhere on the ground. The alternative (forty separate
- * meshes) reads identically and costs forty draw calls on a phone.
+ * Everything is assembled from low-poly parts and merged into ONE geometry for
+ * the cloth and ONE for the frame — two draw calls for a landmark you can see
+ * from anywhere on the ground. The alternative (a hundred separate meshes)
+ * reads identically and costs a hundred draw calls on a phone.
  *
- * The lumpiness is the point. A Pappanji is cloth stuffed with straw and old
- * clothes, stitched by hand in a week: it sags, it is slightly lopsided, the
- * hat sits crooked, one eye is bigger than the other. `lumpify` pushes every
- * vertex along its normal by low-frequency noise sampled in world space, so
- * vertices that two parts share move together and the seams stay shut. Flat
- * shading then catches the lumps as facets, the way light catches creased cloth.
+ * The robe, the cloak and the cap are swept shells (`shell`), the sleeves, the
+ * beard and the fur edges are swept tubes (`tube`); the rest are primitives.
+ * `lumpify` still pushes every vertex along its normal by low-frequency noise
+ * sampled in world space, so vertices that two parts share move together and
+ * the seams stay shut — but gently now. The suit this replaced was stuffed
+ * sacking and lumpy on purpose; the real 2027 figure is a finished sculpture in
+ * velvet, so the noise is a crease in the cloth rather than a sag in the
+ * stuffing. Flat shading catches both the creases and the skirt's folds.
  */
 
 /**
@@ -272,7 +281,9 @@ function createBuilder(lumpScale: number, scale: number) {
       const matrix = stack[stack.length - 1].clone().multiply(localMatrix(options))
       // Non-indexed up front: merging indexed geometries means rebuilding the
       // index buffer, and flat shading wants unshared vertices anyway.
-      const geometry = source.toNonIndexed()
+      // (`ExtrudeGeometry` arrives non-indexed already, and three warns if asked
+      // to convert it again.)
+      const geometry = source.index ? source.toNonIndexed() : source.clone()
       source.dispose()
       geometry.applyMatrix4(matrix)
       lumpify(geometry, (options.lump ?? 0) * lumpScale)
@@ -327,58 +338,60 @@ function createBuilder(lumpScale: number, scale: number) {
 }
 
 /**
- * The palette.
+ * The palette, taken from the photograph of the real 2027 figure.
  *
- * BRIGHT RED SUIT AND TROUSERS, white shirt, dark tie, black hat with a red
- * band, black shoes — the brief, exactly, and the colour the real Fort Kochi
- * Pappanji is most often dressed in. The suit used to be navy; it is red now
- * because a 33 m figure read as a dark silhouette against a night sky from the
- * far bank, and red is the one colour that still reads at that distance under
- * nothing but floodlight.
+ * ROYAL-BLUE ROBE, white front panel piped in gold, red cloak and red cap with
+ * white fur, tan belt, gold buckle and gold crescent, brown boots, white hair.
+ * The suit this replaced was bright red, and before that navy; it is blue again
+ * because that is what was unveiled, and a much brighter blue than the navy —
+ * which read as a dark silhouette against the night sky from the far bank.
  *
- * `suit` and `suitShade` are the SAME red at two values, not two colours: the
- * jacket, the trousers, the lapels and the cuffs are one bolt of cloth, and the
- * shade is where it folds. The hat band is the same red again, so the black hat
- * is banded in the suit's own cloth the way a home-made one would be.
+ * `robe` and `robeShade` are the SAME velvet at two values, not two colours.
  *
- * A note for anyone retinting this: `tests/unit/pappanji.test.ts` asserts that
- * the suit is red (r clearly dominant, and bright), that the hat and shoes are
- * near-black and that the shirt is near-white. Change the hues and that test
- * fails on purpose — a silent revert to navy is the failure it exists to catch.
+ * A note for anyone retinting this: `tests/unit/pappanji.test.ts` measures the
+ * vertex colours that are actually drawn — blue over most of the figure, red at
+ * the cap and the cloak, white in the beard, gold on the staff. Change the hues
+ * and that test fails on purpose.
  */
 const PALETTE = {
-  /** Bright pillar-box red. The jacket and the trousers. */
-  suit: '#d01b1b',
-  /** The same red in shadow — folds, lapels, cuffs, jacket hem. */
-  suitShade: '#a81214',
-  /** White shirt. */
-  shirt: '#f2efe6',
-  /** Dark tie. Near-black with a hint of blue, so it is not a black hole. */
-  tie: '#1c1f2b',
-  skin: '#d9ad8d',
-  skinShade: '#c7937a',
-  cheek: '#c2715f',
-  /** White hair, white moustache, white beard. */
-  hair: '#eceae4',
+  /** Royal-blue velvet. The robe and both sleeves. */
+  robe: '#2b2fc4',
+  /** The same velvet in shadow: the lining you see under the hem. */
+  robeShade: '#1b1c86',
+  /** The white panel down the front of the robe. */
+  band: '#ecebf2',
+  /** White fur: hem, cuffs, the cloak's edges, the band on the cap. */
+  fur: '#f6f5f0',
+  /** Gold: piping, braid, buckle, the staff's lattice and its crescent. */
+  gold: '#e3b53c',
+  goldDark: '#b98a2a',
+  /** The red cloak and the shoulder cape. */
+  cloak: '#b3122b',
+  /** The red cap. A touch brighter than the cloak, as in the photograph. */
+  hat: '#c4162c',
+  /** Tan leather belt. */
+  belt: '#c97a34',
+  skin: '#e8b796',
+  skinShade: '#d39f80',
+  cheek: '#d98774',
+  /** White hair, white moustache, white beard — and the locks in between. */
+  hair: '#f1f0ea',
+  hairShade: '#d9d8d2',
   eyeWhite: '#f3f1ea',
   pupil: '#241f26',
-  mouth: '#3a2222',
-  /** Black hat. */
-  hat: '#141210',
-  /** Red band round the black hat. */
-  hatBand: '#d01b1b',
-  /** Black shoes. */
-  boot: '#121110',
-  glove: '#d9d2c2',
-  button: '#15181f',
-  /** Seams: a darker thread showing where two panels are stitched together. */
-  seam: '#7d0d10',
+  mouth: '#5a2a2a',
+  /** Brown boots. */
+  boot: '#6b4423',
+  /** The staff's shaft. */
+  staff: '#8c4a26',
   bamboo: '#9c7d47',
   timber: '#6d5433',
   rope: '#b9a071',
+  /** The pale poles of the frame behind him. */
+  scaffold: '#b7b2a3',
   /** Guy-rope stakes driven into the island soil. */
   stake: '#5a4526',
-  /** Straw bundles piled at the feet, and the stuffing showing at the seams. */
+  /** Straw bundles piled at the feet. */
   straw: '#c9a860',
   firewood: '#5e4a32',
   firewoodCut: '#9d8054',
@@ -457,18 +470,323 @@ const STAKE_COUNT = 8
 const PYRE_INNER = 1.0
 const PYRE_OUTER = 1.3
 
-/**
- * How far the raised arm lifts above the horizontal, radians. 0.46 = 26°.
- *
- * Module scope, not inside the builder, because `PAPPANJI_CONTRACT` has to
- * publish where the raised hand ENDS UP and deriving that from the same number
- * the mesh is built from is the only way the two cannot drift apart.
- */
-const ARM_RAISE = 0.46
+/* -------------------------------------------------------------------------- */
+/* The figure, measured                                                        */
+/* -------------------------------------------------------------------------- */
 
-/** Shoulder-socket x and arm length in UNIT metres, as the builder uses them. */
-const ARM_SHOULDER_X = 2.2
-const ARM_LENGTH = 5.0
+/*
+ * Every number below is UNIT metres on a 16.4 m figure, read off a photograph
+ * of the real 2027 Fort Kochi Pappanji (unveiled 24 December 2026): hat top to
+ * boot soles is 912 px in that frame, which is 0.0171 unit-m a pixel. The
+ * builder multiplies everything by `EFFIGY_SCALE` when it merges.
+ */
+
+/** The front of the figure, as an angle. Shells measure from the BACK (+z). */
+const FRONT = Math.PI
+
+/** Where the robe's hem hangs, just clear of the trestle the boots stand on. */
+const HEM_Y = 1.2
+
+/**
+ * Front-to-back as a fraction of side-to-side. A standing figure in a long coat
+ * is an ellipse in plan, not a circle, and a circular robe 6.9 m across reads
+ * as a bell.
+ */
+const ROBE_DEPTH = 0.64
+/** The cloak hangs a little shallower still, so the scaffold clears it. */
+const CLOAK_DEPTH = 0.62
+
+/** Half-width of the robe at each height: `[y, radius]`, hem to neck. */
+const ROBE_PROFILE: readonly (readonly [number, number])[] = [
+  [HEM_Y, 3.45],
+  [2.0, 3.36],
+  [3.0, 3.16],
+  [4.5, 2.84],
+  [6.0, 2.52],
+  [7.4, 2.23],
+  [8.8, 1.98],
+  [BODY.bellyY, 1.85],
+  [10.8, 1.95],
+  [11.8, 2.1],
+  [12.6, 2.15],
+  [13.1, 2.02],
+  [BODY.shoulderY, 1.55],
+  [13.75, 0.8],
+]
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
+
+/** The robe's half-width at height `y`, straight off `ROBE_PROFILE`. */
+function robeRadius(y: number): number {
+  const first = ROBE_PROFILE[0]
+  if (y <= first[0]) return first[1]
+  for (let i = 1; i < ROBE_PROFILE.length; i++) {
+    const [y1, r1] = ROBE_PROFILE[i]
+    if (y <= y1) {
+      const [y0, r0] = ROBE_PROFILE[i - 1]
+      return r0 + ((r1 - r0) * (y - y0)) / (y1 - y0)
+    }
+  }
+  return ROBE_PROFILE[ROBE_PROFILE.length - 1][1]
+}
+
+/** How many folds hang round the skirt. Four mesh columns to a fold. */
+const PLEATS = 14
+const ROBE_SEGMENTS = PLEATS * 4
+
+/**
+ * The folds in the skirt, metres in or out at (`y`, `phi`).
+ *
+ * Deepest at the hem and gone by the belt, the way a heavy cloth hangs from a
+ * waist; and flat under the white front band, which is a stiff panel. EVERY
+ * layer that lies on the robe — the band, its gold piping, the fur hem — adds
+ * this same function, so a trim cannot sink into a fold or float off one.
+ */
+function pleat(y: number, phi: number): number {
+  const top = BODY.bellyY - 0.6
+  const fade = clamp01((top - y) / (top - HEM_Y))
+  let off = Math.abs(phi - FRONT) % (Math.PI * 2)
+  if (off > Math.PI) off = Math.PI * 2 - off
+  const flat = clamp01((off - 0.3) / 0.3)
+  return Math.cos(phi * PLEATS) * 0.11 * fade * flat
+}
+
+/** A point on the robe's surface, `offset` metres proud of the cloth. */
+const onRobe = (offset: number) => (y: number, phi: number) =>
+  robeRadius(Math.max(y, HEM_Y)) + pleat(y, phi) + offset
+
+/** How far the red cloak stands off the robe: close at the shoulder, flared at the hem. */
+function cloakGap(y: number): number {
+  return y > 10 ? 0.12 + (13.2 - y) * 0.031 : 0.22 + (10 - y) * 0.07
+}
+
+/**
+ * How far round from the back the cloak reaches at each height, radians.
+ *
+ * 79 degrees above the hips, so it hangs BEHIND the arms; opening to 113 at
+ * the hem, which is what puts a red panel with a fur edge either side of the
+ * blue skirt from the front, as in the photograph.
+ */
+function cloakHalf(y: number): number {
+  return y >= 9 ? 1.38 : 1.38 + ((9 - y) / 8) * 0.6
+}
+
+const CLOAK_BOTTOM = 1.0
+const cloakRadius = (y: number, phi: number) =>
+  robeRadius(Math.max(y, HEM_Y)) +
+  cloakGap(y) +
+  Math.cos(phi * 9) * 0.07 * clamp01((10 - y) / 8)
+
+/** A point on the cloak, in the figure's own space. */
+function cloakPoint(y: number, phi: number, offset = 0): [number, number, number] {
+  const r = cloakRadius(y, phi) + offset
+  return [r * Math.sin(phi), y, r * Math.cos(phi) * CLOAK_DEPTH]
+}
+
+/** Where the staff stands: at his right hand, forward of the cloak's edge. */
+const STAFF_X = 3.3
+const STAFF_Z = -1.5
+/** The height his fist closes round it. */
+const STAFF_GRIP_Y = 10.3
+/** Top of the wooden shaft, where the gold finial starts. */
+const STAFF_SHAFT_TOP = 14.3
+/** Centre and outer radius of the gold crescent. Its tip clears the hat. */
+const CRESCENT_Y = 15.72
+const CRESCENT_RADIUS = 0.9
+
+/** The pole frame behind him: two uprights and a bar over his head. */
+const SCAFFOLD_X = 2.0
+const SCAFFOLD_Z = 2.4
+const SCAFFOLD_TOP = 17.6
+/**
+ * How far below local y = 0 the uprights are driven, WORLD metres. They stand
+ * 6.2 m out from the crown, where the bank has fallen about a metre, so the
+ * 0.45 m the trestle legs get would leave them hanging.
+ */
+const SCAFFOLD_SINK_WORLD = 1.4
+
+/* -------------------------------------------------------------------------- */
+/* Shapes the primitives cannot make                                           */
+/* -------------------------------------------------------------------------- */
+
+type ShellOptions = {
+  /** Height of each ring, bottom to top. */
+  rows: readonly number[]
+  /** Distance from the axis at (`y`, `phi`), before the depth squash. */
+  radius: (y: number, phi: number) => number
+  /** Front-to-back squash. 1 is round. */
+  depth?: number
+  /** Angle the sweep is centred on: 0 is his back, `FRONT` his front. */
+  centre?: number
+  /** Half the sweep at each height, radians. Omit for a closed tube. */
+  half?: (y: number) => number
+  segments: number
+}
+
+/**
+ * A sheet of cloth wrapped round the vertical axis: the robe, the cloak, the
+ * cape, the hat, and every band of trim that lies on one of them.
+ *
+ * A lathe cannot do this — it has one radius per height, and cloth has folds,
+ * an oval plan and edges that open as they fall.
+ */
+function shell(options: ShellOptions): BufferGeometry {
+  const { rows, radius, segments } = options
+  const depth = options.depth ?? 1
+  const centre = options.centre ?? 0
+  const cols = segments + 1
+  const positions = new Float32Array(rows.length * cols * 3)
+
+  for (let i = 0; i < rows.length; i++) {
+    const y = rows[i]
+    const half = options.half ? options.half(y) : Math.PI
+    for (let j = 0; j < cols; j++) {
+      const phi = centre - half + (2 * half * j) / segments
+      const r = radius(y, phi)
+      const at = (i * cols + j) * 3
+      positions[at] = r * Math.sin(phi)
+      positions[at + 1] = y
+      positions[at + 2] = r * Math.cos(phi) * depth
+    }
+  }
+
+  const index: number[] = []
+  for (let i = 0; i < rows.length - 1; i++) {
+    for (let j = 0; j < segments; j++) {
+      const a = i * cols + j
+      const b = a + 1
+      const c = a + cols
+      const d = c + 1
+      index.push(a, b, c, b, d, c)
+    }
+  }
+
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+
+  // A closed tube meets itself along one seam, where the two coincident
+  // columns were given different normals. `lumpify` pushes along the normal,
+  // so left alone the seam opens into a slit down his back.
+  if (!options.half) {
+    const normal = geometry.getAttribute('normal') as BufferAttribute
+    for (let i = 0; i < rows.length; i++) {
+      const first = i * cols
+      const last = first + segments
+      const nx = normal.getX(first) + normal.getX(last)
+      const ny = normal.getY(first) + normal.getY(last)
+      const nz = normal.getZ(first) + normal.getZ(last)
+      const length = Math.hypot(nx, ny, nz) || 1
+      normal.setXYZ(first, nx / length, ny / length, nz / length)
+      normal.setXYZ(last, nx / length, ny / length, nz / length)
+    }
+  }
+  return geometry
+}
+
+type Point3 = readonly [number, number, number]
+
+/**
+ * A round section swept along a path, with its own radius at every point: a
+ * sleeve, a lock of beard, a fur edge, the gold wound round the staff.
+ */
+function tube(path: readonly Point3[], radii: readonly number[] | number, sides: number): BufferGeometry {
+  const count = path.length
+  const positions = new Float32Array((count * sides + 2) * 3)
+  const tangent = new Vector3()
+  const normal = new Vector3()
+  const binormal = new Vector3()
+  const scratch = new Vector3()
+
+  for (let i = 0; i < count; i++) {
+    const before = path[Math.max(i - 1, 0)]
+    const after = path[Math.min(i + 1, count - 1)]
+    tangent.set(after[0] - before[0], after[1] - before[1], after[2] - before[2]).normalize()
+
+    if (i === 0) {
+      scratch.set(0, 0, 1)
+      if (Math.abs(tangent.dot(scratch)) > 0.9) scratch.set(1, 0, 0)
+      normal.crossVectors(tangent, scratch).normalize()
+    } else {
+      // Carry the previous ring's frame along rather than rebuilding it, or the
+      // tube twists wherever the path swings past the reference axis.
+      normal.addScaledVector(tangent, -normal.dot(tangent)).normalize()
+    }
+    binormal.crossVectors(tangent, normal)
+
+    const r = typeof radii === 'number' ? radii : radii[i]
+    for (let k = 0; k < sides; k++) {
+      const angle = (k / sides) * Math.PI * 2
+      const cos = Math.cos(angle) * r
+      const sin = Math.sin(angle) * r
+      const at = (i * sides + k) * 3
+      positions[at] = path[i][0] + normal.x * cos + binormal.x * sin
+      positions[at + 1] = path[i][1] + normal.y * cos + binormal.y * sin
+      positions[at + 2] = path[i][2] + normal.z * cos + binormal.z * sin
+    }
+  }
+
+  const startCap = count * sides
+  const endCap = startCap + 1
+  positions.set(path[0], startCap * 3)
+  positions.set(path[count - 1], endCap * 3)
+
+  const index: number[] = []
+  for (let i = 0; i < count - 1; i++) {
+    for (let k = 0; k < sides; k++) {
+      const a = i * sides + k
+      const b = i * sides + ((k + 1) % sides)
+      const c = a + sides
+      const d = b + sides
+      index.push(a, b, c, b, d, c)
+    }
+  }
+  for (let k = 0; k < sides; k++) {
+    const next = (k + 1) % sides
+    index.push(startCap, next, k)
+    index.push(endCap, (count - 1) * sides + k, (count - 1) * sides + next)
+  }
+
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
+/**
+ * The crescent on the staff: a disc with a smaller disc bitten out of it,
+ * `opening` being the direction the horns point, radians from +x.
+ */
+function crescent(outer: number, inner: number, bite: number, opening: number, thickness: number): BufferGeometry {
+  // Where the two circles cross, as an angle from the opening direction —
+  // measured round the outer circle, then round the inner one.
+  const outerFrom = Math.acos((outer * outer + bite * bite - inner * inner) / (2 * outer * bite))
+  const innerFrom = Math.acos((outer * outer - bite * bite - inner * inner) / (2 * bite * inner))
+  const cx = Math.cos(opening) * bite
+  const cy = Math.sin(opening) * bite
+
+  const STEPS = 18
+  const outline = new Shape()
+  for (let i = 0; i <= STEPS; i++) {
+    const angle = opening + outerFrom + ((Math.PI * 2 - 2 * outerFrom) * i) / STEPS
+    const x = Math.cos(angle) * outer
+    const y = Math.sin(angle) * outer
+    if (i === 0) outline.moveTo(x, y)
+    else outline.lineTo(x, y)
+  }
+  // Back along the bite, the other way round, to close the horns.
+  for (let i = 1; i < STEPS; i++) {
+    const angle = opening + (Math.PI * 2 - innerFrom) - ((Math.PI * 2 - 2 * innerFrom) * i) / STEPS
+    outline.lineTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner)
+  }
+  outline.closePath()
+
+  const geometry = new ExtrudeGeometry(outline, { depth: thickness, bevelEnabled: false, steps: 1 })
+  geometry.translate(0, 0, -thickness / 2)
+  return geometry
+}
 
 /**
  * Build the whole figure. Two geometries come back:
@@ -578,7 +896,7 @@ export function buildEffigy(seed: number): { cloth: BufferGeometry; frame: Buffe
   // visible between and behind the trousers rather than hidden by them.
   for (const side of [-1, 1]) {
     frame.add(new CylinderGeometry(0.11, 0.14, BODY.legTop - BODY.platformTop, 7), PALETTE.bamboo, {
-      position: [side * 1.45, (BODY.platformTop + BODY.legTop) / 2, 1.5],
+      position: [side * 1.45, (BODY.platformTop + BODY.legTop) / 2, 1.0],
       rotation: [-0.1, 0, side * -0.06],
       lump: 0.06,
     })
@@ -587,7 +905,7 @@ export function buildEffigy(seed: number): { cloth: BufferGeometry; frame: Buffe
   for (let i = 0; i < 4; i++) {
     const height = BODY.platformTop + 0.9 + i * 1.5
     frame.add(new BoxGeometry(3.1, 0.1, 0.1), PALETTE.bamboo, {
-      position: [0, height + wobble(0.07), 1.5],
+      position: [0, height + wobble(0.07), 1.0],
       rotation: [0, 0, wobble(0.02)],
       lump: 0.05,
     })
@@ -749,7 +1067,7 @@ export function buildEffigy(seed: number): { cloth: BufferGeometry; frame: Buffe
   for (const height of [1.9, 3.8]) {
     for (let i = 0; i < 4; i++) {
       const angle = (i / 4) * Math.PI * 2
-      frame.add(new BoxGeometry(0.1, 0.1, FRAME_RADIUS * 2.7), PALETTE.bamboo, {
+      frame.add(new BoxGeometry(0.1, 0.1, FRAME_RADIUS * 2.0), PALETTE.bamboo, {
         position: [
           Math.cos(angle) * FRAME_RADIUS * 0.68,
           height + wobble(0.09),
@@ -790,7 +1108,7 @@ export function buildEffigy(seed: number): { cloth: BufferGeometry; frame: Buffe
     }
   }
 
-  // Central mast up through the body, and the spar that holds the arms out.
+  // Central mast up through the body, and the spar across the shoulders.
   // Hidden under the cloth until the cloth burns off it.
   frame.add(new CylinderGeometry(0.16, 0.26, BODY.neckTop, 8), PALETTE.timber, {
     position: [0, BODY.neckTop / 2, 0],
@@ -808,385 +1126,659 @@ export function buildEffigy(seed: number): { cloth: BufferGeometry; frame: Buffe
     lump: 0.04,
   })
 
-  /* ---------------------------------------------------------------- boots */
-
+  // ------------------------------------------------ what the boots stand on
+  //
+  // The robe's hem is 4.4 m out in front of the mast and the toes of the boots
+  // show under it, well forward of the trestle ring. Two toe boards carry them,
+  // and an outrigger carries the foot of the staff, which stands 7.2 m from the
+  // axis — past the island's waterline on that side, measured, so it CANNOT
+  // stand on soil. All three are at trestle height, clear of the ground band
+  // the island tests police.
   for (const side of [-1, 1]) {
-    const x = side * 1.45
-    // Deliberately mismatched: a home-made pair.
-    const size = side > 0 ? 1 : 0.94
-    cloth.add(new CylinderGeometry(0.72 * size, 0.86 * size, 1.6, 10), PALETTE.boot, {
-      position: [x, BODY.platformTop + 0.8, 0],
-      rotation: [0, 0, wobble(0.04)],
-      lump: 0.07,
-    })
-    // Toe, pointing the way he faces (-z).
-    cloth.add(new BoxGeometry(1.45 * size, 0.6, 1.5), PALETTE.boot, {
-      position: [x, BODY.platformTop + 0.3, -0.85],
-      rotation: [wobble(0.05), wobble(0.06), 0],
-      lump: 0.08,
+    frame.add(new BoxGeometry(0.95, 0.12, 2.2), PALETTE.timber, {
+      position: [side * 0.8, BODY.platformTop - 0.07, -1.65],
+      rotation: [0, wobble(0.03), 0],
+      lump: 0.04,
     })
   }
+  frame.add(new BoxGeometry(2.5, 0.12, 0.45), PALETTE.timber, {
+    position: [2.45, BODY.platformTop - 0.07, -1.3],
+    rotation: [0, 0.22, 0],
+    lump: 0.04,
+  })
+  frame.add(new BoxGeometry(0.6, 0.1, 0.6), PALETTE.timber, {
+    position: [STAFF_X, BODY.platformTop - 0.01, STAFF_Z],
+    rotation: [0, wobble(0.2), 0],
+  })
 
-  /* ----------------------------------------------------------------- legs */
-
+  // ------------------------------------------------------- the pole frame
+  //
+  // The real figure stands against a goalpost of poles: two uprights and a bar
+  // over his head. In the photograph the uprights stand wide of him; here they
+  // cannot, because he is wider than the island he stands on and a pole wide of
+  // his cloak would be standing in the boat lane. So they stand BEHIND him, 4 m
+  // either side of the mast, where there is soil — you see them rise past his
+  // shoulders to the bar, which is free to overhang.
+  const scaffoldSink = SCAFFOLD_SINK_WORLD / EFFIGY_SCALE
   for (const side of [-1, 1]) {
-    const x = side * 1.4
-    cloth.add(
-      new CylinderGeometry(0.92, 1.02, BODY.legTop - BODY.bootTop + 0.4, 11),
-      PALETTE.suit,
+    frame.add(
+      new CylinderGeometry(0.07, 0.085, SCAFFOLD_TOP + scaffoldSink, 6),
+      PALETTE.scaffold,
       {
-        position: [x, (BODY.bootTop + BODY.legTop) / 2, 0],
-        rotation: [0, 0, side * 0.02 + wobble(0.02)],
-        lump: 0.11,
+        position: [side * SCAFFOLD_X, (SCAFFOLD_TOP - scaffoldSink) / 2, SCAFFOLD_Z],
+        rotation: [0, 0, wobble(0.004)],
       },
     )
-    // Trouser cuff bunched over the boot.
-    cloth.add(new CylinderGeometry(1.0, 0.86, 0.55, 11), PALETTE.suitShade, {
-      position: [x, BODY.bootTop + 0.1, 0],
-      lump: 0.09,
+    // A knee brace up to the bar.
+    frame.add(new CylinderGeometry(0.05, 0.05, 2.02, 5), PALETTE.scaffold, {
+      position: [side * (SCAFFOLD_X + 0.65), SCAFFOLD_TOP - 0.92, SCAFFOLD_Z],
+      rotation: [0, 0, side * -0.698],
     })
-  }
-
-  // Seat of the trousers, filling the gap between the legs.
-  cloth.add(new SphereGeometry(1.95, 14, 10), PALETTE.suit, {
-    position: [0, BODY.legTop - 0.7, 0],
-    scale: [1.25, 0.8, 1],
-    lump: 0.13,
-  })
-
-  /* ---------------------------------------------------------------- torso */
-
-  // The belly. A Pappanji is stuffed, and it shows.
-  cloth.add(new SphereGeometry(BODY.radius.belly, 18, 14), PALETTE.suit, {
-    position: [0, BODY.bellyY, -0.25],
-    scale: [1, 0.92, 0.95],
-    lump: 0.17,
-  })
-  // Chest and shoulders above it.
-  cloth.add(
-    new CylinderGeometry(BODY.radius.chest, BODY.radius.belly * 0.98, 3.4, 18),
-    PALETTE.suit,
-    {
-      position: [0, BODY.shoulderY - 1.6, -0.1],
-      rotation: [0, 0, wobble(0.015)],
-      lump: 0.15,
-    },
-  )
-  // Rounded shoulder line.
-  cloth.add(new SphereGeometry(BODY.radius.chest, 16, 10), PALETTE.suit, {
-    position: [0, BODY.shoulderY - 0.5, -0.1],
-    scale: [1.08, 0.55, 0.9],
-    lump: 0.12,
-  })
-
-  // Shirt front showing between the jacket edges.
-  cloth.add(new BoxGeometry(1.5, 2.6, 0.5), PALETTE.shirt, {
-    position: [0, BODY.shoulderY - 1.9, -BODY.radius.chest - 0.08],
-    rotation: [0.06, 0, wobble(0.03)],
-    lump: 0.06,
-  })
-
-  // Lapels, one a little wider than the other.
-  for (const side of [-1, 1]) {
-    const width = side > 0 ? 1.05 : 0.95
-    cloth.add(new BoxGeometry(1.5 * width, 3.1, 0.34), PALETTE.suitShade, {
-      position: [side * 1.25, BODY.shoulderY - 1.7, -BODY.radius.chest - 0.12],
-      rotation: [0.05, side * 0.1, side * -0.19 + wobble(0.03)],
-      lump: 0.07,
+    // And a tie back to the mast at shoulder height, which is what he leans on.
+    frame.add(new BoxGeometry(0.1, 0.1, 2.1), PALETTE.bamboo, {
+      position: [side * (SCAFFOLD_X - 0.5), 12.5, SCAFFOLD_Z - 0.9],
+      rotation: [0, side * 0.507, 0],
+      lump: 0.03,
     })
-  }
-
-  // Tie, hanging over the belly.
-  cloth.add(new BoxGeometry(0.42, 0.42, 0.3), PALETTE.tie, {
-    position: [0, BODY.shoulderY - 0.95, -BODY.radius.chest - 0.3],
-    rotation: [0, 0, 0.1],
-    lump: 0.03,
-  })
-  cloth.add(new BoxGeometry(0.72, 2.5, 0.28), PALETTE.tie, {
-    position: [0.07, BODY.shoulderY - 2.4, -BODY.radius.chest - 0.42],
-    rotation: [0.1, 0, 0.05 + wobble(0.04)],
-    lump: 0.05,
-  })
-
-  // Three buttons down the jacket.
-  for (let i = 0; i < 3; i++) {
-    cloth.add(new CylinderGeometry(0.26, 0.26, 0.12, 9), PALETTE.button, {
-      position: [
-        wobble(0.09),
-        BODY.bellyY + 0.9 - i * 1.15,
-        -BODY.radius.belly - 0.12 + i * 0.07,
-      ],
+    frame.add(new TorusGeometry(0.13, 0.04, 5, 8), PALETTE.rope, {
+      position: [side * SCAFFOLD_X, 12.5, SCAFFOLD_Z],
       rotation: [Math.PI / 2, 0, 0],
     })
   }
-
-  // Jacket hem, flaring over the trousers.
-  cloth.add(new CylinderGeometry(BODY.radius.belly * 0.96, 2.35, 0.7, 18), PALETTE.suitShade, {
-    position: [0, BODY.legTop + 0.2, -0.2],
-    lump: 0.1,
+  // The bar. A little off-centre and not quite level, as it is in the picture.
+  frame.add(new CylinderGeometry(0.065, 0.065, 8.6, 6), PALETTE.scaffold, {
+    position: [0.3, SCAFFOLD_TOP - 0.15, SCAFFOLD_Z],
+    rotation: [0, 0, Math.PI / 2 + 0.012],
   })
 
-  /* ---------------------------------------------------------------- seams */
+  /* ---------------------------------------------------------------- boots */
 
-  // STITCHED FABRIC. The brief asks for cloth that "looks like stitched fabric
-  // stuffed with straw, with seams and folds". The folds are `lumpify`'s job —
-  // it is already pushing every vertex along its normal by two octaves of noise
-  // and flat shading is already catching them as creases. What was missing is
-  // the stitching: a Pappanji this size is sewn out of panels, because no bolt
-  // of cloth is 16 m wide, and the horizontal seams where those panels butt are
-  // the single most legible piece of hand-made-ness on the figure.
-  //
-  // Thin torus rings in `seam` — the suit red a couple of stops darker, the way
-  // a double-stitched join actually reads — round the trousers, the belly and
-  // the chest, deliberately not level and not evenly spaced.
-  const seamRings = [
-    { y: BODY.bootTop + 1.6, r: 1.05, x: 1.4 },
-    { y: BODY.bootTop + 3.4, r: 1.0, x: 1.4 },
-    { y: BODY.legTop + 0.6, r: BODY.radius.belly * 0.99, x: 0 },
-    { y: BODY.bellyY + 0.3, r: BODY.radius.belly * 1.0, x: 0 },
-    { y: BODY.shoulderY - 2.5, r: BODY.radius.chest * 1.01, x: 0 },
-  ] as const
-  for (const ring of seamRings) {
-    for (const side of ring.x === 0 ? [0] : [-1, 1]) {
-      cloth.add(new TorusGeometry(ring.r, 0.055, 5, 20), PALETTE.seam, {
-        position: [side * ring.x, ring.y + wobble(0.12), -0.15],
-        rotation: [Math.PI / 2 + wobble(0.035), 0, wobble(0.03)],
-      })
-    }
-  }
-  // Vertical seams down the back of the jacket and each trouser leg.
-  for (const seam of [
-    { x: 0, y: BODY.bellyY, h: 4.4, z: BODY.radius.belly * 0.97 },
-    { x: 1.4, y: (BODY.bootTop + BODY.legTop) / 2, h: 4.6, z: 0.95 },
-    { x: -1.4, y: (BODY.bootTop + BODY.legTop) / 2, h: 4.6, z: 0.95 },
-  ]) {
-    cloth.add(new BoxGeometry(0.11, seam.h, 0.11), PALETTE.seam, {
-      position: [seam.x, seam.y, seam.z],
-      rotation: [0, 0, wobble(0.02)],
-    })
-  }
-
-  // STUFFED WITH STRAW, and it shows where the cloth ends: tufts escaping at
-  // the trouser cuffs and at the collar, which is where the stuffing always
-  // works its way out of the real thing by the time it is stood up.
+  // Brown boots, and only the toes of them: the hem hangs to within 0.4 unit-m
+  // of the trestle, so what shows from the walkway is a pair of toe caps poking
+  // out from under the fur. One is a size bigger — it is still a home-made pair.
   for (const side of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const angle = rng() * Math.PI * 2
-      cloth.add(new CapsuleGeometry(0.07, 0.5, 3, 5), PALETTE.straw, {
-        position: [
-          side * 1.4 + Math.cos(angle) * 0.85,
-          BODY.bootTop + 0.25,
-          Math.sin(angle) * 0.85,
-        ],
-        rotation: [rng() * 0.9 - 0.45, angle, rng() * 1.1 - 0.55],
-      })
+    const size = side > 0 ? 1 : 0.94
+    cloth.add(new CylinderGeometry(0.42 * size, 0.5 * size, 0.7, 9), PALETTE.boot, {
+      position: [side * 0.8, BODY.platformTop + 0.5, -1.5],
+      lump: 0.03,
+    })
+    cloth.add(new SphereGeometry(0.55 * size, 10, 8), PALETTE.boot, {
+      position: [side * 0.8, BODY.platformTop + 0.32, -1.95],
+      scale: [0.85, 0.62, 1.35],
+      rotation: [0, side * -0.12, 0],
+      lump: 0.03,
+    })
+  }
+
+  /* ----------------------------------------------------------------- robe */
+
+  // THE ROBE. Royal-blue velvet from the neck to the hem in one piece — not a
+  // jacket and trousers, which is the single biggest difference from the suit
+  // this figure used to wear. Everything else on the torso is trim laid on it.
+  const robeRows = ROBE_PROFILE.map((point) => point[0])
+  cloth.add(
+    shell({ rows: robeRows, radius: onRobe(0), depth: ROBE_DEPTH, segments: ROBE_SEGMENTS }),
+    PALETTE.robe,
+    { lump: 0.05 },
+  )
+  // The underside, so a viewer on the walkway looking up under the hem sees a
+  // shadowed lining and the trestle below it, not the inside of a hollow cone.
+  cloth.add(new CylinderGeometry(3.2, 3.2, 0.06, 30), PALETTE.robeShade, {
+    position: [0, HEM_Y + 0.22, 0],
+    scale: [1, 1, ROBE_DEPTH],
+  })
+
+  // White fur round the hem, and a gold braid lying on the velvet above it.
+  const furRows = [HEM_Y - 0.14, HEM_Y + 0.04, HEM_Y + 0.3, HEM_Y + 0.5]
+  cloth.add(
+    shell({
+      rows: furRows,
+      radius: (y, phi) =>
+        onRobe(0.05)(y, phi) + 0.13 * Math.sin(clamp01((y - furRows[0]) / 0.64) * Math.PI),
+      depth: ROBE_DEPTH,
+      segments: ROBE_SEGMENTS,
+    }),
+    PALETTE.fur,
+    { lump: 0.04 },
+  )
+  for (const y of [HEM_Y + 0.52, HEM_Y + 0.86]) {
+    cloth.add(
+      shell({
+        rows: [y, y + 0.12, y + 0.24],
+        radius: onRobe(0.06),
+        depth: ROBE_DEPTH,
+        segments: ROBE_SEGMENTS,
+      }),
+      PALETTE.gold,
+    )
+  }
+
+  // The white panel down the front, neck to hem, piped in gold on both edges
+  // with a finer gold line inside each. It is what makes the figure read as
+  // this year's Pappanji from the bridge, before any other detail resolves.
+  const bandRows = [HEM_Y + 0.5, ...robeRows.filter((y) => y > HEM_Y + 0.6 && y < 13.3), 13.3]
+  const BAND_HALF = 0.21
+  cloth.add(
+    shell({
+      rows: bandRows,
+      radius: onRobe(0.05),
+      depth: ROBE_DEPTH,
+      centre: FRONT,
+      half: () => BAND_HALF,
+      segments: 4,
+    }),
+    PALETTE.band,
+    { lump: 0.02 },
+  )
+  for (const side of [-1, 1]) {
+    for (const piping of [
+      { at: BAND_HALF + 0.022, half: 0.03 },
+      { at: BAND_HALF - 0.075, half: 0.012 },
+    ]) {
+      cloth.add(
+        shell({
+          rows: bandRows,
+          radius: onRobe(0.08),
+          depth: ROBE_DEPTH,
+          centre: FRONT + side * piping.at,
+          half: () => piping.half,
+          segments: 1,
+        }),
+        PALETTE.gold,
+      )
     }
   }
-  for (let i = 0; i < 5; i++) {
-    const angle = (i / 5) * Math.PI * 2 + wobble(0.3)
-    cloth.add(new CapsuleGeometry(0.06, 0.42, 3, 5), PALETTE.straw, {
-      position: [Math.cos(angle) * 1.2, BODY.shoulderY + 0.3, Math.sin(angle) * 1.2 - 0.1],
-      rotation: [rng() * 0.7 - 0.35, angle, rng() * 0.9 - 0.45],
+
+  // The belt: tan leather with a gold rim top and bottom, and a round gold
+  // buckle a metre across.
+  const beltY = BODY.bellyY
+  cloth.add(
+    shell({
+      rows: [beltY - 0.3, beltY, beltY + 0.3],
+      radius: onRobe(0.09),
+      depth: ROBE_DEPTH,
+      segments: 36,
+    }),
+    PALETTE.belt,
+  )
+  for (const y of [beltY - 0.37, beltY + 0.29]) {
+    cloth.add(
+      shell({ rows: [y, y + 0.08], radius: onRobe(0.12), depth: ROBE_DEPTH, segments: 36 }),
+      PALETTE.gold,
+    )
+  }
+  const buckleZ = -(robeRadius(beltY) + 0.09) * ROBE_DEPTH
+  cloth.add(new CylinderGeometry(0.52, 0.52, 0.14, 20), PALETTE.gold, {
+    position: [0, beltY, buckleZ - 0.07],
+    rotation: [Math.PI / 2, 0, 0],
+  })
+  cloth.add(new CylinderGeometry(0.37, 0.37, 0.18, 16), PALETTE.goldDark, {
+    position: [0, beltY, buckleZ - 0.09],
+    rotation: [Math.PI / 2, 0, 0],
+  })
+  cloth.add(new SphereGeometry(0.17, 10, 8), PALETTE.gold, {
+    position: [0, beltY, buckleZ - 0.18],
+    scale: [1, 1, 0.6],
+  })
+  // Eight studs round the buckle's face: the ornament, at the size it reads.
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * Math.PI * 2
+    cloth.add(new SphereGeometry(0.05, 6, 5), PALETTE.gold, {
+      position: [Math.cos(angle) * 0.27, beltY + Math.sin(angle) * 0.27, buckleZ - 0.19],
     })
+  }
+
+  /* ---------------------------------------------------------------- cloak */
+
+  // THE RED CLOAK, worn over the robe and open down the front. It hangs behind
+  // the arms and flares at the hem, so from the bridge it shows as a red panel
+  // with a white fur edge either side of the blue skirt.
+  const cloakRows = [CLOAK_BOTTOM, 1.6, 2.6, 4, 5.5, 7, 8.5, 10, 11.5, 12.6, 13.2]
+  cloth.add(
+    shell({
+      rows: cloakRows,
+      radius: cloakRadius,
+      depth: CLOAK_DEPTH,
+      half: cloakHalf,
+      segments: 30,
+    }),
+    PALETTE.cloak,
+    { lump: 0.06 },
+  )
+  // Fur down both open edges, and along the bottom.
+  for (const side of [-1, 1]) {
+    cloth.add(
+      tube(
+        cloakRows.map((y) => cloakPoint(y, side * cloakHalf(y), 0.04)),
+        cloakRows.map((y) => 0.12 + 0.11 * clamp01((12 - y) / 10)),
+        6,
+      ),
+      PALETTE.fur,
+      { lump: 0.04 },
+    )
+  }
+  const cloakHem: [number, number, number][] = []
+  for (let i = 0; i <= 30; i++) {
+    const half = cloakHalf(CLOAK_BOTTOM)
+    cloakHem.push(cloakPoint(CLOAK_BOTTOM, -half + (2 * half * i) / 30, 0.04))
+  }
+  cloth.add(tube(cloakHem, 0.23, 6), PALETTE.fur, { lump: 0.04 })
+
+  // The shoulder cape: the same red, over both shoulders, open at the throat
+  // where the beard falls through it, with fur round its lower edge.
+  const CAPE_GAP = 0.42
+  const capeProfile: readonly (readonly [number, number])[] = [
+    [12.55, 2.9],
+    [12.75, 2.86],
+    [13.2, 2.45],
+    [13.6, 1.55],
+    [13.85, 0.9],
+  ]
+  const capeRadius = (y: number): number => {
+    for (let i = 1; i < capeProfile.length; i++) {
+      const [y1, r1] = capeProfile[i]
+      if (y <= y1) {
+        const [y0, r0] = capeProfile[i - 1]
+        return r0 + ((r1 - r0) * clamp01((y - y0) / (y1 - y0)))
+      }
+    }
+    return capeProfile[capeProfile.length - 1][1]
+  }
+  const CAPE_DEPTH = 0.7
+  cloth.add(
+    shell({
+      rows: capeProfile.map((point) => point[0]),
+      radius: capeRadius,
+      depth: CAPE_DEPTH,
+      half: () => Math.PI - CAPE_GAP,
+      segments: 30,
+    }),
+    PALETTE.cloak,
+    { lump: 0.04 },
+  )
+  const capePoint = (y: number, phi: number, offset: number): [number, number, number] => {
+    const r = capeRadius(y) + offset
+    return [r * Math.sin(phi), y, r * Math.cos(phi) * CAPE_DEPTH]
+  }
+  const capeRim: [number, number, number][] = []
+  for (let i = 0; i <= 32; i++) {
+    const half = Math.PI - CAPE_GAP
+    capeRim.push(capePoint(12.52, -half + (2 * half * i) / 32, 0.03))
+  }
+  cloth.add(tube(capeRim, 0.2, 6), PALETTE.fur, { lump: 0.04 })
+  for (const side of [-1, 1]) {
+    cloth.add(
+      tube(
+        capeProfile.map((point) => capePoint(point[0], side * (Math.PI - CAPE_GAP), 0.03)),
+        [0.2, 0.19, 0.17, 0.14, 0.1],
+        6,
+      ),
+      PALETTE.fur,
+      { lump: 0.03 },
+    )
   }
 
   /* ----------------------------------------------------------------- arms */
 
-  // ONE ARM SLIGHTLY RAISED, the other out with a droop.
-  //
-  // `rotation.z` on the limb, so `Math.PI / 2` is straight out sideways and
-  // less than that is lifted. The brief asks for "one arm slightly raised": the
-  // right arm (his right, which is -x and therefore the walkway side) comes up
-  // to 0.46 rad — 26° above the horizontal, a raised hand rather than a salute.
-  // The left stays at the old droop so the two are not a mirror, which is the
-  // whole character of a hand-built effigy.
-  //
-  // Agent 3 note: the raised hand is the highest point of the figure after the
-  // hat, and it is where fire reaches last on that side.
-  const armAngles = [Math.PI / 2 + 0.2, -(Math.PI / 2 - ARM_RAISE)] as const
-  for (const angle of armAngles) {
-    const side = angle > 0 ? -1 : 1
-    const dirX = Math.sin(-angle)
-    const dirY = Math.cos(-angle)
-    const shoulderX = side * 2.2
-    const length = 5.0
+  // BOTH ARMS DOWN. The suit held its arms straight out, one raised; this
+  // figure stands like a man, with his right hand closed round a staff and his
+  // left hanging open at his side. His right is +x — the model faces -z — which
+  // is the viewer's LEFT from the bridge, where the staff is in the photograph.
+  // The sleeves start UNDER the shoulder cape, which is what hides their tops.
+  const sleeveY = BODY.shoulderY - 0.75
 
-    cloth.add(new SphereGeometry(1.15, 14, 10), PALETTE.suit, {
-      position: [shoulderX, BODY.shoulderY - 0.35, -0.1],
-      scale: [1, 0.95, 0.95],
-      lump: 0.1,
-    })
-    cloth.add(new CapsuleGeometry(0.78, length - 1.2, 4, 10), PALETTE.suit, {
-      position: [
-        shoulderX + dirX * (length / 2),
-        BODY.shoulderY - 0.35 + dirY * (length / 2),
-        -0.1,
+  // His left arm: straight down and a little out, into a wide fur cuff.
+  cloth.add(
+    tube(
+      [
+        [-1.6, sleeveY, -0.1],
+        [-2.3, 11.95, -0.15],
+        [-2.78, 10.6, -0.25],
+        [-3.02, 8.9, -0.4],
       ],
-      rotation: [0, 0, angle],
-      lump: 0.09,
-    })
-    // Cuff, then a cloth glove for a hand.
-    cloth.add(new CylinderGeometry(0.84, 0.8, 0.45, 10), PALETTE.suitShade, {
-      position: [
-        shoulderX + dirX * (length - 0.6),
-        BODY.shoulderY - 0.35 + dirY * (length - 0.6),
-        -0.1,
+      [0.66, 0.7, 0.66, 0.82],
+      10,
+    ),
+    PALETTE.robe,
+    { lump: 0.04 },
+  )
+  cloth.add(
+    tube(
+      [
+        [-3.0, 9.12, -0.39],
+        [-3.02, 8.98, -0.4],
       ],
-      rotation: [0, 0, angle],
-      lump: 0.05,
-    })
-    cloth.add(new SphereGeometry(0.86, 12, 9), PALETTE.glove, {
-      position: [
-        shoulderX + dirX * (length + 0.3),
-        BODY.shoulderY - 0.35 + dirY * (length + 0.3),
-        -0.1,
+      0.86,
+      10,
+    ),
+    PALETTE.gold,
+  )
+  cloth.add(
+    tube(
+      [
+        [-3.02, 8.95, -0.4],
+        [-3.05, 8.7, -0.42],
+        [-3.07, 8.42, -0.44],
       ],
-      scale: [1.1, 1, 0.9],
-      lump: 0.08,
+      [0.9, 0.96, 0.9],
+      10,
+    ),
+    PALETTE.fur,
+    { lump: 0.04 },
+  )
+  // The open hand: a palm, four fingers a little spread, and a thumb. Over a
+  // metre long at this scale, as it is in the photograph.
+  cloth.add(new SphereGeometry(0.5, 10, 8), PALETTE.skin, {
+    position: [-3.1, 7.9, -0.46],
+    scale: [0.62, 1.1, 0.74],
+    lump: 0.02,
+  })
+  for (let i = 0; i < 4; i++) {
+    const spread = i - 1.5
+    cloth.add(new CapsuleGeometry(0.105, 0.5 - Math.abs(spread) * 0.07, 3, 6), PALETTE.skin, {
+      position: [-3.13, 7.18 + Math.abs(spread) * 0.03, -0.46 + spread * 0.21],
+      rotation: [spread * 0.1, 0, 0.05],
     })
   }
+  cloth.add(new CapsuleGeometry(0.11, 0.34, 3, 6), PALETTE.skin, {
+    position: [-3.0, 7.7, -0.9],
+    rotation: [-0.55, 0, 0],
+  })
+
+  // His right arm: down to the elbow, then forward to the staff.
+  cloth.add(
+    tube(
+      [
+        [1.6, sleeveY, -0.1],
+        [2.35, 11.95, -0.1],
+        [2.8, 10.75, -0.15],
+        [3.05, 10.45, -0.75],
+        [3.2, 10.35, -1.12],
+      ],
+      [0.66, 0.7, 0.68, 0.62, 0.56],
+      10,
+    ),
+    PALETTE.robe,
+    { lump: 0.04 },
+  )
+  // The bell of the sleeve, hanging from the bent forearm, with its fur edge.
+  cloth.add(
+    tube(
+      [
+        [3.0, 10.4, -0.72],
+        [3.0, 9.6, -0.7],
+        [3.0, 8.85, -0.68],
+      ],
+      [0.6, 0.74, 0.84],
+      10,
+    ),
+    PALETTE.robe,
+    { lump: 0.04 },
+  )
+  cloth.add(
+    tube(
+      [
+        [3.0, 8.88, -0.68],
+        [3.0, 8.62, -0.68],
+        [3.0, 8.36, -0.68],
+      ],
+      [0.88, 0.94, 0.88],
+      10,
+    ),
+    PALETTE.fur,
+    { lump: 0.04 },
+  )
+  cloth.add(
+    tube(
+      [
+        [3.2, 10.35, -1.02],
+        [3.24, 10.33, -1.2],
+      ],
+      [0.6, 0.62],
+      10,
+    ),
+    PALETTE.fur,
+    { lump: 0.03 },
+  )
+  // The fist, fingers wrapped round the front of the shaft.
+  cloth.add(new SphereGeometry(0.42, 10, 8), PALETTE.skin, {
+    position: [STAFF_X, STAFF_GRIP_Y, STAFF_Z + 0.1],
+    scale: [1, 0.95, 0.95],
+    lump: 0.02,
+  })
+  for (let i = 0; i < 4; i++) {
+    cloth.add(new CapsuleGeometry(0.09, 0.36, 3, 6), PALETTE.skin, {
+      position: [STAFF_X - 0.02, STAFF_GRIP_Y - 0.21 + i * 0.14, STAFF_Z - 0.2],
+      rotation: [0, 0, Math.PI / 2],
+    })
+  }
+  cloth.add(new CapsuleGeometry(0.1, 0.28, 3, 6), PALETTE.skin, {
+    position: [STAFF_X - 0.3, STAFF_GRIP_Y + 0.12, STAFF_Z - 0.1],
+    rotation: [0.5, 0, 0.3],
+  })
+
+  /* ---------------------------------------------------------------- staff */
+
+  // THE STAFF: a brown shaft wound with a gold lattice, a gold finial, and a
+  // crescent moon standing a little higher than the hat. It is in the CLOTH
+  // geometry, not the frame, so it burns with him rather than being left
+  // standing alone over the embers.
+  const staffFoot = BODY.platformTop
+  cloth.add(new CylinderGeometry(0.1, 0.12, STAFF_SHAFT_TOP - staffFoot, 8), PALETTE.staff, {
+    position: [STAFF_X, (STAFF_SHAFT_TOP + staffFoot) / 2, STAFF_Z],
+  })
+  // Two helices wound opposite ways make the diamonds.
+  for (const hand of [-1, 1]) {
+    const winding: [number, number, number][] = []
+    const TURNS = 9
+    const STEPS = TURNS * 8
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS
+      const angle = hand * t * TURNS * Math.PI * 2
+      winding.push([
+        STAFF_X + Math.cos(angle) * 0.13,
+        staffFoot + 0.3 + t * (STAFF_SHAFT_TOP - staffFoot - 0.5),
+        STAFF_Z + Math.sin(angle) * 0.13,
+      ])
+    }
+    cloth.add(tube(winding, 0.03, 3), PALETTE.gold)
+  }
+  // The finial: a collar, a knop, a neck and a bead under the moon.
+  cloth.add(new CylinderGeometry(0.2, 0.24, 0.2, 10), PALETTE.gold, {
+    position: [STAFF_X, STAFF_SHAFT_TOP - 0.05, STAFF_Z],
+  })
+  cloth.add(new SphereGeometry(0.27, 10, 8), PALETTE.gold, {
+    position: [STAFF_X, STAFF_SHAFT_TOP + 0.22, STAFF_Z],
+    scale: [1, 1.15, 1],
+  })
+  cloth.add(new CylinderGeometry(0.1, 0.2, 0.3, 8), PALETTE.goldDark, {
+    position: [STAFF_X, STAFF_SHAFT_TOP + 0.55, STAFF_Z],
+  })
+  cloth.add(new SphereGeometry(0.15, 8, 6), PALETTE.gold, {
+    position: [STAFF_X, CRESCENT_Y - CRESCENT_RADIUS + 0.02, STAFF_Z],
+  })
+  // The crescent faces the walkway, horns up and to his left.
+  const CRESCENT_OPENING = 2.26
+  cloth.add(crescent(CRESCENT_RADIUS, 0.76, 0.36, CRESCENT_OPENING, 0.18), PALETTE.gold, {
+    position: [STAFF_X, CRESCENT_Y, STAFF_Z],
+  })
+  cloth.add(new OctahedronGeometry(0.2), PALETTE.gold, {
+    position: [
+      STAFF_X + Math.cos(CRESCENT_OPENING) * 0.36,
+      CRESCENT_Y + Math.sin(CRESCENT_OPENING) * 0.36,
+      STAFF_Z,
+    ],
+    scale: [1, 1.25, 0.5],
+  })
 
   /* ----------------------------------------------------------- neck, head */
 
-  cloth.add(new CylinderGeometry(1.25, BODY.radius.chest * 0.62, 0.5, 14), PALETTE.shirt, {
-    position: [0, BODY.shoulderY + 0.1, -0.1],
-    lump: 0.05,
+  const HEAD_Z = -0.25
+  cloth.add(new CylinderGeometry(0.45, 0.55, 0.9, 10), PALETTE.skinShade, {
+    position: [0, 14.0, HEAD_Z + 0.1],
   })
-  cloth.add(new CylinderGeometry(0.76, 0.86, 1.3, 11), PALETTE.skinShade, {
-    position: [0, BODY.shoulderY + 0.6, -0.08],
-    lump: 0.06,
-  })
-
-  // The head — slightly oversized, the way an effigy's head always is, so it
-  // still reads as a face from the far side of the ground.
-  cloth.add(new SphereGeometry(BODY.headRadius, 20, 15), PALETTE.skin, {
-    position: [0, BODY.headY, -0.05],
-    scale: [1, 1.06, 0.98],
-    lump: 0.09,
+  cloth.add(new SphereGeometry(BODY.headRadius, 18, 14), PALETTE.skin, {
+    position: [0, BODY.headY, HEAD_Z],
+    scale: [0.95, 1.08, 1],
+    lump: 0.02,
   })
 
-  // Ears, one lower than the other.
-  cloth.add(new SphereGeometry(0.4, 10, 8), PALETTE.skinShade, {
-    position: [1.26, BODY.headY - 0.02, 0],
-    scale: [0.5, 1.15, 0.9],
-    lump: 0.04,
+  // Nose and two red cheeks.
+  cloth.add(new SphereGeometry(0.17, 9, 7), PALETTE.cheek, {
+    position: [0, BODY.headY - 0.08, HEAD_Z - 0.82],
+    scale: [0.95, 1.1, 1.1],
   })
-  cloth.add(new SphereGeometry(0.42, 10, 8), PALETTE.skinShade, {
-    position: [-1.26, BODY.headY - 0.14, 0],
-    scale: [0.5, 1.1, 0.9],
-    lump: 0.04,
-  })
-
-  // Bulbous nose.
-  cloth.add(new SphereGeometry(0.46, 11, 9), PALETTE.cheek, {
-    position: [0.03, BODY.headY - 0.22, -1.22],
-    scale: [0.95, 1.15, 1.1],
-    lump: 0.05,
-  })
-
-  // Eyes — one noticeably bigger, because it was sewn on by hand at night.
-  const eyes = [
-    { x: 0.56, size: 1.0, lid: 0.0 },
-    { x: -0.58, size: 1.09, lid: -0.05 },
-  ] as const
-  for (const eye of eyes) {
-    cloth.add(new SphereGeometry(0.33 * eye.size, 11, 9), PALETTE.eyeWhite, {
-      position: [eye.x, BODY.headY + 0.42 + eye.lid, -1.06],
-      scale: [1.15, 1, 0.75],
+  for (const side of [-1, 1]) {
+    cloth.add(new SphereGeometry(0.2, 8, 6), PALETTE.cheek, {
+      position: [side * 0.42, BODY.headY - 0.17, HEAD_Z - 0.64],
+      scale: [1, 0.85, 0.6],
     })
-    cloth.add(new SphereGeometry(0.16 * eye.size, 9, 7), PALETTE.pupil, {
-      position: [eye.x, BODY.headY + 0.4 + eye.lid, -1.25],
+  }
+
+  // Eyes under white brows.
+  for (const side of [-1, 1]) {
+    cloth.add(new SphereGeometry(0.1, 8, 6), PALETTE.eyeWhite, {
+      position: [side * 0.29, BODY.headY + 0.12, HEAD_Z - 0.71],
+      scale: [1.15, 1, 0.6],
+    })
+    cloth.add(new SphereGeometry(0.055, 7, 5), PALETTE.pupil, {
+      position: [side * 0.29, BODY.headY + 0.115, HEAD_Z - 0.77],
       scale: [1, 1, 0.6],
     })
-  }
-
-  // Bushy eyebrows, at different angles.
-  const brows = [
-    { x: 0.62, tilt: 0.22 },
-    { x: -0.64, tilt: -0.34 },
-  ] as const
-  for (const brow of brows) {
-    cloth.add(new CapsuleGeometry(0.15, 0.6, 3, 8), PALETTE.hair, {
-      position: [brow.x, BODY.headY + 0.84, -1.08],
-      rotation: [0, 0, Math.PI / 2 + brow.tilt],
-      lump: 0.05,
+    cloth.add(new CapsuleGeometry(0.07, 0.26, 3, 6), PALETTE.hair, {
+      position: [side * 0.31, BODY.headY + 0.27, HEAD_Z - 0.75],
+      rotation: [0, 0, Math.PI / 2 - side * 0.14],
+      lump: 0.02,
     })
   }
 
-  // The moustache. The single most recognisable thing about a Pappanji, and
-  // the reason it reads as "old man" from 80 m away.
+  // THE MOUSTACHE: two long white sweeps from under the nose out past the
+  // corners of the mouth.
   for (const side of [-1, 1]) {
-    const sweep = side > 0 ? 0.52 : 0.44
-    cloth.add(new CapsuleGeometry(0.22, 1.0, 4, 9), PALETTE.hair, {
-      position: [side * 0.62, BODY.headY - 0.66, -1.08],
-      rotation: [0, side * -0.25, side * (Math.PI / 2 - sweep)],
-      lump: 0.07,
-    })
+    cloth.add(
+      tube(
+        [
+          [side * 0.05, BODY.headY - 0.31, HEAD_Z - 0.85],
+          [side * 0.4, BODY.headY - 0.37, HEAD_Z - 0.87],
+          [side * 0.78, BODY.headY - 0.6, HEAD_Z - 0.73],
+          [side * 0.97, BODY.headY - 0.88, HEAD_Z - 0.6],
+        ],
+        [0.15, 0.19, 0.13, 0.04],
+        7,
+      ),
+      PALETTE.hair,
+      { lump: 0.03 },
+    )
   }
-  cloth.add(new SphereGeometry(0.3, 10, 8), PALETTE.hair, {
-    position: [0, BODY.headY - 0.62, -1.16],
-    scale: [1.2, 0.8, 1],
+  cloth.add(new BoxGeometry(0.26, 0.07, 0.1), PALETTE.mouth, {
+    position: [0, BODY.headY - 0.5, HEAD_Z - 0.77],
+  })
+
+  // THE BEARD. Long, white and wavy, from the jaw to the middle of the chest:
+  // two masses under the chin for body, then nine locks fanned over them, the
+  // middle one longest. Alternate locks are a shade greyer, which is what makes
+  // it read as hair rather than as one white bib.
+  cloth.add(new SphereGeometry(0.8, 12, 9), PALETTE.hair, {
+    position: [0, 14.2, HEAD_Z - 0.5],
+    scale: [1.2, 1, 0.7],
     lump: 0.05,
   })
-
-  // THE BEARD. A generic old man's — full, white, rounded at the chin, no
-  // shape anybody could claim. It hangs below the moustache and over the knot
-  // of the tie, which is what tells you at 200 m that the figure is old: the
-  // moustache alone reads as a face, the beard reads as an age.
-  //
-  // Built as a stack of lumpy spheres rather than one, so flat shading catches
-  // the facets as matted hair instead of a smooth white egg.
-  cloth.add(new SphereGeometry(1.02, 14, 11), PALETTE.hair, {
-    position: [0, BODY.headY - 1.12, -0.72],
-    scale: [1, 1.18, 0.95],
-    lump: 0.13,
+  cloth.add(new SphereGeometry(0.62, 10, 8), PALETTE.hairShade, {
+    position: [0, 13.3, -1.12],
+    scale: [1.1, 1.4, 0.5],
+    lump: 0.05,
   })
-  cloth.add(new SphereGeometry(0.78, 12, 9), PALETTE.hair, {
-    position: [wobble(0.06), BODY.headY - 2.0, -0.78],
-    scale: [0.92, 1.1, 0.88],
-    lump: 0.14,
-  })
-  // Sideburns joining the beard to the hair under the hat brim.
-  for (const side of [-1, 1]) {
-    cloth.add(new CapsuleGeometry(0.26, 1.1, 3, 8), PALETTE.hair, {
-      position: [side * 1.04, BODY.headY - 0.28, -0.56],
-      rotation: [0, 0, side * -0.16],
-      lump: 0.08,
-    })
+  for (let k = -4; k <= 4; k++) {
+    const u = k / 4
+    const startX = u * 0.78
+    const startZ = HEAD_Z - Math.sqrt(Math.max(0.64 - startX * startX, 0)) * 0.85
+    const startY = 14.55 - Math.abs(u) * 0.08
+    const length = 2.65 - u * u * 1.5
+    const endY = startY - length
+    const endX = u * 0.42
+    // The chest under the lock's tip, so it lies on the robe instead of in it.
+    const chestZ = -robeRadius(Math.min(endY, 13.0)) * ROBE_DEPTH - 0.14
+    const wave = (i: number) => Math.sin(k * 1.7 + i * 1.9) * 0.07
+    const thickness = 1 - Math.abs(u) * 0.25
+    cloth.add(
+      tube(
+        [
+          [startX, startY, startZ - 0.05],
+          [startX * 0.95 + wave(1), startY - length * 0.3, Math.min(startZ - 0.3, -1.25)],
+          [startX * 0.75 + endX * 0.25 + wave(2), startY - length * 0.68, chestZ - 0.1],
+          [endX + wave(3), endY, chestZ],
+        ],
+        [0.34 * thickness, 0.4 * thickness, 0.28 * thickness, 0.06],
+        6,
+      ),
+      k % 2 === 0 ? PALETTE.hair : PALETTE.hairShade,
+      { lump: 0.04 },
+    )
   }
 
-  // Mouth, mostly hidden under the moustache.
-  cloth.add(new BoxGeometry(0.72, 0.2, 0.2), PALETTE.mouth, {
-    position: [0, BODY.headY - 0.95, -1.18],
-    rotation: [0, 0, wobble(0.08)],
+  // White hair: a puff over each ear, a mass behind, and a length down the
+  // back of the neck onto the cape.
+  for (const side of [-1, 1]) {
+    cloth.add(new SphereGeometry(0.4, 9, 7), PALETTE.hair, {
+      position: [side * 0.8, BODY.headY - 0.1, HEAD_Z + 0.1],
+      scale: [0.7, 1.2, 1],
+      lump: 0.04,
+    })
+  }
+  cloth.add(new SphereGeometry(0.78, 11, 8), PALETTE.hair, {
+    position: [0, BODY.headY - 0.2, HEAD_Z + 0.6],
+    scale: [1.05, 1.15, 0.9],
+    lump: 0.05,
   })
-
-  // White hair showing under the hat brim, round the back and sides.
-  cloth.add(new TorusGeometry(BODY.headRadius * 0.98, 0.3, 6, 18), PALETTE.hair, {
-    position: [0, BODY.headY + 0.55, -0.05],
-    rotation: [Math.PI / 2, 0, 0],
-    scale: [1, 1, 0.8],
-    lump: 0.07,
+  cloth.add(new SphereGeometry(0.6, 10, 7), PALETTE.hairShade, {
+    position: [0, 14.1, HEAD_Z + 0.7],
+    scale: [1.2, 1.2, 0.7],
+    lump: 0.05,
   })
 
   /* ------------------------------------------------------------------ hat */
 
-  // Built upright, then tilted as a unit. Nobody ever puts the hat on straight.
+  // THE RED CAP: a soft, round-topped cap with a white fur band on the brow.
+  // Built upright, then tilted as a unit, because nobody puts a hat on straight.
   cloth.push({
-    position: [0, BODY.hatBrimY, -0.05],
-    rotation: [-0.045, 0.12, 0.075],
+    position: [0, BODY.hatBrimY, HEAD_Z + 0.03],
+    rotation: [-0.05, 0.1, 0.06],
   })
-  cloth.add(new CylinderGeometry(BODY.radius.hat, BODY.radius.hat * 1.02, 0.2, 20), PALETTE.hat, {
-    lump: 0.05,
-  })
-  cloth.add(new CylinderGeometry(1.42, 1.52, BODY.hatTop - BODY.hatBrimY, 16), PALETTE.hat, {
-    position: [0, (BODY.hatTop - BODY.hatBrimY) / 2, 0],
-    lump: 0.07,
-  })
-  cloth.add(new CylinderGeometry(1.56, 1.56, 0.36, 16), PALETTE.hatBand, {
-    position: [0, 0.3, 0],
-    lump: 0.03,
-  })
+  cloth.add(
+    shell({
+      rows: [-0.1, -0.03, 0.06, 0.12],
+      radius: (y) => 0.89 + 0.08 * Math.sin(clamp01((y + 0.1) / 0.22) * Math.PI),
+      segments: 18,
+    }),
+    PALETTE.fur,
+    { lump: 0.03 },
+  )
+  const capProfile: readonly (readonly [number, number])[] = [
+    [0.08, 0.89],
+    [0.32, 0.93],
+    [0.56, 0.88],
+    [0.74, 0.7],
+    [0.85, 0.42],
+    [BODY.hatTop - BODY.hatBrimY, 0.03],
+  ]
+  cloth.add(
+    shell({
+      rows: capProfile.map((point) => point[0]),
+      radius: (y) => {
+        for (let i = 1; i < capProfile.length; i++) {
+          const [y1, r1] = capProfile[i]
+          if (y <= y1 + 1e-9) {
+            const [y0, r0] = capProfile[i - 1]
+            return r0 + (r1 - r0) * clamp01((y - y0) / (y1 - y0))
+          }
+        }
+        return 0.03
+      },
+      segments: 18,
+    }),
+    PALETTE.hat,
+    { lump: 0.03 },
+  )
   cloth.pop()
 
   return { cloth: cloth.merge(), frame: frame.merge() }
@@ -1332,6 +1924,18 @@ export function createCharMaterial(options: {
         '#include <emissivemap_fragment>',
         /* glsl */ `
         #include <emissivemap_fragment>
+        // The robe keeps its blue after dark. The island floodlights are warm,
+        // and a warm lamp has almost no blue in it to give back, so a royal
+        // blue cloth lit only by them reads as black from the walkway. Real
+        // velvet under real floodlights is rescued by the camera's white
+        // balance; here the saturated blue is given a little of its own colour
+        // instead. Weighted by how blue the fragment is, so fur, gold, skin,
+        // bamboo and the red cloak are untouched, and it is taken from
+        // diffuseColor AFTER the char mix, so burnt cloth goes dark as before.
+        float robeBlue = clamp(
+          (diffuseColor.b - max(diffuseColor.r, diffuseColor.g)) * 2.5, 0.0, 1.0);
+        totalEmissiveRadiance += diffuseColor.rgb * robeBlue * 0.42;
+
         // The combustion line itself.
         float charBand = exp(-pow((vCharHeight - uBurnFront) * 1.15, 2.0));
         float charCrawl = 0.6 + 0.4 *
@@ -1641,13 +2245,27 @@ export const PAPPANJI_CONTRACT = {
   footSinkY: -FOOT_SINK_WORLD,
 
   /**
-   * The widest the figure gets at ANY height: the outer edge of a shoe, 6.93 m
-   * from the axis at y = 2.4. The trousers reach 7.26 m at y = 19.8–25.8, which
-   * is twenty metres in the air and over water that no boat is twenty metres
-   * tall, so it constrains nothing. Use `baseRadius` for anything on the
-   * ground and this for culling and for keep-out.
+   * The widest the figure gets at ANY height: the fur edge of the cloak at its
+   * hem, 8.9 m from the axis and 2 m above the soil. It overhangs the canal on
+   * both sides — the island is 13 m across and he is 17 — but it does so in the
+   * air, above anything on the water. Use `baseRadius` for anything on the
+   * ground and `silhouetteRadiusAt` for anything that cares how wide he is at a
+   * particular height, which is most things: he tapers to 4 m at the belt.
    */
-  silhouetteRadius: (1.4 + 1.02) * EFFIGY_SCALE,
+  silhouetteRadius:
+    (ROBE_PROFILE[0][1] + cloakGap(CLOAK_BOTTOM) + 0.07 + 0.27) * EFFIGY_SCALE,
+  /**
+   * Half-width of the figure at `y` metres above his soles, cloak and arms
+   * included. A cone, not a cylinder: the hem is more than twice the belt.
+   */
+  silhouetteRadiusAt(y: number): number {
+    const unitY = y / EFFIGY_SCALE
+    if (unitY > BODY.shoulderY) return BODY.radius.head * EFFIGY_SCALE * 1.2
+    // The cloak below the hips, the sleeves and the cape above them.
+    const cloak = robeRadius(Math.max(unitY, HEM_Y)) + cloakGap(unitY) + 0.34
+    const arms = unitY > 7 ? 3.75 : 0
+    return Math.max(cloak, arms) * EFFIGY_SCALE
+  },
   /** The sphere the renderer culls the merged geometry against, local. */
   boundingRadius: 13 * EFFIGY_SCALE,
 
@@ -1681,7 +2299,7 @@ export const PAPPANJI_CONTRACT = {
 
   /**
    * The hat — the last thing to burn and the top of the figure.
-   * `brimY` is where the black crown starts, `topY` is the crown.
+   * `brimY` is the fur band on the brow, `topY` is the crown of the red cap.
    */
   hat: {
     brimY: BODY.hatBrimY * EFFIGY_SCALE,
@@ -1694,15 +2312,31 @@ export const PAPPANJI_CONTRACT = {
   shoulderY: BODY.shoulderY * EFFIGY_SCALE,
 
   /**
-   * The tip of the RAISED hand, local metres, derived from the same `ARM_RAISE`
-   * the mesh is built from. The highest point of the figure after the hat.
+   * The staff in his right hand, local metres: where it stands, where his fist
+   * closes round it, and the tip of the crescent — the highest point of the
+   * figure, a hand's breadth above the cap.
    */
-  raisedHand: [
-    (ARM_SHOULDER_X + Math.sin(Math.PI / 2 - ARM_RAISE) * (ARM_LENGTH + 0.3)) * EFFIGY_SCALE,
-    (BODY.shoulderY - 0.35 + Math.cos(Math.PI / 2 - ARM_RAISE) * (ARM_LENGTH + 0.3)) *
-      EFFIGY_SCALE,
-    -0.1 * EFFIGY_SCALE,
-  ] as const,
+  staff: {
+    x: STAFF_X * EFFIGY_SCALE,
+    z: STAFF_Z * EFFIGY_SCALE,
+    footY: BODY.platformTop * EFFIGY_SCALE,
+    gripY: STAFF_GRIP_Y * EFFIGY_SCALE,
+    topY: (CRESCENT_Y + CRESCENT_RADIUS) * EFFIGY_SCALE,
+  },
+
+  /**
+   * The pole frame behind him: where its two uprights stand, and the height of
+   * the bar across them. The uprights are the only part of the figure, other
+   * than the trestle, that is driven into the soil.
+   */
+  scaffold: {
+    uprights: [
+      [SCAFFOLD_X * EFFIGY_SCALE, 0, SCAFFOLD_Z * EFFIGY_SCALE],
+      [-SCAFFOLD_X * EFFIGY_SCALE, 0, SCAFFOLD_Z * EFFIGY_SCALE],
+    ] as const,
+    barY: (SCAFFOLD_TOP - 0.15) * EFFIGY_SCALE,
+    sinkY: -SCAFFOLD_SINK_WORLD,
+  },
 
   /**
    * How high a light has to reach to cover the whole figure, local metres.
@@ -1712,9 +2346,11 @@ export const PAPPANJI_CONTRACT = {
 
   /**
    * Horizontal half-extent to budget for in the water reflection, metres.
-   * The arm span, which is wider than the body and wider than the hat.
+   * The hem of the cloak, which is the widest thing on him now that his arms
+   * are at his sides.
    */
-  reflectionRadius: BODY.armSpan * EFFIGY_SCALE + ARM_SHOULDER_X * EFFIGY_SCALE,
+  reflectionRadius:
+    (ROBE_PROFILE[0][1] + cloakGap(CLOAK_BOTTOM) + 0.07 + 0.27) * EFFIGY_SCALE,
 
   /**
    * What the figure does when the frame buckles, as the numbers

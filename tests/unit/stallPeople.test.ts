@@ -4,17 +4,32 @@ import { BRIDGE, TREE, WALKWAY } from '../../src/world/marine/composition'
 import { TREE as TREE_VELI } from '../../src/world/veli/park/site'
 import { worldToVeli } from '../../src/world/veli/frame'
 import { buildStalls } from '../../src/world/shops/stallBuild'
-import { stallSites } from '../../src/world/shops/stallLayout'
+import { STALL_STATIONS, stallSites, stallToWorld } from '../../src/world/shops/stallLayout'
 import {
   CUSTOMER_STALLS,
   FIGURE_BUDGET,
+  LEAVER_CIRCUIT,
   PEOPLE_CUT,
   VENDOR_STALLS,
   cameraInStallFrame,
   createStallPeople,
   drawStallPeople,
+  leaverDistance,
 } from '../../src/world/shops/stallPeople'
-import { createVendorFrame } from '../../src/world/shops/vendorWork'
+import {
+  STALL_CAST_SIZE,
+  STALL_REAL_RADIUS,
+  createRealStallPeople,
+  customerClip,
+  vendorClip,
+} from '../../src/world/shops/stallRealPeople'
+import { createVendorFrame, phoneIsOut } from '../../src/world/shops/vendorWork'
+import {
+  BOXES_PER_FIGURE,
+  CYLINDERS_PER_FIGURE,
+  SPHERES_PER_FIGURE,
+} from '../../src/world/stage/humanRig'
+import { clipAtRow, fakePeople, readPeopleIndex } from '../helpers/fakePeople'
 
 /**
  * NOBODY WAS EVER DRAWN AT THE MARKET.
@@ -121,7 +136,9 @@ describe('people are drawn at the market', () => {
     ['at the bridge foot', BRIDGE_FOOT, 5, 5, 14],
   ] as const)('%s', (_name, camera, stalls, vendors, customers) => {
     const { drawn, counts } = frameFromWorld(camera)
-    expect(drawn).toEqual({ stalls, vendors, customers })
+    // No real people were handed in -- they are still loading, or they failed
+    // to -- so every one of these is a jointed figure.
+    expect(drawn).toEqual({ stalls, vendors, customers, real: 0 })
     // And they reached the instance buffers, which is the only thing a renderer
     // reads. Three draw calls; zero when nothing is posed.
     expect(counts.cylinders).toBeGreaterThan(0)
@@ -202,7 +219,7 @@ describe('NEGATIVE CONTROL: the bug itself', () => {
       const people = createStallPeople(sites, market, SEED)
       const drawn = drawStallPeople(people, camera[0], camera[1], 12.5, createVendorFrame())
       const meshes = people.figureParts.group.children as InstancedMesh[]
-      expect(drawn).toEqual({ stalls: 0, vendors: 0, customers: 0 })
+      expect(drawn).toEqual({ stalls: 0, vendors: 0, customers: 0, real: 0 })
       // Nothing in the buffers, so three.js issues no draw call for any of the
       // three meshes. Nobody is on screen. This was the shipped behaviour.
       expect(meshes.map((m) => m.count)).toEqual([0, 0, 0])
@@ -219,5 +236,434 @@ describe('NEGATIVE CONTROL: the bug itself', () => {
     const drawn = drawStallPeople(people, wrongX, wrongZ, 12.5, createVendorFrame())
     expect(drawn.stalls).toBe(0)
     people.figureParts.dispose()
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* Real people                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * NEAR THE CAMERA, THE PEOPLE AT A STALL ARE REAL PEOPLE.
+ *
+ * `drawStallPeople` takes the scanned, motion-captured set (`stallRealPeople`)
+ * once it has loaded. Everybody within `STALL_REAL_RADIUS` is then one of them
+ * and is NOT also written as a jointed figure. These tests read both sets of
+ * instance buffers after one frame -- the real people's and the jointed
+ * figures' -- because "a real person was submitted" and "the old figure was
+ * left out" are two separate claims and either can be false on its own.
+ */
+
+const PEOPLE = fakePeople()
+
+type Stood = { avatar: string; x: number; y: number; z: number; yaw: number; clip: string | null }
+
+/** One frame with the real people available, camera in the stalls' own frame. */
+function frameWithReal(camX: number, camZ: number, time = 12.5) {
+  const people = createStallPeople(sites, market, SEED)
+  const real = createRealStallPeople(PEOPLE, market)
+  const drawn = drawStallPeople(people, camX, camZ, time, createVendorFrame(), real)
+
+  // Everybody the real set put in its buffers this frame, decoded back out of
+  // the instance matrices: where they stand, which way they face, what clip.
+  const stood: Stood[] = []
+  real.set.avatars.forEach((avatar, a) => {
+    const mesh = real.set.group.children[a] as InstancedMesh
+    const pose = mesh.geometry.getAttribute('aPose')
+    for (let i = 0; i < mesh.count; i++) {
+      const m = mesh.instanceMatrix.array
+      const o = i * 16
+      stood.push({
+        avatar: avatar.id,
+        x: m[o + 12],
+        y: m[o + 13],
+        z: m[o + 14],
+        yaw: Math.atan2(m[o + 8], m[o + 10]),
+        // Row B is the clip being shown (row A is what it is blending out of).
+        clip: clipAtRow(avatar, pose.getY(i)),
+      })
+    }
+  })
+
+  const figures = people.figureParts.group.children as InstancedMesh[]
+  const parts = { cylinders: figures[0].count, spheres: figures[1].count, boxes: figures[2].count }
+  /** Where every jointed figure's pelvis ball is, if any were written. */
+  const figureSpheres: [number, number][] = []
+  for (let i = 0; i < figures[1].count; i++) {
+    const m = figures[1].instanceMatrix.array
+    figureSpheres.push([m[i * 16 + 12], m[i * 16 + 14]])
+  }
+  const result = { drawn, stood, parts, figureSpheres, real, people }
+  return result
+}
+
+/** The same frame with nobody real, for what the figures alone would write. */
+function frameWithout(camX: number, camZ: number, time = 12.5) {
+  const people = createStallPeople(sites, market, SEED)
+  const drawn = drawStallPeople(people, camX, camZ, time, createVendorFrame())
+  const figures = people.figureParts.group.children as InstancedMesh[]
+  const parts = { cylinders: figures[0].count, spheres: figures[1].count, boxes: figures[2].count }
+  people.figureParts.dispose()
+  return { drawn, parts }
+}
+
+/** Standing where a customer would, four metres out from the first tea stall. */
+const AT_A_COUNTER = stallToWorld(sites[0], 0, 4)
+/** Out on the open ground: pitches in view, none within the real radius. */
+const BRIDGE_FOOT_VELI = worldToVeli(BRIDGE_FOOT[0], BRIDGE_FOOT[1])
+
+const angleBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
+
+describe('near the camera the people at a stall are real people', () => {
+  it('stands a real person at the counter in front of you, and at the ones beside it', () => {
+    const { drawn, stood } = frameWithReal(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    // MEASURED at this camera, seed 3112: nine pitches posed, nine vendors and
+    // fourteen customers, and all twenty-three of them inside 28 m.
+    expect(drawn).toEqual({ stalls: 9, vendors: 9, customers: 14, real: 23 })
+    expect(stood).toHaveLength(drawn.real)
+    // The vendor of the stall you are standing at is one of them, behind the
+    // counter you are facing, on the ground.
+    const vendor = market.vendors[0]
+    const here = stood.filter((p) => Math.hypot(p.x - vendor.x, p.z - vendor.z) < 1e-4)
+    expect(here).toHaveLength(1)
+    expect(here[0].y).toBe(0)
+  })
+
+  it('does not ALSO draw the jointed figure where a real person stands', () => {
+    const withReal = frameWithReal(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    const without = frameWithout(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    // Everybody posed at this camera is real, so the figure meshes are EMPTY:
+    // not one limb, not one head, and not one prop left hanging in the air
+    // where a hand used to be. Three draw calls gone.
+    expect(withReal.drawn.real).toBe(withReal.drawn.vendors + withReal.drawn.customers)
+    expect(withReal.parts).toEqual({ cylinders: 0, spheres: 0, boxes: 0 })
+    // And that is a real difference: without them the same frame writes 23
+    // figures' worth of parts.
+    expect(without.parts.cylinders).toBeGreaterThanOrEqual(23 * CYLINDERS_PER_FIGURE)
+    expect(without.parts.spheres).toBeGreaterThanOrEqual(23 * SPHERES_PER_FIGURE)
+    expect(without.parts.boxes).toBeGreaterThanOrEqual(23 * BOXES_PER_FIGURE)
+    withReal.people.figureParts.dispose()
+  })
+
+  it('part real, part jointed: each person is exactly one of the two', () => {
+    // Walk the camera away from the market until the radius splits the posed
+    // people, then check the split in the buffers.
+    let seen = false
+    for (let out = 4; out <= 60; out += 2) {
+      const cam = stallToWorld(sites[0], 0, out)
+      const withReal = frameWithReal(cam.x, cam.z)
+      const without = frameWithout(cam.x, cam.z)
+      const { drawn, stood, parts, figureSpheres } = withReal
+      const posed = drawn.vendors + drawn.customers
+      expect(stood).toHaveLength(drawn.real)
+      // Every figure is 11 cylinders, 10 spheres and 3 boxes plus at most 3, 2
+      // and 1 of props, so the parts the real people removed bound their count
+      // from both sides.
+      const figures = posed - drawn.real
+      expect(parts.spheres).toBeGreaterThanOrEqual(figures * SPHERES_PER_FIGURE)
+      expect(parts.spheres).toBeLessThanOrEqual(figures * (SPHERES_PER_FIGURE + 2))
+      expect(parts.boxes).toBeGreaterThanOrEqual(figures * BOXES_PER_FIGURE)
+      expect(parts.boxes).toBeLessThanOrEqual(figures * (BOXES_PER_FIGURE + 1))
+      expect(without.parts.spheres - parts.spheres).toBeGreaterThanOrEqual(
+        drawn.real * SPHERES_PER_FIGURE,
+      )
+      // Nobody real is further than the radius, and no jointed figure's parts
+      // sit on a real person's spot.
+      for (const p of stood) {
+        expect(Math.hypot(p.x - cam.x, p.z - cam.z)).toBeLessThanOrEqual(STALL_REAL_RADIUS)
+        for (const [sx, sz] of figureSpheres) {
+          expect(Math.hypot(sx - p.x, sz - p.z)).toBeGreaterThan(0.12)
+        }
+      }
+      if (drawn.real > 0 && figures > 0) seen = true
+      withReal.people.figureParts.dispose()
+    }
+    // The sweep really did pass through a mixed frame, or this proved nothing.
+    expect(seen).toBe(true)
+  })
+
+  it('keeps everybody where they stood and facing the way they faced', () => {
+    const { stood, people } = frameWithReal(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    // Vendors: on their PersonSpec spot, facing out over the counter.
+    for (let rank = 0; rank < VENDOR_STALLS; rank++) {
+      const stall = people.order[rank]
+      const vendor = market.vendors[people.vendorByStall[stall]]
+      const match = stood.filter((p) => Math.hypot(p.x - vendor.x, p.z - vendor.z) < 1e-4)
+      expect(match).toHaveLength(1)
+      expect(angleBetween(match[0].yaw, vendor.yaw)).toBeLessThan(1e-4)
+      expect(angleBetween(match[0].yaw, sites[stall].yaw)).toBeLessThan(1e-4)
+    }
+    // The queue: on their spots, facing the counter (within the shoulder of
+    // turn the builder gave them), except whoever is walking the circuit.
+    let standing = 0
+    for (let rank = 0; rank < CUSTOMER_STALLS; rank++) {
+      const stall = people.order[rank]
+      for (const index of people.customersByStall.get(stall) ?? []) {
+        const customer = market.customers[index]
+        const leaves = customer.station === 2 && stall % 3 === 0
+        if (leaves) continue
+        const match = stood.filter((p) => Math.hypot(p.x - customer.x, p.z - customer.z) < 1e-4)
+        expect(match).toHaveLength(1)
+        expect(angleBetween(match[0].yaw, customer.yaw)).toBeLessThan(1e-4)
+        expect(angleBetween(match[0].yaw, sites[stall].yaw + Math.PI)).toBeLessThan(0.16)
+        standing++
+      }
+    }
+    expect(standing).toBeGreaterThan(8)
+    people.figureParts.dispose()
+  })
+
+  it('nobody stands next to their own copy', () => {
+    const real = createRealStallPeople(PEOPLE, market)
+    const idOf = (who: { avatar: number }) => real.set.avatars[who.avatar].id
+    const customersOf = (stall: number) =>
+      market.customers.map((c, i) => (c.stall === stall ? i : -1)).filter((i) => i >= 0)
+    market.vendors.forEach((vendor, v) => {
+      // A pitch: its vendor and its whole queue are different figures.
+      const here = [idOf(real.vendors[v]), ...customersOf(vendor.stall).map((i) => idOf(real.customers[i]))]
+      expect(new Set(here).size).toBe(here.length)
+      // And so are the vendor and queue of the pitch next door.
+      const next = market.vendors.findIndex((other) => other.stall === vendor.stall + 1)
+      if (next < 0) return
+      const both = [
+        ...here,
+        idOf(real.vendors[next]),
+        ...customersOf(vendor.stall + 1).map((i) => idOf(real.customers[i])),
+      ]
+      expect(new Set(both).size).toBe(both.length)
+    })
+    // No children behind a counter, and the cast is not one sex.
+    const used = new Set([...real.vendors, ...real.customers].map(idOf))
+    for (const id of used) expect(id).not.toMatch(/child/)
+    expect([...used].some((id) => id.startsWith('female'))).toBe(true)
+    expect([...used].some((id) => id.startsWith('male'))).toBe(true)
+    real.set.dispose()
+  })
+
+  it('and no two neighbours are in step', () => {
+    // Same avatar, same clip, same frame is what a copy looks like. Two people
+    // within three metres of each other never show the same baked row.
+    const { stood, real } = frameWithReal(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    const rows: { x: number; z: number; key: string }[] = []
+    real.set.avatars.forEach((avatar, a) => {
+      const mesh = real.set.group.children[a] as InstancedMesh
+      const pose = mesh.geometry.getAttribute('aPose')
+      for (let i = 0; i < mesh.count; i++) {
+        const m = mesh.instanceMatrix.array
+        rows.push({ x: m[i * 16 + 12], z: m[i * 16 + 14], key: `${avatar.id}:${pose.getY(i)}` })
+      }
+    })
+    expect(rows).toHaveLength(stood.length)
+    for (let i = 0; i < rows.length; i++) {
+      for (let j = i + 1; j < rows.length; j++) {
+        if (Math.hypot(rows[i].x - rows[j].x, rows[i].z - rows[j].z) > 3) continue
+        expect(rows[i].key).not.toBe(rows[j].key)
+      }
+    }
+  })
+
+  it('draws one mesh per avatar type in use, and none when nobody is near', () => {
+    const near = frameWithReal(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    const inUse = near.real.set.counts().filter((count) => count > 0).length
+    // Eight figure types at the very most, however many public/people ships,
+    // plus one mesh for the contact shadows.
+    const adults = PEOPLE.avatars.filter((avatar) => !avatar.child).length
+    expect(inUse).toBeGreaterThan(0)
+    expect(inUse).toBeLessThanOrEqual(STALL_CAST_SIZE)
+    expect(near.real.set.avatars).toHaveLength(Math.min(STALL_CAST_SIZE, adults))
+    expect(near.real.set.group.children).toHaveLength(Math.min(STALL_CAST_SIZE, adults) + 1)
+    const visible = near.real.set.group.children.filter((child) => child.visible).length
+    expect(visible).toBe(inUse + 1)
+    near.people.figureParts.dispose()
+
+    // At the bridge foot five pitches are still posed (see above), but the
+    // nearest is far outside the real radius: nobody is real, every mesh of the
+    // real set is switched off, and the figures are written exactly as before.
+    const far = frameWithReal(BRIDGE_FOOT_VELI[0], BRIDGE_FOOT_VELI[1])
+    const farWithout = frameWithout(BRIDGE_FOOT_VELI[0], BRIDGE_FOOT_VELI[1])
+    expect(far.drawn).toEqual({ stalls: 5, vendors: 5, customers: 14, real: 0 })
+    expect(far.stood).toHaveLength(0)
+    expect(far.real.set.group.children.filter((child) => child.visible)).toHaveLength(0)
+    expect(far.parts).toEqual(farWithout.parts)
+    far.people.figureParts.dispose()
+  })
+
+  it('a world-frame camera makes nobody real either', () => {
+    // The frame bug, one layer up: the real radius is measured in the same
+    // survey frame as the pitch ranking and dies the same way.
+    const { drawn, stood, people } = frameWithReal(TREE[0], TREE[1])
+    expect(drawn.real).toBe(0)
+    expect(stood).toHaveLength(0)
+    people.figureParts.dispose()
+  })
+})
+
+describe('what the real people at a stall are doing', () => {
+  const index = readPeopleIndex()
+  const shipped = (sex: string) => new Set(index.clips.filter((c) => c.sex === sex).map((c) => c.name))
+
+  it('only ever asks for clips that were shipped, for men and for women', () => {
+    const asked = new Set<string>()
+    for (let key = 0; key < 40; key++) {
+      for (let t = 0; t < 120; t += 0.25) {
+        asked.add(vendorClip(t, key * 0.7, key, 2.8))
+        for (const role of ['served', 'waiting', 'leaving'] as const) {
+          asked.add(customerClip(role, t, key * 0.7, key))
+        }
+      }
+    }
+    // The whole repertoire turns up over two minutes of forty people.
+    expect([...asked].sort()).toEqual(['idle', 'idle2', 'phone', 'talk', 'walk', 'wave'])
+    for (const name of asked) {
+      expect(shipped('m').has(name)).toBe(true)
+      expect(shipped('f').has(name)).toBe(true)
+    }
+  })
+
+  it('a vendor talks while they take the money, and is on their feet otherwise', () => {
+    // poseVendor's own loop: 7.5 s at the work, 3.2 s taking money. Phase 0,
+    // so the loop starts at time 0.
+    for (let key = 0; key < 38; key++) {
+      for (let t = 0; t < 10.7 * 6; t += 0.1) {
+        const clock = t % 10.7
+        // Not on the two instants the activity changes: which side of a
+        // boundary a rounded float falls is not what this is checking.
+        if (Math.abs(clock - 7.5) < 1e-6 || clock < 1e-6 || 10.7 - clock < 1e-6) continue
+        const clip = vendorClip(t, 0, key, 2.8)
+        if (clock > 7.5) expect(clip).toBe('talk')
+        else expect(['idle', 'idle2', 'wave']).toContain(clip)
+      }
+    }
+  })
+
+  it('calls out to the lane in some loops and not in others, and not all vendors at once', () => {
+    let waving = 0
+    let loops = 0
+    for (let key = 0; key < 38; key++) {
+      for (let pass = 0; pass < 20; pass++) {
+        loops++
+        if (vendorClip(pass * 10.7 + 2.5, 0, key, 2.8) === 'wave') waving++
+      }
+    }
+    expect(waving / loops).toBeGreaterThan(0.2)
+    expect(waving / loops).toBeLessThan(0.5)
+  })
+
+  it('a waiting customer has the phone clip exactly while their phone is out', () => {
+    for (let key = 0; key < 20; key++) {
+      for (let t = 0; t < 40; t += 0.2) {
+        const phase = key * 0.9
+        const clip = customerClip('waiting', t, phase, key)
+        expect(clip === 'phone').toBe(phoneIsOut('waiting', t, phase))
+      }
+    }
+  })
+
+  it('shows the clip it chose: the row in the buffer belongs to that clip', () => {
+    const { stood, people } = frameWithReal(AT_A_COUNTER.x, AT_A_COUNTER.z)
+    for (const p of stood) expect(p.clip).not.toBeNull()
+    // The vendor in front of you, at this instant.
+    const vendor = market.vendors[0]
+    const mine = stood.find((p) => Math.hypot(p.x - vendor.x, p.z - vendor.z) < 1e-4)
+    const wave = PEOPLE.avatars.find((a) => a.id === mine?.avatar)?.clips.get('wave')
+    expect(mine?.clip).toBe(vendorClip(12.5, vendor.phase, 0, wave?.duration ?? 0))
+    people.figureParts.dispose()
+  })
+})
+
+describe('the customer who walks away, as a real person', () => {
+  it('the circuit is the ellipse the jointed leaver walks: about ten and a half metres', () => {
+    // Ramanujan's perimeter for semi-axes 2.0 and 1.3.
+    const a = 2.0
+    const b = 1.3
+    const ramanujan = Math.PI * (3 * (a + b) - Math.sqrt((3 * a + b) * (a + 3 * b)))
+    expect(LEAVER_CIRCUIT).toBeCloseTo(ramanujan, 2)
+    expect(leaverDistance(0)).toBe(0)
+    expect(leaverDistance(1)).toBeCloseTo(LEAVER_CIRCUIT, 9)
+    expect(leaverDistance(2.5)).toBeCloseTo(2.5 * LEAVER_CIRCUIT, 1)
+  })
+
+  it('never walks backwards, and covers the long side faster than the ends', () => {
+    let last = -1
+    for (let laps = 0; laps < 3; laps += 0.001) {
+      const d = leaverDistance(laps)
+      expect(d).toBeGreaterThan(last)
+      last = d
+    }
+    // A hundredth of a lap at the middle of a long side (angle 0) against the
+    // same at an end (a quarter of the way round).
+    const long = leaverDistance(0.005) - leaverDistance(-0.005 + 1) + LEAVER_CIRCUIT
+    const end = leaverDistance(0.255) - leaverDistance(0.245)
+    expect(long / end).toBeCloseTo(2.0 / 1.3, 1)
+  })
+
+  it('their feet keep pace with the ground: the stride advances by the distance covered', () => {
+    // Find a pitch that sends its third customer round the circuit, stand at
+    // it, and read the walker's baked row at two instants a tenth of a second
+    // apart. The rows a walk clip advances by must be the rows that cover the
+    // ground walked in between, at that person's own stride.
+    const stall = sites.findIndex(
+      (_site, i) => i % 3 === 0 && market.customers.some((c) => c.stall === i && c.station === 2),
+    )
+    expect(stall).toBeGreaterThanOrEqual(0)
+    const cam = stallToWorld(sites[stall], 0, 5)
+    const which = market.customers.findIndex((c) => c.stall === stall && c.station === 2)
+    const real = createRealStallPeople(PEOPLE, market)
+    const who = real.customers[which]
+    const avatar = real.set.avatars[who.avatar]
+    const walk = avatar.clips.get('walk')!
+    const people = createStallPeople(sites, market, SEED)
+
+    const spots: { x: number; z: number; row: number }[] = []
+    for (const t of [20, 20.1]) {
+      drawStallPeople(people, cam.x, cam.z, t, createVendorFrame(), real)
+      const mesh = real.set.group.children[who.avatar] as InstancedMesh
+      const pose = mesh.geometry.getAttribute('aPose')
+      // The walker is whoever on this mesh is showing a walk row.
+      let found = -1
+      for (let i = 0; i < mesh.count; i++) {
+        if (clipAtRow(avatar, pose.getY(i)) === 'walk') found = i
+      }
+      expect(found).toBeGreaterThanOrEqual(0)
+      const m = mesh.instanceMatrix.array
+      spots.push({ x: m[found * 16 + 12], z: m[found * 16 + 14], row: pose.getY(found) - walk.row })
+    }
+    const moved = Math.hypot(spots[1].x - spots[0].x, spots[1].z - spots[0].z)
+    // Between 0.87 and 1.34 m/s round the ellipse: 9 to 13 cm in a tenth.
+    expect(moved).toBeGreaterThan(0.08)
+    expect(moved).toBeLessThan(0.14)
+    const framesPerMetre = walk.frames / (walk.speed * who.scale * walk.duration)
+    const rows = (spots[1].row - spots[0].row + walk.frames) % walk.frames
+    expect(Math.abs(rows - moved * framesPerMetre)).toBeLessThanOrEqual(1.01)
+    people.figureParts.dispose()
+    real.set.dispose()
+  })
+
+  it('walks the same circuit the jointed leaver walks', () => {
+    // With and without real people, the third customer of a leaving pitch is
+    // in the same place: the real walker's spot is a spot the figure's pelvis
+    // would have been drawn at.
+    expect(STALL_STATIONS[2].role).toBe('waiting')
+    const stall = sites.findIndex(
+      (_site, i) => i % 3 === 0 && market.customers.some((c) => c.stall === i && c.station === 2),
+    )
+    const cam = stallToWorld(sites[stall], 0, 5)
+    const { stood, people } = frameWithReal(cam.x, cam.z, 20)
+    const walkers = stood.filter((p) => p.clip === 'walk')
+    expect(walkers.length).toBeGreaterThan(0)
+    const figures = createStallPeople(sites, market, SEED)
+    drawStallPeople(figures, cam.x, cam.z, 20, createVendorFrame())
+    const spheres = figures.figureParts.group.children[1] as InstancedMesh
+    for (const walker of walkers) {
+      let nearest = Infinity
+      for (let i = 0; i < spheres.count; i++) {
+        const m = spheres.instanceMatrix.array
+        nearest = Math.min(nearest, Math.hypot(m[i * 16 + 12] - walker.x, m[i * 16 + 14] - walker.z))
+      }
+      // The pelvis ball sways a few centimetres about the figure's own origin.
+      expect(nearest).toBeLessThan(0.1)
+    }
+    people.figureParts.dispose()
+    figures.figureParts.dispose()
   })
 })

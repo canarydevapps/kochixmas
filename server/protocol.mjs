@@ -21,10 +21,11 @@
  * ---------------------------------------------------------------------------
  * Client -> server
  *   h  hello  {t:'h', n:name, a:[cloth, skin, heightCm], v:protocolVersion,
- *              x:dm, z:dm, k:resumeKey?}
+ *              x:dm, z:dm, k:resumeKey?, f:personId?}
  *             First message after the socket opens. Until it arrives the
  *             connection holds no player record. `k` is the resume key handed
- *             out by the previous welcome; see RESUME below.
+ *             out by the previous welcome; see RESUME below. `f` is the real
+ *             person the player chose to be; see PERSON_IDS.
  *   m  move   {t:'m', x:dm, z:dm, y:deg, s:stateCode}
  *             Sent on a 10 Hz timer (never per frame), even when standing
  *             still — a steady beat is what lets the server drop zombies and
@@ -67,7 +68,10 @@
  *                            forwarded — the reported player must not learn
  *                            they were reported.
  *
- * record = {i:id, n:name, a:[cloth, skin, heightCm], x:dm, z:dm, y:deg, s:state}
+ * record = {i:id, n:name, a:[cloth, skin, heightCm], x:dm, z:dm, y:deg, s:state,
+ *           f:personId?}
+ *          `f` is present only for a player who sent a known one. A client
+ *          draws a record without it as the figure picked from `i`.
  *
  * ---------------------------------------------------------------------------
  * TIME (why 'p'/'q' exist)
@@ -114,8 +118,12 @@
  *  v2 added 'p'/'q' clock sync and the resume key on hello/welcome. Both are
  *  additive — a v1 client talking to a v2 server simply never syncs its clock
  *  and never resumes — but the bump is what makes a stale cached client
- *  identifiable in a log instead of merely odd. */
-export const PROTOCOL_VERSION = 2
+ *  identifiable in a log instead of merely odd.
+ *  v3 added the chosen figure (`f` on hello and on the record) and the WAVE and
+ *  DANCE pose codes. Additive too: a v2 client sends no `f` and is drawn as the
+ *  figure picked from its id, ignores `f` on everyone else, and reads a pose
+ *  code it does not know as idle. */
+export const PROTOCOL_VERSION = 3
 
 export const MSG = {
   HELLO: 'h',
@@ -138,9 +146,42 @@ export const STATE = {
   WALK: 1,
   RUN: 2,
   CHEER: 3,
+  /** v3. Before it, every emote travelled as CHEER — which is also what a v2
+   *  server turns these into, because it clamps to its own MAX_STATE. */
+  WAVE: 4,
+  DANCE: 5,
 }
 
-export const MAX_STATE = 3
+export const MAX_STATE = 5
+
+/**
+ * The real people a player can be: the avatar ids in public/people/people.json.
+ *
+ * KEEP IN LOCKSTEP with PERSON_IDS in src/net/protocol.ts. The server never
+ * loads a figure, it only relays which one a player chose — but the value
+ * comes off a public socket and is handed to every other client in the room,
+ * so it is checked against this list here, at the boundary, and anything else
+ * is dropped before it is stored.
+ */
+export const PERSON_IDS = [
+  'male-06',
+  'male-07',
+  'male-08',
+  'male-09',
+  'male-12',
+  'male-17',
+  'male-20',
+  'female-03',
+  'female-05',
+  'female-06',
+  'female-07',
+  'female-08',
+  'female-party-02',
+  'male-child-01',
+  'female-child-02',
+]
+
+const KNOWN_PERSON_IDS = new Set(PERSON_IDS)
 
 /** 1 unit = 1 metre; positions travel as decimetres. */
 export const POS_SCALE = 10
@@ -355,6 +396,11 @@ export function sanitizeAppearance(value) {
   ]
 }
 
+/** The chosen figure off the wire: one of PERSON_IDS, or null. */
+export function sanitizePerson(value) {
+  return typeof value === 'string' && KNOWN_PERSON_IDS.has(value) ? value : null
+}
+
 /**
  * A resume key is a bearer token for a player identity, so it is only ever
  * accepted in the exact shape this server issues (a v4 UUID from
@@ -407,6 +453,9 @@ export function playerRecord(player) {
     z: quantPos(player.z),
     y: player.yaw,
     s: player.state,
+    // Only when there is one, so a record for a player without a chosen figure
+    // is byte-for-byte what it was in v2.
+    ...(typeof player.person === 'string' ? { f: player.person } : {}),
   }
 }
 

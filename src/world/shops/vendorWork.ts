@@ -77,6 +77,20 @@ const WORK_SECONDS = 7.5
 const MONEY_SECONDS = 3.2
 const CYCLE = WORK_SECONDS + MONEY_SECONDS
 
+/** The loop above, for anybody else who has to keep time with a vendor. */
+export const VENDOR_WORK_SECONDS = WORK_SECONDS
+export const VENDOR_CYCLE_SECONDS = CYCLE
+
+/**
+ * Where a vendor is in their loop: seconds since it began, counted on from the
+ * start of the night so a caller can also tell one pass of the loop from the
+ * next. `% VENDOR_CYCLE_SECONDS` is the clock `poseVendor` works to; past
+ * `VENDOR_WORK_SECONDS` of it they are taking money.
+ */
+export function vendorLoopTime(time: number, phase: number): number {
+  return time + phase * (CYCLE / (Math.PI * 2))
+}
+
 const LEAN_WORK = 0.3
 const LEAN_MONEY = 0.22
 
@@ -95,7 +109,7 @@ export function poseVendor(
   phase: number,
   out: VendorFrame,
 ): void {
-  const clock = (time + phase * (CYCLE / (Math.PI * 2))) % CYCLE
+  const clock = vendorLoopTime(time, phase) % CYCLE
   const money = clock >= WORK_SECONDS
   out.activity = money ? 'money' : 'work'
 

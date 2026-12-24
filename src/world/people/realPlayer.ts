@@ -1,0 +1,132 @@
+/**
+ * The visitor's own body, as a real person.
+ *
+ * The third-person controller already decides everything that matters — where
+ * the feet are, which way the body faces, how fast it is moving and which
+ * emote is playing. This takes exactly that and shows one Rocketbox figure
+ * doing it, through the same instanced renderer the crowd uses (a crowd of one
+ * costs one draw call and no skeleton).
+ *
+ * The code-built body is not removed: the controller still poses it every
+ * frame because the foot-plant audio, the camera and anything riding a joint
+ * read from it. It is simply not drawn while this is.
+ */
+
+import type { Group } from 'three'
+import type { People } from './assets'
+import { ClipBlend, gaitRate } from './clipBlend'
+import { PeopleCrowd } from './PeopleCrowd'
+
+/** The states the controller reports. Kept as a string so this file does not
+ *  import from the avatar module (which imports from here). */
+export type PlayerMotion = 'idle' | 'walk' | 'jog' | 'wave' | 'dance' | 'cheer'
+
+const CLIP_OF: Record<PlayerMotion, string> = {
+  idle: 'idle',
+  walk: 'walk',
+  jog: 'run',
+  wave: 'wave',
+  dance: 'dance',
+  cheer: 'cheer',
+}
+
+/**
+ * Stable pick of a figure from a key, for a body nobody chose: a visitor whose
+ * appearance names no person, a remote player whose client sent none. Adults
+ * only — nobody is made a child by a hash.
+ */
+export function pickPlayerAvatar(people: People, key: string): number {
+  let h = 2166136261
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  const adults = people.avatars.map((avatar, i) => (avatar.child ? -1 : i)).filter((i) => i >= 0)
+  const pool = adults.length > 0 ? adults : people.avatars.map((_, i) => i)
+  return pool[(h >>> 0) % pool.length]
+}
+
+/**
+ * The figure to draw somebody as: the person they chose when that person has
+ * loaded, otherwise the stable pick from `fallbackKey`.
+ *
+ * `person` is whatever was stored or sent, so it is matched against the figures
+ * that actually exist and never trusted to be one of them.
+ */
+export function resolvePlayerAvatar(
+  people: People,
+  person: string | null | undefined,
+  fallbackKey: string,
+): number {
+  if (typeof person === 'string' && person.length > 0) {
+    const index = people.avatars.findIndex((avatar) => avatar.id === person)
+    if (index >= 0) return index
+  }
+  return pickPlayerAvatar(people, fallbackKey)
+}
+
+export class RealPlayer {
+  private readonly crowd: PeopleCrowd
+  private readonly people: People
+  private readonly avatarIndex: number
+  private readonly playhead = new ClipBlend()
+
+  constructor(people: People, avatarIndex: number) {
+    this.people = people
+    this.avatarIndex = avatarIndex
+    // PeopleCrowd builds one mesh per avatar it is GIVEN. Handing it only the
+    // one this visitor wears keeps their body at a single mesh; given all of
+    // them it would carry twelve more that are walked every frame for nothing.
+    this.crowd = new PeopleCrowd(
+      { avatars: [people.avatars[avatarIndex]], clipNames: people.clipNames },
+      1,
+    )
+    this.crowd.group.name = 'people:player'
+  }
+
+  get group(): Group {
+    return this.crowd.group
+  }
+
+  /** The id of the figure being drawn. */
+  get avatarId(): string {
+    return this.people.avatars[this.avatarIndex].id
+  }
+
+  /**
+   * @param heading the controller's heading: 0 looks north (-z), as a camera yaw
+   * @param height  the visitor's chosen height in metres
+   * @param speed   ground speed in m/s
+   */
+  update(
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    height: number,
+    motion: PlayerMotion,
+    speed: number,
+    delta: number,
+  ): void {
+    const avatar = this.people.avatars[this.avatarIndex]
+    const next = avatar.clips.get(CLIP_OF[motion]) ?? avatar.clips.get('idle')
+    if (!next) return
+    const scale = height / avatar.height
+
+    // A gait is played at the rate that makes its captured ground speed match
+    // the speed the body is really moving at, so the feet do not slide.
+    const playhead = this.playhead
+    playhead.play(next, gaitRate(next, speed, scale), delta)
+
+    // The figure faces +z at yaw 0; the controller's heading 0 faces -z.
+    const yaw = heading + Math.PI
+    this.crowd.begin()
+    // Slot 0: this crowd was built from the one avatar.
+    this.crowd.add(0, x, y, z, yaw, scale, playhead.rowA, playhead.rowB, playhead.blend)
+    this.crowd.end()
+  }
+
+  dispose(): void {
+    this.crowd.dispose()
+  }
+}

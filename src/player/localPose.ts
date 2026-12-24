@@ -12,6 +12,9 @@
  * store, not an event emitter, and not reactive — a reader always sees the
  * latest pose, and a stale read costs at most one tick of lag.
  */
+/** What the body is doing. The third-person controller's own vocabulary. */
+export type LocalMotion = 'idle' | 'walk' | 'jog' | 'wave' | 'dance' | 'cheer'
+
 export type LocalPose = {
   x: number
   z: number
@@ -37,6 +40,13 @@ export type LocalPose = {
    * the same arrival on every subsequent frame.
    */
   impact: number
+  /**
+   * What the body is doing, as the controller last decided it. A LEVEL, written
+   * every frame. The room socket reads it to tell other players WHICH emote is
+   * playing: the move report it is handed folds wave, dance and cheer into one
+   * code. See `publish` in src/net/useRoom.ts.
+   */
+  motion: LocalMotion
 }
 
 export const localPose: LocalPose = {
@@ -46,6 +56,12 @@ export const localPose: LocalPose = {
   speed: 0,
   airborne: false,
   impact: 0,
+  motion: 'idle',
+}
+
+/** Publish what the body is doing. Called by the controller every frame. */
+export function setLocalMotion(motion: LocalMotion): void {
+  localPose.motion = motion
 }
 
 /**

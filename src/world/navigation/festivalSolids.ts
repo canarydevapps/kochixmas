@@ -94,8 +94,19 @@ import {
   TREE,
   equipmentById,
   hedgeRuns,
+  isInsidePark,
 } from '../veli/park/site'
 import type { EquipmentPiece } from '../veli/park/site'
+import {
+  BIN_RADIUS,
+  PARK_BINS,
+  gateRailReturns,
+  plantingFootprints,
+} from '../veli/park/planting'
+import { FESTOON_POSTS } from '../veli/park/Lighting'
+import { PAPPANJI_SITE, STAGE_SITE, STAGE_SITE_YAW } from '../stage/site'
+import { STAGE_DEPTH, STAGE_WIDTH } from '../stage/audienceZones'
+import { EFFIGY_SITE } from '../pappanji/islandBurnSite'
 import type { Vec2 } from './layoutSource'
 
 /* ------------------------------------------------------------- frames --- */
@@ -534,6 +545,14 @@ export type SolidTag =
   | 'palm'
   | 'railing'
   | 'shore'
+  /** A shrub mass: the park's verge and lawn planting. */
+  | 'shrub'
+  /** An ornamental tree: its trunk, or its foliage where it hangs to body height. */
+  | 'tree'
+  /** The main stage's deck and towers. */
+  | 'stage'
+  /** The Pappanji's feet. */
+  | 'effigy'
 
 export const SOLID_TAGS: readonly SolidTag[] = [
   'wall',
@@ -550,6 +569,10 @@ export const SOLID_TAGS: readonly SolidTag[] = [
   'palm',
   'railing',
   'shore',
+  'shrub',
+  'tree',
+  'stage',
+  'effigy',
 ]
 
 /**
@@ -773,6 +796,91 @@ function equipmentSolids(out: Solid[], piece: EquipmentPiece): void {
   }
 }
 
+/**
+ * THE REST OF THE PARK'S GROUND: what used to be scenery a body walked through.
+ *
+ * The planting was the reported bug — a visitor stood inside a 1.7 m shrub on
+ * the lawn by the walkway with only their head above it — and the cause was
+ * simply that it was never in this table: the scatter lived inside the
+ * renderer's `useMemo`, so nothing here could know where a shrub was. It is a
+ * published plan now (`park/planting.ts`), drawn and collided from the same
+ * placements, so this is a read like every other block in this file.
+ *
+ * Every footprint is sized to what the thing puts at BODY height (0.15-1.75 m):
+ * a shrub its foliage, a round-crowned tree whose crown hangs low its crown, an
+ * Ashoka column its cone where the cone comes down to the shoulder, and a palm
+ * its trunk. A crown wholly overhead contributes only the trunk under it.
+ */
+function parkGroundSolids(out: Solid[]): void {
+  for (const plant of plantingFootprints()) {
+    const at = veliToWorld(plant.x, plant.z)
+    out.push({ kind: 'circle', tag: plant.kind, x: at[0], z: at[1], r: plant.r })
+  }
+  // A bin is a 0.26 m lid on a post: street furniture, tagged with the benches.
+  for (const bin of PARK_BINS) {
+    const at = veliToWorld(bin[0], bin[1])
+    out.push({ kind: 'circle', tag: 'bench', x: at[0], z: at[1], r: BIN_RADIUS })
+  }
+  // The festoon posts: 0.07 m steel at the foot, with the wire strung between
+  // them overhead (which is not solid: it is 3.6 m up).
+  //
+  // ONLY THE ONES IN THE PARK. Eight of the posts in `Lighting`'s list are
+  // still laid out from the park's old rectangle and land on the open maidan
+  // west of the outline, ground the client asked to be "fully clear" and that
+  // `maidan.test.ts` holds to carrying no solid. Those are strays for the park
+  // to remove, not furniture to fence the maidan with; they are left out here
+  // and reported rather than made into eight posts nobody meant to put there.
+  for (const post of FESTOON_POSTS) {
+    if (!isInsidePark(post.x, post.z)) continue
+    const at = veliToWorld(post.x, post.z)
+    out.push({ kind: 'circle', tag: 'lamp', x: at[0], z: at[1], r: 0.09 })
+  }
+  // The two short railing returns in front of the gate piers.
+  for (const rail of gateRailReturns()) {
+    const at = veliToWorld(rail.x, rail.z)
+    out.push({
+      kind: 'box',
+      tag: 'railing',
+      x: at[0],
+      z: at[1],
+      hu: rail.halfThin + 0.02,
+      hv: rail.halfLong,
+      cu: rail.cos,
+      su: rail.sin,
+    })
+  }
+}
+
+/**
+ * The main stage and the Pappanji, both mounted inside the Veli group and both
+ * placed by `stage/site.ts` in the Veli frame — so both go through
+ * `veliToWorld` here exactly as the group carries them.
+ *
+ * Today both stand where nobody can reach them (the effigy on its island, the
+ * stage over the water's edge), so the water already keeps a body out. They
+ * are here anyway because they are the two biggest things in the festival and
+ * "unreachable" is a fact about this week's layout, not about the objects.
+ */
+function stageAndEffigySolids(out: Solid[]): void {
+  // Deck plus the four towers, which stand 0.65 m outboard of the deck's
+  // sides and 0.4 m off its front and back, on 0.3 m base plates. The model is
+  // built facing +z at yaw 0, width along local x, so local +x is world
+  // (cos yaw, -sin yaw) — the convention `pieceBox` uses.
+  const at = veliToWorld(STAGE_SITE[0], STAGE_SITE[1])
+  out.push({
+    kind: 'box',
+    tag: 'stage',
+    x: at[0],
+    z: at[1],
+    hu: STAGE_WIDTH / 2 + 0.65 + 0.15,
+    hv: STAGE_DEPTH / 2 + 0.4 + 0.15,
+    cu: Math.cos(STAGE_SITE_YAW),
+    su: -Math.sin(STAGE_SITE_YAW),
+  })
+  const feet = veliToWorld(PAPPANJI_SITE[0], PAPPANJI_SITE[1])
+  out.push({ kind: 'circle', tag: 'effigy', x: feet[0], z: feet[1], r: EFFIGY_SITE.baseRadius + 0.1 })
+}
+
 /* ------------------------------------------------------------ assembly --- */
 
 /** Walkway ribbon geometry, memoised — it is the same build the scene does. */
@@ -844,6 +952,13 @@ export function buildFestivalSolids(): Solid[] {
       su: dz / len,
     })
   }
+
+  // Everything else that stands on the park's ground: the planting, the bins,
+  // the festoon posts and the railing returns at the gate.
+  parkGroundSolids(out)
+
+  /* --- the main stage and the Pappanji -------------------------------- */
+  stageAndEffigySolids(out)
 
   /* --- the DJ rig ----------------------------------------------------- */
   {

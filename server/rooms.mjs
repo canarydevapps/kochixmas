@@ -234,6 +234,7 @@ export { liveCount }
  *   id: string,
  *   name: string,
  *   appearance: number[],
+ *   person: string | null,
  *   x: number,
  *   z: number,
  *   yaw: number,
@@ -256,7 +257,7 @@ export { liveCount }
  * Adds a player and tells the room about it.
  * Returns the new player, or null when the room filled up in the meantime.
  */
-export function joinRoom(room, { name, appearance, x, z, yaw, send, closeSocket }) {
+export function joinRoom(room, { name, appearance, person = null, x, z, yaw, send, closeSocket }) {
   // Counts held slots too: a record waiting for its phone to wake up owns its
   // place in the room until the grace window expires.
   if (room.players.size >= ROOM_CAPACITY) return null
@@ -266,6 +267,9 @@ export function joinRoom(room, { name, appearance, x, z, yaw, send, closeSocket 
     id: makePlayerId(room),
     name,
     appearance,
+    // The real person this player chose to be, already checked against
+    // PERSON_IDS by the caller, or null. Relayed in the record, never read.
+    person,
     x,
     z,
     yaw,
@@ -333,7 +337,12 @@ function announceLeave(room, playerId) {
  * `x`/`z` come from the reconnecting client, which knows where it walked to
  * while the link was down better than this record does.
  */
-export function resumeInto(room, player, { name, appearance, x, z, send, closeSocket }, now) {
+export function resumeInto(
+  room,
+  player,
+  { name, appearance, person = null, x, z, send, closeSocket },
+  now,
+) {
   const wasOffline = player.offline
 
   // Close the superseded socket BEFORE rebinding, so its close handler (which
@@ -353,6 +362,7 @@ export function resumeInto(room, player, { name, appearance, x, z, send, closeSo
 
   player.name = name
   player.appearance = appearance
+  player.person = person
   player.x = x
   player.z = z
   player.offline = false
