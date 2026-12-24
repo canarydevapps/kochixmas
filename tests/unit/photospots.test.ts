@@ -19,6 +19,7 @@ import {
   spotIndexAt,
 } from '../../src/world/photospots/sites'
 import * as wire from '../../src/world/photospots/wire'
+import { WISH_BOX } from '../../src/world/activities/sites'
 import { resetInteractions } from '../../src/world/interact/registry'
 import { socialBus } from '../../src/world/social/bus'
 
@@ -60,7 +61,9 @@ describe('photo spots: placement', () => {
       }
     }
     const pappanji = PHOTO_SPOTS[1]
-    expect(Math.hypot(pappanji.x - -21, pappanji.z - -141.6)).toBeGreaterThan(SPOT_RADIUS + 3.4)
+    expect(Math.hypot(pappanji.x - WISH_BOX.x, pappanji.z - WISH_BOX.z)).toBeGreaterThan(SPOT_RADIUS + WISH_BOX.radius)
+    // Faces the island, which moved to grid E7 (-70, -178): 15 m east of his axis.
+    expect(pappanji.x).toBeCloseTo(-55, 6)
   })
 
   it('reports two post solids per stand, the posts the right width apart', () => {

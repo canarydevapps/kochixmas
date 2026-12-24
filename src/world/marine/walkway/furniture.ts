@@ -605,6 +605,11 @@ export function buildFurniture(
   for (let s = LAMP_PITCH * 0.5; s <= lampLine.length; s += LAMP_PITCH) {
     const at = sampleOffsetLine(lampLine, s)
     lampArcs.push(s)
+    // Never in a pier's gateway: the furniture is spaced from the START of the
+    // path, so lengthening the path at that end (the south frontage,
+    // 2026-12-24) slides every lamp along, and one landed in the Water Metro's
+    // mouth. The gate is the same opening the railing leaves.
+    if (railGap?.(at.x, at.z)) continue
     // Yawed so the crossarm lies across the walkway and the globes straddle it.
     lampPosts.push({ position: [at.x, 0, at.z], yaw: yawFacing(at.tx, at.tz) })
     for (const side of [-1, 1]) {
@@ -645,6 +650,8 @@ export function buildFurniture(
       s = raw + (nearest >= 0 ? 1 : -1) * (PALM_CLEARANCE - Math.abs(nearest))
     }
     const at = sampleOffsetLine(palmLine, s)
+    // Same rule as the lamps: nothing grows in a pier's gateway.
+    if (railGap?.(at.x, at.z)) continue
     const height = 8.6 + rng() * 5.4
     // Waterfront palms lean seaward. Bias the lean at the water but spread it
     // +/- 26 degrees and vary the angle, or the line looks stamped.

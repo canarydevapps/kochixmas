@@ -45,7 +45,16 @@ import {
   toWaterMetroFrame,
   waterMetroHeightAt,
 } from '../../src/world/marine/watermetro/waterMetroSite'
-import { waterMetroBudget } from '../../src/world/marine/watermetro/waterMetroGeometry'
+import {
+  FERRY_DOOR_WIDTH,
+  FERRY_DOOR_Z,
+  FERRY_DRAUGHT,
+  ferryParts,
+  waterMetroBudget,
+} from '../../src/world/marine/watermetro/waterMetroGeometry'
+import { merge } from '../../src/world/marine/jetty/jettyGeometry'
+import { readFileSync } from 'node:fs'
+import { Matrix4, Vector3 } from 'three'
 import { ISLAND_EXTENT } from '../../src/world/marine/island/islandSite'
 import { buildRibbon } from '../../src/world/marine/walkway/paving'
 import {
@@ -325,5 +334,83 @@ describe('the ferry and the budget', () => {
     expect(budget.bounds.minX).toBeGreaterThan(WATER_METRO_ROOT[0] - 1)
     expect(budget.bounds.maxX).toBeLessThan(WM_FERRY.x + WM_FERRY.beam / 2 + 1)
     expect(budget.bounds.maxY).toBeLessThan(8)
+  })
+})
+
+describe('the moored Kochi Water Metro ferry', () => {
+  /** The ferry's merged hull and cabin, placed in the world as the component places it at rest. */
+  const world = (() => {
+    const geometry = merge(ferryParts().structure)
+    const m = new Matrix4().makeRotationY(WM_FERRY.yaw).setPosition(WM_FERRY.x, WM_WATER_Y, WM_FERRY.z)
+    geometry.applyMatrix4(m)
+    geometry.computeBoundingBox()
+    const box = geometry.boundingBox!
+    const pos = geometry.getAttribute('position')
+    const local = merge(ferryParts().structure)
+    local.computeBoundingBox()
+    return { geometry, box, pos, local: local.boundingBox! }
+  })()
+
+  it('is the real boat: 24 m long, about 7 m in the beam', () => {
+    expect(WM_FERRY.length).toBe(24)
+    expect(WM_FERRY.beam).toBe(7)
+    // Measured off the geometry: bow to stern along +t (world z), beam across s (world x).
+    expect(world.local.max.z - world.local.min.z).toBeCloseTo(24, 1)
+    const beam = world.local.max.x - world.local.min.x
+    expect(beam).toBeGreaterThan(6.8)
+    expect(beam).toBeLessThan(7.5) // 7 m hull plus the fenders
+    // Bow north, along the pontoon.
+    const bow = new Vector3(0, 0, 1).applyAxisAngle(new Vector3(0, 1, 0), WM_FERRY.yaw)
+    expect(bow.z).toBeCloseTo(-1, 6)
+  })
+
+  it('sits AT the waterline: hulls in the water to their draught, decks clear of it', () => {
+    expect(world.box.min.y).toBeCloseTo(WM_WATER_Y - FERRY_DRAUGHT, 3)
+    expect(FERRY_DRAUGHT).toBeGreaterThan(0.6)
+    expect(FERRY_DRAUGHT).toBeLessThan(1.3)
+    // The bob is clamped to +-0.3 m, so the hull never lifts clear nor floods.
+    expect(FERRY_DRAUGHT).toBeGreaterThan(0.3 + 0.3)
+    // Not a skyscraper: wheelhouse mast under 7 m over the water.
+    expect(world.box.max.y - WM_WATER_Y).toBeLessThan(7)
+    expect(world.box.max.y - WM_WATER_Y).toBeGreaterThan(3.5)
+  })
+
+  it('lies alongside the pontoon without touching it, its roof or its piles', () => {
+    // World x is s + root (s due east). Nothing of the boat landward of the pontoon face.
+    const [faceX] = fromWaterMetroFrame(PONTOON_S1, 0)
+    expect(world.box.min.x).toBeGreaterThan(faceX + 0.3) // the pontoon's fenders are 0.24 m
+    expect(world.box.min.x).toBeLessThan(faceX + 1) // but alongside, not adrift
+    // Above the pontoon roof's eave level, the boat stays clear of its overhang (face + 0.6 m).
+    const eaveY = WM_PONTOON_Y + 3.0
+    for (let i = 0; i < world.pos.count; i += 1) {
+      if (world.pos.getY(i) < eaveY - 0.3) continue
+      expect(world.pos.getX(i)).toBeGreaterThan(faceX + 0.6 + 0.3)
+    }
+    // Lengthwise inside the pontoon, with a door opposite the gangway mouth.
+    const [, zN] = fromWaterMetroFrame(0, PONTOON_T1)
+    const [, zS] = fromWaterMetroFrame(0, PONTOON_T0)
+    expect(world.box.min.z).toBeGreaterThanOrEqual(zN - 1e-6)
+    expect(world.box.max.z).toBeLessThanOrEqual(zS + 1e-6)
+    const doorT = WM_FERRY.t + FERRY_DOOR_Z
+    expect(Math.abs(doorT)).toBeLessThan(FERRY_DOOR_WIDTH)
+    for (const pile of WM_PILES) {
+      const inPlan = pile.x > world.box.min.x - pile.r && pile.x < world.box.max.x + pile.r &&
+        pile.z > world.box.min.z - pile.r && pile.z < world.box.max.z + pile.r
+      expect(inPlan, `pile at (${pile.x.toFixed(1)}, ${pile.z.toFixed(1)})`).toBe(false)
+    }
+  })
+
+  it('is drawn in the game scene and on the aerial map, and nothing opaque lies over its waterline', () => {
+    const root = new URL('../../', import.meta.url)
+    const read = (f: string) => readFileSync(new URL(f, root), 'utf8')
+    expect(read('src/world/Scene.tsx')).toMatch(/<WaterMetroTerminal\b/)
+    expect(read('src/world/map/MapWorld.tsx')).toMatch(/<WaterMetroTerminal\b/)
+    const component = read('src/world/marine/watermetro/WaterMetroTerminal.tsx')
+    expect(component).toMatch(/geometry=\{built\.ferry\}/)
+    expect(component).toMatch(/geometry=\{built\.windows\}/)
+    // The terrain's horizon sea once lay 2.1 m above the real water and hid the hulls.
+    const sea = /const SEA_Y = (-?[\d.]+)/.exec(read('src/world/city/Terrain.tsx'))
+    expect(sea, 'Terrain SEA_Y').not.toBeNull()
+    expect(Number(sea![1])).toBeLessThan(WM_WATER_Y - 0.3)
   })
 })

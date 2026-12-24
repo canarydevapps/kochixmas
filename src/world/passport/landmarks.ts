@@ -104,8 +104,11 @@ const JETTY_OUT: Vec2 = (() => {
 
 /** A point on the palm promenade's centreline, between two of its vertices. */
 const PROMENADE: Vec2 = (() => {
-  const a = WALKWAY[2]
-  const b = WALKWAY[3]
+  // Counted from the BRIDGE end, which does not move: the south end grew a
+  // waterfront frontage and a corner (2026-12-24), and indexing from there
+  // would have walked this spot round onto the bend.
+  const a = WALKWAY[WALKWAY.length - 4]
+  const b = WALKWAY[WALKWAY.length - 3]
   const t = 0.5
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 })()

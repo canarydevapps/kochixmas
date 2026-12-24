@@ -34,8 +34,9 @@
 import type { Reflector } from './reflections'
 import {
   SHORE_DAMP_DISTANCE,
-  distanceToSegment,
+  distanceToShore,
   shoreDamping,
+  shoreSegments,
   waterHeightAt,
   waterSlopeAt,
   type Vec2,
@@ -56,6 +57,12 @@ export type WaterDatum = {
   shoreDamp: number
   /** The water polygons, world metres, so anything can ask "am I afloat?". */
   shape: readonly (readonly Vec2[])[]
+  /**
+   * The real banks (`shoreSegments`), when the mesh has them. Distance to bank
+   * is measured to these, exactly as the mesh's `aShore` is, so a seam between
+   * two polygons or an edge with no land behind it damps nothing.
+   */
+  banks?: Float64Array
 }
 
 const DEFAULT_DATUM: WaterDatum = {
@@ -95,17 +102,18 @@ export function waterDatum(): Readonly<WaterDatum> {
  * since the alternative sinks the whole fleet the moment the water unmounts.
  */
 export function distanceToBank(x: number, z: number): number {
-  let best = Infinity
-  for (const ring of datum.shape) {
-    const n = ring.length
-    for (let i = 0; i < n; i++) {
-      const a = ring[i]
-      const b = ring[(i + 1) % n]
-      const d = distanceToSegment(x, z, a[0], a[1], b[0], b[1])
-      if (d < best) best = d
-    }
+  return distanceToShore(datum.banks ?? seamlessBanks(datum.shape), x, z)
+}
+
+/** `shoreSegments` with no land test, built once per published shape. */
+const bankCache = new WeakMap<object, Float64Array>()
+function seamlessBanks(shape: WaterDatum['shape']): Float64Array {
+  let banks = bankCache.get(shape)
+  if (!banks) {
+    banks = shoreSegments(shape)
+    bankCache.set(shape, banks)
   }
-  return best
+  return banks
 }
 
 /** True when (x, z) is inside one of the published water polygons. */

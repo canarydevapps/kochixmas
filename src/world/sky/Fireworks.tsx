@@ -20,7 +20,7 @@ import { FIREWORK_BARGES, SHOW_FIRST_CUE, SHOW_LAST_CUE } from './show'
  * this component's group, and therefore the default local origin. If the mount
  * moves, pass `origin` — do not hard-code a second copy of this number.
  */
-import { TREE } from '../marine/composition'
+import { CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z, TREE } from '../marine/composition'
 /*
  * The water is 2.4 m BELOW the promenade, not level with it: the walkway's
  * walking surface is world y = 0 and the sea wall drops SEA_WALL_DROP to the
@@ -219,8 +219,11 @@ const sparkFragment = /* glsl */ `
       // rectangles deliberately INSIDE the real polygons — under-covering puts
       // no reflection where there is water, which nobody notices, while
       // over-covering puts a reflection on the grass, which everybody does.
+      // The canal's banks are read from the composition: this band used to
+      // be typed in at z -199..-173, the canal's seat before the bridge
+      // moved, and mirrored the show onto Party Side's grass.
       float channel = band(vGround.x, -300.0, 210.0, 10.0)
-                    * band(vGround.y, -199.0, -173.0, 5.0);
+                    * band(vGround.y, ${CHANNEL_NORTH_BANK_Z.toFixed(1)}, ${CHANNEL_SOUTH_BANK_Z.toFixed(1)}, 3.0);
       float open = band(vGround.x, 150.0, 560.0, 16.0)
                  * band(vGround.y, -430.0, 470.0, 16.0);
       mask = max(channel, open);

@@ -1,9 +1,8 @@
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
 import { Color, DoubleSide } from 'three'
-import { CHANNEL, OPEN_WATER, WALKWAY } from '../marine/composition'
-import { LAND_OUTER } from '../city/extent'
-import { FIELD_CENTRE, type Vec2 } from './groundField'
+import { WALKWAY } from '../marine/composition'
+import { type Vec2 } from './groundField'
 import {
   TUFT_FADE,
   TUFT_SPAN,
@@ -14,7 +13,7 @@ import {
   createScatterMaterial,
   toInstanced,
 } from './scatter'
-import { buildShoreBand, buildVerge, mergeBands } from './transitions'
+import { buildVerge, mergeBands } from './transitions'
 
 /**
  * Everything on the ground that only matters when you are standing on it.
@@ -25,8 +24,8 @@ import { buildShoreBand, buildVerge, mergeBands } from './transitions'
  * whether the ground is drawn.
  *
  * THREE DRAW CALLS, total:
- *   1  transition bands -- both promenade verges and every waterline, merged
- *                          into one buffer: 6,192 triangles, measured
+ *   1  transition bands -- both promenade verges, merged into one buffer
+ *                          (the wet-shore band is gone: see below)
  *   2  grass tufts      -- 3,136 instances, camera-wrapped in the vertex
  *                          shader: 37,632 triangles, ~25,200 of them alive
  *   3  litter           -- 240 instances: 480 triangles
@@ -43,26 +42,17 @@ export type GroundDetailProps = {
   grassColor: Color
 }
 
-/**
- * Only build shoreline within this far of the festival. See buildShoreBand.
- *
- * DERIVED from the land rather than the flat 300 it was. The backwaters run out
- * to x = 560 and z = 470, so most of their outline is shore nobody can reach
- * and most of this radius was spent deciding not to draw it. The land's own
- * bounding radius about `FIELD_CENTRE` is the exact answer: every metre of bank
- * that touches ground we build is inside it, and nothing beyond it is.
- *
- * NOT the land's shoreline itself, which is a different thing and deliberately
- * absent: a wet band along the new coast would be the right finishing touch,
- * but `buildShoreBand` decides which side of a ring the water is on from the
- * ring's WINDING, and every ring it has ever been given encloses its water
- * while `LAND_EDGE` excludes it. Handing it one of each without checking puts
- * the wet sand out on the water. Left for whoever confirms the winding.
+/*
+ * NO WET-SHORE BAND ANY MORE (2026-12-24). `buildShoreBand` laid a dark wet-sand
+ * strip at ground level (y = 0.03) along every waterline. The water has sat
+ * 2.4 m down at the foot of the sea wall since the canal rebuild, so the strip
+ * no longer met any water: it hung in mid-air over the canal, on the WATER side
+ * of the bank (the ring winding check put it there), and ran on with the
+ * canal's two bank lines straight out over the open water east and west of the
+ * land -- the dark lines across the water on the aerial map. The water shader's
+ * own contact shadow darkens the real banks, at the waterline, and stops where
+ * the land stops (`marine/water` `shoreSegments`).
  */
-const SHORE_RADIUS = Math.hypot(
-  Math.max(LAND_OUTER.maxX - FIELD_CENTRE[0], FIELD_CENTRE[0] - LAND_OUTER.minX),
-  Math.max(LAND_OUTER.maxZ - FIELD_CENTRE[1], FIELD_CENTRE[1] - LAND_OUTER.minZ),
-)
 
 export default function GroundDetail({ night, grassColor }: GroundDetailProps) {
   const build = useMemo(() => {
@@ -75,14 +65,7 @@ export default function GroundDetail({ night, grassColor }: GroundDetailProps) {
     // on, so these two calls are a mirror pair.
     const westVerge = buildVerge(path, 12, 'right')
     const eastVerge = buildVerge(path, 12, 'left')
-    const shore = buildShoreBand(
-      [
-        CHANNEL.map((p) => [p[0], p[1]] as Vec2),
-        OPEN_WATER.map((p) => [p[0], p[1]] as Vec2),
-      ],
-      { focus: FIELD_CENTRE, radius: SHORE_RADIUS },
-    )
-    const bands = mergeBands([westVerge, eastVerge, shore])
+    const bands = mergeBands([westVerge, eastVerge])
 
     const tufts = toInstanced(buildTuftGeometry(), buildTuftInstances())
     const litter = toInstanced(buildLitterGeometry(), buildLitterInstances())

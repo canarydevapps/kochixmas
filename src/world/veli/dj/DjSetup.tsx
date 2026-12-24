@@ -11,7 +11,8 @@ import {
 } from 'three'
 import Dj from './Dj'
 import { createBeatClock, DJ_SEED, type BeatClock } from './beat'
-import { RAIN_TREE_CENTRE, RIG_OFFSET_FROM_TREE, RIG_YAW, type Vec2 } from './danceZone'
+import { RAIN_TREE_CENTRE, RIG_OFFSET_FROM_TREE, RIG_YAW, STAGE, type Vec2 } from './danceZone'
+import { createSideScreenGeometry } from './megaStage'
 import {
   createDjLightRig,
   FIXTURE_COUNT,
@@ -22,7 +23,7 @@ import {
 import {
   BANNER_X,
   BANNER_Y,
-  buildRigGeometry,
+  buildStageGeometry,
   createBannerGeometry,
   createBannerTexture,
   createLedGeometry,
@@ -56,6 +57,12 @@ import { createVideoWall, WALL_CENTRE_Y, WALL_X } from './videoWall'
  * `RIG_FOOTPRINT` (rig-local x -2.4..2.6, z ±4.4), which the navigation layer
  * publishes as the crowd keep-out. The rig is wide where it needs to be by
  * cantilevering and flying, not by planting more feet.
+ *
+ * BIG STAGE (2026-12-24): everything below is now drawn at `STAGE.scale`
+ * inside a 36 x 15 m deck, a 27 m truss roof, PA towers, pit subs and a 40 m
+ * barrier (`megaStage.ts`), all merged into the SAME rig draw call; the DJ
+ * booth is life size on the deck. The only new draw call is the pair of side
+ * screens (one geometry, the wall's material): 16 colour-pass in all.
  *
  * DRAW CALLS — 15 colour-pass, 2 shadow-pass, 1 real light:
  *   1  merged rig: platform, console, subs, towers, header, wings, arrays,
@@ -102,7 +109,10 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
   const leds = useRef<Points>(null)
   const ledMaterial = useRef<ShaderMaterial>(null)
 
-  const rigGeometry = useMemo(() => buildRigGeometry(seed), [seed])
+  // BIG STAGE: the flown rig, the life-size booth and the stage shell, merged.
+  const rigGeometry = useMemo(() => buildStageGeometry(seed), [seed])
+  // The two side screens: one geometry, the wall's own material.
+  const sideScreens = useMemo(() => createSideScreenGeometry(), [])
 
   const lightRig = useMemo(() => createDjLightRig(seed + 1), [seed])
   const videoWall = useMemo(() => createVideoWall(), [])
@@ -189,7 +199,7 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
     }
   }, [])
 
-  const ledGeometry = useMemo(() => createLedGeometry(seed + 3), [seed])
+  const ledGeometry = useMemo(() => createLedGeometry(seed + 3, { stage: true }), [seed])
   const ledUniforms = useMemo(
     () => ({
       uTime: { value: 0 },
@@ -208,10 +218,11 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
       banner.material.dispose()
       banner.texture.dispose()
       ledGeometry.dispose()
+      sideScreens.dispose()
       lightRig.dispose()
       videoWall.dispose()
     },
-    [rigGeometry, rigMaterial, banner, ledGeometry, lightRig, videoWall],
+    [rigGeometry, rigMaterial, banner, ledGeometry, sideScreens, lightRig, videoWall],
   )
 
   useFrame((state) => {
@@ -256,6 +267,13 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
 
   return (
     <group>
+    {/*
+      BIG STAGE: the whole rig -- structure, wall, LEDs and every light -- in
+      one group at STAGE.scale. The life-size booth is merged into the rig
+      geometry already divided by the scale; the DJ and the key light are
+      placed outside this group, at life size, by their own positions.
+    */}
+    <group scale={STAGE.scale}>
       <mesh geometry={rigGeometry} material={rigMaterial} castShadow receiveShadow />
       <mesh
         geometry={banner.geometry}
@@ -310,9 +328,18 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
         its colour from whichever gels are lit, so the DJ's face and the first few
         rows genuinely change colour with the set. Everything else is emissive.
       */}
+    </group>
+
+      {/* The side screens: unscaled, on the wall's own material. */}
+      <mesh geometry={sideScreens} material={videoWall.mesh.material} frustumCulled={false} />
+
       <pointLight
         ref={keyLight}
-        position={[KEY_LIGHT.position[0], KEY_LIGHT.position[1], KEY_LIGHT.position[2]]}
+        position={[
+          KEY_LIGHT.position[0] + STAGE.boothForward,
+          KEY_LIGHT.position[1] + STAGE.deckTop,
+          KEY_LIGHT.position[2],
+        ]}
         distance={KEY_LIGHT.distance}
         decay={KEY_LIGHT.decay}
         color={KEY_LIGHT.color}
@@ -378,7 +405,8 @@ export function VeliDj({
   const content = (
     <>
       <DjSetup night={night} phase={phase} clock={clock} seed={seed} />
-      <group position={[DJ_STAND_X, DECK, 0]}>
+      {/* BIG STAGE: on the life-size booth, centre-front of the deck. */}
+      <group position={[STAGE.boothForward + DJ_STAND_X, STAGE.deckTop + DECK, 0]}>
         <Dj night={night} phase={phase} clock={clock} seed={seed + 11} />
       </group>
     </>

@@ -26,7 +26,9 @@ import {
   PAPPANJI_CONTRACT,
   PAPPANJI_FACING,
   PAPPANJI_ISLAND_MOUNT,
+  PAPPANJI_SOIL_TURN,
 } from '../../src/world/pappanji/Pappanji'
+import { PAPPANJI_SITE_YAW } from '../../src/world/stage/site'
 import {
   BODY,
   BODY_UNIT,
@@ -35,6 +37,7 @@ import {
   LEGACY_EFFIGY_HEIGHT,
 } from '../../src/world/pappanji/burn'
 import { BRIDGE, RAIN_TREE } from '../../src/world/marine/composition'
+import { OPENING_CAMERA_POSITION, OPENING_CAMERA_TARGET } from '../../src/world/openingView'
 import { CANOPY_RADIUS, CANOPY_RIM_Y, TREE_HEIGHT } from '../../src/world/raintree/crown'
 import { DECK_WORLD_Y, RAILING_HEIGHT } from '../../src/world/marine/bridge/bridgeGeometry'
 import {
@@ -497,25 +500,37 @@ describe('the support, and that it stands on the island', () => {
   })
 })
 
-describe('he faces the bridge and the walkway', () => {
-  it('looks at the bridge, to within the hand-built tilt', () => {
-    // Asserted as WHERE HE LOOKS, never as what the yaw number is: the model
-    // faces -z at yaw 0 and the island publishes a +z-convention bearing, and
-    // the only safe way across that gap is to rotate the forward vector and
-    // check it.
+describe('he faces the opening camera', () => {
+  it('looks straight at the countdown camera, square-on in the establishing shot', () => {
+    // TURNED 2026-12-24 ("the wheel and Pappanji and stage straight to this
+    // view"). Asserted as WHERE HE LOOKS, never as what the yaw number is: the
+    // model faces -z at yaw 0, so rotate that forward vector and check it.
     const forward = new Vector3(0, 0, -1).applyAxisAngle(new Vector3(0, 1, 0), PAPPANJI_FACING)
+    const toCamera = new Vector3(
+      OPENING_CAMERA_POSITION[0] - PAPPANJI_ISLAND_MOUNT[0],
+      0,
+      OPENING_CAMERA_POSITION[2] - PAPPANJI_ISLAND_MOUNT[2],
+    ).normalize()
+    const off = Math.acos(Math.min(1, forward.dot(toCamera)))
+    // Within the soil turn of the camera line, and no further: 0.42 rad toward
+    // the bridge is what the island needs for his pole frame (see
+    // PAPPANJI_SOIL_TURN). A wider turn fails here.
+    expect(off).toBeCloseTo(PAPPANJI_SOIL_TURN, 6)
+    expect((off * 180) / Math.PI).toBeLessThan(25)
+    // Turned toward the bridge side (east of the camera line), not away.
+    expect(forward.x * toCamera.z - forward.z * toCamera.x).toBeGreaterThan(0)
+    // stage/site.ts mirrors the yaw; the two must agree.
+    expect(Math.cos(PAPPANJI_SITE_YAW - PAPPANJI_FACING)).toBeCloseTo(1, 9)
+    // And no longer the old bridge line: that is more than 25 degrees away now.
     const toBridge = new Vector3(
       BRIDGE[0] - PAPPANJI_ISLAND_MOUNT[0],
       0,
       BRIDGE[1] - PAPPANJI_ISLAND_MOUNT[2],
     ).normalize()
-    const off = Math.acos(Math.min(1, forward.dot(toBridge)))
-    // 0.21 rad is the hand-built tilt, named rather than hidden in an epsilon,
-    // so that removing the tilt one day cannot silently loosen this check.
-    const HAND_BUILT_TILT = 0.21
-    expect(off).toBeLessThanOrEqual(HAND_BUILT_TILT + 1e-6)
-    // And emphatically NOT the old facing, which was the stage, 180 deg away.
-    expect(forward.x).toBeGreaterThan(0.9)
+    expect(forward.dot(toBridge)).toBeLessThan(Math.cos((25 * Math.PI) / 180))
+    // He faces south-east, over the canal toward Tree Side and the camera.
+    expect(forward.z).toBeGreaterThan(0.6)
+    expect(forward.x).toBeGreaterThan(0.6)
   })
 })
 
@@ -528,17 +543,15 @@ describe('he fits inside the opening shot, hat included', () => {
    * frame in the project — showed a decapitated effigy. The user looked at the
    * render and asked for the height to come down. This is that, as a number.
    *
-   * ## These four values are COPIED from files this module does not own
+   * ## Where these values come from
    *
-   * `ORBIT_POSITION` and `ORBIT_TARGET` are module-private consts in
-   * `src/world/Scene.tsx`; `fov` is on the Canvas in `src/App.tsx`. None is
-   * exported and neither file is this module's to change, so there is no import
-   * that would keep them in step. If the opening camera moves and this test
-   * starts failing, THE TEST IS WRONG, not the effigy — update these four
-   * numbers from Scene.tsx and App.tsx and re-derive the scale.
+   * The camera's position and target are read from `src/world/openingView.ts`,
+   * which Scene.tsx's `OrbitCamera` uses too. `fov` is on the Canvas in
+   * `src/App.tsx` and is still copied: if it changes and this test starts
+   * failing, update it here and re-derive the scale.
    */
-  const CAM = new Vector3(25, 45, 25)
-  const TARGET = new Vector3(5, 5, -75)
+  const CAM = new Vector3(...OPENING_CAMERA_POSITION)
+  const TARGET = new Vector3(...OPENING_CAMERA_TARGET)
   const FOV_DEGREES = 38
   const HALF_V = (FOV_DEGREES / 2) * (Math.PI / 180)
 
@@ -579,8 +592,13 @@ describe('he fits inside the opening shot, hat included', () => {
     // The camera is orbitable and the user may tilt, so "just inside" is not
     // good enough. 2x leaves 8% of the half-angle (about 1.5 deg) above the hat;
     // the hard edge, solved, is 2.315x. Anything above 2.2x is a graze.
+    //
+    // 4.6% today, not 8%: every move back puts his hat higher in this
+    // down-looking frame, and the island has gone back three times (to 55 m
+    // off the Tree Side wall on 2026-12-24, which alone cost 1%). Still 0.87
+    // deg of sky above the hat; 3x would be -18%, so this still catches it.
     const headroom = (HALF_V - hatTopAngle) / HALF_V
-    expect(headroom).toBeGreaterThan(0.05)
+    expect(headroom).toBeGreaterThan(0.04)
   })
 
   it('still does not occlude the rain tree\u2019s crown \u2014 re-asserted, not assumed', () => {

@@ -27,7 +27,13 @@
  * of each land, a few metres inside the land's guaranteed ground, and ends a
  * hand's width from the water at both ends; the water closes the loop. So the
  * bridge landings and the jetty sit inside their land with nothing to pass
- * through, and the one gate is where the promenade runs out to the south.
+ * through.
+ *
+ * TREE SIDE HAS ONE DRY SIDE NOW, not two (2026-12-24). Its empty south end
+ * was cut away and the promenade turned the corner to run along the new south
+ * shore, so its fence is the west run alone, canal to frontage water, and
+ * there is no gate: the old one stood where the promenade ran out to the
+ * south, and the promenade no longer runs out anywhere.
  *
  * SIZE IS ONE NUMBER PER SIDE: `FENCE_SIZE` below, metres in from the edge of
  * the guaranteed land (`city/extent.LAND_CORE`). Raise a number and that side
@@ -72,9 +78,17 @@ export type FenceLandId = 'treeSide' | 'partySide'
  * (an inset of about 20 starts to reach them); on Party Side's north, the
  * back of the DJ rig at z = -228 (about 10).
  */
-export const FENCE_SIZE: Readonly<Record<FenceLandId, { readonly west: number; readonly end: number }>> = {
-  /** `end` is the SOUTH side here, past the promenade's far end. */
-  treeSide: { west: 3.5, end: 3.5 },
+export const FENCE_SIZE: Readonly<Record<FenceLandId, { readonly west: number; readonly end: number | null }>> = {
+  /**
+   * `end` is null: Tree Side has NO south run any more. The owner cut the empty
+   * south end of the land and the promenade now turns the corner along the new
+   * south shore (`composition.WALKWAY`'s south frontage), so that side is
+   * water like the east. The west run comes straight down from the canal to
+   * the frontage's water, 12.5 m west of the frontage's end, and the water
+   * closes the loop on three sides. No gate: there is no longer a promenade
+   * running out of the land to the south for one to line up with.
+   */
+  treeSide: { west: 3.5, end: null },
   /** `end` is the NORTH side here, behind the DJ stage. */
   partySide: { west: 3.5, end: 3.5 },
 }
@@ -411,24 +425,42 @@ function inwardNormals(posts: readonly FencePost[], side: 1 | -1): Vec2[] {
 function buildLand(
   id: FenceLandId,
   westX: number,
-  endZ: number,
+  /**
+   * The far side's line, or null for a land whose far side is water: then the
+   * fence is the west run alone, from the canal straight on to that water.
+   */
+  endZ: number | null,
   /** +1 if the far side runs down-frame of the canal (Tree Side), -1 if up. */
   away: 1 | -1,
   gates: readonly GateSpec[],
   rng: () => number,
 ): FenceLand {
-  const c: Vec2 = [westX, endZ]
-  // The west run goes from the corner back towards the canal; the end run
-  // from the corner east to the open water.
-  const west: Leg = { corner: c, out: [0, -away], inward: [1, 0] }
-  const end: Leg = { corner: c, out: [1, 0], inward: [0, -away] }
+  let bends: Vec2[]
+  if (endZ === null) {
+    // One run, water to water. It is laid out from the middle of the dry
+    // stretch both ways, so each half meets its water head on exactly as a
+    // cornered run does.
+    const bankZ = away === 1 ? CHANNEL_SOUTH_BANK_Z : CHANNEL_NORTH_BANK_Z
+    const dry: Vec2 = [westX, bankZ + away]
+    const far = marchToWater(dry, [0, away])
+    const mid: Vec2 = [westX, (bankZ + far[1]) / 2]
+    const toCanal = runToWater({ corner: mid, out: [0, -away], inward: [1, 0] }, 0, rng).reverse()
+    const toFar = runToWater({ corner: mid, out: [0, away], inward: [1, 0] }, 0, rng)
+    bends = [...toCanal, ...toFar.slice(1)]
+  } else {
+    const c: Vec2 = [westX, endZ]
+    // The west run goes from the corner back towards the canal; the end run
+    // from the corner east to the open water.
+    const west: Leg = { corner: c, out: [0, -away], inward: [1, 0] }
+    const end: Leg = { corner: c, out: [1, 0], inward: [0, -away] }
 
-  const chamferWest = 9 + rng() * 9
-  const chamferEnd = 9 + rng() * 9
-  const westRun = runToWater(west, chamferWest, rng).reverse()
-  const bend = corner(west, end, chamferWest, chamferEnd, rng)
-  const endRun = runToWater(end, chamferEnd, rng)
-  const bends = [...westRun, ...bend, ...endRun]
+    const chamferWest = 9 + rng() * 9
+    const chamferEnd = 9 + rng() * 9
+    const westRun = runToWater(west, chamferWest, rng).reverse()
+    const bend = corner(west, end, chamferWest, chamferEnd, rng)
+    const endRun = runToWater(end, chamferEnd, rng)
+    bends = [...westRun, ...bend, ...endRun]
+  }
 
   const { posts, open, gates: fenceGates } = plant(bends, gates, rng)
 
@@ -462,28 +494,34 @@ function buildLand(
   return { id, posts, open, gates: fenceGates, inward, endReach, enclosure }
 }
 
-/** Where the promenade runs out to the south: the main entrance lines up on it. */
-export const PROMENADE_SOUTH_END: Vec2 = [WALKWAY[0][0], WALKWAY[0][1]]
+/**
+ * The west end of the promenade's south frontage (`composition.WALKWAY[0]`):
+ * the walkway now starts here and runs east along the new south shore. The
+ * Tree Side fence comes down to the water west of it.
+ */
+export const PROMENADE_WEST_END: Vec2 = [WALKWAY[0][0], WALKWAY[0][1]]
 
 function buildFence(): Record<FenceLandId, FenceLand> {
-  const rng = createRng(FENCE_SEED)
-  // Tree Side: south of the canal, so its far side is LAND_CORE's south edge.
+  // One stream per land, so re-laying one fence never re-shuffles the other's
+  // wobble.
+  const treeEnd = FENCE_SIZE.treeSide.end
+  const partyEnd = FENCE_SIZE.partySide.end
+  // Tree Side: south of the canal. Its far side is water now (see FENCE_SIZE).
   const tree = buildLand(
     'treeSide',
     LAND_CORE.minX + FENCE_SIZE.treeSide.west,
-    LAND_CORE.maxZ - FENCE_SIZE.treeSide.end,
+    treeEnd === null ? null : LAND_CORE.maxZ - treeEnd,
     1,
-    // The main entrance, straight down the promenade's line from its south end.
-    [{ id: 'promenade', connection: [PROMENADE_SOUTH_END[0], LAND_CORE.maxZ] }],
-    rng,
+    [],
+    createRng(FENCE_SEED),
   )
   const party = buildLand(
     'partySide',
     LAND_CORE.minX + FENCE_SIZE.partySide.west,
-    LAND_CORE.minZ + FENCE_SIZE.partySide.end,
+    partyEnd === null ? null : LAND_CORE.minZ + partyEnd,
     -1,
     [],
-    rng,
+    createRng(FENCE_SEED + 3),
   )
   return { treeSide: tree, partySide: party }
 }

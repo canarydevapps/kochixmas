@@ -3,6 +3,7 @@ import { BufferAttribute, BufferGeometry, Color, DoubleSide, ShapeUtils, Vector2
 import GroundDetail from '../detail/GroundDetail'
 import { createGroundMaterial } from '../detail/groundShader'
 import { LAND_CENTRE, LAND_EDGE, LAND_OUTER } from './extent'
+import { SOUTH_SHORE_Z } from '../marine/composition'
 import {
   clipPolygonToBounds,
   clipPolygonToSquare,
@@ -54,7 +55,16 @@ import type { Center, Ring } from './layoutData'
  * below is the same order the heights encoded -- larger offset is further from
  * the eye -- and anything another module draws at y = 0 now beats all of it.
  */
-const SEA_Y = -0.3
+/*
+ * The horizon sea sits UNDER the real water (`Backwaters`, mounted at -2.4 =
+ * -SEA_WALL_DROP), not 0.3 m under the paving. At -0.3 it was a lid 2.1 m over
+ * the backwaters wherever the ground fill has a water hole: it hid the live
+ * water mesh, the floating pontoon (-1.55), the lower half of the gangway and
+ * every boat hull below -0.3 (2026-12-24, "put luxury boat here": the luxury
+ * jetty's pontoon showed as railings on flat blue). -2.4 less the swell bound
+ * and a margin, so the backwaters always win where the two overlap.
+ */
+const SEA_Y = -2.75
 const GROUND_Y = 0
 const AREA_Y = 0
 const WATER_Y = 0
@@ -240,6 +250,58 @@ const seaSpan =
     Math.max(LAND_OUTER.maxX - LAND_OUTER.minX, LAND_OUTER.maxZ - LAND_OUTER.minZ)) /
   2
 
+/**
+ * The box the surveyed sand/grass/pitch fills are clipped to: the land, but
+ * stopping at the south frontage's water. The land rectangle runs on past it
+ * (the margin is cut away by the `OPEN_WATER` hole), and without this a
+ * surveyed park polygon was drawn as a slanted patch of grass floating on the
+ * water there (2026-12-24, "remove this land also").
+ */
+const SURVEY_BOUNDS = { ...LAND_OUTER, maxZ: Math.min(LAND_OUTER.maxZ, SOUTH_SHORE_Z) }
+
+/**
+ * True when a surveyed water polygon lies wholly inside the composed water
+ * (`waterHoles`), which `Backwaters` already draws 2.4 m lower with its own
+ * shader. Such a polygon drawn flat at y = 0 is a slab of painted water over
+ * the real water: with the horizon sea no longer a lid at -0.3 it showed as a
+ * dark 15 m bar down the open water east of the promenade (x 117..132).
+ * Every vertex and the centroid must be inside (or within half a metre of) a
+ * hole, so a pond or a shore run that is not composed water is kept.
+ */
+function insideWaterHoles(ring: Ring, holes: readonly Ring[]): boolean {
+  const inRing = (h: Ring, x: number, z: number) => {
+    let inside = false
+    for (let i = 0, j = h.length - 1; i < h.length; j = i++) {
+      const a = h[i]
+      const b = h[j]
+      if (a[1] > z !== b[1] > z && x < ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1] || 1e-12) + a[0]) {
+        inside = !inside
+      }
+    }
+    return inside
+  }
+  const nearEdge = (h: Ring, x: number, z: number) => {
+    for (let i = 0, j = h.length - 1; i < h.length; j = i++) {
+      const ax = h[j][0]
+      const az = h[j][1]
+      const dx = h[i][0] - ax
+      const dz = h[i][1] - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+      if (Math.hypot(x - (ax + t * dx), z - (az + t * dz)) < 0.5) return true
+    }
+    return false
+  }
+  const wet = (x: number, z: number) => holes.some((h) => inRing(h, x, z) || nearEdge(h, x, z))
+  let cx = 0
+  let cz = 0
+  for (const p of ring) {
+    if (!wet(p[0], p[1])) return false
+    cx += p[0] / ring.length
+    cz += p[1] / ring.length
+  }
+  return wet(cx, cz)
+}
+
 export default function Terrain({ night, radius, center, waterHoles }: TerrainProps) {
   const [centerX, centerZ] = center
 
@@ -277,7 +339,7 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
      * square used to be the outer bound of both, and it is not any more.
      */
     const toLand = (points: Ring) =>
-      clipPolygonToBounds(clipPolygonToSquare(points, origin, radius), LAND_OUTER)
+      clipPolygonToBounds(clipPolygonToSquare(points, origin, radius), SURVEY_BOUNDS)
 
     for (const area of getAreas()) {
       const surface = AREA_SURFACE[area.kind] ?? 'skip'
@@ -305,7 +367,7 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
     // from the Parade Ground drowns 63 of Vypin's surveyed buildings.
     const reclaimed: Ring[] = []
     for (const patch of getLandPatches(origin, radius)) {
-      const clipped = clipPolygonToBounds(patch, LAND_OUTER)
+      const clipped = clipPolygonToBounds(patch, SURVEY_BOUNDS)
       if (clipped.length >= 3) reclaimed.push(clipped)
     }
 
@@ -324,7 +386,12 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
       sand: toGeometry(buildFill(sand, AREA_Y)),
       grass: toGeometry(buildFill(grass, AREA_Y)),
       pitch: toGeometry(buildFill(pitch, AREA_Y)),
-      water: toGeometry(buildFill(water, WATER_Y)),
+      water: toGeometry(
+        buildFill(
+          waterHoles ? water.filter((ring) => !insideWaterHoles(ring, waterHoles)) : water,
+          WATER_Y,
+        ),
+      ),
       reclaimed: toGeometry(buildFill(reclaimed, RECLAIMED_Y)),
     }
   }, [radius, centerX, centerZ, waterHoles])
@@ -375,6 +442,12 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
       // below every land surface, and that contrast is the only thing that
       // makes a shoreline legible. Darkening it at night erased the coast.
       water: new Color('#36718c'),
+      // The horizon sea beyond the composed water. Now that it lies under the
+      // backwaters instead of over them, it meets their shader at the edge of
+      // `OPEN_WATER` / `CHANNEL`; by day it is matched to that shader's lit
+      // colour (measured on the aerial map: 81,151,174 against 82,152,175) so
+      // the seam does not read as a second sea. Night keeps the old value.
+      sea: new Color('#5ba2b8').lerp(new Color('#36718c'), night),
     }),
     [night],
   )
@@ -450,7 +523,7 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
       >
         <planeGeometry args={[seaSpan, seaSpan]} />
         <meshStandardMaterial
-          color={colors.water}
+          color={colors.sea}
           roughness={0.35}
           metalness={0.15}
           polygonOffset

@@ -57,6 +57,7 @@
  */
 
 import { CHANNEL_SOUTH_BANK_Z, ISLAND_CENTRE, TREE } from '../marine/composition'
+import { bearingToOpeningCamera } from '../openingView'
 
 /**
  * Veli Ground in the Veli frame — the point Scene.tsx's group offset maps onto
@@ -85,8 +86,9 @@ function fromTree(east: number, north: number): readonly [number, number] {
 
 /**
  * Where the Pappanji stands: ON THE CROWN of his soil island, `ISLAND_CENTRE`
- * converted into the Veli frame — world (-16, -162.5), 6 m east and 71.5 m north
- * of the tree.
+ * converted into the Veli frame — world (-70, -178), grid E7 on the aerial
+ * map, 33 m north of the Tree Side wall (`ISLAND_SETBACK`). Moved there from
+ * (-24, -200) on 2026-12-24 ("move pappanji to E7").
  *
  * MOVED 2026-12-24, with the island, "some back, in water itself, but well
  * back": it was fromTree(6, 65), world (-16, -156), 2 m down-frame of the old
@@ -98,8 +100,22 @@ export const PAPPANJI_SITE: readonly [number, number] = fromTree(
 )
 
 /**
- * Where the stage stands, in WORLD metres: (-69, -235), on Party Side — the
+ * Where the stage stands, in WORLD metres: (-84, -247.5), on Party Side — the
  * land north of the canal, over the bridge — north-west of the Pappanji's bay.
+ *
+ * NUDGED 15 m WEST 2026-12-24, from (-69, -247.5), when the deck turned 20
+ * degrees east to face the opening camera (`STAGE_SITE_YAW`): the turned
+ * audience swings its east edge toward the giant wheel plot in F4, whose wheel
+ * now also faces that camera and so lies nearly east-west across the cell.
+ * At -69 the two overlapped wherever the plot stood in F4; at -84 the plot
+ * keeps F4 with 2 m to spare. The audience still stops short of the bay and
+ * clears the club effigies (`stageSite.test.ts`).
+ *
+ * MOVED 12.5 m NORTH 2026-12-24 with the island, which went the same 12.5 m
+ * further back into a deeper bay: left at (-69, -235) its audience would have
+ * reached the new bay's west shore (0.0 m). Moved together, the deck keeps the
+ * same 65 m to the figure and the same bearing, and the crowd stops 7 m short
+ * of the water.
  *
  * NUDGED 2026-12-24 from (-50, -221) when the Pappanji moved 25 m back into a
  * bay cut into Party Side: the old audience box ran 43 m straight into the new
@@ -126,7 +142,7 @@ export const PAPPANJI_SITE: readonly [number, number] = fromTree(
  * club effigies on that bank. `stageSite.test.ts` checks deck and audience
  * against water, fence, every solid, the DJ's ground and the club effigies.
  */
-export const STAGE_WORLD: readonly [number, number] = [-69, -235]
+export const STAGE_WORLD: readonly [number, number] = [-84, -247.5]
 
 /** `STAGE_WORLD` in the Veli frame the stage group is mounted in. */
 export const STAGE_SITE: readonly [number, number] = [
@@ -135,32 +151,41 @@ export const STAGE_SITE: readonly [number, number] = [
 ]
 
 /**
- * The stage's yaw, solved so the deck faces the effigy's island rather than
- * typed in. Read from the island's own published centre (`ISLAND_CENTRE`, which
- * is where `marine/island.EFFIGY_STANCE` stands him) in world metres, so moving
- * the island turns the stage with it.
+ * The stage's yaw, solved so the deck faces the OPENING CAMERA (2026-12-24,
+ * the owner on the countdown screenshot: "the wheel and Pappanji and stage
+ * straight to this view, like a slight rotate, for the best viewing angle").
+ * Read from `openingView.ts`, so moving the camera turns the stage with it.
+ *
+ * It used to be solved to face the effigy's island (bearing -0.8 deg, due
+ * south). The camera is south-south-east of the deck, so this is a 20 degree
+ * turn east: the deck is square-on in the establishing shot and the audience
+ * still faces south, over the island's bay, toward the canal.
  *
  * `atan2(forward.x, forward.z)` — the same convention as `STAGE_YAW` in
  * `audienceZones.ts`, where the deck model is built facing +z at yaw 0.
  */
-export const STAGE_SITE_YAW: number = Math.atan2(
-  ISLAND_CENTRE[0] - STAGE_WORLD[0],
-  ISLAND_CENTRE[1] - STAGE_WORLD[1],
-)
+export const STAGE_SITE_YAW: number = bearingToOpeningCamera(STAGE_WORLD[0], STAGE_WORLD[1])
 
 /**
- * The effigy's yaw, solved so he faces the stage — which is to say, faces the
- * crowd, with the water and the fireworks behind him.
+ * How far the effigy turns off the camera line, toward the bridge, so his
+ * pole frame and back strut stay on the island's soil. Mirrors
+ * `pappanji/Pappanji.PAPPANJI_SOIL_TURN` (that module imports this one, so it
+ * cannot be imported back); `pappanji.test.ts` holds the two equal.
+ */
+const PAPPANJI_SOIL_TURN = 0.42
+
+/**
+ * The effigy's yaw, in the effigy model's convention: he faces the OPENING
+ * CAMERA (24 degrees off it toward the bridge, for the soil), the same as `pappanji/Pappanji.PAPPANJI_FACING`, which is what the
+ * figure is actually rendered with.
  *
  * `atan2(-forward.x, -forward.z)`, because the effigy model is built facing -z
  * at yaw 0 (see `PAPPANJI_FACING`), the opposite convention to the stage. The
  * two are kept apart deliberately: silently flipping one model's forward axis
  * to match the other is how a 16 m figure ends up with its back to everybody.
  */
-export const PAPPANJI_SITE_YAW: number = Math.atan2(
-  -(STAGE_SITE[0] - PAPPANJI_SITE[0]),
-  -(STAGE_SITE[1] - PAPPANJI_SITE[1]),
-)
+export const PAPPANJI_SITE_YAW: number =
+  bearingToOpeningCamera(ISLAND_CENTRE[0], ISLAND_CENTRE[1]) + Math.PI + PAPPANJI_SOIL_TURN
 
 /** Metres from the deck centre to the effigy. Checked by the test suite. */
 export const STAGE_TO_EFFIGY: number = Math.hypot(
@@ -234,18 +259,26 @@ export const CHANNEL_BANK_Z = CHANNEL_SOUTH_BANK_Z
  * the water at z = -184 with the same spacing as before — the Tree Side bank is
  * where the burn crowd, the wish box and the stage audience already stand.
  *
+ * MOVED 2026-12-24, again: the west-lawn one stood at world (-98, -66), and the
+ * rain tree's move to (-85.9, -94) brought its bazaar ring and lane over it
+ * (stalls out to x -104.5..-73.9, z -111.6..-61.8). It now stands at world
+ * (-94, -30), the middle of the open south-west lawn: 32 m south of the
+ * bazaar's furthest stall, 64 m from the trunk (30 m past the crown), 37 m in
+ * from the west fence, 38 m north of the south frontage's paving and 50 m from
+ * its nearest neighbour.
+ *
  * Eight rather than eighty because this world is 230 m across and these are the
  * ones you would actually walk past. Each still catches on its own schedule, so
  * the big one burns and little ones go up all round it over the next minute,
  * which is the thing people describe about the real night.
  */
 export const CLUB_SITES: readonly (readonly [number, number])[] = [
-  fromTree(-78, 31), // Tree Side, west, by the canal bank
-  fromTree(-87, 93), // Party Side bank, far west — world (-109, -184)
-  fromTree(-36, 93), // Party Side bank, west of the effigy — world (-58, -184)
-  fromTree(26, 93), // Party Side bank, east of the effigy — world (4, -184)
+  fromTree(-93, 41), // Tree Side, west, by the canal bank -- world (-115, -132), 18 m north-west of where it was (-100, -122), which the rain tree's move to D10 (2026-12-24) put inside its stall ring
+  fromTree(-84, 93), // Party Side bank, far west — world (-106, -184); 3 m east (2026-12-24) so its disc clears the west fence, which shifted when the stage went north
+  fromTree(-8, 93), // Party Side bank, east of the effigy's bay — world (-30, -184); was (-58, -184), which the bay cut for the island's move to E7 (2026-12-24) swallowed, so it went 28 m east onto the old bay's filled-in ground
+  fromTree(26, 93), // Party Side bank, further east — world (4, -184)
   fromTree(14, 33), // north-west corner of the park fence
-  fromTree(-76, -25), // Tree Side, west lawn (where the main stage stood)
+  fromTree(-72, -61), // Tree Side, south-west lawn — world (-94, -30); off the west lawn (2026-12-24), where the moved tree's bazaar now stands
   fromTree(-24, -47), // south of the tree, outside the stall ring
   fromTree(16, -51), // south-east, by the park entrance
 ]

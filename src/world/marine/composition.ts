@@ -42,21 +42,64 @@ export const TREE: readonly [number, number] = [-22, -91]
  * `TREE` above is now the ANCHOR of the Veli frame -- the point every module
  * built in the old survey frame (park, maidan, stage, clubs, DJ, fence, land)
  * is carried by -- and it no longer says where the trunk is. The client asked
- * for the big tree "some left of the image": the opening camera looks north
- * with +x to the right of frame, so left is -x, and the tree moved 30 m due
- * west onto the open west ground. Only the tree and what belongs to it (its
+ * for the big tree "some left of the image" (it went 30 m west to -52, -91),
+ * then picked spots on the aerial map (`?view=map`): D11, then D10, world
+ * (-88, -108), on the open west ground. Only the tree and what belongs to it (its
  * lights, the stall ring and lane, the resolution stars, its collider, its
  * crowd ring, the passport and photo spots) follow this; nothing else does.
  *
  * Read `RAIN_TREE` for the trunk in world metres, never `TREE`.
  */
-export const RAIN_TREE_SHIFT: readonly [number, number] = [-30, 0]
+/** The rain tree's trunk, world metres: the client's own point off the map. */
+export const RAIN_TREE: readonly [number, number] = [-88, -108]
 
-/** The rain tree's trunk, world metres. See `RAIN_TREE_SHIFT`. */
-export const RAIN_TREE: readonly [number, number] = [
-  TREE[0] + RAIN_TREE_SHIFT[0],
-  TREE[1] + RAIN_TREE_SHIFT[1],
+/** `RAIN_TREE` less `TREE`: about (-63.9, -3.0). Derived, so the two agree. */
+export const RAIN_TREE_SHIFT: readonly [number, number] = [
+  RAIN_TREE[0] - TREE[0],
+  RAIN_TREE[1] - TREE[1],
 ]
+
+/**
+ * The south frontage's corner: a 20 m-radius arc about (30.93, -6), from due
+ * east along z = 14 round to the old promenade line.
+ *
+ * WAS ten hand-typed chords of 9 degrees, ending at (50.93, -6). Two faults,
+ * both measured by `geometry.test.ts` as an 8.7 mm mitre flare against its
+ * 5 mm limit:
+ *
+ *   - The walkway builder fillets EVERY vertex at its own 8.1 m minimum
+ *     radius, so a 9 degree vertex became a 1.3 m arc of 8.1 m radius with
+ *     straight chord between: the 20 m corner was really ten sharp 8.1 m
+ *     kinks, each turning 7.8 degrees inside one 1.1 m station.
+ *   - The arc stopped at angle 0, pointing due north, but the old line it
+ *     joins runs 1 in 15 west of north (x = 52 + (z - 10) / 15). That left a
+ *     3.8 degree kink at the join, filleted at 8.1 m as well.
+ *
+ * So the arc is cut into SOUTH_CORNER_CHORDS chords of ~3 degrees, fine enough
+ * that a station never takes more than a sliver of a fillet, and runs on to
+ * the old line's own heading (atan(1/15) past north), where the next leg to
+ * (48, -50) leaves it tangent to within 0.05 degrees. The end point sits 4 cm
+ * off the old line, because the 20 m circle about this centre misses being
+ * tangent to it by that much; nothing else about the route moves. Measured
+ * over every station phase, the worst flare is 2.3 mm.
+ */
+const SOUTH_CORNER_CHORDS = 30
+const SOUTH_CORNER_CENTRE = [30.93, -6] as const
+const SOUTH_CORNER_RADIUS = 20
+
+function southCornerArc(): (readonly [number, number])[] {
+  const from = Math.PI / 2
+  const to = -Math.atan(1 / 15)
+  const points: (readonly [number, number])[] = []
+  for (let k = 0; k <= SOUTH_CORNER_CHORDS; k += 1) {
+    const a = from + ((to - from) * k) / SOUTH_CORNER_CHORDS
+    points.push([
+      SOUTH_CORNER_CENTRE[0] + SOUTH_CORNER_RADIUS * Math.cos(a),
+      SOUTH_CORNER_CENTRE[1] + SOUTH_CORNER_RADIUS * Math.sin(a),
+    ])
+  }
+  return points
+}
 
 /**
  * The promenade: a gentle S running up the middle of the frame, bottom to
@@ -82,9 +125,27 @@ export const WALKWAY: readonly (readonly [number, number])[] = [
   // Corner radii, measured: 11850, 509, 1882, 750 m. The walkway builder holds
   // a constant 12 m width and its one precondition is a corner radius above
   // half that, so anything here under 6 m would be a real defect.
-  [59.2, 62],
-  [57, 46],
-  [52, 10],
+  //
+  // THE SOUTH FRONTAGE (2026-12-24). The owner cut the empty south end of
+  // Tree Side (map rows 17-20, z > +20) and asked for the promenade to "go
+  // round" with water under it, so the cut edge is a waterfront and not a
+  // field. The path now STARTS at the west end of that frontage, runs due east
+  // along z = 14 (paving z 8..20, map row 16), turns the corner on a 20 m
+  // radius and joins the old line just past z = -6, tangent to it, where it
+  // already ran (x = 52 + (z - 10) * 4/60), so everything north of the corner is the
+  // promenade it always was. Water stays on the RIGHT of travel the whole way:
+  // south along the frontage, east up the promenade. `OPEN_WATER` below wraps
+  // the same corner 8 m out (half-width plus the 2 m berm).
+  //
+  // The west end, x = -103, is the furthest west it can go without growing
+  // the land: its kerb (x = -109) is level with the club effigies, which set
+  // the land's west edge already. The Tree Side fence comes down to the water
+  // 12.5 m past that end (`fence/plan.ts`).
+  //
+  // The corner is generated, not typed: see `SOUTH_CORNER_CHORDS` for why it
+  // is thirty chords and why it ends just past z = -6.
+  [-103, 14],
+  ...southCornerArc(),
   [48, -50],
   [46, -100],
   // -130.4, not -130: this is the bridge's apron foot exactly
@@ -100,6 +161,13 @@ export const WALKWAY: readonly (readonly [number, number])[] = [
   // crosses, which is what keeps the two in step if the channel is re-cut.
   [46, -130.4],
 ]
+/**
+ * Where the water starts along the south frontage, world z: the frontage's
+ * spine plus its 6 m half-width plus the same 2 m berm the east side keeps.
+ * Nothing dry lies south of this line; `OPEN_WATER` runs from it and
+ * `city/Terrain.tsx` clips the surveyed ground fills to it.
+ */
+export const SOUTH_SHORE_Z = WALKWAY[0][1] + 6 + 2
 /**
  * Where the walkway crosses the water. On the path, by construction.
  *
@@ -178,32 +246,51 @@ export const CHANNEL_CENTRE_Z = (CHANNEL_NORTH_BANK_Z + CHANNEL_SOUTH_BANK_Z) / 
  * MOVED BACK TWICE on 2026-12-24, both times because the client, looking
  * across from Tree Side, found him looming over the crowd: "some back, in water
  * itself, but well back", then "move more back, 25 m". He was 11 m off the wall
- * on the canal's centreline, then 17.5 m against the canal's far bank, and is
- * now 42.5 m -- 16.5 m PAST the canal's north bank, which the 26 m canal could
+ * on the canal's centreline, then 17.5 m against the canal's far bank, then
+ * 42.5 m -- 16.5 m PAST the canal's north bank, which the 26 m canal could
  * not hold. So a bay (`ISLAND_BAY`) is cut into Party Side round his island,
  * and he still stands on his island in the water.
+ *
+ * MOVED BACK A THIRD TIME (2026-12-24), from the aerial map: "move pappanji to
+ * here, reposition, some back". 12.5 m further north, to 55 m off the wall --
+ * 29 m past the canal's north bank -- and the bay deepened to match.
+ *
+ * MOVED A FOURTH TIME (2026-12-24), from the aerial map: "move pappanji to E7".
+ * Grid E7 is x -80..-60, z -180..-160 (`map/grid.ts`), so he went 46 m WEST
+ * (`ISLAND_X`) and as far north inside E7 as the cell allows: 33 m off the
+ * wall, z = -178, 2 m short of row 6. The old bay was filled back in and a new
+ * one cut round him; see `ISLAND_BAY_SHAPE`.
  */
-export const ISLAND_SETBACK = 42.5
+export const ISLAND_SETBACK = 33
+
+/**
+ * The island's centre, world x: grid column E (x -80..-60), mid-cell. With
+ * `ISLAND_SETBACK` this is the whole of "where is the Pappanji": the bay, the
+ * stage's yaw, the wish box, the burn site, the lights, the solids and the map
+ * labels all read `ISLAND_CENTRE`, so moving him again is these two numbers.
+ *
+ * WAS `TREE[0] - 2` = -24, between the Party Side club effigies at x = -58 and
+ * x = 4. The one at -58 stood where the new bay is and moved to x = -30
+ * (`stage/site.ts` `CLUB_SITES`), onto the old bay's filled-in ground.
+ */
+export const ISLAND_X = -70
 
 /**
  * The natural soil island where the big Pappanji stands, in the bay off the
  * canal's north bank. Centre, world metres.
  *
- * x is TWO METRES WEST OF `TREE` (the Veli anchor, not the trunk -- see
- * `RAIN_TREE`): the bay has to fit between the two Party Side club effigies at
- * x = -58 and x = 4 with 10 m of dry ground round each, and an island centred
- * at x = -24 is what leaves the bay clear of both. Written as arithmetic on
- * `TREE` so the island stays with the Veli cluster if it is ever re-seated.
+ * x is `ISLAND_X`, grid column E on the aerial map. It used to be written as
+ * `TREE[0] - 2`; it is its own number now, so the island moves on its own.
  *
  * z is `ISLAND_SETBACK` north of the Tree Side wall. The effigy stands ON the
  * crown (`stage/site.ts` `PAPPANJI_SITE`), so that is also where his feet are.
  *
- * Clear water all round, measured: at least 6 m from the waterline to the bay's
+ * Clear water all round, measured: at least 7 m from the waterline to the bay's
  * shore on every side (`tests/unit/island.test.ts`), 70 m from the bridge deck
  * and far from the pier. Boats do not enter the bay: lane 0 turns short of it.
  */
 export const ISLAND_CENTRE: readonly [number, number] = [
-  TREE[0] - 2,
+  ISLAND_X,
   CHANNEL_SOUTH_BANK_Z - ISLAND_SETBACK,
 ]
 
@@ -214,15 +301,18 @@ export const ISLAND_CENTRE: readonly [number, number] = [
  * A superellipse -- squarer than an ellipse, rounder than a box, which is what
  * a dredged bay with a soft bank looks like -- centred a little south of the
  * island so its mouth opens wide onto the canal instead of pinching. Open to
- * the canal along z = `CHANNEL_NORTH_BANK_Z`, 35 m across there.
+ * the canal along z = `CHANNEL_NORTH_BANK_Z`, about 32 m across there, and
+ * reaching back to z = -214.5.
  */
 export const ISLAND_BAY_SHAPE = {
   /** Centre of the superellipse, world metres. */
   cx: ISLAND_CENTRE[0] - 1,
-  cz: ISLAND_CENTRE[1] + 7.5,
-  /** Semi-axes, metres: across (x) and up-frame (z). */
+  cz: ISLAND_CENTRE[1] + 14,
+  /** Semi-axes, metres: across (x) and up-frame (z). Deepened from 22 to 28.5
+   * when the island went 12.5 m further back, so the back of the bay is the
+   * same 14.5 m behind his feet and the mouth stays 32 m wide. */
   a: 17.5,
-  b: 22,
+  b: 28.5,
   /** Superellipse exponent: 2 is an ellipse, higher is boxier. */
   n: 2.5,
 } as const
@@ -235,10 +325,14 @@ export const ISLAND_BAY: readonly (readonly [number, number])[] = (() => {
   const { cx, cz, a, b, n } = ISLAND_BAY_SHAPE
   const e = 2 / n
   const pow = (v: number) => Math.sign(v) * Math.abs(v) ** e
-  // Where the curve meets the bank: |sin t|^(2/n) = (cz - bank) / b ... solved
-  // for t, so the two mouth points land on z = CHANNEL_NORTH_BANK_Z exactly.
-  const sinMouth = ((CHANNEL_NORTH_BANK_Z - cz) / b) ** (n / 2)
-  const t0 = Math.asin(Math.min(1, Math.max(0, sinMouth)))
+  // Where the curve meets the bank: sign(sin t)|sin t|^(2/n) = (bank - cz) / b
+  // ... solved for t, so the two mouth points land on z = CHANNEL_NORTH_BANK_Z
+  // exactly. SIGNED: the centre may sit north of the bank (a deep bay, t0 > 0,
+  // the arc runs a little past the east-west axis) or south of it, in the
+  // canal (a shallow bay, t0 < 0, only the northern cap is cut).
+  const s = (CHANNEL_NORTH_BANK_Z - cz) / b
+  const sinMouth = Math.sign(s) * Math.abs(s) ** (n / 2)
+  const t0 = Math.asin(Math.min(1, Math.max(-1, sinMouth)))
   const from = Math.PI - t0
   const to = 2 * Math.PI + t0
   const steps = 40
@@ -368,9 +462,16 @@ export const OPEN_WATER: readonly (readonly [number, number])[] = [
   //
   // The notch at z -145..-171 is the channel, which CHANNEL draws instead, so
   // a boat runs from under the bridge straight out into open water.
+  //
+  // WRAPPED ROUND THE SOUTH FRONTAGE (2026-12-24): the empty south end of Tree
+  // Side is water now. From the old far bank at [81, 250] the edge runs in to
+  // z = 150, west past the land's whole width, up to z = 22 (the frontage's
+  // spine at z = 14 plus 6 + 2) and back east under the frontage, round the
+  // corner on a 28 m radius (20 + 8) and on up the promenade as before.
   [54, -430], [560, -430], [560, 470], [104, 470],
-  [101, 400], [81, 250], [67, 62], [65, 46],
-  [60, 10], [56, -50], [54, -145],
+  [101, 400], [81, 250], [70, 150], [-200, 150], [-200, SOUTH_SHORE_Z],
+  [30.93, SOUTH_SHORE_Z], [39.58, 20.63], [47.39, 16.65], [53.58, 10.46], [57.56, 2.65],
+  [58.93, -6], [56, -50], [54, -145],
   [210, -145], [210, -171], [54, -171], [54, -330],
 ]
 /**
@@ -424,10 +525,11 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
   // old z=-186 would have run the boats under 28 m of dry bank.
   //
   // The WEST END is x = 12, not -250: boats keep out of the Pappanji's bay
-  // (`ISLAND_BAY`, whose east shore meets the canal at x = -7.3). The racetrack
-  // reaches `CHANNEL_LANE_HALF_WIDTH` (9.75 m) past this end, so the turn
-  // sweeps to x = 2.25, 9.5 m short of the bay mouth. Boats still come in under
-  // the bridge and turn in sight of the figure.
+  // (`ISLAND_BAY`, whose east shore meets the canal at x = -53.7 since the
+  // island moved to grid E7). The racetrack reaches `CHANNEL_LANE_HALF_WIDTH`
+  // (9.75 m) past this end, so the turn sweeps to x = 2.25, 56 m short of the
+  // bay mouth and 65 m short of the island. Boats still come in under the
+  // bridge and turn in sight of the figure.
   [[12, -158], [40, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
   [[260, 380], [300, 230], [346, 60], [386, -110], [430, -270]],
   // Redrawn. The old eastern circuit passed 12.9 m from lane 1 while both run

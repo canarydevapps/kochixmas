@@ -24,6 +24,8 @@ import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
 import BridgeOverlook from './marine/overlook'
 import BoundaryFence from './fence/BoundaryFence'
+import LighthousePlot from './lighthouse/LighthousePlot'
+import GiantWheelPlot from './giantwheel/GiantWheelPlot'
 import { Boats } from './marine/boats'
 import JettyPier, { inJettyFootprint } from './marine/jetty'
 import WaterMetroTerminal, { inWaterMetroFootprint } from './marine/watermetro'
@@ -48,6 +50,7 @@ import ThirdPersonController from './dancegame/DanceAwareController'
 import { DanceGameRig } from './dancegame'
 import { surfaceSpeedFactor } from './avatar/speed'
 import FortKochiCity from './city'
+import BackdropTown from './city/TownBackdrop'
 import Pappanji, { IslandLights } from './pappanji'
 import Stalls from './shops/Stalls'
 import HeldFood from './food/HeldFood'
@@ -112,6 +115,8 @@ export { CITY_RADIUS } from './city/radius'
  * X undefined here. This scene uses the value itself, below.
  */
 import { CITY_RADIUS } from './city/radius'
+import { onLand } from './city/extent'
+import { OPENING_CAMERA_POSITION, OPENING_CAMERA_TARGET } from './openingView'
 
 /** Frozen at module scope: a fresh array each render would rebuild the
  *  terrain geometry on every frame the scene re-renders. The water surface
@@ -168,8 +173,10 @@ const jettyRailGap = (x: number, z: number) =>
  * the whole point of compacting the site. Check these distances against the
  * fog planes below whenever either moves; they are a pair.
  */
-const ORBIT_POSITION: [number, number, number] = [25, 45, 25]
-const ORBIT_TARGET: [number, number, number] = [5, 5, -75]
+// The numbers live in `openingView.ts` now: the Pappanji, both stages and the
+// giant wheel plot are turned to face this camera and read it from there.
+const ORBIT_POSITION: [number, number, number] = [...OPENING_CAMERA_POSITION]
+const ORBIT_TARGET: [number, number, number] = [...OPENING_CAMERA_TARGET]
 
 /*
  * Vehicle audio. The traffic renderer reuses its state array and the objects
@@ -472,6 +479,8 @@ function Scene({
          */
         waterHoles={WATER_HOLES}
       />
+      {/* Backdrop town edge west of Tree Side's fence, rows 9-15: src/world/city/backdropTownPlan. */}
+      <BackdropTown night={night} />
 
       {/* The hero landmark, on its real spot at the centre of Veli Ground. */}
       <group position={[RAIN_TREE[0], 0, RAIN_TREE[1]]}>
@@ -622,7 +631,7 @@ function Scene({
         the end of the path. It also made the boat air-draft sum come out in
         the wrong frame -- see the bridge mount below.
       */}
-      <BackwatersMemo night={night} shape={WATER_HOLES} level={-2.4} reflectorCapacity={24} />
+      <BackwatersMemo night={night} shape={WATER_HOLES} bankAt={onLand} level={-2.4} reflectorCapacity={24} />
 
       {/*
         The soil island in the middle of the canal, with the big Pappanji on it.
@@ -745,6 +754,10 @@ function Scene({
 
       {/* The wooden boundary fence round each land: world metres, no transform. See fence/plan.ts. */}
       <BoundaryFence night={night} />
+      {/* Reserved ground for a future lighthouse: a survey ring only. See lighthouse/plot.ts. */}
+      <LighthousePlot />
+      {/* Reserved ground for a future giant wheel: survey lines only. See giantwheel/plot.ts. */}
+      <GiantWheelPlot />
 
       {/*
         THE SECOND JETTY IS GONE. `marine/boatjetty`, the small landing that

@@ -294,7 +294,12 @@ export type WaterGeometryOptions = {
   /** Defaults to the world origin. Only read when `focus` is omitted. */
   anchor?: Vec2
   tessellation?: Partial<Tessellation>
+  /** Is there dry land at this point just outside the water? See `shoreSegments`. */
+  bankAt?: BankTest
 }
+
+/** True when a point just outside the water's edge is real, dry bank. */
+export type BankTest = (x: number, z: number) => boolean
 
 export type WaterGeometryResult = {
   geometry: BufferGeometry
@@ -311,6 +316,8 @@ export type WaterGeometryResult = {
   /** 90th percentile of vertex distance-to-bank -- how "open" this water is. */
   openness: number
   focus: Vec2
+  /** The real banks, from `shoreSegments`: [ax, az, bx, bz] per segment. */
+  banks: Float64Array
 }
 
 const signedArea = (ring: readonly Vec2[]): number => {
@@ -427,6 +434,103 @@ export function distanceToSegment(
   return Math.hypot(px - (ax + t * dx), pz - (az + t * dz))
 }
 
+function inRing(ring: readonly Vec2[], x: number, z: number): boolean {
+  let inside = false
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i]
+    const b = ring[j]
+    if (a[1] > z !== b[1] > z && x < ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1] || 1e-12) + a[0]) {
+      inside = !inside
+    }
+  }
+  return inside
+}
+
+/** `aShore` where the water has no bank at all: as good as infinitely open. */
+const NO_SHORE = 1e4
+
+/** Longest piece a polygon edge is cut into before each piece is classified. */
+const BANK_PIECE = 1
+/** How far either side of the edge the classifier looks, metres. */
+const BANK_PROBE = 0.25
+
+/**
+ * The stretches of the water's outline that are REAL BANKS, as flat segments
+ * [ax, az, bx, bz, ...]. Everything else on the outline is dropped:
+ *
+ *  - a SEAM, where two of the polygons meet edge to edge and there is water on
+ *    both sides -- the canal's banks east of the walkway, where the canal runs
+ *    on through the notch in `OPEN_WATER`;
+ *  - an edge with no land behind it (`bankAt` false) -- the canal and the south
+ *    frontage water running on past the west end of the land.
+ *
+ * Both used to count as shore, so the foam band, the silty shallow tint and
+ * the swell damping were drawn along them: dark lines straight across open
+ * water on the aerial map. `aShore` is now distance to THESE, so the band ends
+ * where the bank ends. Built once with the mesh, not per frame.
+ */
+export function shoreSegments(shape: readonly (readonly Vec2[])[], bankAt?: BankTest): Float64Array {
+  const wet = (x: number, z: number) => {
+    for (const ring of shape) if (ring.length >= 3 && inRing(ring, x, z)) return true
+    return false
+  }
+  const out: number[] = []
+  for (const ring of shape) {
+    const n = ring.length
+    if (n < 3) continue
+    for (let i = 0; i < n; i++) {
+      const p = ring[i]
+      const q = ring[(i + 1) % n]
+      const dx = q[0] - p[0]
+      const dz = q[1] - p[1]
+      const len = Math.hypot(dx, dz)
+      if (len < 1e-6) continue
+      const nx = -dz / len
+      const nz = dx / len
+      const steps = Math.min(Math.ceil(len / BANK_PIECE), 4096)
+      let runFrom = -1
+      for (let k = 0; k <= steps; k++) {
+        let bank = false
+        if (k < steps) {
+          const t = (k + 0.5) / steps
+          const mx = p[0] + dx * t
+          const mz = p[1] + dz * t
+          const ax = mx + nx * BANK_PROBE
+          const az = mz + nz * BANK_PROBE
+          const bx = mx - nx * BANK_PROBE
+          const bz = mz - nz * BANK_PROBE
+          const wa = wet(ax, az)
+          const wb = wet(bx, bz)
+          // Water both sides: a seam. Neither side (a degenerate sliver): keep.
+          if (!(wa && wb)) {
+            const dry = wa ? [bx, bz] : [ax, az]
+            bank = bankAt ? bankAt(dry[0], dry[1]) : true
+          }
+        }
+        if (bank && runFrom < 0) runFrom = k
+        if (!bank && runFrom >= 0) {
+          out.push(
+            p[0] + (dx * runFrom) / steps, p[1] + (dz * runFrom) / steps,
+            p[0] + (dx * k) / steps, p[1] + (dz * k) / steps,
+          )
+          runFrom = -1
+        }
+      }
+    }
+  }
+  return Float64Array.from(out)
+}
+
+/** Shortest distance from a point to any of `shoreSegments`' banks; Infinity if none. */
+export function distanceToShore(banks: Float64Array, x: number, z: number): number {
+  let best = Infinity
+  for (let s = 0; s + 3 < banks.length; s += 4) {
+    const d = distanceToSegment(x, z, banks[s], banks[s + 1], banks[s + 2], banks[s + 3])
+    if (d < best) best = d
+  }
+  return best
+}
+
 /**
  * Builds the surface mesh: ear-clip the polygons, then refine by Rivara
  * longest-edge bisection until every triangle meets a distance-dependent edge
@@ -516,9 +620,6 @@ export function buildWaterGeometry(
     return vx.length - 1
   }
 
-  /** Boundary edges, kept for the shore-distance pass. */
-  const boundary: number[] = []
-
   const triV: number[] = []
   const triAlive: boolean[] = []
   const edgeTris = new Map<number, number[]>()
@@ -585,7 +686,6 @@ export function buildWaterGeometry(
 
     const outline = tess.densifyBoundary ? densify(ring) : ring
     const ids = outline.map((p) => addVertex(p[0], p[1]))
-    for (let i = 0; i < ids.length; i++) boundary.push(ids[i], ids[(i + 1) % ids.length])
 
     const clipped = earClip(outline)
     for (let i = 0; i + 2 < clipped.length; i += 3) {
@@ -814,21 +914,14 @@ export function buildWaterGeometry(
   }
 
   // --- shore distance -------------------------------------------------------
+  // Distance to the REAL banks only -- not seams between polygons, not edges
+  // with no land behind them. See `shoreSegments`.
   const count = vx.length
   const shore = new Float32Array(count)
-  const segs = boundary.length / 2
+  const banks = shoreSegments(shape, options.bankAt)
   for (let i = 0; i < count; i++) {
-    const px = vx[i]
-    const pz = vz[i]
-    let best = Infinity
-    for (let s = 0; s < segs; s++) {
-      const a = boundary[s * 2]
-      const b = boundary[s * 2 + 1]
-      const d = distanceToSegment(px, pz, vx[a], vz[a], vx[b], vz[b])
-      if (d < best) best = d
-      if (best <= 1e-6) break
-    }
-    shore[i] = Number.isFinite(best) ? best : 0
+    const best = distanceToShore(banks, vx[i], vz[i])
+    shore[i] = Number.isFinite(best) ? best : NO_SHORE
   }
 
   const sorted = Float32Array.from(shore).sort()
@@ -893,6 +986,7 @@ export function buildWaterGeometry(
     perimeter,
     openness: Math.max(openness, 0.5),
     focus,
+    banks,
   }
 }
 

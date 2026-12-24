@@ -870,7 +870,19 @@ describe('the promenade the gate was cut into', () => {
             Math.abs(c.position[2] - b.position[2]) < 1e-9,
         ),
     )
-    expect(removed.length).toBe(10)
+    // The gate is the 12 m forecourt plus the 1 m pad either side, 14 m of
+    // kerb at a 1.5 m pitch: 9 or 10 posts, depending on where the pitch, laid
+    // from the far south end of the path, happens to fall. It WAS pinned at 10,
+    // which was that phase and not a property of the gate -- re-cutting the
+    // south frontage's corner (2026-12-24) shifted the phase and made it 9. So
+    // the count is held to what the span allows, and to exactly the posts the
+    // ungapped build stood inside the gate.
+    const span = 2 * (APRON_HALF_WIDTH + 1)
+    expect(removed.length).toBeGreaterThanOrEqual(Math.floor(span / 1.5))
+    expect(removed.length).toBeLessThanOrEqual(Math.floor(span / 1.5) + 1)
+    expect(removed.length).toBe(
+      ungapped.balusters.filter((b) => railGap(b.position[0], b.position[2])).length,
+    )
     for (const b of removed) expect(railGap(b.position[0], b.position[2])).toBe(true)
     for (const b of gapped.balusters) expect(railGap(b.position[0], b.position[2])).toBe(false)
   })
@@ -924,8 +936,13 @@ describe('the old seat, put back as plain promenade', () => {
     // half of this that inspection misses. The old gate was a hole in both the
     // sea-wall railing and the shoreline wall; with the pier gone they close
     // again by construction, and these two lines are what proves it.
-    expect(left.some((s) => s.tag === 'railing')).toBe(true)
-    expect(left.some((s) => s.tag === 'shore')).toBe(true)
+    //
+    // SINCE 2026-12-24 the old seat is not promenade at all: the empty south
+    // end of Tree Side was cut away and the walkway turns the corner north of
+    // it, so the seat is open water off that corner. It still holds that no
+    // part of the pier was left behind (above and below); what it can no
+    // longer hold is a railing there, because there is no kerb to rail.
+    expect(inWater(60, 30)).toBe(true)
 
     // Nothing out over the water: the 36 m of deck, head and pontoon that used
     // to reach out from here left no collider behind them.

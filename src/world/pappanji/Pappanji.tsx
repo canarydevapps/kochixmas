@@ -36,11 +36,8 @@ import Fire from './Fire'
 import Smoke from './Smoke'
 import { IDLE_T, liveSequenceSeconds, useMidnightSequence } from './midnightSequence'
 import { PAPPANJI_SITE } from '../stage/site'
-import {
-  BRIDGE_BEARING_FROM_ISLAND,
-  EFFIGY_GROUND_Y,
-  EFFIGY_STANCE,
-} from '../marine/island/islandSite'
+import { EFFIGY_GROUND_Y, EFFIGY_STANCE } from '../marine/island/islandSite'
+import { bearingToOpeningCamera } from '../openingView'
 
 /**
  * The Pappanji — Fort Kochi's New Year effigy.
@@ -103,38 +100,48 @@ export const PAPPANJI_POSITION: readonly [number, number, number] = [
 /**
  * Which way he faces, in radians about y.
  *
- * The brief: "standing upright FACING THE BRIDGE AND WALKWAY". He used to face
- * the stage (then 68 m west), because the stage was what the crowd stood in front of.
- * The crowd is on the walkway and the bridge now, and both are EAST, so he has
- * turned about 180°.
+ * TURNED TO THE OPENING CAMERA, 2026-12-24. The owner, on the countdown
+ * screenshot: "this is the front-facing view, so the wheel and Pappanji and
+ * stage [should be] straight to this view, for the best viewing angle." He
+ * used to face the bridge and walkway (`BRIDGE_BEARING_FROM_ISLAND`, plus a
+ * 0.21 rad hand-built tilt); before that, the stage. Now his front looks
+ * straight at the opening camera's ground point (`openingView.ts`), so the
+ * establishing shot - the most-seen frame in the project - has him (nearly)
+ * square-on. The camera is south-south-east of him, so he still faces the
+ * bridge side and the Tree Side crowd across the canal, about 43 degrees round
+ * from the old line.
  *
  * ## The two yaw conventions, and why this is not a sign flip
  *
- * The figure is modelled facing **-z** at yaw 0. `island/islandSite.ts`
- * publishes `BRIDGE_BEARING_FROM_ISLAND` as `atan2(dx, dz)` — the **+z**
- * convention `stage/site.ts` uses, and it says so in its own comment, precisely
- * so that nobody reconciles the two by trying signs until the figure looks
- * right. Converting between them is a half turn and nothing else:
+ * The figure is modelled facing **-z** at yaw 0. `bearingToOpeningCamera`
+ * returns `atan2(dx, dz)` - the **+z** convention `stage/site.ts` uses.
+ * Converting between them is a half turn and nothing else:
  *
  *     model forward at yaw θ = (-sin θ, 0, -cos θ)
  *     want forward          = ( sin b, 0,  cos b)     where b is the bearing
  *     ⇒ θ = b + π
  *
  * Checked in `tests/unit/pappanji.test.ts` by rotating (0, 0, -1) by this yaw
- * and asserting the result points at the bridge, which is the only honest way
+ * and asserting the result points at the camera, which is the only honest way
  * to test a yaw: assert where he LOOKS, never what the number is.
  *
- * ## The 0.21 rad
+ * ## The 0.42 rad (24 degrees) toward the bridge
  *
- * The hand-built tilt that was always here. It is not a mistake and it is not a
- * bearing correction — nobody raises a 33 m effigy on a compass, it goes up
- * whichever way the ropes ran, and twelve degrees off-axis is what keeps him
- * from looking like a street sign. Kept. It is inside the tolerance the facing
- * test allows, and the test states that tolerance as "the hand-built tilt"
- * rather than as a magic epsilon, so removing the tilt one day will not
- * silently loosen the check.
+ * Square-on (0) does not fit the island. The bank is long east-west and
+ * narrow north-south, and his pole frame and back strut stand BEHIND him: face
+ * him straight at the camera (south-south-east) and behind is north-north-west,
+ * across the narrow way, where the west upright stands 0.5 m under the canal
+ * and the strut's feet hang 0.5 m over the falling bank. The island stays where
+ * it is and keeps its shape, so he turns only as far as the soil allows: 24
+ * degrees east of the camera line, toward the bridge, is the first facing with
+ * every foot on soil and both uprights above the water (`pappanji.test.ts`).
+ * From the camera that is still 91% of his front width, against 39% before.
+ * (The old 0.21 rad hand-built tilt is folded into this.)
  */
-export const PAPPANJI_FACING = BRIDGE_BEARING_FROM_ISLAND + Math.PI + 0.21
+export const PAPPANJI_SOIL_TURN = 0.42
+
+export const PAPPANJI_FACING =
+  bearingToOpeningCamera(EFFIGY_STANCE[0], EFFIGY_STANCE[1]) + Math.PI + PAPPANJI_SOIL_TURN
 
 /**
  * Where the effigy stands once it is mounted on the soil island, in WORLD
@@ -2212,12 +2219,13 @@ export const PAPPANJI_CONTRACT = {
   /**
    * The FURTHEST any part of the figure reaches out along the soil, metres,
    * derived from the parts rather than typed: the corner of the pad under the
-   * back strut, 6.45 m, directly behind him. He faces the bridge, so "behind
-   * him" is along the canal, where the bank runs 7.6 m out — which is why this
-   * is larger than `baseRadius` and still on soil. Agent 4: if the figure is
-   * ever re-aimed, THIS is the number that has to be re-checked against the
-   * island, because it is the only part of the footing that is not radially
-   * symmetric.
+   * back strut, 6.45 m, directly behind him. He faces (24 degrees off) the
+   * opening camera, so "behind him" is north-west, toward the island's broad
+   * west end — which is why this is larger than `baseRadius` and still on
+   * soil, and why he cannot turn square to the camera (`PAPPANJI_SOIL_TURN`).
+   * If the figure is ever re-aimed, THIS is the number that has to be
+   * re-checked against the island, because it is the only part of the footing
+   * that is not radially symmetric.
    */
   groundContactMaxRadius:
     Math.max(

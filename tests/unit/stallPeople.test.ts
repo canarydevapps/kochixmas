@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Group, Vector3, type InstancedMesh } from 'three'
 import { BRIDGE, RAIN_TREE, TREE, WALKWAY } from '../../src/world/marine/composition'
 import { TREE as TREE_VELI } from '../../src/world/veli/park/site'
-import { worldToVeli } from '../../src/world/veli/frame'
+import { veliToWorld, worldToVeli } from '../../src/world/veli/frame'
 import { buildStalls } from '../../src/world/shops/stallBuild'
 import { STALL_STATIONS, stallSites, stallToWorld } from '../../src/world/shops/stallLayout'
 import {
@@ -97,8 +97,28 @@ function frameFromWorld(camera: readonly [number, number]) {
 
 /** Where the camera sits, in world metres. */
 const UNDER_THE_TREE: readonly [number, number] = [RAIN_TREE[0], RAIN_TREE[1]]
-/** On the promenade, abreast of the maidan food frontage. */
-const PROMENADE = WALKWAY[Math.floor(WALKWAY.length / 2)]
+/**
+ * On the promenade, abreast of the maidan food frontage: the WALKWAY vertex
+ * nearest the frontage's pitches, read off the placed market.
+ *
+ * WAS `WALKWAY[Math.floor(WALKWAY.length / 2)]`, which only meant "abreast of
+ * the frontage" while the path had six vertices. The south frontage
+ * (2026-12-24) added eleven at the south end, so the middle index landed on
+ * the corner at (47, 6) -- 47 m from the nearest food stall, past PEOPLE_CUT --
+ * and the camera quietly left the market it was meant to be watching.
+ */
+const PROMENADE = (() => {
+  const frontage = sites
+    .filter((site) => site.ring.startsWith('veli-maidan'))
+    .map((site) => veliToWorld(site.position.x, site.position.z))
+  const cx = frontage.reduce((sum, p) => sum + p[0], 0) / frontage.length
+  const cz = frontage.reduce((sum, p) => sum + p[1], 0) / frontage.length
+  let best = WALKWAY[0]
+  for (const p of WALKWAY) {
+    if (Math.hypot(p[0] - cx, p[1] - cz) < Math.hypot(best[0] - cx, best[1] - cz)) best = p
+  }
+  return best
+})()
 /** The south foot of the arch bridge. */
 const BRIDGE_FOOT: readonly [number, number] = [BRIDGE[0], BRIDGE[1] + 27.5]
 

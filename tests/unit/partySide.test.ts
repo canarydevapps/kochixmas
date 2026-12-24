@@ -55,6 +55,7 @@ import {
   DEFAULT_SPAN,
   deckLength,
 } from '../../src/world/marine/bridge/bridgeGeometry'
+import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
 import { BRIDGE, CANAL_RECT, CHANNEL, OPEN_WATER, RAIN_TREE } from '../../src/world/marine/composition'
 import {
   PLAYER_RADIUS,
@@ -190,19 +191,28 @@ describe('CHANGE 1 — the DJ and the party are on Party Side', () => {
     }
   })
 
-  it('faces the stage at the bridge and the canal', () => {
-    // The brief: "Stage faces the bridge and the canal, so people crossing the
-    // bridge walk straight into the crowd". Forward must point DOWN-FRAME.
+  it('faces the stage at the opening camera, over the canal', () => {
+    // TURNED 2026-12-24, twice: first ~40 degrees to the bridge landing, then
+    // (the owner's newer word) square to the opening camera, so the LED wall
+    // reads head-on in the countdown's establishing shot. The camera is across
+    // the canal, almost due south, so forward still points down-frame.
     const fwd = fromVeli(rigToVeli(1, 0))
     const origin = W(RIG_ORIGIN)
     const dz = fwd[1] - origin[1]
     const dx = fwd[0] - origin[0]
-    expect(dz).toBeCloseTo(1, 6)
-    expect(dx).toBeCloseTo(0, 6)
+    const centre = W(DANCE_ZONE_CENTRE)
+    const cx = OPENING_CAMERA_POSITION[0] - centre[0]
+    const cz = OPENING_CAMERA_POSITION[2] - centre[1]
+    const len = Math.hypot(cx, cz)
+    // Forward runs from the floor's centre to the camera, give or take the few
+    // degrees' lane tilt toward the landing (danceZone `PLACEMENT`).
+    expect(dx * (cx / len) + dz * (cz / len)).toBeGreaterThan(Math.cos((8 * Math.PI) / 180))
+    expect(dz).toBeGreaterThan(0.97)
     // And the crowd is between the deck and the crossing, not beside it.
-    const floorZ = W(DANCE_ZONE_CENTRE)[1]
+    const foot = W(BRIDGE_FOOT)
+    const floorZ = centre[1]
     expect(floorZ).toBeGreaterThan(origin[1])
-    expect(floorZ).toBeLessThan(W(BRIDGE_FOOT)[1])
+    expect(floorZ).toBeLessThan(foot[1])
   })
 
   it('leaves a clear lane from the bridge foot to the crowd', () => {
@@ -221,14 +231,21 @@ describe('CHANGE 1 — the DJ and the party are on Party Side', () => {
           z <= RIG_FOOTPRINT.maxZ,
       ).toBe(false)
     }
-    // The lane runs INTO the crowd: its far end is a lane length from the foot
-    // and the floor's back edge is right there.
-    const backEdgeZ = W(rigToVeli(FLOOR.backForward, 0))[1]
-    expect(foot[1] - backEdgeZ).toBeCloseTo(LANE_LENGTH, 6)
-    // And someone walking up the middle of it meets the crowd, rather than its
-    // shoulder: the lane's centre line is inside the floor's lateral span.
-    const atBack = veliToRig(...(toVeli(foot[0], backEdgeZ) as [number, number]))
-    expect(Math.abs(atBack.lateral)).toBeLessThan(FLOOR.backHalfWidth)
+    // TURNED STAGE: the stage faces the opening camera now, not the landing,
+    // so the walk from the foot to the crowd is checked to the nearest point
+    // of the floor's back edge: the back of the crowd is within two lane
+    // lengths of the foot, and the foot is behind the crowd (further from the
+    // deck than the floor's back) and beside it, not off past its shoulder.
+    let fromFoot = Infinity
+    for (let l = -FLOOR.backHalfWidth; l <= FLOOR.backHalfWidth; l += 0.5) {
+      const back = rigToVeli(FLOOR.backForward, l)
+      fromFoot = Math.min(fromFoot, Math.hypot(back[0] - BRIDGE_FOOT[0], back[1] - BRIDGE_FOOT[1]))
+    }
+    expect(fromFoot).toBeGreaterThan(LANE_LENGTH * 0.5)
+    expect(fromFoot).toBeLessThan(LANE_LENGTH * 2)
+    const atFoot = veliToRig(BRIDGE_FOOT[0], BRIDGE_FOOT[1])
+    expect(Math.abs(atFoot.lateral)).toBeLessThanOrEqual(FLOOR.backHalfWidth - 1 + 1e-6)
+    expect(atFoot.forward).toBeGreaterThan(FLOOR.backForward)
   })
 
   it('reserves ground behind the crowd for food stalls', () => {
@@ -272,7 +289,7 @@ describe('the rig frame', () => {
     }
   })
 
-  it('keeps the axis-aligned footprint box EXACT', () => {
+  it('keeps the footprint box a bound, not a collider, now the rig is turned', () => {
     /*
      * Four consumers rasterise `RIG_FOOTPRINT` as an axis-aligned box. That is
      * only the true shape at a multiple of a quarter turn; at any other yaw it
@@ -284,18 +301,33 @@ describe('the rig frame', () => {
      * Comparing the two areas is the cheapest way to catch it: they are equal
      * only at 0, pi/2, pi, 3pi/2.
      */
+    // TURNED 2026-12-24: the yaw is no longer a quarter turn (it faces the
+    // opening camera, a couple of degrees off one), so the box IS bigger than
+    // the quad -- and so no consumer may use it as a collider any more. The
+    // solids, the walk raster and the camera take the oriented footprint; this
+    // pins that the box at least contains the quad, and that the yaw is the
+    // camera-facing one the owner asked for and not an accident.
     const boxArea =
       (RIG_FOOTPRINT.maxX - RIG_FOOTPRINT.minX) * (RIG_FOOTPRINT.maxZ - RIG_FOOTPRINT.minZ)
-    expect(boxArea).toBeCloseTo(polygonArea(RIG_FOOTPRINT_QUAD), 6)
-    expect(Math.abs(Math.sin(2 * RIG_YAW))).toBeCloseTo(0, 9)
+    expect(boxArea).toBeGreaterThan(polygonArea(RIG_FOOTPRINT_QUAD))
+    const centre = W(DANCE_ZONE_CENTRE)
+    const towardCamera = Math.atan2(
+      -(OPENING_CAMERA_POSITION[2] - centre[1]),
+      OPENING_CAMERA_POSITION[0] - centre[0],
+    )
+    expect(Math.abs(RIG_YAW - towardCamera)).toBeLessThan((8 * Math.PI) / 180)
+    expect(Math.abs(Math.sin(2 * RIG_YAW))).toBeGreaterThan(1e-3)
   })
 
-  it('keeps the floor the same shape it always was', () => {
-    // The move must not have resized the PA's throw.
-    expect(DANCE_ZONE_AREA).toBeCloseTo(473, 6)
+  it('keeps the floor the shape the big stage throws', () => {
+    // BIG STAGE (2026-12-24): the floor grew with the stage, to 38 m wide at
+    // the barrier, 48 m at the back and 25.4 m deep -- 1092.2 m^2. It was
+    // 473 m^2 in front of the old ground rig. The crowd layer caps what it
+    // actually draws by its own budget, so this is room, not more people.
+    expect(DANCE_ZONE_AREA).toBeCloseTo(1092.2, 6)
     expect(polygonArea(DANCE_ZONE_POLYGON)).toBeCloseTo(DANCE_ZONE_AREA, 6)
-    expect(suggestedCrowdCount(0)).toBe(38)
-    expect(suggestedCrowdCount(1)).toBe(639)
+    expect(suggestedCrowdCount(0)).toBe(87)
+    expect(suggestedCrowdCount(1)).toBe(1474)
   })
 
   it('samples, clamps and scores the floor in the rig frame', () => {
@@ -755,7 +787,7 @@ describe('Tree Side has no stage solid left on it', () => {
     const nav = getPlayerNav()
     /*
      * THE RAIN TREE HAS SINCE MOVED ONTO THIS GROUND (composition.RAIN_TREE_SHIFT,
-     * 30 m west), and its stall ring and lane stand on part of where the floor
+     * to -88, -108), and its stall ring and lane stand on part of where the floor
      * was. A point refused by one of THOSE is a real stall, not an orphan, so a
      * refusal only counts if no live tree-side solid -- a stall, the trunk, a
      * lamp, a bench, a club effigy -- is within a body's reach of it. Anything
@@ -1018,8 +1050,9 @@ describe('the move costs nothing to draw', () => {
     // The move changed none of these. They are asserted, not just printed.
     expect(rigTris).toBeGreaterThan(0)
     expect(POOL_INSTANCE_COUNT).toBe(FIXTURE_COUNT + WALL_GLOW_COUNT)
-    expect(suggestedCrowdCount(1)).toBe(639)
-    expect(DANCE_ZONE_AREA).toBeCloseTo(473, 6)
+    // BIG STAGE: the floor is 1092.2 m^2 now (was 473); see 'the rig frame'.
+    expect(suggestedCrowdCount(1)).toBe(1474)
+    expect(DANCE_ZONE_AREA).toBeCloseTo(1092.2, 6)
 
     rig.dispose()
     leds.dispose()

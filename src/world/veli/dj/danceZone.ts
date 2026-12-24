@@ -68,7 +68,9 @@
  */
 
 import { APPROACH_LENGTH, DEFAULT_SPAN, deckLength } from '../../marine/bridge/bridgeGeometry'
+import { LIGHTHOUSE_PLOT } from '../../lighthouse/plot'
 import { BRIDGE, OPEN_WATER, TREE as TREE_WORLD } from '../../marine/composition'
+import { OPENING_CAMERA_POSITION } from '../../openingView'
 
 export type Vec2 = readonly [number, number]
 
@@ -193,10 +195,65 @@ function westWaterEdgeX(zMin: number, zMax: number): number {
  * `frontForward` is 1.4 m of working space past the barricade at forward 2.6.
  */
 export const FLOOR = {
-  frontForward: 4.0,
-  backForward: 26.0,
-  frontHalfWidth: 6.5,
-  backHalfWidth: 15.0,
+  frontForward: 10.6,
+  backForward: 36.0,
+  frontHalfWidth: 19.0,
+  backHalfWidth: 24.0,
+} as const
+
+/**
+ * THE BIG STAGE, 2026-12-24: "here, a big, very big stage for the DJ".
+ *
+ * The rig is now a festival main stage, in RIG-LOCAL UNSCALED metres
+ * (`forward` = local +x at the crowd, `lateral` = local +z):
+ *
+ *   - a 36 x 15 m deck, `deckTop` high, forward `deckBack`..`deckFront`;
+ *   - the old rig -- towers, header, wings, fixtures, the LED wall, the lights
+ *     -- drawn at `scale` inside it, so the wall is 26.4 x 14.4 m;
+ *   - the DJ booth (the old platform and console, life size) on the deck at
+ *     `boothForward`, so the DJ stands centre-front;
+ *   - a 27 m truss roof on four legs, two 18 m PA towers outside them, two sub
+ *     arrays in the pit, and a 40 m front barrier at `barrierForward`.
+ *
+ * `megaStage.ts` builds it; `FOOTPRINT_LOCAL`, `SPEAKER_STACKS`, `BARRIER_LINE`
+ * and `FLOOR` above and below are sized from it, so the solids, the camera,
+ * the crowd and the land boundary all follow.
+ *
+ * The floor grew with it: 10.6..36 m forward, 38 m wide at the barrier and
+ * 48 m at the back. Pushing its back edge out moved the anchor (`RIG_ORIGIN`
+ * keeps the lane from the bridge), and the wider floor let the water bank push
+ * it west -- both by derivation, not by editing a coordinate.
+ */
+export const STAGE = {
+  /** The old rig's scale inside the shell. */
+  scale: 2,
+  /** Deck height: the old 0.9 m platform at scale, so the scaled rig sits on it. */
+  deckTop: 1.8,
+  deckBack: -9,
+  deckFront: 6,
+  deckHalfWidth: 18,
+  /** Centre of the life-size DJ booth riser on the deck. */
+  boothForward: 2.4,
+  /** Roof grid centre height, its four legs and its half span. */
+  roofTop: 27,
+  roofLegForward: [-7.5, 5] as const,
+  roofHalfSpan: 19.2,
+  /** Front edge of the membrane over the back half of the roof. */
+  roofSkinFront: 1.0,
+  paForward: 2.5,
+  paLateral: 21.8,
+  paHeight: 18,
+  subForward: 7.0,
+  subLateral: 11,
+  barrierForward: 9.4,
+  barrierHalfWidth: 20,
+  /** Side screens either side of the main wall. */
+  sideScreenForward: -2.2,
+  sideScreenLateral: 17.4,
+  sideScreenCentreY: 14.2,
+  sideScreenWidth: 4.6,
+  sideScreenHeight: 8.4,
+  sideScreenToe: 0.18,
 } as const
 
 /* ---------------------------------------------------------- the anchor --- */
@@ -222,7 +279,6 @@ export const FLOOR = {
  * suite compares the two areas so a future nudge to this angle fails a test
  * instead of growing an invisible wall.
  */
-export const RIG_YAW = -Math.PI / 2
 
 /** Deck height of the platform, in metres above the ground. */
 export const RIG_DECK_HEIGHT = 0.9
@@ -236,18 +292,181 @@ export const RIG_DECK_HEIGHT = 0.9
  * far west as the water forces and no further — so the lane out of the bridge
  * still runs into the crowd rather than past its shoulder.
  */
-export const RIG_ORIGIN: Vec2 = (() => {
-  const z = BRIDGE_FOOT[1] - LANE_LENGTH - FLOOR.backForward
-  // The floor's z band in the Veli frame, which is where the bank matters.
-  const bandMin = z + FLOOR.frontForward
-  const bandMax = z + FLOOR.backForward
-  const bank = westWaterEdgeX(
-    bandMin - VELI_FROM_WORLD[1],
-    bandMax - VELI_FROM_WORLD[1],
-  ) + VELI_FROM_WORLD[0]
-  const x = Math.min(BRIDGE_FOOT[0], bank - FLOOR.backHalfWidth - BANK_MARGIN)
-  return [x, z]
+const FOOTPRINT_LOCAL = {
+  // BIG STAGE: the back steps reach -11.25, the front barrier stands at
+  // `STAGE.barrierForward` (so the pit behind it is inside), and the PA
+  // towers' feet and ground subs reach lateral +-22.7.
+  minForward: -12,
+  maxForward: 9.6,
+  halfLateral: 23,
+} as const
+
+/**
+ * Forward distance from the rig origin to the floor's centroid (trapezoid).
+ */
+const FLOOR_CENTROID_FORWARD =
+  FLOOR.frontForward +
+  ((FLOOR.backForward - FLOOR.frontForward) * (FLOOR.frontHalfWidth + 2 * FLOOR.backHalfWidth)) /
+    (3 * (FLOOR.frontHalfWidth + FLOOR.backHalfWidth))
+
+/**
+ * Metres of clear ground kept between the rig's footprint (or its floor) and
+ * the lighthouse plot at K3 (`lighthouse/plot.ts`), past the plot's radius.
+ */
+const LIGHTHOUSE_MARGIN = 2
+
+/**
+ * The opening camera's ground point, in the Veli frame. The stage faces it.
+ */
+const OPENING_CAMERA_VELI: Vec2 = fromWorld(OPENING_CAMERA_POSITION[0], OPENING_CAMERA_POSITION[2])
+
+/** Distance from a point to an axis-aligned box in the rig's own frame. */
+function boxGap(f: number, l: number, f0: number, f1: number, halfL: number): number {
+  const df = Math.max(0, f0 - f, f - f1)
+  const dl = Math.max(0, Math.abs(l) - halfL)
+  return Math.hypot(df, dl)
+}
+
+/**
+ * TURNED TO THE OPENING CAMERA, 2026-12-24. The owner, on the countdown
+ * screenshot: "this is the front-facing view, so the wheel and Pappanji and
+ * stage [should be] straight to this view, like a slight rotate, for the best
+ * viewing angle." Before that (the same day) it was turned about 40 degrees to
+ * face the bridge landing ("rotate the stage some 35 degrees ... so people
+ * coming onto the second land get a direct view of the DJ"); the owner's newer
+ * word wins, and the landing now sees the stage about 40 degrees off its axis
+ * (`bigDjStage.test.ts` logs the exact figure).
+ *
+ * Solved, not typed:
+ *   1. THE FLOOR STAYS PUT. Its centroid is where the old quarter-turn layout
+ *      put it: `LANE_LENGTH` up-frame of the bridge foot for its back edge, and
+ *      as far west as the bank forced.
+ *   2. THE STAGE FACES THE OPENING CAMERA. Forward is the unit vector from that
+ *      centroid to the camera's ground point (`openingView.ts`), so the camera
+ *      looks straight up the middle of the crowd at the DJ booth (lateral 0)
+ *      and the LED wall is square-on in the establishing shot. The camera is
+ *      almost due south of the floor, so this is within a degree or so of the
+ *      original quarter turn.
+ *   3. THE ORIGIN is the centroid less the centroid's forward distance.
+ *   4. THE BANK. If the turned floor or stage would come within `BANK_MARGIN`
+ *      of the east water, the floor spot slides west by the excess and 1-3 are
+ *      re-solved. A few rounds settle it.
+ *   5. THE LIGHTHOUSE. Likewise if the deck's back corner would come within
+ *      `LIGHTHOUSE_MARGIN` of the lighthouse plot at K3.
+ *   6. THE LANE. Square-on, step 5 slides the floor 8 m west and the bridge
+ *      landing ends up past the floor's east shoulder. So the camera line is
+ *      turned toward the landing by the smallest half-degree step that keeps
+ *      the landing a metre inside the floor's back width (`PLACEMENT`): a few
+ *      degrees -- the owner's "slight rotate".
+ *
+ * `RIG_YAW` is NOT a quarter turn any more. `RIG_FOOTPRINT` is therefore only
+ * the bounding box; `RIG_FOOTPRINT_QUAD` / `RIG_FOOTPRINT_OBB` are the shape,
+ * and the solids, the walk raster and the camera all use the oriented shape.
+ */
+/** Largest turn off the camera line `PLACEMENT` may take, radians (15 deg). */
+const MAX_TILT = (15 * Math.PI) / 180
+
+/** One placement attempt: the floor's spot, the camera line turned by `tilt`
+ * toward the bridge foot, then slid west until the bank and the lighthouse
+ * are clear. */
+function solvePlacement(tilt: number): { yaw: number; origin: Vec2; footLateral: number } {
+  const legacyZ = BRIDGE_FOOT[1] - LANE_LENGTH - FLOOR.backForward
+  const legacyBank =
+    westWaterEdgeX(
+      legacyZ + FLOOR.frontForward - VELI_FROM_WORLD[1],
+      legacyZ + FLOOR.backForward - VELI_FROM_WORLD[1],
+    ) + VELI_FROM_WORLD[0]
+  const legacyX = Math.min(BRIDGE_FOOT[0], legacyBank - FLOOR.backHalfWidth - BANK_MARGIN)
+  const spot: [number, number] = [legacyX, legacyZ + FLOOR_CENTROID_FORWARD]
+  const lighthouse = fromWorld(LIGHTHOUSE_PLOT.x, LIGHTHOUSE_PLOT.z)
+
+  let yaw = -Math.PI / 2
+  let origin: [number, number] = [legacyX, legacyZ]
+  let fx = 0
+  let fz = 1
+  for (let round = 0; round < 12; round++) {
+    const dx = OPENING_CAMERA_VELI[0] - spot[0]
+    const dz = OPENING_CAMERA_VELI[1] - spot[1]
+    const len = Math.hypot(dx, dz) || 1
+    const cx = dx / len
+    const cz = dz / len
+    // Turn the camera line by `tilt` toward the bridge foot.
+    const tx = BRIDGE_FOOT[0] - spot[0]
+    const tz = BRIDGE_FOOT[1] - spot[1]
+    const phi = cx * tz - cz * tx >= 0 ? tilt : -tilt
+    fx = cx * Math.cos(phi) - cz * Math.sin(phi)
+    fz = cx * Math.sin(phi) + cz * Math.cos(phi)
+    // forward = (cos yaw, -sin yaw), see `rigToVeli`.
+    yaw = Math.atan2(-fz, fx)
+    origin = [spot[0] - fx * FLOOR_CENTROID_FORWARD, spot[1] - fz * FLOOR_CENTROID_FORWARD]
+    const lx = Math.sin(yaw)
+    const lz = Math.cos(yaw)
+    const at = (f: number, l: number): Vec2 => [origin[0] + f * fx + l * lx, origin[1] + f * fz + l * lz]
+    const pts: Vec2[] = [
+      at(FLOOR.frontForward, -FLOOR.frontHalfWidth),
+      at(FLOOR.frontForward, FLOOR.frontHalfWidth),
+      at(FLOOR.backForward, -FLOOR.backHalfWidth),
+      at(FLOOR.backForward, FLOOR.backHalfWidth),
+      at(FOOTPRINT_LOCAL.minForward, -FOOTPRINT_LOCAL.halfLateral),
+      at(FOOTPRINT_LOCAL.minForward, FOOTPRINT_LOCAL.halfLateral),
+      at(FOOTPRINT_LOCAL.maxForward, -FOOTPRINT_LOCAL.halfLateral),
+      at(FOOTPRINT_LOCAL.maxForward, FOOTPRINT_LOCAL.halfLateral),
+    ]
+    let maxX = -Infinity
+    let minZ = Infinity
+    let maxZ = -Infinity
+    for (const [x, z] of pts) {
+      maxX = Math.max(maxX, x)
+      minZ = Math.min(minZ, z)
+      maxZ = Math.max(maxZ, z)
+    }
+    const bank =
+      westWaterEdgeX(minZ - VELI_FROM_WORLD[1], maxZ - VELI_FROM_WORLD[1]) + VELI_FROM_WORLD[0]
+    const excess = maxX - (bank - BANK_MARGIN)
+    // The lighthouse plot, in the rig's own frame: its gap to the footprint
+    // box and to the floor's bounding box (the trapezoid's widest run).
+    const ldx = lighthouse[0] - origin[0]
+    const ldz = lighthouse[1] - origin[1]
+    const lf = ldx * fx + ldz * fz
+    const ll = ldx * lx + ldz * lz
+    const gap = Math.min(
+      boxGap(lf, ll, FOOTPRINT_LOCAL.minForward, FOOTPRINT_LOCAL.maxForward, FOOTPRINT_LOCAL.halfLateral),
+      boxGap(lf, ll, FLOOR.frontForward, FLOOR.backForward, FLOOR.backHalfWidth),
+    )
+    const lighthouseExcess = LIGHTHOUSE_PLOT.radius + LIGHTHOUSE_MARGIN - gap
+    const slide = Math.max(excess, lighthouseExcess)
+    if (slide <= 0.01) break
+    spot[0] -= slide
+  }
+  const footLateral =
+    (BRIDGE_FOOT[0] - origin[0]) * Math.sin(yaw) + (BRIDGE_FOOT[1] - origin[1]) * Math.cos(yaw)
+  return { yaw, origin: origin as Vec2, footLateral }
+}
+
+/**
+ * The smallest turn off the camera line, in half-degree steps, that keeps the
+ * lane from the bridge foot running INTO the back of the crowd (the foot at
+ * least a metre inside the floor's back half-width) once the lighthouse has
+ * pushed the floor west. Square-on (tilt 0) slides the floor 8 m west and puts
+ * the landing 5.7 m past the floor's east shoulder.
+ */
+const PLACEMENT = (() => {
+  let best = solvePlacement(0)
+  for (let tilt = 0; tilt <= MAX_TILT + 1e-9; tilt += Math.PI / 360) {
+    best = solvePlacement(tilt)
+    if (Math.abs(best.footLateral) <= FLOOR.backHalfWidth - 1) break
+  }
+  return { yaw: best.yaw, origin: best.origin }
 })()
+
+/**
+ * Rig heading, radians, as a Y rotation for a model whose forward is local +X.
+ * Solved in `PLACEMENT` above: the stage's front faces the opening camera.
+ */
+export const RIG_YAW = PLACEMENT.yaw
+
+/** Where the rig stands, in the Veli frame. Solved in `PLACEMENT` above. */
+export const RIG_ORIGIN: Vec2 = PLACEMENT.origin
 
 /**
  * Where the rig stands relative to the trunk. DERIVED now, and kept only
@@ -272,7 +491,10 @@ export const RIG_OFFSET_FROM_TREE: Vec2 = [
  * the clearance question has gone away rather than been answered. The figure
  * stays because `avatar/camera/festivalObstacles` raises the camera over it.
  */
-export const RIG_MAX_HEIGHT = 12.85
+export const RIG_MAX_HEIGHT = 27.6
+// BIG STAGE: the membrane on top of the 27 m roof grid (`STAGE.roofTop` plus
+// half the 0.6 m truss and the skin). The old figure, 12.85, was the kingpost
+// over a tower head; at `STAGE.scale` that is 25.7 and under the roof.
 
 /**
  * Rig frame → Veli frame. `forward` is metres out of the deck towards the
@@ -320,11 +542,7 @@ export const RIG_FORWARD: Vec2 = (() => {
  * structure — the header's 3.35 m cantilever, the wing ladders and the line
  * arrays — is FLOWN and touches nothing.
  */
-const FOOTPRINT_LOCAL = {
-  minForward: -2.4,
-  maxForward: 2.6,
-  halfLateral: 4.4,
-} as const
+// FOOTPRINT_LOCAL moved above the anchor solve, which needs it.
 
 /** The footprint as it really is: four corners in the Veli frame, wound. */
 export const RIG_FOOTPRINT_QUAD: readonly Vec2[] = [
@@ -357,6 +575,34 @@ export const RIG_FOOTPRINT = (() => {
 })()
 
 /**
+ * The footprint as an ORIENTED box in the Veli frame, in the convention the
+ * navigation solids and the camera prisms share: `(cu, su)` is the local +u
+ * axis (here the rig's forward), +v is `(-su, cu)` (the rig's lateral).
+ */
+export const RIG_FOOTPRINT_OBB = (() => {
+  const midF = (FOOTPRINT_LOCAL.minForward + FOOTPRINT_LOCAL.maxForward) / 2
+  const [x, z] = rigToVeli(midF, 0)
+  return {
+    x,
+    z,
+    hu: (FOOTPRINT_LOCAL.maxForward - FOOTPRINT_LOCAL.minForward) / 2,
+    hv: FOOTPRINT_LOCAL.halfLateral,
+    cu: RIG_FORWARD[0],
+    su: RIG_FORWARD[1],
+  } as const
+})()
+
+/** Is a Veli-frame point inside the rig's real (rotated) footprint, plus `pad`? */
+export function inRigFootprint(x: number, z: number, pad = 0): boolean {
+  const { forward, lateral } = veliToRig(x, z)
+  return (
+    forward >= FOOTPRINT_LOCAL.minForward - pad &&
+    forward <= FOOTPRINT_LOCAL.maxForward + pad &&
+    Math.abs(lateral) <= FOOTPRINT_LOCAL.halfLateral + pad
+  )
+}
+
+/**
  * The two speaker stacks, Veli-frame centres at the ground. Useful for the
  * crowd agent in two ways: nobody stands inside ~1.2 m of a stack, and people
  * in the first few metres directly in front of one shout rather than talk.
@@ -364,8 +610,9 @@ export const RIG_FOOTPRINT = (() => {
  * Rig-local (0.45, ±3.05), matching `STACK_X` / `STACK_Z` in `rigGeometry`.
  */
 export const SPEAKER_STACKS: readonly Vec2[] = [
-  rigToVeli(0.45, -3.05),
-  rigToVeli(0.45, 3.05),
+  // BIG STAGE: the two pit sub arrays (`STAGE.subForward`, +-`STAGE.subLateral`).
+  rigToVeli(STAGE.subForward, -STAGE.subLateral),
+  rigToVeli(STAGE.subForward, STAGE.subLateral),
 ]
 
 /**
@@ -377,8 +624,9 @@ export const SPEAKER_STACKS: readonly Vec2[] = [
  * footprint width.
  */
 export const BARRIER_LINE: readonly [Vec2, Vec2] = [
-  rigToVeli(2.6, -FOOTPRINT_LOCAL.halfLateral),
-  rigToVeli(2.6, FOOTPRINT_LOCAL.halfLateral),
+  // BIG STAGE: the 40 m front barrier.
+  rigToVeli(STAGE.barrierForward, -STAGE.barrierHalfWidth),
+  rigToVeli(STAGE.barrierForward, STAGE.barrierHalfWidth),
 ]
 
 /* ----------------------------------------------------------- dance zone --- */
@@ -628,6 +876,7 @@ export const DANCE_ZONE = {
   rigYaw: RIG_YAW,
   rigForward: RIG_FORWARD,
   rigMaxHeight: RIG_MAX_HEIGHT,
+  stage: STAGE,
   rigFootprint: RIG_FOOTPRINT,
   rigFootprintQuad: RIG_FOOTPRINT_QUAD,
   speakerStacks: SPEAKER_STACKS,

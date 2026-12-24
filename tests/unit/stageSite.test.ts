@@ -18,9 +18,10 @@ import { overWater, insideFence } from '../../src/world/fence/plan'
 import { onLand } from '../../src/world/city/extent'
 import { KEPT_SITES } from '../../src/world/city/extent'
 import { FENCE } from '../../src/world/fence/plan'
-import { BRIDGE, CHANNEL_NORTH_BANK_Z, ISLAND_CENTRE, TREE } from '../../src/world/marine/composition'
+import { BRIDGE, CHANNEL_NORTH_BANK_Z, ISLAND_BAY, ISLAND_CENTRE, TREE } from '../../src/world/marine/composition'
 import { APPROACH_LENGTH, DEFAULT_SPAN, deckLength } from '../../src/world/marine/bridge/bridgeGeometry'
 import { EFFIGY_STANCE } from '../../src/world/marine/island/islandSite'
+import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
 import {
   CLUB_SITES,
   PAPPANJI_SITE,
@@ -93,10 +94,14 @@ function toFence(land: 'treeSide' | 'partySide', x: number, z: number): number {
 }
 
 describe('the main stage is on dry land', () => {
-  it('stands on Party Side, the second land, north-west of the Pappanji bay at world (-69, -235)', () => {
-    expect(STAGE_WORLD).toEqual([-69, -235])
-    expect(stageWorld[0]).toBeCloseTo(-69, 9)
-    expect(stageWorld[1]).toBeCloseTo(-235, 9)
+  it('stands on Party Side, the second land, north-west of the Pappanji bay at world (-84, -247.5)', () => {
+    // Moved 12.5 m north with the island (2026-12-24), then nudged 15 m west
+    // when it turned to face the opening camera, so the giant wheel plot keeps
+    // map cell F4 east of its turned audience.
+    expect(STAGE_WORLD).toEqual([-84, -247.5])
+    expect(stageWorld[0]).toBeCloseTo(-84, 9)
+    expect(stageWorld[1]).toBeCloseTo(-247.5, 9)
+    expect(Math.hypot(ISLAND_CENTRE[0] - stageWorld[0], ISLAND_CENTRE[1] - stageWorld[1])).toBeCloseTo(70.9, 1)
     // North of the canal (+z is south), with real ground between.
     expect(CHANNEL_NORTH_BANK_Z - stageWorld[1]).toBeGreaterThan(40)
     expect(insideFence('partySide', stageWorld[0], stageWorld[1])).toBe(true)
@@ -157,15 +162,23 @@ describe('the main stage is on dry land', () => {
     expect(gap).toBeGreaterThan(30)
   })
 
-  it('faces the effigy on his island, read from the island module', () => {
+  it('faces the opening camera, read from openingView', () => {
+    // TURNED 2026-12-24: square to the countdown's establishing shot, not to
+    // the island. Asserted as where the deck LOOKS.
     expect(EFFIGY_STANCE).toEqual(ISLAND_CENTRE)
-    const [ex, ez] = EFFIGY_STANCE
     const [fx, fz] = stageSiteToWorld(1, 0)
-    const ahead = Math.atan2(ex - stageWorld[0], ez - stageWorld[1])
+    const ahead = Math.atan2(OPENING_CAMERA_POSITION[0] - stageWorld[0], OPENING_CAMERA_POSITION[2] - stageWorld[1])
     expect(Math.atan2(fx - stageWorld[0], fz - stageWorld[1])).toBeCloseTo(ahead, 9)
     expect(STAGE_SITE_YAW).toBeCloseTo(ahead, 9)
-    // Facing down-frame, over the canal, toward Tree Side.
+    // About 20 degrees east of south: no longer the old due-south line.
+    expect((STAGE_SITE_YAW * 180) / Math.PI).toBeGreaterThan(15)
+    expect((STAGE_SITE_YAW * 180) / Math.PI).toBeLessThan(25)
+    // Still facing down-frame, over the canal, toward Tree Side, and the
+    // effigy is still ahead of the crowd, within 45 degrees of the deck's axis.
     expect(Math.cos(STAGE_SITE_YAW)).toBeGreaterThan(0.7)
+    const [ex, ez] = EFFIGY_STANCE
+    const toEffigy = Math.atan2(ex - stageWorld[0], ez - stageWorld[1])
+    expect(Math.abs(toEffigy - STAGE_SITE_YAW)).toBeLessThan(Math.PI / 4)
   })
 })
 
@@ -199,6 +212,21 @@ describe('the audience area in front of the stage', () => {
     )
     expect(blocked).toEqual([])
   }, 240_000)
+
+  it('stops well short of the Pappanji bay\'s shore', () => {
+    let nearest = Infinity
+    for (const [x, z] of audiencePoints) {
+      for (let i = 0; i + 1 < ISLAND_BAY.length; i += 1) {
+        const [ax, az] = ISLAND_BAY[i]
+        const [bx, bz] = ISLAND_BAY[i + 1]
+        const dx = bx - ax
+        const dz = bz - az
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)))
+        nearest = Math.min(nearest, Math.hypot(x - (ax + t * dx), z - (az + t * dz)))
+      }
+    }
+    expect(nearest).toBeGreaterThan(6)
+  })
 
   it('stays back from the canal bank', () => {
     // +z is south: on Party Side the north bank is the largest z the crowd may reach.

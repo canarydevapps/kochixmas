@@ -92,6 +92,7 @@ import {
   BRIDGE_LANE,
   DANCE_ZONE_POLYGON,
   RIG_FOOTPRINT,
+  RIG_FOOTPRINT_OBB,
   SPEAKER_STACKS,
   STALL_APRONS,
 } from '../veli/dj/danceZone'
@@ -127,6 +128,7 @@ import { activitySolids } from '../activities/sites'
 import { photoSpotSolids } from '../photospots/sites'
 import { LANTERN_STAND } from '../lanterns/config'
 import { FENCE_REACH, fenceSolids } from '../fence/plan'
+import { backdropTownSolids } from '../city/backdropTownPlan'
 import type { Vec2 } from './layoutSource'
 
 /** Footprints of the stall-game booths, world metres (see stallgames/config
@@ -1069,17 +1071,18 @@ export function buildFestivalSolids(): Solid[] {
 
   /* --- the DJ rig ----------------------------------------------------- */
   {
-    const min = veliToWorld(RIG_FOOTPRINT.minX, RIG_FOOTPRINT.minZ)
-    const max = veliToWorld(RIG_FOOTPRINT.maxX, RIG_FOOTPRINT.maxZ)
+    // The stage is TURNED to face the opening camera (`RIG_YAW` is no longer
+    // a quarter turn), so this is the oriented footprint, not its bounding box.
+    const at = veliToWorld(RIG_FOOTPRINT_OBB.x, RIG_FOOTPRINT_OBB.z)
     out.push({
       kind: 'box',
       tag: 'rig',
-      x: (min[0] + max[0]) / 2,
-      z: (min[1] + max[1]) / 2,
-      hu: (max[0] - min[0]) / 2,
-      hv: (max[1] - min[1]) / 2,
-      cu: 1,
-      su: 0,
+      x: at[0],
+      z: at[1],
+      hu: RIG_FOOTPRINT_OBB.hu,
+      hv: RIG_FOOTPRINT_OBB.hv,
+      cu: RIG_FOOTPRINT_OBB.cu,
+      su: RIG_FOOTPRINT_OBB.su,
     })
   }
   for (const stack of SPEAKER_STACKS) {
@@ -1124,7 +1127,11 @@ export function buildFestivalSolids(): Solid[] {
   /* --- the promenade -------------------------------------------------- */
   {
     const ribbon = walkwayRibbon()
-    const furniture = buildFurniture(ribbon, 12, 'right', 20261231)
+    // With the renderer's own gate predicate, so a lamp the scene leaves out of
+    // a pier's gateway is not a solid here either.
+    const furniture = buildFurniture(ribbon, 12, 'right', 20261231, (x, z) =>
+      inJettyFootprint(x, z, 1) || inWaterMetroFootprint(x, z, 1),
+    )
     for (const lamp of furniture.lampPosts) {
       out.push({ kind: 'circle', tag: 'lamp', x: lamp.position[0], z: lamp.position[2], r: 0.17 })
     }
@@ -1345,6 +1352,9 @@ export function buildFestivalSolids(): Solid[] {
 
   /* --- the group-photo frame posts (src/world/photospots) ------------ */
   for (const solid of photoSpotSolids()) out.push(solid)
+
+  /* --- the backdrop town west of Tree Side's fence (city/backdropTownPlan) - */
+  for (const solid of backdropTownSolids()) out.push(solid)
 
   /* --- the sky-lantern stand on the walkway (src/world/lanterns) ------- */
   out.push({

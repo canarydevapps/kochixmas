@@ -13,7 +13,7 @@ import {
   Vector3,
 } from 'three'
 import { createRng } from '../../layout'
-import { RIG_DECK_HEIGHT } from './danceZone'
+import { RIG_DECK_HEIGHT, STAGE } from './danceZone'
 import {
   createFixtures,
   HEADER_BACK_X,
@@ -29,6 +29,8 @@ import {
   WING_HALF_SPAN,
 } from './djLights'
 import { createPainter, type Painter } from './geometryKit'
+import { addMegaStage } from './megaStage'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { WALL_BOTTOM, WALL_HEIGHT, WALL_WIDTH, WALL_X } from './videoWall'
 
 /**
@@ -978,7 +980,17 @@ export const ledFragmentShader = /* glsl */ `
  * mixer's VU ladders, the rings round the jog wheels, the rack's standby lamps,
  * an LED strip taped along the truss and the fairy lights round the banner.
  */
-export function createLedGeometry(seed: number): BufferGeometry {
+export type LedOptions = {
+  /**
+   * BIG STAGE: build the LEDs for `DjSetup`'s scaled group. The console's
+   * lights (laptop, VU, jog rings, rack) move to the life-size booth on the
+   * deck, and the deck lip, roof fascia and PA towers get chase strips. Every
+   * position comes out in the scaled group's local space (unscaled / scale).
+   */
+  stage?: boolean
+}
+
+export function createLedGeometry(seed: number, options: LedOptions = {}): BufferGeometry {
   const rng = createRng(seed)
   const positions: number[] = []
   const colors: number[] = []
@@ -987,6 +999,9 @@ export function createLedGeometry(seed: number): BufferGeometry {
   const sizes: number[] = []
   const color = new Color()
 
+  // Console lights, in the life-size booth when the big stage is drawn.
+  let consoleLights = options.stage === true
+  const k = 1 / STAGE.scale
   const push = (
     x: number,
     y: number,
@@ -996,7 +1011,11 @@ export function createLedGeometry(seed: number): BufferGeometry {
     size: number,
     value = rng(),
   ) => {
-    positions.push(x, y, z)
+    if (consoleLights) {
+      positions.push((x + STAGE.boothForward) * k, (y + STAGE.deckTop) * k, z * k)
+    } else {
+      positions.push(x, y, z)
+    }
     color.set(hex)
     colors.push(color.r, color.g, color.b)
     kinds.push(kind)
@@ -1058,6 +1077,8 @@ export function createLedGeometry(seed: number): BufferGeometry {
     push(-0.82, DECK + 0.16 + i * 0.19, -1.27, i === 1 ? '#ff4d3a' : '#4dff8a', LED_STEADY, 1.7)
   }
 
+  consoleLights = false
+
   // LED strip gaffered along the front chord of the header, the full width of
   // the cantilever: at night it is the line that draws the top of the rig.
   for (let i = 0; i < 72; i++) {
@@ -1105,6 +1126,45 @@ export function createLedGeometry(seed: number): BufferGeometry {
     )
   }
 
+  if (options.stage === true) {
+    // The big stage's own strips, authored unscaled and pushed at 1/scale.
+    const strip = (
+      count: number,
+      at: (t: number) => readonly [number, number, number],
+      hexes: readonly string[],
+      size: number,
+    ) => {
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1)
+        const [x, y, z] = at(t)
+        push(x * k, y * k, z * k, hexes[i % hexes.length], LED_CHASE, size, t)
+      }
+    }
+    // Along the deck's front lip.
+    strip(
+      90,
+      (t) => [STAGE.deckFront + 0.08, STAGE.deckTop - 0.1, (t * 2 - 1) * STAGE.deckHalfWidth],
+      ['#4dd2ff', '#ff4d8a', '#ffd24d'],
+      2.4,
+    )
+    // Along the roof's front fascia.
+    strip(
+      110,
+      (t) => [STAGE.roofLegForward[1] + 0.55, STAGE.roofTop - 0.3, (t * 2 - 1) * STAGE.roofHalfSpan],
+      ['#ff4d8a', '#4dd2ff', '#ffd24d', '#ffffff'],
+      2.8,
+    )
+    // Up the inside face of each PA tower.
+    for (const s of [-1, 1]) {
+      strip(
+        34,
+        (t) => [STAGE.paForward + 0.32, 0.8 + t * (STAGE.paHeight - 1.2), s * (STAGE.paLateral - 0.32)],
+        ['#9ad4ff', '#ff6bd0'],
+        2.4,
+      )
+    }
+  }
+
   const geometry = new BufferGeometry()
   geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
   geometry.setAttribute('aColor', new BufferAttribute(new Float32Array(colors), 3))
@@ -1135,3 +1195,47 @@ export function buildRigGeometry(seed: number): BufferGeometry {
   return painter.build()
 }
 
+/**
+ * BIG STAGE: everything rigid in the stage, for `DjSetup`'s SCALED group, in
+ * one geometry and so still ONE draw call.
+ *
+ * Three parts, all in the scaled group's local space:
+ *   1. the old rig's flown structure -- towers, header, wings, line arrays and
+ *      fixture bodies -- as authored, which the group's `STAGE.scale` makes
+ *      the stage's main frame and wall rigging;
+ *   2. the DJ booth -- the old platform and console -- LIFE SIZE, on the deck
+ *      at `STAGE.boothForward` (built unscaled, then divided by the scale);
+ *   3. the big stage shell from `megaStage.ts`, likewise divided.
+ *
+ * The old ground parts -- speaker stacks, barricade, cables -- are left out:
+ * at scale they would be under the deck or in the pit the new subs and
+ * barrier now fill. `buildRigGeometry` above is unchanged.
+ */
+export function buildStageGeometry(seed: number): BufferGeometry {
+  const k = 1 / STAGE.scale
+
+  const flown = createPainter()
+  addTowers(flown)
+  addFixtureBodies(flown, seed)
+  const rig = flown.build()
+
+  const boothPainter = createPainter()
+  addPlatform(boothPainter)
+  addConsole(boothPainter)
+  const booth = boothPainter.build()
+  booth.translate(STAGE.boothForward, STAGE.deckTop, 0)
+  booth.scale(k, k, k)
+
+  const shellPainter = createPainter()
+  addMegaStage(shellPainter)
+  const shell = shellPainter.build()
+  shell.scale(k, k, k)
+
+  const merged = mergeGeometries([rig, booth, shell], false)
+  rig.dispose()
+  booth.dispose()
+  shell.dispose()
+  if (!merged) throw new Error('buildStageGeometry: nothing to merge')
+  merged.computeBoundingSphere()
+  return merged
+}

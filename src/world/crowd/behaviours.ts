@@ -108,6 +108,8 @@ import {
   standingSurfaceY,
 } from './sites'
 import { relaxSpacing } from './spacing'
+import { FENCE } from '../fence/plan'
+import { worldToVeli } from '../veli/frame'
 
 type Vec2 = readonly [number, number]
 
@@ -120,12 +122,31 @@ type Vec2 = readonly [number, number]
 export const DEFAULT_CENTER: Vec2 = [TREE.x, TREE.z]
 
 /**
- * Usable extent of Veli Ground, inset from the surveyed outline. The west
- * boundary is not axis-aligned (it runs x~229 at z 1540 to x~237 at z 1615), so
- * x = 240 is the line that clears it everywhere; the east boundary slides ~15 m
- * over the length of the ground and comes from `groundEastEdgeAt`.
+ * The Tree Side fence's west run, survey x: the EASTMOST post of the run
+ * (the fence wobbles ~3 m), so a line at this x clears it everywhere.
+ *
+ * WAS a typed x = 240, the old surveyed Veli Ground outline (x~229..237). The
+ * land has since grown west to the fence at world x ~-131..-134 (survey ~183..186)
+ * and the rain tree moved onto that new west ground, to survey x 231 -- WEST of
+ * 240. With the old line, half the ring of people round the tree, and the whole
+ * west lawn, was "off the ground", and `stepCrowd` clamped anybody there back
+ * east of it. Taken from `fence/plan` so it follows the fence when it moves.
  */
-const GROUND = { north: 1498, south: 1744, west: 240, eastInset: 2.5 } as const
+const TREE_SIDE_WEST_FENCE_X = (() => {
+  const xs = FENCE.treeSide.posts.map((p) => p.x)
+  const westmost = Math.min(...xs)
+  const run = xs.filter((x) => x < westmost + 5)
+  return worldToVeli(Math.max(...run), 0)[0]
+})()
+
+/**
+ * Usable extent of Veli Ground. The west boundary is the Tree Side fence (see
+ * `TREE_SIDE_WEST_FENCE_X`); the east boundary slides ~15 m over the length of
+ * the ground and comes from `groundEastEdgeAt`. North and south are the old
+ * survey's and are now wider than the land: the water there is
+ * `isStandableWithMargin`'s to refuse, not this box's.
+ */
+const GROUND = { north: 1498, south: 1744, west: TREE_SIDE_WEST_FENCE_X, eastInset: 2.5 } as const
 
 /**
  * Where the trunk actually stands, survey metres. NOT `DEFAULT_CENTER`: that is
@@ -2573,12 +2594,20 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
       } else {
         // Nowhere on 30,000 square metres passed tier one, which means the
         // ground, the park or the walkway has moved and this module has not
-        // been told. Ten metres east of the trunk is the one spot that is clear
-        // of all three by construction — the floor is west, the fence starts at
-        // x 318 and the walkway is 50 m further east again — so the crowd is
-        // wrong rather than broken, and visibly so.
-        x = TRUNK.x + 10
-        z = TRUNK.z
+        // been told. The open lawn 20 m west of the frame anchor (`TREE`) is
+        // the one spot that is clear of all three by construction — the park
+        // fence starts at x 318 and the walkway is 50 m further east again — so
+        // the crowd is wrong rather than broken, and visibly so, on camera from
+        // the centre it was asked for.
+        //
+        // WAS "ten metres east of the trunk", which was this same spot while
+        // the trunk stood 30 m west of the anchor. The trunk has since moved
+        // onto the west ground (`RAIN_TREE_AT`, survey x 231, 3 m up-frame),
+        // where ten metres east of it is the bazaar's lane and the old west
+        // edge of the ground. The spot is pinned to the frame, which did not
+        // move, rather than to the tree, which did.
+        x = TREE.x - 20
+        z = TREE.z
       }
     }
     placedGroups.push({ x: x + offsetX, z: z + offsetZ, r: radius })

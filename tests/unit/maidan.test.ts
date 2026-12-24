@@ -693,7 +693,7 @@ describe('flat grass or packed earth matching the ground around the tree', () =>
     expect(justWestOfTheApron).toBeLessThan(0.1)
     // The trunk's own root plate and the busiest desire line in the scene are
     // both still there, untouched by this change. Measured off the TRUNK,
-    // which moved 30 m west of the frame anchor `TREE` (RAIN_TREE_SHIFT): the
+    // which moved ~64 m west of the frame anchor `TREE` (RAIN_TREE_SHIFT): the
     // root plate went with it, and nothing is worn where the trunk used to be.
     const underTree = wearAt(RAIN_TREE_AT.x + 4, RAIN_TREE_AT.z + 4)
     expect(underTree).toBeGreaterThan(0.6)

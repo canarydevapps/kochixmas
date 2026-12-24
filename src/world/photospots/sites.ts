@@ -115,9 +115,9 @@ export const PHOTO_SPOTS: readonly PhotoSpot[] = [
     'pappanji',
     1,
     'Pappanji',
-    // 15 m east of the island's axis: the same spot on the Tree Side bank as
-    // before the island moved 8 m west into its bay (server/photospots.mjs
-    // pins it), and clear of the wish box just west of the axis.
+    // 15 m east of the island's axis on the Tree Side bank, 12 m east of the
+    // wish box (3 m east of the axis). Moved with the island to E7
+    // (2026-12-24); server/photospots.mjs pins it.
     ISLAND_CENTRE[0] + 15,
     CHANNEL_SOUTH_BANK_Z + 4.5,
     ISLAND_CENTRE[0],

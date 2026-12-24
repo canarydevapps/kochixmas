@@ -31,16 +31,19 @@ export const GROUP_PHOTO_COOLDOWN_MS = 10_000
  */
 export const PHOTO_SPOT_POSITIONS = [
   [46, -120.9],
-  [-9, -140.5],
-  // Tree: 9.5 m east of the trunk, which moved 30 m west to (-52, -91) with
+  // Pappanji: 15 m east of the island's axis on the Tree Side bank; moved with
+  // the island to grid E7, world (-70, -178), 2026-12-24.
+  [-55, -140.5],
+  // Tree: 9.5 m east of the trunk, which moved to (-88, -108) with
   // composition.RAIN_TREE_SHIFT (2026-12-24).
-  [-42.5, -91],
+  [-78.5, -108],
   // Stage: stageSiteToWorld(11, -17) in src/world/photospots/sites.ts, for the
-  // stage at world (-69, -235) on Party Side facing the Pappanji island at
-  // (-24, -187.5) in its bay -- it turns with the island, so re-derive this if
-  // either moves (moved to the second land, then nudged clear of the bay,
-  // 2026-12-24).
-  [-73.78, -215.32],
+  // stage at world (-84, -247.5) on Party Side, turned to face the opening
+  // camera (openingView.ts) -- re-derive this if the stage or the camera
+  // moves (moved to the second land, nudged clear of the bay, moved 12.5 m
+  // north with the island, re-derived for grid E7, then turned to the opening
+  // camera and nudged 15 m west, 2026-12-24).
+  [-95.7, -230.97],
 ]
 
 /** The client offers the prompt at 2.4 m. The slack covers the 10 Hz move

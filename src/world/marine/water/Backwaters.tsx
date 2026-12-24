@@ -41,6 +41,7 @@ import {
   reflectorCapacityFor,
   waterAmplitudeFor,
   waterTimeOffset,
+  type BankTest,
   type Tessellation,
   type Vec2,
 } from './waterSurface'
@@ -54,6 +55,13 @@ export type BackwatersProps = {
    * surveyed waterway, `BACKWATERS`.
    */
   shape?: readonly (readonly Vec2[])[]
+  /**
+   * Is there dry land just outside the water here? An edge with no land behind
+   * it gets no foam, no shallow tint and no swell damping -- the water simply
+   * carries on. Omitted, every edge that is not a seam between two polygons is
+   * a bank. Pass a STABLE function: a new one rebuilds the mesh.
+   */
+  bankAt?: BankTest
   /**
    * Point lights to reflect, in WORLD metres including y. Safe to move or
    * replace per frame.
@@ -134,6 +142,7 @@ const GLINT_NIGHT = 0.22
 export default function Backwaters({
   night,
   shape = BACKWATERS,
+  bankAt,
   reflectors,
   seed = 0,
   level = 0,
@@ -165,8 +174,9 @@ export default function Backwaters({
         focus: focusX === undefined || focusZ === undefined ? undefined : [focusX, focusZ],
         anchor: [anchorX, anchorZ],
         tessellation,
+        bankAt,
       }),
-    [shape, focusX, focusZ, anchorX, anchorZ, tessellation],
+    [shape, focusX, focusZ, anchorX, anchorZ, tessellation, bankAt],
   )
 
   /**
@@ -239,6 +249,7 @@ export default function Backwaters({
       timeOffset: waterTimeOffset(seed),
       shoreDamp: scale.damp,
       shape,
+      banks: built.banks,
     }),
     // Built once; every field is refreshed in useFrame below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,11 +259,12 @@ export default function Backwaters({
   useEffect(() => {
     datum.level = level
     datum.shape = shape
+    datum.banks = built.banks
     datum.shoreDamp = scale.damp
     datum.timeOffset = waterTimeOffset(seed)
     publishWaterDatum(datum)
     return () => clearWaterDatum()
-  }, [datum, level, shape, scale.damp, seed])
+  }, [datum, level, shape, built.banks, scale.damp, seed])
 
   // Scratch, so the frame loop allocates nothing. `pool` and `picked` are
   // reused arrays: `pool` is refilled from the registry every frame and `picked`
@@ -304,6 +316,7 @@ export default function Backwaters({
     datum.timeOffset = waterTimeOffset(seed)
     datum.shoreDamp = scale.damp
     datum.shape = shape
+    datum.banks = built.banks
     publishWaterDatum(datum)
 
     // The sky the water mirrors. A `skyColor` prop wins; otherwise the scene's

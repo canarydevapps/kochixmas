@@ -14,11 +14,11 @@ import {
   TREE,
 } from '../../veli/park/site'
 import {
-  RIG_FOOTPRINT,
+  RIG_FOOTPRINT_OBB,
   RIG_MAX_HEIGHT,
   SPEAKER_STACKS,
 } from '../../veli/dj/danceZone'
-import type { CameraBox, CameraCylinder, ObstacleSet } from './obstacles'
+import type { CameraBox, CameraCylinder, CameraPrism, ObstacleSet } from './obstacles'
 import { rotatedRectBounds } from './obstacles'
 
 /**
@@ -56,6 +56,7 @@ const FORT_RECT_TOPS = [FORT_CORE_TOP, corridorTop(0), corridorTop(1)]
 export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
   const boxes: CameraBox[] = []
   const cylinders: CameraCylinder[] = []
+  const prisms: CameraPrism[] = []
 
   /* ---------------- the rain tree ---------------- */
 
@@ -116,11 +117,15 @@ export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
 
   /* ---------------- the DJ rig ---------------- */
 
-  boxes.push({
-    minX: RIG_FOOTPRINT.minX - clearance,
-    maxX: RIG_FOOTPRINT.maxX + clearance,
-    minZ: RIG_FOOTPRINT.minZ - clearance,
-    maxZ: RIG_FOOTPRINT.maxZ + clearance,
+  // The stage is turned to face the opening camera: an oriented prism, not
+  // the axis-aligned box of a rotated footprint (which walls off empty air).
+  prisms.push({
+    x: RIG_FOOTPRINT_OBB.x,
+    z: RIG_FOOTPRINT_OBB.z,
+    hu: RIG_FOOTPRINT_OBB.hu + clearance,
+    hv: RIG_FOOTPRINT_OBB.hv + clearance,
+    cu: RIG_FOOTPRINT_OBB.cu,
+    su: RIG_FOOTPRINT_OBB.su,
     bottom: 0,
     top: RIG_MAX_HEIGHT + clearance,
     label: 'dj-rig',
@@ -142,5 +147,5 @@ export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
   // No prisms: every footprint in the park is either on the grid or a circle.
   // The runs that are not — the bridge parapets, the jetty rails — come from
   // `worldObstacles`, which reads them from the navigation module's own table.
-  return { boxes, cylinders, prisms: [] }
+  return { boxes, cylinders, prisms }
 }

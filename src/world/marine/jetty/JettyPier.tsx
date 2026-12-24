@@ -52,6 +52,7 @@ import { publishBerths, releaseBerths } from '../boats/berth'
 import { registerReflectors, releaseReflectors } from '../water/datum'
 import type { Reflector } from '../water/reflections'
 import { jettyFleetBerths } from './fleetBerths'
+import LuxuryYacht from '../yacht/LuxuryYacht'
 import { box, merge, triangleCount, tube, type Part } from './jettyGeometry'
 import {
   APRON_HALF_WIDTH,
@@ -571,6 +572,13 @@ export default function JettyPier({ night }: JettyPierProps) {
 
   return (
     <group name="canary-boat-jetty">
+      {/*
+        The show yacht at the head's up-frame face (`head-north`), the berth the
+        contract keeps for "a yacht lies alongside here under the lamps". Here
+        rather than in the scene so the aerial map, which mounts this pier,
+        draws her too. Two draw calls; see `yacht/LuxuryYacht`.
+      */}
+      <LuxuryYacht night={night} />
       <mesh ref={structureRef} geometry={built.structureGeometry} receiveShadow>
         <meshStandardMaterial
           vertexColors
@@ -649,6 +657,41 @@ export default function JettyPier({ night }: JettyPierProps) {
       })}
     </group>
   )
+}
+
+/**
+ * The pontoon's walked surface as actually built: the highest structure
+ * vertex inside the pontoon's footprint with an up-facing normal, below any
+ * pile, rail or bollard top, and how far along the pontoon that surface runs. A test asserts this is the planking at
+ * `PONTOON_Y` -- the screenshot that showed the pontoon as bare railings on
+ * water was the terrain's horizon sea lidding it, not a missing deck, and this
+ * is what proves the deck is there.
+ */
+export function pontoonDeckTop(): { top: number; span: number } {
+  const { structure } = platformParts()
+  const geometry = merge(structure)
+  const position = geometry.getAttribute('position')
+  const normal = geometry.getAttribute('normal')
+  let top = -Infinity
+  let s0 = Infinity
+  let s1 = -Infinity
+  for (let i = 0; i < position.count; i += 1) {
+    if (normal.getY(i) < 0.99) continue
+    const [s, t] = toJettyFrame(position.getX(i), position.getZ(i))
+    if (s < 17.5 || s > 46.5 || t < -17.2 || t > -13.8) continue
+    const y = position.getY(i)
+    if (y > PONTOON_Y + 0.05) continue
+    if (y > top + 1e-4) {
+      top = y
+      s0 = s
+      s1 = s
+    } else if (Math.abs(y - top) <= 1e-4) {
+      s0 = Math.min(s0, s)
+      s1 = Math.max(s1, s)
+    }
+  }
+  geometry.dispose()
+  return { top, span: s1 - s0 }
 }
 
 /**

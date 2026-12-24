@@ -397,10 +397,15 @@ describe('water geometry over the real composition shape', () => {
      * at 59,259 vertices and silently stopped exercising the Uint32 side of
      * the branch -- the test still passed its Uint16 half and proved nothing
      * about the half it exists to cover.
+     *
+     * Back to 1 when the Pappanji's bay was re-cut round grid E7 (2026-12-24):
+     * at 0.8 the new shoreline tessellates to 554k triangles and trips the
+     * 400k budget; at 1 it is 178,686 vertices / 356,841 triangles, still
+     * well over the 65535 line and under budget.
      */
     const fine = buildWaterGeometry([CHANNEL], {
       focus: PRODUCTION_FOCUS,
-      tessellation: { nearEdge: 0.8, grade: 0.02, farEdge: 8, maxTriangles: 400_000 },
+      tessellation: { nearEdge: 1, grade: 0.02, farEdge: 8, maxTriangles: 400_000 },
     })
     expect(fine.vertices).toBeGreaterThan(65535)
     expect(fine.budgetHit).toBe(false)

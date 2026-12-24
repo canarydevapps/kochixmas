@@ -37,14 +37,15 @@ import {
   ISLAND_CENTRE,
   ISLAND_BAY,
   ISLAND_SETBACK,
+  ISLAND_X,
   CANAL_RECT,
   ISLAND_REACH_ACROSS,
   JETTY,
   LANE_HALF_WIDTH,
   OPEN_WATER,
-  TREE,
   WIDEST_CHANNEL_BEAM,
 } from '../../src/world/marine/composition'
+import { cellAt } from '../../src/world/map/grid'
 import {
   EFFIGY_GROUND_Y,
   EFFIGY_STANCE,
@@ -83,7 +84,8 @@ import {
   planFleet,
   stepFleet,
 } from '../../src/world/marine/boats/sailing'
-import { PAPPANJI_SITE, siteWorldPosition } from '../../src/world/stage/site'
+import { CLUB_SITES, PAPPANJI_SITE, siteWorldPosition } from '../../src/world/stage/site'
+import { FIREWORK_BARGES } from '../../src/world/sky/show'
 import { createGroundSample, getPlayerNav, inWater } from '../../src/world/navigation'
 
 type Pt = readonly [number, number]
@@ -142,19 +144,22 @@ describe('the canal, measured before anything was built in it', () => {
   })
 
   it('leaves open water all the way round the island', () => {
-    // MOVED BACK 2026-12-24 into its own bay cut into Party Side: at least 6 m
-    // of open water between the waterline and ANY shore, measured vertex to
-    // segment all the way round, and 36 m in front of it to the Tree Side wall.
-    expect(ISLAND_REPORT.shoreClearance).toBeGreaterThan(6)
-    expect(ISLAND_REPORT.openWaterNorth).toBeGreaterThan(6)
-    expect(ISLAND_REPORT.openWaterSouth).toBeGreaterThan(35)
-    // Sampled too, not just measured: a 6 m ring round the waterline is wet.
+    // MOVED BACK 2026-12-24 into its own bay cut into Party Side, then 12.5 m
+    // further back with the bay deepened: at least 7 m of open water between
+    // the waterline and ANY shore, measured vertex to segment all the way
+    // round. MOVED TO GRID E7 (2026-12-24): the island now sits just inside
+    // the mouth of a shallower bay, so the open water in front of it is the
+    // whole canal, 26.5 m to the Tree Side wall.
+    expect(ISLAND_REPORT.shoreClearance).toBeGreaterThan(7)
+    expect(ISLAND_REPORT.openWaterNorth).toBeGreaterThan(7)
+    expect(ISLAND_REPORT.openWaterSouth).toBeGreaterThan(25)
+    // Sampled too, not just measured: a 7 m ring round the waterline is wet.
     for (let i = 0; i < 72; i += 1) {
       const t = (i / 72) * Math.PI * 2
-      const r = islandRadiusAt(t) + 6
+      const r = islandRadiusAt(t) + 7
       const x = ISLAND_CENTRE[0] + Math.cos(t) * r
       const z = ISLAND_CENTRE[1] + Math.sin(t) * r
-      expect(wet(x, z), `6 m out at bearing ${i * 5} deg is dry`).toBe(true)
+      expect(wet(x, z), `7 m out at bearing ${i * 5} deg is dry`).toBe(true)
     }
     // Along the canal there is 200 m+ of water either way; this is the check
     // that the island has not grown into the bridge or out of the channel.
@@ -167,13 +172,15 @@ describe('the canal, measured before anything was built in it', () => {
 /* ------------------------------------------------------- the seat ------- */
 
 describe('where the island sits', () => {
-  it('is set 42.5 m back from the Tree Side wall, in its bay, with the effigy on its crown', () => {
-    // "Some back, in water itself, but well back", then "25 m more": 42.5 m
-    // north of the Tree Side wall, 16.5 m past the canal's own north bank.
-    expect(ISLAND_SETBACK).toBe(42.5)
-    expect(ISLAND_CENTRE[1]).toBeCloseTo(-187.5, 9)
-    expect(CHANNEL_NORTH_BANK_Z - ISLAND_CENTRE[1]).toBeCloseTo(16.5, 9)
-    expect(ISLAND_CENTRE[0]).toBeCloseTo(TREE[0] - 2, 9)
+  it('stands in grid E7, 33 m back from the Tree Side wall, in its bay, with the effigy on its crown', () => {
+    // From the aerial map, "move pappanji to E7": E7 is x -80..-60,
+    // z -180..-160. Mid-column, and as far north in the cell as it goes.
+    expect(ISLAND_X).toBe(-70)
+    expect(ISLAND_SETBACK).toBe(33)
+    expect(ISLAND_CENTRE[0]).toBeCloseTo(-70, 9)
+    expect(ISLAND_CENTRE[1]).toBeCloseTo(-178, 9)
+    expect(cellAt(ISLAND_CENTRE[0], ISLAND_CENTRE[1])?.label).toBe('E7')
+    expect(CHANNEL_NORTH_BANK_Z - ISLAND_CENTRE[1]).toBeCloseTo(7, 9)
     // The whole island is inside the bay, north of the canal's bank line.
     expect(ISLAND_EXTENT.maxZ).toBeLessThan(CHANNEL_NORTH_BANK_Z)
     expect(ISLAND_EXTENT.minX).toBeGreaterThan(Math.min(...ISLAND_BAY.map((p) => p[0])))
@@ -182,8 +189,9 @@ describe('where the island sits', () => {
     const effigyWorld = siteWorldPosition(PAPPANJI_SITE)
     expect(effigyWorld[0]).toBeCloseTo(ISLAND_CENTRE[0], 6)
     expect(effigyWorld[1]).toBeCloseTo(ISLAND_CENTRE[1], 6)
-    // 42.5 m from the Tree Side wall to his feet; it was 11 m, then 17.5 m.
-    expect(CHANNEL_SOUTH_BANK_Z - effigyWorld[1]).toBeCloseTo(42.5, 6)
+    // 33 m from the Tree Side wall to his feet; it was 11, 17.5, 42.5 and 55 m.
+    expect(CHANNEL_SOUTH_BANK_Z - effigyWorld[1]).toBeCloseTo(33, 6)
+    expect(cellAt(effigyWorld[0], effigyWorld[1])?.label).toBe('E7')
     expect(onIsland(effigyWorld[0], effigyWorld[1])).toBe(true)
     const there = islandHeightAt(effigyWorld[0], effigyWorld[1])
     expect(there).not.toBeNull()
@@ -758,5 +766,92 @@ describe('what the island costs to draw', () => {
     expect(minAlpha).toBeCloseTo(0, 6)
     expect(maxAlpha).toBeGreaterThan(0.2)
     shoreline.dispose()
+  })
+})
+
+/* ----------------------------------------------- the bay, deepened ------ */
+
+describe('the bay, re-cut round the island in grid E7', () => {
+  /** Least distance from (x, z) to the bay's drawn shoreline, metres. */
+  const toBayShore = (x: number, z: number) => {
+    let best = Infinity
+    for (let i = 0; i + 1 < ISLAND_BAY.length; i += 1) {
+      const [ax, az] = ISLAND_BAY[i]
+      const [bx, bz] = ISLAND_BAY[i + 1]
+      const dx = bx - ax
+      const dz = bz - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)))
+      best = Math.min(best, Math.hypot(x - (ax + t * dx), z - (az + t * dz)))
+    }
+    return best
+  }
+
+  it('reaches back to z -192.5 and opens 34.6 m wide onto the canal, round the island', () => {
+    const back = Math.min(...ISLAND_BAY.map((p) => p[1]))
+    expect(back).toBeCloseTo(-192.5, 6)
+    // The same 14.5 m of bay behind his feet as at every seat before.
+    expect(ISLAND_CENTRE[1] - back).toBeCloseTo(14.5, 6)
+    // Both mouth points on the canal's north bank, straddling the island.
+    expect(ISLAND_BAY[0][1]).toBe(CHANNEL_NORTH_BANK_Z)
+    expect(ISLAND_BAY[ISLAND_BAY.length - 1][1]).toBe(CHANNEL_NORTH_BANK_Z)
+    expect(ISLAND_BAY[0][0]).toBeCloseTo(-88.29, 1)
+    expect(ISLAND_BAY[ISLAND_BAY.length - 1][0]).toBeCloseTo(-53.71, 1)
+    const mouth = ISLAND_BAY[ISLAND_BAY.length - 1][0] - ISLAND_BAY[0][0]
+    expect(mouth).toBeGreaterThan(30)
+    expect(mouth).toBeLessThan(35)
+    // The whole bay lies north of the canal, in grid D6-F7 round E7.
+    for (const [x, z] of ISLAND_BAY) {
+      expect(z).toBeLessThanOrEqual(CHANNEL_NORTH_BANK_Z)
+      expect(['D6', 'E6', 'F6', 'D7', 'E7', 'F7']).toContain(cellAt(x, z)?.label)
+    }
+    // Rounded, not a slot: the bay narrows steadily from its mouth to its
+    // back, never pinching and widening again, and at his feet it is still the
+    // island's width plus 7 m of water either side.
+    const widthAt = (z: number) => {
+      const xs: number[] = []
+      for (let i = 0; i + 1 < ISLAND_BAY.length; i += 1) {
+        const [ax, az] = ISLAND_BAY[i]
+        const [bx, bz] = ISLAND_BAY[i + 1]
+        if ((az - z) * (bz - z) <= 0 && az !== bz) xs.push(ax + ((z - az) / (bz - az)) * (bx - ax))
+      }
+      return Math.max(...xs) - Math.min(...xs)
+    }
+    let previous = mouth
+    for (let z = CHANNEL_NORTH_BANK_Z - 1; z > back + 0.5; z -= 1) {
+      const w = widthAt(z)
+      expect(w, `bay width at z ${z}`).toBeLessThanOrEqual(previous + 1e-6)
+      previous = w
+    }
+    const islandWidth = ISLAND_EXTENT.maxX - ISLAND_EXTENT.minX
+    expect(widthAt(ISLAND_CENTRE[1])).toBeGreaterThan(islandWidth + 14)
+  })
+
+  it('has filled the old bay back in: Party Side is dry again where it was', () => {
+    // The old bay was x -42.5..-7.5, back to z -214.5, round (-24, -200).
+    for (const [x, z] of [[-24, -200], [-24, -180], [-40, -175], [-10, -175], [-24, -212]]) {
+      expect(wet(x, z), `old bay at (${x}, ${z}) is still water`).toBe(false)
+    }
+    // And the canal's north bank runs straight there again: wet just south of
+    // z -171, dry just north of it.
+    for (let x = -50; x <= 40; x += 5) {
+      expect(wet(x, CHANNEL_NORTH_BANK_Z + 1)).toBe(true)
+      expect(wet(x, CHANNEL_NORTH_BANK_Z - 1)).toBe(false)
+    }
+  })
+
+  it('keeps 10 m of dry ground between the bay and every club effigy', () => {
+    for (const site of CLUB_SITES) {
+      const [x, z] = siteWorldPosition(site)
+      expect(wet(x, z), `club site (${x}, ${z}) is in the water`).toBe(false)
+      expect(toBayShore(x, z), `club site (${x}, ${z})`).toBeGreaterThan(10)
+    }
+  })
+
+  it('keeps every fireworks barge on the water and 15 m+ clear of the island', () => {
+    for (const [bx, bz] of FIREWORK_BARGES) {
+      expect(wet(bx, bz), `barge (${bx}, ${bz}) is not on water`).toBe(true)
+      const nearest = Math.min(...ISLAND_OUTLINE.map((p) => Math.hypot(p[0] - bx, p[1] - bz)))
+      expect(nearest, `barge (${bx}, ${bz})`).toBeGreaterThan(15)
+    }
   })
 })

@@ -113,6 +113,8 @@ import {
 import { BRIDGE, CHANNEL, JETTY, OPEN_WATER, RAIN_TREE, TREE, WALKWAY } from '../marine/composition'
 import { ISLAND_EXTENT } from '../marine/island/islandSite'
 import { JETTY_ZONES, fromJettyFrame } from '../marine/jetty/jettySite'
+import { LIGHTHOUSE_PLOT, LIGHTHOUSE_PLOT_BOUNDS } from '../lighthouse/plot'
+import { GIANT_WHEEL_PLOT, GIANT_WHEEL_PLOT_BOUNDS } from '../giantwheel/plot'
 import { WALKWAY_WIDTH } from '../marine/walkway/paving'
 import { stallSites } from '../shops/stallLayout'
 import { PAPPANJI_KEEP_OUT_RADIUS, STAGE_DEPTH, STAGE_WIDTH } from '../stage/audienceZones'
@@ -421,8 +423,59 @@ const EDGE_STEP = 11
 /** The rectangle that is certainly land: every kept site plus the margin. */
 export const LAND_CORE: Bounds = grow(KEPT_AREA, LAND_MARGIN)
 
+/**
+ * RESERVED GROUND: plots kept for things that are not built yet.
+ *
+ * Not in `KEPT_SITES`, on purpose. A kept site grows `LAND_CORE`, and the
+ * fence is laid a few metres inside `LAND_CORE` -- so reserving the lighthouse
+ * tip that way would have pushed the whole Party Side fence and north shore
+ * ~28 m out today, to hold a tower that does not exist. Instead a reserved
+ * site is promised two things and changes nothing else:
+ *   - `LAND_OUTER` always reaches `RESERVED_SHORE_CLEARANCE` past it, so the
+ *     land cannot shrink away from it when the festival moves;
+ *   - `LAND_EDGE`'s inward wander stops short of that clearance, so the shore
+ *     can never bite into it (see `reservedDepth`).
+ * `tests/unit/lighthousePlot.test.ts` checks both, and that nothing else is
+ * placed on the plot.
+ */
+export const RESERVED_SITES: readonly KeptSite[] = [
+  { id: LIGHTHOUSE_PLOT.id, bounds: LIGHTHOUSE_PLOT_BOUNDS },
+  { id: GIANT_WHEEL_PLOT.id, bounds: GIANT_WHEEL_PLOT_BOUNDS },
+]
+
+/** Dry ground kept between a reserved plot and the shoreline, metres. */
+export const RESERVED_SHORE_CLEARANCE = 3
+
+const RESERVED_GUARDS: readonly Bounds[] = RESERVED_SITES.map((s) => grow(s.bounds, RESERVED_SHORE_CLEARANCE))
+
 /** The bounding box of the land including its shore. Nothing is land outside. */
-export const LAND_OUTER: Bounds = grow(LAND_CORE, SHORE_BAND)
+export const LAND_OUTER: Bounds = union([grow(LAND_CORE, SHORE_BAND), ...RESERVED_GUARDS])
+
+/**
+ * How far a straight-run vertex may wander in (along inward normal `n`, from
+ * rectangle point `p`) without the shore cutting a reserved plot's clearance.
+ *
+ * Any vertex within one vertex `spacing` (along the run) of a guard stops at
+ * the guard's near face. The spacing and not zero, so the SEGMENT from the
+ * last free vertex to the first clamped one cannot clip the guard's corner
+ * either: the free vertex is more than one spacing short of the guard, so the
+ * whole segment ends before the guard begins.
+ */
+function reservedDepth(p: Vec2, n: Vec2, d: number, spacing: number): number {
+  let out = d
+  for (const g of RESERVED_GUARDS) {
+    const reach = spacing + 1e-6
+    const alongX = n[0] === 0
+    const along = alongX ? p[0] : p[1]
+    const lo = (alongX ? g.minX : g.minZ) - reach
+    const hi = (alongX ? g.maxX : g.maxZ) + reach
+    if (along < lo || along > hi) continue
+    const face =
+      n[1] > 0 ? g.minZ - p[1] : n[1] < 0 ? p[1] - g.maxZ : n[0] > 0 ? g.minX - p[0] : p[0] - g.maxX
+    out = Math.min(out, Math.max(0, face))
+  }
+  return out
+}
 
 /** The middle of the land -- which is NOT the rain tree. See the header. */
 export const LAND_CENTRE: Vec2 = [
@@ -565,8 +618,8 @@ export const LAND_EDGE: readonly Vec2[] = (() => {
         }
       }
       const dry = Math.min(1, Math.max(0, (toWet - DRY_BUFFER) / WANDER_RAMP))
-      const d = SHORE_WANDER * shoreWave(t) * taper * dry
       const p = at(i)
+      const d = reservedDepth(p, n, SHORE_WANDER * shoreWave(t) * taper * dry, length / steps)
       points.push([p[0] + n[0] * d, p[1] + n[1] * d])
     }
     travelled += length

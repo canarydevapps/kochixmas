@@ -115,14 +115,22 @@ describe('the land is derived from what stands on it', () => {
     // And it really does wander: a shoreline that came out as the rectangle
     // would pass every assertion above and be exactly the square cut-off the
     // client asked us to get rid of.
-    const offRectangle = LAND_EDGE.filter(
+    //
+    // Measured over the DRY edge only. Where the water reaches the boundary the
+    // ring stays on the rectangle by design (see `LAND_EDGE`), and since the
+    // south end was cut away (2026-12-24) the whole south side and the bottom
+    // of the west side are under the frontage's water, so counting them would
+    // only measure how much of the coast is wet.
+    const dryEdge = LAND_EDGE.filter(([x, z]) => !inWater(x, z))
+    expect(dryEdge.length / LAND_EDGE.length).toBeGreaterThan(0.25)
+    const offRectangle = dryEdge.filter(
       ([x, z]) =>
         x > LAND_OUTER.minX + 1 &&
         x < LAND_OUTER.maxX - 1 &&
         z > LAND_OUTER.minZ + 1 &&
         z < LAND_OUTER.maxZ - 1,
     )
-    expect(offRectangle.length / LAND_EDGE.length).toBeGreaterThan(0.4)
+    expect(offRectangle.length / dryEdge.length).toBeGreaterThan(0.4)
 
     // Over a metre of relief on the dry edges, not a rounding wobble.
     const insets = LAND_EDGE.map(([x, z]) =>

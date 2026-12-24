@@ -42,6 +42,8 @@ import {
   LANE_HALF_WIDTH,
   LANE_LENGTH,
   RIG_FOOTPRINT,
+  RIG_FOOTPRINT_OBB,
+  inRigFootprint,
   RIG_ORIGIN,
   SPEAKER_STACKS,
   STALL_APRONS,
@@ -164,13 +166,22 @@ export function veliBarriers(): Barrier[] {
   barriers.push({ kind: 'disc', at: [RAIN_TREE_AT.x, RAIN_TREE_AT.z], radius: TREE.trunkKeepOut })
 
   // The rig deck, the two speaker stacks and the barricade in front of them.
-  barriers.push({
-    kind: 'box',
-    minX: RIG_FOOTPRINT.minX,
-    maxX: RIG_FOOTPRINT.maxX,
-    minZ: RIG_FOOTPRINT.minZ,
-    maxZ: RIG_FOOTPRINT.maxZ,
-  })
+  // The stage is TURNED (it faces the opening camera), and the raster's box
+  // is axis-aligned, so the oriented footprint is laid as one-metre strips
+  // running fore and aft: walls whose rounded ends overhang by half a metre.
+  {
+    const { x, z, hu, hv, cu, su } = RIG_FOOTPRINT_OBB
+    for (let v = -hv + 0.5; v <= hv - 0.5 + 1e-6; v += 1) {
+      const cx = x - su * v
+      const cz = z + cu * v
+      barriers.push({
+        kind: 'wall',
+        from: [cx - cu * (hu - 0.5), cz - su * (hu - 0.5)],
+        to: [cx + cu * (hu - 0.5), cz + su * (hu - 0.5)],
+        thickness: 1.0,
+      })
+    }
+  }
   for (const stack of SPEAKER_STACKS) {
     barriers.push({ kind: 'disc', at: [stack[0], stack[1]], radius: 1.2 })
   }
@@ -398,12 +409,7 @@ export function buildDanceSlots(field: WalkableField, seed = 31122026): DanceSlo
       // The published keep-outs. None of them currently reaches the floor —
       // it starts 1.4 m past the barricade — but they are checked rather than
       // assumed, so a change to the rig does not silently put people in it.
-      if (
-        px >= RIG_FOOTPRINT.minX - 0.6 &&
-        px <= RIG_FOOTPRINT.maxX + 0.6 &&
-        pz >= RIG_FOOTPRINT.minZ - 0.6 &&
-        pz <= RIG_FOOTPRINT.maxZ + 0.6
-      ) {
+      if (inRigFootprint(px, pz, 0.6)) {
         continue
       }
       let tooCloseToStack = false

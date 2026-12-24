@@ -22,15 +22,28 @@ const LOOK_RECHECK_MS = 60_000
  * The object is the SAME instance until the preset changes, so the memoised
  * scene does not re-render for the look in between.
  */
+/**
+ * DEVELOPMENT-DAY HOLD. The owner is building all day on 2026-12-24 and wants
+ * daylight the whole time to see what they are placing. Only on the dev server
+ * (`npm run dev`), never in a build, and it expires by itself at midnight Kochi
+ * time. A `?look=` or `?hour=` in the URL still wins. Delete after today.
+ */
+const DEV_DAY_UNTIL = Date.parse('2026-12-25T00:00:00+05:30')
+
+function devDayHold(): boolean {
+  return import.meta.env.DEV && Date.now() < DEV_DAY_UNTIL
+}
+
 export function useDaylight(intervalMs = LOOK_RECHECK_MS): Daylight {
   const [pinned] = useState(() => lookPinned(search()))
-  const [look, setLook] = useState(() => chooseLook(search(), new Date()))
+  const [hold] = useState(() => !pinned && devDayHold())
+  const [look, setLook] = useState(() => (hold ? 'day' : chooseLook(search(), new Date())))
 
   useEffect(() => {
-    if (pinned) return
+    if (pinned || hold) return
     const id = window.setInterval(() => setLook(chooseLook(search(), new Date())), intervalMs)
     return () => window.clearInterval(id)
-  }, [intervalMs, pinned])
+  }, [intervalMs, pinned, hold])
 
   return lookDaylight(look)
 }

@@ -71,8 +71,15 @@ export const SKY_GRAVITY = 9.5
  * reflections are worth rendering.
  */
 export const FIREWORK_BARGES: readonly (readonly [number, number])[] = [
-  [-14, -186],
-  [18, -186],
+  // 0 and 1 are on the canal's centreline (z -158), west of the bridge, in
+  // front of the Pappanji's bay. Moved 2026-12-24: they were at z -186, the
+  // canal's seat before the bridge moved, which put 0 in the bay beside the
+  // island (now 50 m clear of him) and 1 on Party Side's grass. 1 stays 8 m
+  // west of the boats' turn (x 2.25). Since the island moved to grid E7
+  // (-70, -178), 0 sits off the east side of his bay mouth, 17.5 m from the
+  // island's waterline; `island.test.ts` holds every barge 15 m+ clear.
+  [-52, -158],
+  [-6, -158],
   [88, -186],
   [126, -192],
   [178, -236],

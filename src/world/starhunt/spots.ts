@@ -29,10 +29,10 @@ export type StarSpot = {
 }
 
 export const STAR_SPOTS: readonly StarSpot[] = [
-  // Tree Side, round the rain tree (trunk at -52, -91, `composition.RAIN_TREE`)
-  // and its bazaar. Both moved 30 m west with the tree, same place relative to it.
-  { id: 'tree-shade', where: 'in the rain tree shade, behind the trunk from the spawn', x: -57, z: -99 },
-  { id: 'bazaar-west', where: 'behind the west run of bazaar stalls', x: -73, z: -90 },
+  // Tree Side, round the rain tree (trunk at -88, -108, `composition.RAIN_TREE`)
+  // and its bazaar. Both moved with the tree and keep their place relative to it.
+  { id: 'tree-shade', where: 'in the rain tree shade, behind the trunk from the spawn', x: -93, z: -116 },
+  { id: 'bazaar-west', where: 'behind the west run of bazaar stalls', x: -109, z: -107 },
   // The maidan's food stalls, on the open ground east of the tree.
   { id: 'maidan-tea', where: 'behind the southern maidan food stalls', x: 20.5, z: -38 },
   { id: 'maidan-north', where: 'between the northern maidan stalls and the park bench', x: 28, z: -100 },
@@ -43,14 +43,20 @@ export const STAR_SPOTS: readonly StarSpot[] = [
   // The jetty and the palm promenade along the backwaters.
   { id: 'jetty-head', where: 'out at the head of the jetty, by the bench', x: 90, z: -112 },
   { id: 'promenade-bench', where: 'under a palm by a bench on Marine Drive walkway', x: 53, z: -16 },
-  { id: 'promenade-palm', where: 'beside a palm at the south end of the walkway', x: 60.5, z: 51 },
+  // Was (60.5, 51), at the old south tail of the walkway, which is water now:
+  // the walkway turns the corner there and runs west along the south frontage.
+  { id: 'promenade-palm', where: 'beside a palm on the south waterfront walkway', x: -3, z: 17.5 },
   // The main stage, on Party Side north-west of the Pappanji's bay (deck
-  // centre -69, -235, facing the island): 6 m upstage of the deck centre,
-  // 2.4 m off its back.
-  { id: 'behind-stage', where: 'behind the main stage on Party Side', x: -73.1, z: -239.4 },
+  // centre -84, -247.5, turned to face the opening camera): stageSiteToWorld
+  // (-4.34, -4.16), i.e. 4.3 m upstage of the deck centre, 1.3 m off its back,
+  // the same spot in the stage's own frame as before. Moved with the stage's
+  // turn and 15 m west nudge (2026-12-24).
+  { id: 'behind-stage', where: 'behind the main stage on Party Side', x: -89.5, z: -250 },
   // Party Side, over the bridge.
   { id: 'dj-rig', where: 'beside the DJ rig on Party Side', x: 22, z: -222 },
-  // West shore of the Pappanji's bay (the old spot, -16, -179, is in the bay now).
+  // Party Side canal bank just east of the Pappanji's bay mouth: 6 m off the
+  // bay's east shore, facing the island at (-70, -178). It was the old bay's
+  // west shore; that bay was filled in when the island went to grid E7.
   { id: 'canal-bank', where: 'on the Party Side canal bank, facing the Pappanji island', x: -48, z: -174 },
 ]
 

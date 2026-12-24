@@ -82,6 +82,9 @@ export const WM_PALETTE = {
   wheelhouse: '#2a62c6',
   window: '#1c232b',
   buoy: '#f07a22',
+  solar: '#2f4570',
+  roofKit: '#d9dde0',
+  doorFrame: '#55626e',
 } as const
 
 /** Surfaces that carry their own light. Bright vertex colours, unlit material. */
@@ -483,9 +486,34 @@ export function terminalParts(): { structure: Part[]; glow: Part[] } {
 
 /* ----------------------------------------------------------- the ferry --- */
 
+/** Where the side boarding doors sit along the boat, metres from midships (+ toward the bow). */
+export const FERRY_DOOR_Z = 3
+/** Clear width of each boarding door, metres. */
+export const FERRY_DOOR_WIDTH = 1.3
+/** Hull draught below the waterline, metres. */
+export const FERRY_DRAUGHT = 0.95
+
 /**
  * The ferry in its OWN frame: origin on the waterline at the hull's centre,
- * +z the bow, x across the beam. The component places and bobs it.
+ * +z the bow, x across the beam. +x is the side that lies against the pontoon
+ * (the component's yaw of pi turns local +x to world west, toward the shore).
+ * The component places and bobs it.
+ *
+ * Modelled on Cochin Shipyard's 24 m, 100-passenger aluminium catamaran
+ * ("Muziris" class, Wikimedia Commons "KWM Boat.jpg"):
+ *
+ *   - two slim lilac-purple demi-hulls with pointed bows, a darker purple
+ *     below the waterline, joined by a purple bridge deck;
+ *   - a white passenger cabin set in from the sheer, so from the air the
+ *     purple gunwales and the two bows show either side of a white roof;
+ *   - one long dark window band, a deep-blue wave with a light crest along
+ *     the cabin foot rising toward the bow, a magenta vertical stripe;
+ *   - a blue wheelhouse forward with a raked windscreen and a flat roof;
+ *   - a solar array down the middle of the cabin roof, white margins either side;
+ *   - black fenders, and a sliding boarding door each side amidships.
+ *
+ * Cheap: boxes and convex prisms, all merged by the component into the
+ * terminal's two ferry draw calls (structure + glass).
  */
 export function ferryParts(): { structure: Part[]; glow: Part[] } {
   const S: Part[] = []
@@ -496,77 +524,146 @@ export function ferryParts(): { structure: Part[]; glow: Part[] } {
   const lb = (w: number, h: number, d: number, c: string, x: number, y: number, z: number, rx = 0) =>
     box(w, h, d, c, x, y, z, rx, 0, 0)
 
-  // Two demi-hulls, pointed at the bow: 0.9 m draught, purple topsides.
-  for (const side of [-1, 1]) {
-    const cx = side * (B - 0.9)
-    const outline: (readonly [number, number])[] = [
-      [cx - 0.9, -L],
-      [cx + 0.9, -L],
-      [cx + 0.9, L - 3],
-      [cx, L],
-      [cx - 0.9, L - 3],
-    ]
-    S.push(prism(P.hullDark, outline, -0.9, 0.15))
-    S.push(prism(P.hull, outline, 0.15, 1.0))
-  }
-  // Cross-deck and sheer band, purple, with a tapered nose.
-  S.push(lb(B * 2, 0.45, L * 2 - 2.2, P.hull, 0, 1.2, -1.1))
-  S.push(prism(P.hull, [[-B, L - 2.2], [B, L - 2.2], [B - 1.4, L - 0.4], [-B + 1.4, L - 0.4]], 0.98, 1.42))
-  S.push(lb(B * 2 - 0.2, 0.05, L * 2 - 0.6, P.deck, 0, 1.45, -0.3))
+  /* Levels, local metres over the waterline. */
+  const HULL_TOP = 0.95
+  const DECK_Y = 1.4
+  const CABIN_TOP = 3.75
+  const ROOF_Y = CABIN_TOP + 0.08
 
-  // Passenger cabin: white, blue wave along the foot, dark window band.
-  const cab0 = -L + 0.5
-  const cab1 = 4.6
+  /* -- hulls -------------------------------------------------------------- */
+  const hullHalf = 0.85
+  for (const side of [-1, 1]) {
+    const cx = side * (B - hullHalf)
+    const outline: (readonly [number, number])[] = [
+      [cx - hullHalf, -L],
+      [cx + hullHalf, -L],
+      [cx + hullHalf, L - 3.6],
+      [cx + 0.15, L],
+      [cx - 0.15, L],
+      [cx - hullHalf, L - 3.6],
+    ]
+    S.push(prism(P.hullDark, outline, -FERRY_DRAUGHT, 0.12))
+    S.push(prism(P.hull, outline, 0.12, HULL_TOP))
+  }
+  // Bridge deck between the hulls, with its nose tapered toward the bows.
+  S.push(lb(B * 2, DECK_Y - HULL_TOP, L * 2 - 2.6, P.hull, 0, (HULL_TOP + DECK_Y) / 2, -1.3))
+  S.push(
+    prism(P.hull, [[-B, L - 2.6], [B, L - 2.6], [B - 1.2, L - 0.7], [-B + 1.2, L - 0.7]], HULL_TOP - 0.05, DECK_Y),
+  )
+  // Walking deck, grey, inset so a purple gunwale shows round it from the air.
+  S.push(lb(B * 2 - 0.9, 0.04, L * 2 - 1.6, P.deck, 0, DECK_Y + 0.02, -0.8))
+  // Purple gunwales along both sheers: the "hull showing at the sides" from above.
+  for (const side of [-1, 1]) {
+    S.push(lb(0.45, 0.14, L * 2 - 2.6, P.hull, side * (B - 0.225), DECK_Y + 0.07, -1.3))
+    S.push(lb(0.06, 0.08, L * 2 - 2.6, P.waveLight, side * (B - 0.02), HULL_TOP - 0.1, -1.3))
+  }
+
+  /* -- passenger cabin ---------------------------------------------------- */
+  const cabHalf = B - 0.6
+  const cab0 = -L + 1.4
+  const cab1 = 4.3
   const cabMid = (cab0 + cab1) / 2
   const cabLen = cab1 - cab0
-  S.push(lb(B * 2 - 0.5, 2.3, cabLen, P.cabin, 0, 1.47 + 1.15, cabMid))
-  S.push(lb(B * 2 - 0.3, 0.16, cabLen + 0.4, P.cabin, 0, 3.85, cabMid))
+  const cabH = CABIN_TOP - DECK_Y
+  S.push(lb(cabHalf * 2, cabH, cabLen, P.cabin, 0, DECK_Y + cabH / 2, cabMid))
+  // Flat white roof, a little proud of the walls.
+  S.push(lb(cabHalf * 2 + 0.2, 0.14, cabLen + 0.3, P.cabin, 0, ROOF_Y, cabMid))
+  // Solar array down the middle, white margins either side of it.
+  for (let k = 0; k < 6; k += 1) {
+    const z = cab0 + 1.0 + k * 2.15
+    if (z + 1 > cab1 - 0.6) break
+    S.push(lb(2.2, 0.06, 1.95, P.solar, 0, ROOF_Y + 0.1, z + 0.97))
+  }
+  // AC units, aft of the array.
+  S.push(lb(1.2, 0.35, 1.1, P.roofKit, cabHalf - 0.9, ROOF_Y + 0.24, cab0 + 0.9))
+  S.push(lb(1.2, 0.35, 1.1, P.roofKit, -cabHalf + 0.9, ROOF_Y + 0.24, cab0 + 0.9))
+
+  const doorZ0 = FERRY_DOOR_Z - FERRY_DOOR_WIDTH / 2
+  const doorZ1 = FERRY_DOOR_Z + FERRY_DOOR_WIDTH / 2
   for (const side of [-1, 1]) {
-    const x = side * (B - 0.24)
-    // The wave: deep blue, a light-blue crest over it, rising toward the bow.
-    for (let k = 0; k < 6; k += 1) {
-      const z0 = cab0 + (cabLen * k) / 6
-      const rise = 0.12 * Math.sin((k / 5) * Math.PI)
-      S.push(lb(0.04, 0.5 + rise, cabLen / 6 + 0.02, P.wave, x, 1.72 + rise / 2, z0 + cabLen / 12))
-      S.push(lb(0.045, 0.1, cabLen / 6 + 0.02, P.waveLight, x, 2.02 + rise, z0 + cabLen / 12))
+    const x = side * (cabHalf + 0.02)
+    // The wave: deep blue band along the cabin foot, a light-blue crest that
+    // rises toward the bow. Broken at the door.
+    const n = 10
+    for (let k = 0; k < n; k += 1) {
+      const z0 = cab0 + (cabLen * k) / n
+      const z1 = z0 + cabLen / n
+      const zc = (z0 + z1) / 2
+      if (zc > doorZ0 - 0.3 && zc < doorZ1 + 0.3) continue
+      const rise = 0.35 * (k / (n - 1)) + 0.1 * Math.sin((k / (n - 1)) * Math.PI * 2)
+      const h = 0.55 + rise
+      S.push(lb(0.04, h, z1 - z0 + 0.02, P.wave, x, DECK_Y + h / 2, zc))
+      S.push(lb(0.05, 0.1, z1 - z0 + 0.02, P.waveLight, x, DECK_Y + h + 0.05, zc))
     }
-    // Windows: lit from inside after dark, tinted by day.
-    G.push(lb(0.05, 1.05, cabLen - 4, LIT.window, x, 2.8, cabMid + 0.6))
-    // The magenta band between cabin and wheelhouse.
-    S.push(lb(0.06, 2.3, 0.7, P.magenta, x, 2.62, cab1 - 0.35))
-    // Fenders.
-    for (let z = -L + 3; z < L - 3; z += 5) S.push(lb(0.18, 0.4, 0.5, P.fender, side * (B + 0.05), 1.1, z))
+    // The long dark window band, aft of the door and forward of it.
+    const winY = 2.85
+    const winH = 1.05
+    G.push(lb(0.05, winH, doorZ0 - 0.3 - (cab0 + 0.5), LIT.window, x, winY, (cab0 + 0.5 + doorZ0 - 0.3) / 2))
+    G.push(lb(0.05, winH, cab1 - 1.0 - (doorZ1 + 0.3), LIT.window, x, winY, (doorZ1 + 0.3 + cab1 - 1.0) / 2))
+    // Boarding door: steel frame, glazed sliding leaves, lit inside at night.
+    S.push(lb(0.06, 2.15, FERRY_DOOR_WIDTH + 0.2, P.doorFrame, side * (cabHalf + 0.03), DECK_Y + 1.075, FERRY_DOOR_Z))
+    G.push(lb(0.05, 1.85, FERRY_DOOR_WIDTH - 0.1, LIT.window, side * (cabHalf + 0.07), DECK_Y + 0.98, FERRY_DOOR_Z))
+    // Magenta stripe: a vertical band near the front of the cabin, wrapped
+    // over onto the roof edge so it reads from the air too.
+    S.push(lb(0.06, cabH, 0.7, P.magenta, side * (cabHalf + 0.04), DECK_Y + cabH / 2, cab1 - 0.6))
+    S.push(lb(0.5, 0.05, 0.7, P.magenta, side * (cabHalf - 0.12), ROOF_Y + 0.08, cab1 - 0.6))
+    // Lifebuoys on the cabin side.
+    for (const z of [cab0 + 1.2, doorZ0 - 0.9]) {
+      S.push(tube(0.3, 0.09, P.buoy, side * (cabHalf + 0.08), 2.05, z, 0, 0, Math.PI / 2, 10))
+    }
+    // Fenders: black, hung off the gunwale along both sides.
+    for (let z = -L + 2.5; z <= L - 3.5; z += 3.5) {
+      S.push(lb(0.2, 0.45, 0.7, P.fender, side * (B + 0.06), 1.0, z))
+    }
   }
-  // Rooftop AC units and battery vents.
-  for (const z of [-8, -3.5, 1]) S.push(lb(1.4, 0.4, 1.6, P.cabin, 0, 4.13, z))
 
-  // Wheelhouse: blue, raked dark windscreen, a mast with lights.
+  /* -- wheelhouse --------------------------------------------------------- */
   const wh0 = cab1
-  const wh1 = cab1 + 3.1
-  S.push(lb(B * 2 - 1.6, 2.7, wh1 - wh0, P.wheelhouse, 0, 1.47 + 1.35, (wh0 + wh1) / 2))
-  S.push(lb(B * 2 - 1.2, 0.18, wh1 - wh0 + 0.6, P.wheelhouse, 0, 4.26, (wh0 + wh1) / 2 + 0.1))
-  G.push(lb(B * 2 - 1.8, 1.0, 0.08, LIT.window, 0, 3.55, wh1 + 0.05, -0.32))
+  const wh1 = cab1 + 2.8
+  const whHalf = cabHalf - 0.35
+  const whTop = CABIN_TOP + 0.35
+  S.push(lb(whHalf * 2, whTop - DECK_Y, wh1 - wh0, P.wheelhouse, 0, (DECK_Y + whTop) / 2, (wh0 + wh1) / 2))
+  // Flat roof with a short visor over the raked screen.
+  S.push(lb(whHalf * 2 + 0.3, 0.14, wh1 - wh0 + 0.7, P.wheelhouse, 0, whTop + 0.07, (wh0 + wh1) / 2 + 0.25))
+  // Raked windscreen: its top meets the roof at the front wall, its foot
+  // stands forward on a blue sill, so it leans back like the real one.
+  const rake = 0.42
+  const screenH = 1.25
+  const lean = (screenH / 2) * Math.sin(rake)
+  const rise = (screenH / 2) * Math.cos(rake)
+  const screenY = whTop - 0.05 - rise
+  G.push(lb(whHalf * 2 - 0.2, screenH, 0.08, LIT.window, 0, screenY, wh1 + lean, -rake))
+  const sillTop = screenY - rise
+  S.push(lb(whHalf * 2, sillTop - DECK_Y, 2 * lean + 0.06, P.wheelhouse, 0, (DECK_Y + sillTop) / 2, wh1 + lean))
+  // White stripe under the screen, and the side windows.
+  S.push(lb(whHalf * 2 + 0.02, 0.12, wh1 - wh0 + 0.02, P.cabin, 0, whTop - 1.55, (wh0 + wh1) / 2))
   for (const side of [-1, 1]) {
-    G.push(lb(0.05, 0.8, 1.8, LIT.window, side * (B - 0.82), 3.5, (wh0 + wh1) / 2))
-    // Lifebuoy on the wheelhouse side.
-    S.push(tube(0.32, 0.1, P.buoy, side * (B - 0.75), 2.4, wh0 + 1.4, 0, 0, Math.PI / 2, 10))
+    G.push(lb(0.05, 0.85, 1.8, LIT.window, side * (whHalf + 0.02), whTop - 0.75, (wh0 + wh1) / 2))
   }
-  S.push(tube(0.04, 2.0, P.cabin, 0, 5.3, wh0 + 1.2, 0, 0, 0, 5))
-  S.push(lb(0.8, 0.05, 0.05, P.cabin, 0, 5.9, wh0 + 1.2))
-  G.push(lb(0.12, 0.12, 0.12, '#ff3b30', 0, 6.35, wh0 + 1.2))
+  // Mast with the masthead and side lights.
+  S.push(tube(0.04, 1.6, P.cabin, 0, whTop + 0.95, wh0 + 0.8, 0, 0, 0, 5))
+  S.push(lb(0.9, 0.05, 0.05, P.cabin, 0, whTop + 1.45, wh0 + 0.8))
+  G.push(lb(0.12, 0.12, 0.12, '#fff6e0', 0, whTop + 1.8, wh0 + 0.8))
+  G.push(lb(0.1, 0.1, 0.1, '#ff3b30', -0.45, whTop + 1.45, wh0 + 0.8))
+  G.push(lb(0.1, 0.1, 0.1, '#2bd96b', 0.45, whTop + 1.45, wh0 + 0.8))
 
-  // Open foredeck with white rails.
-  const fore0 = wh1
-  const fore1 = L - 0.8
+  /* -- open decks, rails, bollards --------------------------------------- */
+  const fore0 = wh1 + 0.3
+  const fore1 = L - 1.0
+  const aft0 = -L + 0.3
+  const aft1 = cab0
   for (const side of [-1, 1]) {
-    const x = side * (B - 0.35)
-    for (const y of [2.45, 1.95]) S.push(lb(0.05, 0.05, fore1 - fore0, P.cabin, x, y, (fore0 + fore1) / 2))
-    for (let z = fore0 + 0.5; z <= fore1; z += 1.2) S.push(tube(0.03, 1.0, P.cabin, x, 1.97, z, 0, 0, 0, 4))
+    const x = side * (B - 0.3)
+    for (const [z0, z1] of [[fore0, fore1], [aft0, aft1]] as const) {
+      S.push(lb(0.05, 0.05, z1 - z0, P.cabin, x, DECK_Y + 1.0, (z0 + z1) / 2))
+      for (let z = z0 + 0.3; z <= z1; z += 1.2) S.push(tube(0.03, 1.0, P.cabin, x, DECK_Y + 0.5, z, 0, 0, 0, 4))
+    }
+    // Bollards fore and aft for the mooring lines.
+    S.push(tube(0.12, 0.35, P.fender, side * (B - 0.75), DECK_Y + 0.18, fore1 - 0.6, 0, 0, 0, 6))
+    S.push(tube(0.12, 0.35, P.fender, side * (B - 0.75), DECK_Y + 0.18, aft0 + 0.6, 0, 0, 0, 6))
   }
-  S.push(lb(B * 2 - 2.6, 0.05, 0.05, P.cabin, 0, 2.45, fore1))
-
-  // Aft: a stern door and the open stern rail.
-  S.push(lb(B * 2 - 0.7, 0.05, 0.05, P.cabin, 0, 2.45, -L + 0.2))
+  S.push(lb(B * 2 - 2.4, 0.05, 0.05, P.cabin, 0, DECK_Y + 1.0, fore1))
+  S.push(lb(B * 2 - 0.6, 0.05, 0.05, P.cabin, 0, DECK_Y + 1.0, aft0))
 
   return { structure: S, glow: G }
 }

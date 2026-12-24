@@ -2,7 +2,7 @@
  * THE BOUNDARY FENCE.
  *
  * One fence round each land's dry sides, ending at the water at both ends, with
- * a gate where the promenade runs out. These tests hold the things a fence
+ * no gate (Tree Side's south end is water now). These tests hold the things a fence
  * exists for and the ways it could quietly stop doing them:
  *
  *   - it is one unbroken line from water to water, open only at its gates;
@@ -18,7 +18,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { LAND_CORE, LAND_EDGE, onLand } from '../../src/world/city/extent'
-import { JETTY, RAIN_TREE, TREE, WALKWAY } from '../../src/world/marine/composition'
+import { CHANNEL_SOUTH_BANK_Z, JETTY, RAIN_TREE, TREE, WALKWAY } from '../../src/world/marine/composition'
 import {
   END_GAP,
   FENCE,
@@ -44,6 +44,9 @@ import {
 import { PLAYER_RADIUS, buildPlayerNav, createPlayerMove } from '../../src/world/navigation/playerNav'
 import { createCrowd, stepCrowd } from '../../src/world/crowd/behaviours'
 import { overlookDeckHeightAt } from '../../src/world/marine/overlook/site'
+import { stallKeepOut, stallSites } from '../../src/world/shops/stallLayout'
+import { veliToWorld } from '../../src/world/veli/frame'
+import { TREE as PARK_TREE } from '../../src/world/veli/park/site'
 
 type P = readonly [number, number]
 
@@ -112,6 +115,30 @@ function samples(land: FenceLand, step: number): { x: number; z: number; nx: num
 }
 
 describe('the two lands', () => {
+  it('holds the rain tree, its whole crown and its bazaar well inside Tree Side', () => {
+    // The client's own cell on the aerial map (grid D10: x -100..-80, z -120..-100).
+    expect(RAIN_TREE[0]).toBeCloseTo(-88, 6)
+    expect(RAIN_TREE[1]).toBeCloseTo(-108, 6)
+    // The crown is a kept site, so the land -- and the fence with it -- grew
+    // west to take it: no post stands under the crown's rim.
+    const posts = FENCE.treeSide.posts
+    const rim = PARK_TREE.halfSpread
+    let nearestPost = Infinity
+    for (const p of posts) {
+      nearestPost = Math.min(nearestPost, Math.hypot(p.x - RAIN_TREE[0], p.z - RAIN_TREE[1]))
+    }
+    expect(nearestPost).toBeGreaterThan(rim)
+    // Every pitch of the ring and the lane is inside, 10 m or more off a post.
+    for (const site of stallSites(['veli'])) {
+      const k = stallKeepOut(site)
+      const [x, z] = veliToWorld(k.x, k.z)
+      expect(fencedLandAt(x, z)).toBe('treeSide')
+      for (const p of posts) expect(Math.hypot(p.x - x, p.z - z) - k.radius).toBeGreaterThan(10)
+      // And well back from the canal's Tree Side wall.
+      expect(z - k.radius - CHANNEL_SOUTH_BANK_Z).toBeGreaterThan(10)
+    }
+  })
+
   it('fences Tree Side south of the canal and Party Side north of it, separately', () => {
     expect(FENCE_LANDS.map((l) => l.id)).toEqual(['treeSide', 'partySide'])
     // Tree Side holds the rain tree; Party Side the bridge's far landing.
@@ -131,7 +158,11 @@ describe('the two lands', () => {
       const xs = land.posts.map((p) => p.x)
       expect(Math.min(...xs) - LAND_CORE.minX).toBeLessThan(10)
     }
-    expect(LAND_CORE.maxZ - Math.max(...FENCE.treeSide.posts.map((p) => p.z))).toBeLessThan(10)
+    // Tree Side has no south run: its fence comes straight down to the south
+    // frontage's water (the south end of the land was cut away, 2026-12-24).
+    const treeEnd = FENCE.treeSide.posts[FENCE.treeSide.posts.length - 1]
+    expect(overWater(treeEnd.x, treeEnd.z + 1)).toBe(true)
+    expect(treeEnd.z).toBeGreaterThan(WALKWAY[0][1])
     expect(Math.min(...FENCE.partySide.posts.map((p) => p.z)) - LAND_CORE.minZ).toBeLessThan(10)
   })
 
@@ -202,34 +233,20 @@ describe('closed except at the gates', () => {
 })
 
 describe('the gates', () => {
-  it('line up with a real way in: the promenade runs out straight to the Tree Side gate', () => {
-    const gates = FENCE_LANDS.flatMap((l) => l.gates)
-    expect(gates.map((g) => g.id)).toEqual(['promenade'])
-    const gate = gates[0]
-    const end = WALKWAY[0]
-    // Straight down the promenade's line, within half a gateway.
-    expect(Math.abs(gate.centre[0] - end[0])).toBeLessThan(FENCE_DIMENSIONS.gateWidth / 2)
-    // And the ground between the promenade's end and the gate is clear.
-    for (let t = 0; t <= 1; t += 0.02) {
-      const x = end[0] + (gate.centre[0] - end[0]) * t
-      const z = end[1] + 6 + (gate.centre[1] - end[1] - 6) * t
-      for (const s of others) expect(distanceTo(s, x, z)).toBeGreaterThan(PLAYER_RADIUS)
-    }
+  it('are gone: Tree Side closes from the canal to the frontage water with no gap', () => {
+    // The old gate stood where the promenade ran out to the south. The
+    // promenade now turns the corner along the new south shore instead, so
+    // there is nothing for a gate to line up with and the fence is closed.
+    expect(FENCE_LANDS.flatMap((l) => l.gates)).toEqual([])
+    expect(FENCE.treeSide.open.some(Boolean)).toBe(false)
   })
 
-  it('lets the player walk out through the gate and back', () => {
-    const nav = buildPlayerNav()
-    const out = createPlayerMove()
-    const gate = FENCE.treeSide.gates[0]
-    let x = gate.centre[0]
-    let z = gate.centre[1] - 6
-    for (let i = 0; i < 160; i += 1) {
-      nav.move(x, z, 0, 5 / 60, PLAYER_RADIUS, out)
-      x = out.x
-      z = out.z
+  it('leaves the whole walkway, south frontage included, inside Tree Side', () => {
+    for (const p of WALKWAY) {
+      if (p[1] < BRIDGE_APPROACH_FEET.south) continue
+      expect(insideFence('treeSide', p[0], p[1]), `(${p[0]}, ${p[1]})`).toBe(true)
+      expect(distanceToFence(FENCE.treeSide, p[0], p[1])).toBeGreaterThan(10)
     }
-    expect(z).toBeGreaterThan(gate.centre[1] + 3)
-    expect(insideFence('treeSide', x, z)).toBe(false)
   })
 
   it('stand as a taller, heavier pair', () => {

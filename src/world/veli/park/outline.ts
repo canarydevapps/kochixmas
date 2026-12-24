@@ -230,6 +230,15 @@ export const PAPPANJI_X = worldToPark(ISLAND_CENTRE[0], 0)[0]
 export const PAPPANJI_BANK_MIN = 28
 
 /**
+ * Where the canal arm has always ended, survey x: world x = 4, which is where
+ * `PAPPANJI_BANK_MIN` put it while the island stood at world x = -24. The
+ * island then went 46 m west to grid E7 (2026-12-24) and the park did not move,
+ * so this floor keeps the arm's west end exactly where it was instead of
+ * letting it grow 46 m along the bank after him.
+ */
+export const CANAL_ARM_WEST_FLOOR = worldToPark(4, 0)[0]
+
+/**
  * How far the lights reach from the trunk, metres. The lit crown's widest
  * point, which the rig hangs off; asserted against the built rig.
  */
@@ -280,13 +289,16 @@ export const CANAL_ARM_EAST = parkEastEdgeAt(CANAL_EDGE_Z)
  * whichever binds, binds visibly.
  *
  *   - the tree, which closes the arm's depth to `MIN_ARM_DEPTH` here;
- *   - the Pappanji, which wants `PAPPANJI_BANK_MIN` of open bank.
+ *   - the Pappanji, which wants `PAPPANJI_BANK_MIN` of open bank;
+ *   - `CANAL_ARM_WEST_FLOOR`, the arm's old end, so moving the island west
+ *     never stretches the park.
  *
  * The tree binds (the Pappanji ends up with 23.6 m rather than 20), and that
  * is worth seeing in the numbers rather than hiding behind a literal.
  */
 export const CANAL_ARM_WEST = Math.max(
   PAPPANJI_X + PAPPANJI_BANK_MIN,
+  CANAL_ARM_WEST_FLOOR,
   treeKeepOutXAt(CANAL_EDGE_Z + MIN_ARM_DEPTH),
 )
 

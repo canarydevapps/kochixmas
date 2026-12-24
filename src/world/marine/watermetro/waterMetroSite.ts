@@ -397,7 +397,13 @@ export const WM_PILES: readonly { x: number; z: number; r: number }[] = (() => {
 export const WM_FERRY = (() => {
   const length = 24
   const beam = 7
-  const fender = 0.35
+  /*
+   * Hull side to pontoon face. 0.6 m: the pontoon's own fenders take 0.24 of
+   * it and the boat's 0.17, leaving a hand's width of water between them, and
+   * the cabin (set 0.6 m in from the sheer) clears the pontoon roof's eave
+   * (which reaches PONTOON_S1 + 0.6) by half a metre.
+   */
+  const fender = 0.6
   const s = PONTOON_S1 + fender + beam / 2
   const t = (PONTOON_T0 + PONTOON_T1) / 2
   const at = fromWaterMetroFrame(s, t)

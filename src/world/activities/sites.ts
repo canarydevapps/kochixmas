@@ -4,13 +4,13 @@
  * can read the wish box's footprint without pulling in a renderer.
  *
  * THE WISH BOX IS ON THE SOUTH BANK, NOT THE ISLAND. The Pappanji stands on the
- * soil island in the canal at about (-16, -162.5), and the island is left inside
- * the water ring on purpose (see Scene.tsx): nobody walks onto it. The nearest
- * ground a player can stand on is the south bank, z ~ -142.5, which faces the
- * figure straight across about 20 m of water and is where the crowd watches the
- * burn from. Measured with `canStand` on 2026-12-24: the strip from x = -60 to
- * x = 37 is open there. The box sits on it, a little west of the figure's axis
- * so it does not stand in the middle of the view, its slot facing the fire.
+ * soil island in his bay at `ISLAND_CENTRE` (world (-70, -178), grid E7), and
+ * the island is left inside the water ring on purpose (see Scene.tsx): nobody
+ * walks onto it. The box stands on the Tree Side bank, z ~ -141.6, facing the
+ * figure across the canal, 3 m east of his axis so it does not stand in the
+ * middle of the view, its slot facing the fire. Its x is read off the island,
+ * so it follows him: it was at x = -21 while he stood at x = -24, and moved
+ * with him to E7 on 2026-12-24. The Pappanji photo spot keeps 12 m east of it.
  */
 
 import { ISLAND_CENTRE, RAIN_TREE as TREE } from '../marine/composition'
@@ -19,11 +19,14 @@ import { ISLAND_CENTRE, RAIN_TREE as TREE } from '../marine/composition'
 export const TREE_SPOT = { x: TREE[0], z: TREE[1], radius: 26 } as const
 
 /** The wish box. `yaw` turns its front (local +z) towards the effigy. */
+const WISH_BOX_X = ISLAND_CENTRE[0] + 3
+const WISH_BOX_Z = -141.6
+
 export const WISH_BOX = {
-  x: -21,
-  z: -141.6,
+  x: WISH_BOX_X,
+  z: WISH_BOX_Z,
   /** Front faces north-ish, across the water to the figure on his island. */
-  yaw: Math.atan2(ISLAND_CENTRE[0] - -21, ISLAND_CENTRE[1] - -141.6),
+  yaw: Math.atan2(ISLAND_CENTRE[0] - WISH_BOX_X, ISLAND_CENTRE[1] - WISH_BOX_Z),
   /** Footprint half-sizes, metres: width along local x, depth along local z. */
   halfWidth: 0.48,
   halfDepth: 0.36,

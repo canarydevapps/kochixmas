@@ -3,6 +3,7 @@ import {
   BOAT_LANES, BRIDGE, CANAL_RECT, CHANNEL, JETTY, OPEN_WATER, PARK_NORTH_LIMIT, TREE, WALKWAY,
 } from '../../src/world/marine/composition'
 import { CITY_RADIUS } from '../../src/world/city/radius'
+import { getWater } from '../../src/world/city/layoutData'
 
 /**
  * The composed site's load-bearing relationships.
@@ -157,5 +158,59 @@ describe('the park debt', () => {
     const channelSouth = Math.max(...CANAL_RECT.map((p) => p[1]))
     expect(PARK_NORTH_LIMIT).toBeGreaterThan(channelSouth)
     expect(PARK_NORTH_LIMIT - channelSouth).toBeGreaterThan(3)
+  })
+})
+
+describe('one river, not two', () => {
+  // The client looked across from Tree Side and saw TWO parallel rivers. The
+  // second was not composed water at all: a strip of hand-added survey water
+  // ("Bridge channel", z -199..-173) left at the canal's old seat after the
+  // bridge moved down-frame, painted flat blue over Party Side's ground. The
+  // terrain paints every surveyed water body, so the rule is about the survey.
+  const banks = CANAL_RECT.map((p) => p[1])
+  const north = Math.min(...banks)
+  const south = Math.max(...banks)
+
+  it('is one canal, centred under the bridge', () => {
+    expect(south - north).toBe(26)
+    expect((north + south) / 2).toBe(BRIDGE[1])
+  })
+
+  it('paints no surveyed water on the land either side of the canal', () => {
+    // The land the festival stands on, both banks, west of the open water.
+    const bodies = getWater().map((body) => {
+      const xs = body.points.map((p) => p[0])
+      const zs = body.points.map((p) => p[1])
+      return {
+        body,
+        box: [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)] as const,
+      }
+    })
+    let checked = 0
+    for (let x = -140; x <= 50; x += 2) {
+      for (let z = -275; z <= 100; z += 2) {
+        const p: Pt = [x, z]
+        if (isWet(p)) continue
+        checked += 1
+        for (const { body, box } of bodies) {
+          if (x < box[0] || x > box[1] || z < box[2] || z > box[3]) continue
+          expect(inPolygon(p, body.points as Ring), `${body.name ?? body.osm} paints water at ${p}`)
+            .toBe(false)
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10_000)
+  })
+
+  it('has dry Party Side ground right behind the canal\'s north bank', () => {
+    // Where the painted strip was: just past the north bank, away from the
+    // Pappanji's bay, is land, all the way back to the old strip's far edge.
+    // -24 is the middle of the OLD bay, filled back in when the island moved
+    // to grid E7 (2026-12-24); the new bay is x -88.3..-53.7.
+    for (const x of [-120, -40, -24, 0, 30]) {
+      for (let z = north - 0.5; z >= -205; z -= 1) {
+        expect(isWet([x, z]), `(${x}, ${z}) is water`).toBe(false)
+      }
+    }
   })
 })

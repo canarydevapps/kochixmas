@@ -23,7 +23,7 @@ import {
   DANCE_ZONE_CENTRE,
   DANCE_ZONE_POLYGON,
   RAIN_TREE_CENTRE,
-  RIG_FOOTPRINT,
+  rigToVeli,
   RIG_ORIGIN,
   SPEAKER_STACKS,
 } from '../world/veli/dj/danceZone'
@@ -590,12 +590,12 @@ function buildAbsorbers(): Absorber[] {
   // The rig: its keep-out box is the platform, the stacks and the banner, and
   // the LED wall stands in the middle of it, 13.2 m wide and 7.2 m tall. Three
   // absorbers along the box's long axis cover it without a polygon test.
-  const w = fromVeli([RIG_FOOTPRINT.minX, RIG_FOOTPRINT.minZ])
-  const e = fromVeli([RIG_FOOTPRINT.maxX, RIG_FOOTPRINT.maxZ])
-  const cx = (w[0] + e[0]) / 2
-  for (let i = 0; i < 3; i++) {
-    const t = (i + 0.5) / 3
-    out.push({ x: cx, z: w[1] + (e[1] - w[1]) * t, r: 2.6, strength: 1 })
+  // The stage is turned to face the opening camera, so the absorbers run along
+  // its own lateral axis, just behind the LED wall, rather than a world axis.
+  for (let i = 0; i < 5; i++) {
+    const t = (i + 0.5) / 5
+    const [x, z] = fromVeli(rigToVeli(-3.5, (t * 2 - 1) * 14))
+    out.push({ x, z, r: 3.2, strength: 1 })
   }
 
   return out

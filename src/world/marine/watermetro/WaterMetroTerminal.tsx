@@ -193,7 +193,8 @@ export default function WaterMetroTerminal({ night, waterHeightAt }: WaterMetroT
     solid.emissiveIntensity = 0.08 + 0.3 * night
     // Unlit surfaces: `color` multiplies the vertex colours.
     glow.color.setScalar(0.82 + 0.8 * night)
-    windows.color.setScalar(0.14 + 1.1 * night)
+    // Near-black tinted glass by day (0.14 read as tan once sRGB-encoded), lit after dark.
+    windows.color.setScalar(0.035 + 1.2 * night)
     sign.emissiveIntensity = 0.12 + 0.75 * night
     const lamp = lampMaterialRef.current
     if (lamp) {
