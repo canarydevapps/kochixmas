@@ -24,7 +24,9 @@
 
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
-import { Color, type Vector3 } from 'three'
+import { Color, type DirectionalLight, type Object3D, type Scene, type Vector3 } from 'three'
+import { strobesAllowed } from '../../flashSafety'
+import { fixDisabled } from '../../perf/switches'
 import { BACKWATERS } from '../survey'
 import {
   clearWaterDatum,
@@ -108,6 +110,27 @@ const NIGHT_SKY = '#0b1a35'
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
 
+/**
+ * The scene's key light -- the one shadow-casting directional light, which is
+ * the sun at sunset and the moon at night. Looked up rather than passed in
+ * because the Scene owns it and mounts this module as a flat sibling.
+ */
+function findKeyLight(scene: Scene): DirectionalLight | null {
+  let found: DirectionalLight | null = null
+  let fallback: DirectionalLight | null = null
+  scene.traverse((object: Object3D) => {
+    const light = object as DirectionalLight
+    if (!light.isDirectionalLight) return
+    if (light.castShadow && found === null) found = light
+    if (fallback === null) fallback = light
+  })
+  return found ?? fallback
+}
+
+/** How bright the sun/moon glint is per unit of light intensity. */
+const GLINT_DAY = 0.55
+const GLINT_NIGHT = 0.22
+
 export default function Backwaters({
   night,
   shape = BACKWATERS,
@@ -187,9 +210,16 @@ export default function Backwaters({
         nightColor,
         shallowColor,
         foamColor,
+        chop: !fixDisabled('waterchop'),
       }),
     [capacity, dayColor, nightColor, shallowColor, foamColor],
   )
+
+  useEffect(() => {
+    // Sparkle is a fast, small, bright flicker; keep it gentle for anyone who
+    // has asked for reduced motion. Read once, like the other flicker sites.
+    material.uniforms.uSparkle.value = strobesAllowed() ? 1 : 0.3
+  }, [material])
 
   useEffect(() => () => material.dispose(), [material])
   useEffect(() => () => built.geometry.dispose(), [built])
@@ -234,6 +264,7 @@ export default function Backwaters({
       day: new Color(DAY_SKY),
       night: new Color(NIGHT_SKY),
       tint: new Color(),
+      keyLight: null as DirectionalLight | null,
       pool,
       picked: Array.from({ length: MAX_REFLECTORS }, () => null as Reflector | null),
       collect: (reflector: Reflector) => {
@@ -275,9 +306,45 @@ export default function Backwaters({
     datum.shape = shape
     publishWaterDatum(datum)
 
+    // The sky the water mirrors. A `skyColor` prop wins; otherwise the scene's
+    // own background and fog, so the sunset look's orange sky lands on the
+    // waves instead of a stock blue -- and the old day/night blend only when
+    // the scene has neither.
+    const horizon = u.uHorizonColor.value as Color
+    const background = state.scene.background as Color | null
+    const fog = state.scene.fog
     if (skyColor) scratch.sky.set(skyColor)
+    else if (background && (background as Color).isColor) scratch.sky.copy(background)
     else scratch.sky.copy(scratch.day).lerp(scratch.night, n)
     ;(u.uSkyColor.value as Color).copy(scratch.sky)
+    if (!skyColor && fog) horizon.copy(fog.color)
+    else horizon.copy(scratch.sky)
+
+    // The key light, for the glint. Found once; looked for again only if it
+    // has left the scene.
+    let key = scratch.keyLight
+    if (key === null || key.parent === null) {
+      key = findKeyLight(state.scene)
+      scratch.keyLight = key
+    }
+    const sunDir = u.uSunDir.value as Vector3
+    const sunColor = u.uSunColor.value as Color
+    if (key) {
+      sunDir.copy(key.position).sub(key.target.position)
+      const len = sunDir.length()
+      if (len > 1e-6) sunDir.multiplyScalar(1 / len)
+      // Fade out as it sets, so a sun under the horizon leaves no glint.
+      const up = clamp((sunDir.y + 0.02) / 0.08, 0, 1)
+      sunColor
+        .copy(key.color)
+        .multiplyScalar(key.intensity * up * (GLINT_DAY + (GLINT_NIGHT - GLINT_DAY) * n))
+      if (sunDir.y < 0.02) {
+        sunDir.y = 0.02
+        sunDir.normalize()
+      }
+    } else {
+      sunColor.setRGB(0, 0, 0)
+    }
 
     if (capacity > 0) {
       // Gather the candidates -- the prop if there is one, otherwise everything

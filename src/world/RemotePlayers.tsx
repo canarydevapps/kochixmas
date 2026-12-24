@@ -465,8 +465,10 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
           <primitive object={remote.group} />
         ) : (
           <group ref={avatars}>
-            {/* Bodies — one draw call. Same capsule as the ambient crowd. */}
-            <BodyInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+            {/* Bodies — one draw call. Same capsule as the ambient crowd. No
+                castShadow: the shadow map is static (grade/StaticShadows.tsx)
+                and a walking player would leave theirs behind. */}
+            <BodyInstances limit={ROOM_CAPACITY} frustumCulled={false}>
               <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
               <meshStandardMaterial roughness={0.75} />
               {slots.map((slot) => (
@@ -482,7 +484,7 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
             </BodyInstances>
 
             {/* Heads — one draw call. */}
-            <HeadInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+            <HeadInstances limit={ROOM_CAPACITY} frustumCulled={false}>
               <sphereGeometry args={[0.17, 10, 8]} />
               <meshStandardMaterial roughness={0.8} />
               {slots.map((slot) => (

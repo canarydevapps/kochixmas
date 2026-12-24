@@ -22,7 +22,8 @@ import {
   Vector3,
   type Texture,
 } from 'three'
-import { bakeSkinRows, type BakeClip } from './bake'
+import type { BakeClip } from './bake'
+import { BakePool } from './bakeAsync'
 
 export type Sex = 'm' | 'f'
 
@@ -170,12 +171,13 @@ function buildGeometry(meta: AvatarMeta, bin: ArrayBuffer): BufferGeometry {
   return geometry
 }
 
-function bakeAvatar(
+async function bakeAvatar(
+  pool: BakePool,
   index: PeopleIndex,
   meta: AvatarMeta,
   bin: ArrayBuffer,
   anims: ArrayBuffer,
-): { anim: DataTexture; clips: Map<string, ClipRows> } {
+): Promise<{ anim: DataTexture; clips: Map<string, ClipRows> }> {
   const bones = index.bones.length
   const metas = index.clips.filter((clip) => clip.sex === meta.sex)
   const bakeClips: BakeClip[] = metas.map((clip) => ({
@@ -184,7 +186,7 @@ function bakeAvatar(
     quat: new Int16Array(anims, clip.quat, clip.frames * bones * 4),
     root: new Float32Array(anims, clip.root, clip.frames * 3),
   }))
-  const baked = bakeSkinRows({
+  const baked = await pool.bake({
     parents: index.parents,
     rest: new Float32Array(bin, meta.layout.rest.offset, meta.layout.rest.length),
     bind: new Float32Array(bin, meta.layout.bind.offset, meta.layout.bind.length),
@@ -196,6 +198,15 @@ function bakeAvatar(
   anim.minFilter = NearestFilter
   anim.magFilter = NearestFilter
   anim.generateMipmaps = false
+  /*
+   * Stored on the GPU as half floats, uploaded from the float rows as they
+   * are (WebGL2 converts RGBA FLOAT into an RGBA16F texture itself). Halves
+   * the biggest thing the people put on the GPU -- 15 figures x ~4.3 MB of
+   * 32-bit rows, ~65 MB, to ~32 MB -- and the first-frame upload with it.
+   * Precision is ample: quaternions are unit, and translations are under
+   * 2.56 m in cm, where a half float's step is at worst 1.25 mm.
+   */
+  anim.internalFormat = 'RGBA16F'
   anim.needsUpdate = true
 
   const clips = new Map<string, ClipRows>()
@@ -222,29 +233,34 @@ export function loadPeople(): Promise<People> {
     if (!indexResponse.ok) throw new Error(`people: index answered ${indexResponse.status}`)
     const index = (await indexResponse.json()) as PeopleIndex
     const anims = await fetchBuffer(`${root}anims.bin`)
-
-    const avatars = await Promise.all(
-      index.avatars.map(async (meta): Promise<Avatar> => {
-        const [bin, atlas] = await Promise.all([
-          fetchBuffer(`${root}${meta.file}`),
-          loadTexture(`${root}${meta.texture}`),
-        ])
-        const { anim, clips } = bakeAvatar(index, meta, bin, anims)
-        return {
-          id: meta.id,
-          sex: meta.sex,
-          child: meta.child,
-          height: meta.height * CM,
-          triangles: meta.triangles,
-          geometry: buildGeometry(meta, bin),
-          atlas,
-          anim,
-          clips,
-          bind: new Float32Array(bin, meta.layout.bind.offset, meta.layout.bind.length),
-        }
-      }),
-    )
-
+    // Bakes on worker threads (bakeAsync.ts); gone again once everyone is in.
+    const pool = new BakePool()
+    let avatars: Avatar[]
+    try {
+      avatars = await Promise.all(
+        index.avatars.map(async (meta): Promise<Avatar> => {
+          const [bin, atlas] = await Promise.all([
+            fetchBuffer(`${root}${meta.file}`),
+            loadTexture(`${root}${meta.texture}`),
+          ])
+          const { anim, clips } = await bakeAvatar(pool, index, meta, bin, anims)
+          return {
+            id: meta.id,
+            sex: meta.sex,
+            child: meta.child,
+            height: meta.height * CM,
+            triangles: meta.triangles,
+            geometry: buildGeometry(meta, bin),
+            atlas,
+            anim,
+            clips,
+            bind: new Float32Array(bin, meta.layout.bind.offset, meta.layout.bind.length),
+          }
+        }),
+      )
+    } finally {
+      pool.dispose()
+    }
     const clipNames = [...new Set(index.clips.map((clip) => clip.name))].filter((name) =>
       avatars.every((avatar) => avatar.clips.has(name)),
     )

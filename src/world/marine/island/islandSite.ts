@@ -72,6 +72,7 @@ import {
   CHANNEL_SOUTH_BANK_Z,
   CHANNEL_WIDTH,
   ISLAND_ACROSS,
+  ISLAND_BAY,
   ISLAND_CENTRE,
   ISLAND_REACH_ACROSS,
 } from '../composition'
@@ -103,8 +104,10 @@ export {
   CHANNEL_SOUTH_BANK_Z,
   CHANNEL_WIDTH,
   ISLAND_ACROSS,
+  ISLAND_BAY,
   ISLAND_CENTRE,
   ISLAND_REACH_ACROSS,
+  ISLAND_SETBACK,
   WIDEST_CHANNEL_BEAM,
 } from '../composition'
 
@@ -513,6 +516,34 @@ export const LAMP_RING = {
  * Every field is derived. Nothing here is a number anybody typed, which is why
  * it can be printed as the answer rather than checked against one.
  */
+/**
+ * Least water between the island's waterline and any shore -- the bay's bank
+ * all the way round, or the Tree Side canal wall -- metres. Measured from every
+ * drawn waterline vertex to every shore segment, so it is the real gap and not
+ * a bounding-box guess.
+ */
+export const ISLAND_SHORE_CLEARANCE: number = (() => {
+  const shore: (readonly [number, number])[][] = []
+  for (let i = 0; i + 1 < ISLAND_BAY.length; i += 1) shore.push([ISLAND_BAY[i], ISLAND_BAY[i + 1]])
+  // The two stretches of canal north bank either side of the bay's mouth, and
+  // the Tree Side wall opposite.
+  const mouthW = ISLAND_BAY[0]
+  const mouthE = ISLAND_BAY[ISLAND_BAY.length - 1]
+  shore.push([[mouthW[0] - 200, CHANNEL_NORTH_BANK_Z], mouthW])
+  shore.push([mouthE, [mouthE[0] + 200, CHANNEL_NORTH_BANK_Z]])
+  shore.push([[ISLAND_CENTRE[0] - 200, CHANNEL_SOUTH_BANK_Z], [ISLAND_CENTRE[0] + 200, CHANNEL_SOUTH_BANK_Z]])
+  let best = Infinity
+  for (const p of ISLAND_OUTLINE) {
+    for (const [a, b] of shore) {
+      const dx = b[0] - a[0]
+      const dz = b[1] - a[1]
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz)))
+      best = Math.min(best, Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dz)))
+    }
+  }
+  return best
+})()
+
 export const ISLAND_REPORT = {
   canalWidth: CHANNEL_WIDTH,
   canalNorthBankZ: CHANNEL_NORTH_BANK_Z,
@@ -520,9 +551,14 @@ export const ISLAND_REPORT = {
   islandAcross: ISLAND_EXTENT.across,
   islandAlong: ISLAND_EXTENT.along,
   fractionOfCanalWidth: ISLAND_EXTENT.across / CHANNEL_WIDTH,
-  /** Water from the waterline to the nearest bank, on each side. */
-  openWaterNorth: ISLAND_EXTENT.minZ - CHANNEL_NORTH_BANK_Z,
+  /**
+   * Water from the waterline to the shore: north to the back of the bay, south
+   * across the bay mouth and the canal to the Tree Side wall, and the least
+   * gap anywhere round.
+   */
+  openWaterNorth: ISLAND_EXTENT.minZ - Math.min(...ISLAND_BAY.map((p) => p[1])),
   openWaterSouth: CHANNEL_SOUTH_BANK_Z - ISLAND_EXTENT.maxZ,
+  shoreClearance: ISLAND_SHORE_CLEARANCE,
   laneHalfWidth: CHANNEL_LANE_HALF_WIDTH,
   laneClearance: CHANNEL_LANE_CLEARANCE,
   reachAcross: ISLAND_REACH_ACROSS,

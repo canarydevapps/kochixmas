@@ -51,6 +51,12 @@ export type NightGradeProps = {
    * moment a caller can take down whatever it was showing in the meantime.
    */
   onFirstFrame?: () => void
+  /**
+   * Run the chain even below the night threshold, so a fixed look switching
+   * from day to evening never changes the program set (see
+   * `NightBloom.keepChain`). On by default: the looks are fixed presets now.
+   */
+  keepChain?: boolean
 }
 
 /**
@@ -71,6 +77,7 @@ export default function NightGrade({
   overrides,
   onSupport,
   onFirstFrame,
+  keepChain = true,
 }: NightGradeProps) {
   const gl = useThree((state) => state.gl)
   const scene = useThree((state) => state.scene)
@@ -81,6 +88,11 @@ export default function NightGrade({
   const bloom = useMemo(() => new NightBloom(gl), [gl])
   const warmup = useMemo(() => new ShaderWarmup(gl, 'world'), [gl])
   const drawn = useRef(0)
+  const appliedNight = useRef(Number.NaN)
+  useEffect(() => {
+    bloom.keepChain = keepChain
+    appliedNight.current = Number.NaN // re-derive the settings next frame
+  }, [bloom, keepChain])
   // Held in a ref so a caller passing a new function does not re-subscribe
   // the frame callback; written in an effect, never during render.
   const onFirstFrameRef = useRef(onFirstFrame)
@@ -108,7 +120,14 @@ export default function NightGrade({
    * since we are about to draw it.
    */
   useFrame(() => {
-    if (enabled) {
+    /*
+     * The look is a fixed preset (../look.ts), so `night` changes a couple of
+     * times a day at most: build the settings when it does, not every frame
+     * (settingsForNight allocates). Every preset keeps the chain on, so the
+     * program set never changes under a running world.
+     */
+    if (enabled && (night !== appliedNight.current || overrides)) {
+      appliedNight.current = night
       bloom.setNight(night)
       if (overrides) bloom.configure(overrides)
     }

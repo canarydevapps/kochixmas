@@ -10,9 +10,11 @@ import { PhotoModeRig, SocialLayer } from './social'
 import { EVENT } from '../event'
 import { serverNow } from '../net/serverClock'
 import { useCountdown } from '../hooks/useCountdown'
+import { useKochiHour } from '../hooks/useDaylight'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
+import StaticShadows from './grade/StaticShadows'
 // For its side effect, and before anything can compile a shader: see the file.
 import './grade/lightCulling'
 import { BRIDGE_NAV, getPlayerNav, safeSpawn } from './navigation'
@@ -24,9 +26,10 @@ import BridgeOverlook from './marine/overlook'
 import BoundaryFence from './fence/BoundaryFence'
 import { Boats } from './marine/boats'
 import JettyPier, { inJettyFootprint } from './marine/jetty'
+import WaterMetroTerminal, { inWaterMetroFootprint } from './marine/watermetro'
 import { waterHeightAt } from './marine/water'
 import {
-  TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, BOAT_LANES, LANE_HALF_WIDTH, CRUISE_LANE,
+  TREE, RAIN_TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, BOAT_LANES, LANE_HALF_WIDTH, CRUISE_LANE,
 } from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
@@ -140,7 +143,9 @@ const IslandLightsMemo = memo(IslandLights)
  * player walks through a rail they can see or bounces off one they cannot, and
  * this project has shipped both.
  */
-const jettyRailGap = (x: number, z: number) => inJettyFootprint(x, z, 1)
+const jettyRailGap = (x: number, z: number) =>
+  // ...and the Kochi Water Metro terminal's gate, the second pier, by the same rule.
+  inJettyFootprint(x, z, 1) || inWaterMetroFootprint(x, z, 1)
 
 /*
  * Framed like the reference photographs: taken from standing height, well back,
@@ -205,7 +210,8 @@ const WIRE_STATE: Record<AvatarAnimState, PlayerState> = {
  * hand-picked pair of numbers to stay clear as the layout moves.
  */
 const SPAWN: [number, number, number] = (() => {
-  const [x, z] = safeSpawn(TREE[0], TREE[1] + 44)
+  // The TRUNK, not the frame anchor: the tree moved west and the spawn with it.
+  const [x, z] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
   return [x, 0, z]
 })()
 
@@ -288,6 +294,26 @@ function LivePappanji({ night }: { night: number }) {
   return <Pappanji night={night} secondsToMidnight={useSecondsToMidnight()} />
 }
 
+/*
+ * The stage's running order, on the Kochi clock. The LOOK is a fixed preset
+ * now (see look.ts), so the hour is no longer part of `daylight`; this reads
+ * it itself, once a minute, and only the stage re-renders when it moves.
+ */
+function LiveStage({ night }: { night: number }) {
+  const hour = useKochiHour()
+  const programme = programmeAt(hour)
+  return (
+    <Stage
+      night={night}
+      cast={programme.act.cast}
+      preset={programme.act.lighting}
+      bpm={programme.bpm}
+      energy={programme.energy}
+      message={ledMessageAt(hour)}
+    />
+  )
+}
+
 function LiveSocialLayer(props: Omit<ComponentProps<typeof SocialLayer>, 'secondsToMidnight'>) {
   return <SocialLayer {...props} secondsToMidnight={useSecondsToMidnight()} />
 }
@@ -344,9 +370,6 @@ function Scene({
    * about 5% from what the avatar's own gait solver is doing.
    */
   audio.setAvatarHeight(appearance.height)
-  // The evening's running order, keyed to the Kochi clock.
-  const programme = programmeAt(daylight.hour)
-
   // The sun/moon are modelled relative to the origin, so shift the key light to
   // wherever we are standing or its shadow frustum misses the world entirely.
   const keyLight: [number, number, number] = [
@@ -399,6 +422,8 @@ function Scene({
         shadow-camera-bottom={-180}
         shadow-bias={-0.0005}
       />
+      {/* The look is fixed, so the map above is drawn when it can have changed, not every frame. */}
+      <StaticShadows lookKey={daylight} />
 
       {daylight.showSun && (
         <mesh
@@ -449,7 +474,7 @@ function Scene({
       />
 
       {/* The hero landmark, on its real spot at the centre of Veli Ground. */}
-      <group position={[TREE[0], 0, TREE[1]]}>
+      <group position={[RAIN_TREE[0], 0, RAIN_TREE[1]]}>
         <RainTree night={night} />
       </group>
       {/* Ring toss and balloon shoot booths, world frame: src/world/stallgames. */}
@@ -511,20 +536,13 @@ function Scene({
         <StarLanterns night={night} />
 
         {/*
-          The main stage, on Tree Side's open west ground (stage/site.ts),
-          facing the Pappanji on his island 103 m to the north-east across the
+          The main stage, on Party Side west of the DJ (stage/site.ts),
+          facing the Pappanji on his island across the canal, over its own
           audience. The running order drives it: who is on the deck, the
           lighting preset, the tempo and what the LED wall says all come from
           the hour, so at 21:00 it is a folk set and by 23:30 it is the DJ build.
         */}
-        <Stage
-          night={night}
-          cast={programme.act.cast}
-          preset={programme.act.lighting}
-          bpm={programme.bpm}
-          energy={programme.energy}
-          message={ledMessageAt(daylight.hour)}
-        />
+        <LiveStage night={night} />
 
         <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={() => 0} />
 
@@ -679,6 +697,12 @@ function Scene({
         follows the centreline if it is ever re-seated again.
       */}
       <JettyPier night={night} />
+      {/*
+        The Kochi Water Metro terminal: the second, non-luxury pier, to the
+        right of the jetty as you look out at the water. World metres, no
+        transform; see marine/watermetro/waterMetroSite.ts.
+      */}
+      <WaterMetroTerminal night={night} waterHeightAt={waterHeightAt} />
       {/* Food held in people's right hands, at the scene root (world metres). */}
       <HeldFood night={night} />
       {/*

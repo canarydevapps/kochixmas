@@ -16,7 +16,7 @@
  *     and its flame dims and goes out.
  */
 
-import { TREE, WALKWAY } from '../marine/composition'
+import { RAIN_TREE as TREE, WALKWAY } from '../marine/composition'
 import {
   CROWD_LANTERN_COUNT,
   CROWD_RELEASE_SPAN_S,

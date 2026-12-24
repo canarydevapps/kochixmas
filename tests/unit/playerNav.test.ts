@@ -39,7 +39,7 @@ import {
   safeSpawn,
   veliToWorld,
 } from '../../src/world/navigation'
-import { BRIDGE, TREE, WALKWAY } from '../../src/world/marine/composition'
+import { BRIDGE, RAIN_TREE, WALKWAY } from '../../src/world/marine/composition'
 import {
   JETTY_ZONES,
   fromJettyFrame,
@@ -151,9 +151,9 @@ describe('the solid world', () => {
   })
 
   it.each([
-    ['the rain tree trunk', TREE[0], TREE[1], false],
-    ['open ground 6 m from the trunk, under the crown', TREE[0], TREE[1] - 6, true],
-    ['the scene spawn', TREE[0], TREE[1] + 44, true],
+    ['the rain tree trunk', RAIN_TREE[0], RAIN_TREE[1], false],
+    ['open ground 6 m from the trunk, under the crown', RAIN_TREE[0], RAIN_TREE[1] - 6, true],
+    ['the scene spawn', RAIN_TREE[0], RAIN_TREE[1] + 44, true],
     ['the dance floor', ...W(DANCE_ZONE_CENTRE[0], DANCE_ZONE_CENTRE[1]), true],
     /*
      * THE DECK, ASKED FOR RATHER THAN TYPED. This was `W(242, 1577)` — the rig
@@ -403,7 +403,7 @@ describe('collision response', () => {
   it('never ends a frame inside anything, sprinting into every structure', () => {
     const out = createPlayerMove()
     const targets: readonly (readonly [string, number, number])[] = [
-      ['rain tree', TREE[0], TREE[1]],
+      ['rain tree', RAIN_TREE[0], RAIN_TREE[1]],
       ['DJ rig', ...W(242.1, 1577)],
       ['barricade', ...W(244.6, 1577)],
       ['play fort', ...piece('play-fort')],
@@ -411,7 +411,7 @@ describe('collision response', () => {
       ['tall slide', ...piece('slide-big')],
       ['roundabout', ...piece('roundabout')],
       ['canopy posts', ...W(CANOPIES[0].x, CANOPIES[0].z)],
-      ['stall ring', TREE[0] + 19, TREE[1]],
+      ['stall ring', RAIN_TREE[0] + 19, RAIN_TREE[1]],
       ['channel shore', BRIDGE[0] - 30, -173],
       ['promenade sea rail', 52, -60],
       ['jetty deck railing', ...jetty(20, 0)],
@@ -497,7 +497,7 @@ describe('recovery', () => {
     // W(242.1, 1577) still recovers fine, because open grass recovers fine; it
     // just stops testing the rig.
     ['the DJ rig deck', ...W(RIG_ORIGIN[0] + 0.1, RIG_ORIGIN[1])],
-    ['the rain tree trunk', TREE[0], TREE[1]],
+    ['the rain tree trunk', RAIN_TREE[0], RAIN_TREE[1]],
     ['the middle of the channel', BRIDGE[0] + 60, -186],
     ['a long way out to sea', 200, 0],
   ] as const)('gets a body out of %s', (_label, x, z) => {
@@ -532,8 +532,8 @@ describe('the festival is one connected place', () => {
     let head = 0
     let tail = 0
     const start =
-      Math.floor((TREE[1] + 44 - bounds.minZ) / STEP) * w +
-      Math.floor((TREE[0] - bounds.minX) / STEP)
+      Math.floor((RAIN_TREE[1] + 44 - bounds.minZ) / STEP) * w +
+      Math.floor((RAIN_TREE[0] - bounds.minX) / STEP)
     seen[start] = 1
     queue[tail] = start
     tail += 1
@@ -659,7 +659,7 @@ describe("the client's route: tree -> walkway -> bridge -> park gate", () => {
     ]
 
     // The scene's own spawn: 44 m south of the rain tree.
-    let [x, z] = safeSpawn(TREE[0], TREE[1] + 44)
+    let [x, z] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
     const log: string[] = []
     for (const [label, tx, tz] of legs) {
       let frames = 0

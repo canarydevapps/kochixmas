@@ -35,6 +35,9 @@ import {
   CRUISE_LANE,
   ISLAND_ACROSS,
   ISLAND_CENTRE,
+  ISLAND_BAY,
+  ISLAND_SETBACK,
+  CANAL_RECT,
   ISLAND_REACH_ACROSS,
   JETTY,
   LANE_HALF_WIDTH,
@@ -102,8 +105,15 @@ const wet = (x: number, z: number) =>
 
 describe('the canal, measured before anything was built in it', () => {
   it('is 26.0 m wide, bank to bank, centred under the bridge', () => {
-    expect(CHANNEL_NORTH_BANK_Z).toBe(Math.min(...CHANNEL.map((p) => p[1])))
+    // Measured off the canal's own rectangle: `CHANNEL` also carries the
+    // Pappanji's bay, whose back is not the canal's bank.
+    expect(CHANNEL_NORTH_BANK_Z).toBe(Math.min(...CANAL_RECT.map((p) => p[1])))
+    expect(CHANNEL_SOUTH_BANK_Z).toBe(Math.max(...CANAL_RECT.map((p) => p[1])))
     expect(CHANNEL_SOUTH_BANK_Z).toBe(Math.max(...CHANNEL.map((p) => p[1])))
+    // The bay is the ONLY thing north of the bank in the water polygon.
+    for (const p of CHANNEL) {
+      if (p[1] < CHANNEL_NORTH_BANK_Z) expect(ISLAND_BAY).toContain(p)
+    }
     expect(CHANNEL_WIDTH).toBeCloseTo(26, 6)
     expect(CHANNEL_HALF_WIDTH).toBeCloseTo(13, 6)
     expect(CHANNEL_CENTRE_Z).toBeCloseTo(BRIDGE[1], 6)
@@ -125,14 +135,27 @@ describe('the canal, measured before anything was built in it', () => {
         `area ${ISLAND_PLAN.area.toFixed(1)} m2, waterline ${ISLAND_PLAN.perimeter.toFixed(1)} m`,
     )
     console.log(
-      `open water: ${ISLAND_REPORT.openWaterNorth.toFixed(2)} m to the north bank, ` +
-        `${ISLAND_REPORT.openWaterSouth.toFixed(2)} m to the south bank`,
+      `open water: ${ISLAND_REPORT.openWaterNorth.toFixed(2)} m to the back of the bay, ` +
+        `${ISLAND_REPORT.openWaterSouth.toFixed(2)} m to the Tree Side wall, ` +
+        `${ISLAND_REPORT.shoreClearance.toFixed(2)} m to the nearest shore anywhere`,
     )
   })
 
   it('leaves open water all the way round the island', () => {
-    expect(ISLAND_REPORT.openWaterNorth).toBeGreaterThan(5)
-    expect(ISLAND_REPORT.openWaterSouth).toBeGreaterThan(5)
+    // MOVED BACK 2026-12-24 into its own bay cut into Party Side: at least 6 m
+    // of open water between the waterline and ANY shore, measured vertex to
+    // segment all the way round, and 36 m in front of it to the Tree Side wall.
+    expect(ISLAND_REPORT.shoreClearance).toBeGreaterThan(6)
+    expect(ISLAND_REPORT.openWaterNorth).toBeGreaterThan(6)
+    expect(ISLAND_REPORT.openWaterSouth).toBeGreaterThan(35)
+    // Sampled too, not just measured: a 6 m ring round the waterline is wet.
+    for (let i = 0; i < 72; i += 1) {
+      const t = (i / 72) * Math.PI * 2
+      const r = islandRadiusAt(t) + 6
+      const x = ISLAND_CENTRE[0] + Math.cos(t) * r
+      const z = ISLAND_CENTRE[1] + Math.sin(t) * r
+      expect(wet(x, z), `6 m out at bearing ${i * 5} deg is dry`).toBe(true)
+    }
     // Along the canal there is 200 m+ of water either way; this is the check
     // that the island has not grown into the bridge or out of the channel.
     for (const p of ISLAND_OUTLINE) {
@@ -144,14 +167,23 @@ describe('the canal, measured before anything was built in it', () => {
 /* ------------------------------------------------------- the seat ------- */
 
 describe('where the island sits', () => {
-  it('is on the canal centreline, level with the effigy, 6 m east of the tree', () => {
-    expect(ISLAND_CENTRE[1]).toBeCloseTo(CHANNEL_CENTRE_Z, 9)
-    expect(ISLAND_CENTRE[0]).toBeCloseTo(TREE[0] + 6, 9)
-    // The same 6 m east the effigy's own site uses, so the two stay together.
+  it('is set 42.5 m back from the Tree Side wall, in its bay, with the effigy on its crown', () => {
+    // "Some back, in water itself, but well back", then "25 m more": 42.5 m
+    // north of the Tree Side wall, 16.5 m past the canal's own north bank.
+    expect(ISLAND_SETBACK).toBe(42.5)
+    expect(ISLAND_CENTRE[1]).toBeCloseTo(-187.5, 9)
+    expect(CHANNEL_NORTH_BANK_Z - ISLAND_CENTRE[1]).toBeCloseTo(16.5, 9)
+    expect(ISLAND_CENTRE[0]).toBeCloseTo(TREE[0] - 2, 9)
+    // The whole island is inside the bay, north of the canal's bank line.
+    expect(ISLAND_EXTENT.maxZ).toBeLessThan(CHANNEL_NORTH_BANK_Z)
+    expect(ISLAND_EXTENT.minX).toBeGreaterThan(Math.min(...ISLAND_BAY.map((p) => p[0])))
+    expect(ISLAND_EXTENT.maxX).toBeLessThan(Math.max(...ISLAND_BAY.map((p) => p[0])))
+    // The effigy stands on the crown: its site IS the island's centre.
     const effigyWorld = siteWorldPosition(PAPPANJI_SITE)
-    expect(ISLAND_CENTRE[0]).toBeCloseTo(effigyWorld[0], 6)
-    // The effigy's published site is 2 m down-frame of the crown and still on
-    // firm soil -- which is what lets Agent 2 keep it or move it to the crown.
+    expect(effigyWorld[0]).toBeCloseTo(ISLAND_CENTRE[0], 6)
+    expect(effigyWorld[1]).toBeCloseTo(ISLAND_CENTRE[1], 6)
+    // 42.5 m from the Tree Side wall to his feet; it was 11 m, then 17.5 m.
+    expect(CHANNEL_SOUTH_BANK_Z - effigyWorld[1]).toBeCloseTo(42.5, 6)
     expect(onIsland(effigyWorld[0], effigyWorld[1])).toBe(true)
     const there = islandHeightAt(effigyWorld[0], effigyWorld[1])
     expect(there).not.toBeNull()
@@ -461,7 +493,25 @@ describe('what may stand on the bank', () => {
 
 /* ------------------------------------------------------------- boats ---- */
 
-describe('boats still pass the island', () => {
+describe('boats keep clear of the island', () => {
+  /*
+   * The island used to sit INSIDE lane 0's racetrack, boats passing it on both
+   * sides. Moved back against the north bank (2026-12-24) there is no water
+   * left there for the north leg, so lane 0 now TURNS SHORT of it, east of the
+   * island: its drawn west end is east of the waterline by more than the
+   * racetrack reaches past an end.
+   */
+  it('turns lane 0 short of the island, with water to spare', () => {
+    const west = BOAT_LANES[0][0][0]
+    const turnReach = west - CHANNEL_LANE_HALF_WIDTH
+    expect(BOAT_LANES[0].every((p) => p[0] >= west)).toBe(true)
+    expect(turnReach - ISLAND_EXTENT.maxX).toBeGreaterThan(SKIRT_RUN + 8)
+    console.log(
+      `lane 0 turns at x = ${west}, sweeping to x = ${turnReach.toFixed(2)}; ` +
+        `island waterline at x = ${ISLAND_EXTENT.maxX.toFixed(2)}`,
+    )
+  })
+
   it('runs lane 0 at the width the layout publishes, with nothing silently narrowed', () => {
     expect(LANE_HALF_WIDTH[0]).toBeCloseTo(CHANNEL_LANE_HALF_WIDTH, 12)
     // The lane runs midway between the island's edge and the bank, which is
@@ -496,7 +546,7 @@ describe('boats still pass the island', () => {
     console.log(
       `lane 0: requested ${CHANNEL_LANE_HALF_WIDTH.toFixed(4)} m, ` +
         `planner runs ${planned.fleet.laneHalfWidth[0].toFixed(4)} m; ` +
-        `clearance ${CHANNEL_LANE_CLEARANCE.toFixed(3)} m to the island and to the bank; ` +
+        `clearance ${CHANNEL_LANE_CLEARANCE.toFixed(3)} m to each bank; ` +
         `widest channel beam ${WIDEST_CHANNEL_BEAM} m`,
     )
   })
@@ -534,11 +584,12 @@ describe('boats still pass the island', () => {
     let dry = 0
     let aground = 0
     let inSkirt = 0
-    let nearestNorth = Infinity
-    let nearestSouth = Infinity
     let nearestIsland = Infinity
     let northBank = Infinity
     let southBank = Infinity
+    let turnBank = Infinity
+    let westmost = Infinity
+    const turnX = BOAT_LANES[0][0][0]
 
     // Eight simulated minutes at the renderer's own step. `verify-fleet.mjs`
     // runs twenty-one; this is the tripwire that is quick enough to run on a
@@ -566,14 +617,16 @@ describe('boats still pass the island', () => {
            */
           if (boat.lane !== 0) continue
           if (z < CHANNEL_NORTH_BANK_Z || z > CHANNEL_SOUTH_BANK_Z) continue
-          if (x > -200 && x < 150) {
-            if (z < CHANNEL_CENTRE_Z) {
-              nearestNorth = Math.min(nearestNorth, ISLAND_EXTENT.minZ - z)
-              northBank = Math.min(northBank, z - CHANNEL_NORTH_BANK_Z)
-            } else {
-              nearestSouth = Math.min(nearestSouth, z - ISLAND_EXTENT.maxZ)
-              southBank = Math.min(southBank, CHANNEL_SOUTH_BANK_Z - z)
-            }
+          westmost = Math.min(westmost, x)
+          const bank = Math.min(z - CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z - z)
+          if (x < turnX + 2 * CHANNEL_LANE_HALF_WIDTH) {
+            // The west turn, and the straight it swings out onto: a launch
+            // runs wide through a hairpin as a real one does, and settles back
+            // onto its leg within about one turn diameter of the end.
+            turnBank = Math.min(turnBank, bank)
+          } else if (x < 150) {
+            if (z < CHANNEL_CENTRE_Z) northBank = Math.min(northBank, bank)
+            else southBank = Math.min(southBank, bank)
           }
         }
       }
@@ -584,15 +637,20 @@ describe('boats still pass the island', () => {
     // Not even the submerged skirt is touched: a launch drawing half a metre
     // meets it 0.6 m out from the waterline, and nothing gets that close.
     expect(inSkirt).toBe(0)
-    expect(nearestIsland).toBeGreaterThan(1.5)
+    // Lane 0 turns short of the island now, so nothing comes anywhere near it.
+    expect(nearestIsland).toBeGreaterThan(8)
+    expect(westmost - ISLAND_EXTENT.maxX).toBeGreaterThan(8)
     expect(northBank).toBeGreaterThan(1.5)
     expect(southBank).toBeGreaterThan(1.5)
+    // And the turn itself stays a metre off both banks.
+    expect(Number.isFinite(turnBank)).toBe(true)
+    expect(turnBank).toBeGreaterThan(1)
 
     console.log(
       `8 simulated minutes, ${fleet.boats.length} craft: 0 dry, 0 aground, 0 in the skirt.\n` +
         `  nearest hull corner to the waterline: ${nearestIsland.toFixed(3)} m\n` +
-        `  island edge to hull, north side: ${nearestNorth.toFixed(3)} m; south side: ${nearestSouth.toFixed(3)} m\n` +
-        `  hull to bank, north: ${northBank.toFixed(3)} m; south: ${southBank.toFixed(3)} m\n` +
+        `  westmost lane-0 hull corner: x = ${westmost.toFixed(2)} (island waterline x = ${ISLAND_EXTENT.maxX.toFixed(2)})\n` +
+        `  hull to bank, north: ${northBank.toFixed(3)} m; south: ${southBank.toFixed(3)} m; in the turn: ${turnBank.toFixed(3)} m\n` +
         `  widest hull: ${Math.max(...LAUNCHES.map((c) => c.beam))} m beam, ` +
         `${Math.max(...LAUNCHES.map((c) => c.length))} m long`,
     )
@@ -648,10 +706,19 @@ describe('nobody can walk onto the island', () => {
     // THE NEGATIVE CONTROL. If "unwalkable" had been achieved by walling off
     // the whole area, these would fail.
     //
-    // Tree Side, 4 m clear of the south bank, and Party Side, 4 m clear of the
-    // north bank: both still standable ground.
-    for (const z of [CHANNEL_SOUTH_BANK_Z + 4, CHANNEL_NORTH_BANK_Z - 4]) {
-      expect(nav.groundAt(ISLAND_CENTRE[0], z, sample).standable, `bank at z=${z}`).toBe(true)
+    // Tree Side, 4 m clear of the south bank; Party Side 4 m behind the back
+    // of the bay; and the canal's north bank 4 m clear either side of the bay's
+    // mouth: all still standable ground.
+    const bayBack = Math.min(...ISLAND_BAY.map((p) => p[1]))
+    const mouthW = ISLAND_BAY[0][0]
+    const mouthE = ISLAND_BAY[ISLAND_BAY.length - 1][0]
+    for (const [x, z] of [
+      [ISLAND_CENTRE[0], CHANNEL_SOUTH_BANK_Z + 4],
+      [ISLAND_CENTRE[0], bayBack - 4],
+      [mouthW - 4, CHANNEL_NORTH_BANK_Z - 4],
+      [mouthE + 4, CHANNEL_NORTH_BANK_Z - 4],
+    ]) {
+      expect(nav.groundAt(x, z, sample).standable, `bank at (${x}, ${z})`).toBe(true)
     }
     // The bridge deck still carries a walker across the canal.
     expect(nav.groundAt(BRIDGE[0], BRIDGE[1], sample).standable).toBe(true)

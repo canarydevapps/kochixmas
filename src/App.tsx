@@ -17,7 +17,7 @@ import VoiceControls from './components/VoiceControls'
 import { EVENT, FINALE_DURATION_MS } from './event'
 import { useCoarsePointer } from './hooks/useCoarsePointer'
 import { useCountdown, type Countdown as CountdownValue } from './hooks/useCountdown'
-import { useDaylight } from './hooks/useDaylight'
+import { useDaylight, useKochiHour } from './hooks/useDaylight'
 import { supportsWebGL } from './lib/webgl'
 import { useRoom } from './net/useRoom'
 import { appearanceOf, avatarPresetOrDefault } from './player/avatarPresets'
@@ -110,7 +110,10 @@ function fireworkIntensity(countdown: CountdownValue): number {
 
 export default function App() {
   const countdown = useCountdown(EVENT.target)
+  // The LOOK: a fixed preset (world/look.ts). The clock hour below is the
+  // event timeline's, and keeps moving while the look stands still.
   const daylight = useDaylight()
+  const clockHour = useKochiHour()
   // Thumbs or a mouse. Decides which controls the help card teaches; the touch
   // stick makes the same call for itself, so the two never disagree.
   const coarsePointer = useCoarsePointer()
@@ -212,7 +215,7 @@ export default function App() {
   )
   // Quantised so they change every couple of minutes, not every second: the
   // crowd fill and firework density do not need finer steps than this.
-  const phase = Math.round(eveningPhase(daylight.hour, countdown) * 200) / 200
+  const phase = Math.round(eveningPhase(clockHour, countdown) * 200) / 200
   const intensity = Math.round(fireworkIntensity(countdown) * 20) / 20
   // Blocked players are neither heard nor seen. The voice layer owns the list;
   // the renderer is told, so a blocked person's body and name tag go too.

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { TREE } from '../../src/world/marine/composition'
+import { RAIN_TREE } from '../../src/world/marine/composition'
 import { WATER_Y } from '../../src/world/marine/island/islandSite'
 
 import {
@@ -474,8 +474,8 @@ describe('night visibility: the rain tree is still the brightest warm object', (
       // Sample the tree's own warm pool: under it and out to a quarter of its
       // reach, which is the ground people stand on to look at the tree.
       for (const r of [0, 4, 8, 16, 24]) {
-        const x = TREE[0] + r
-        const z = TREE[1]
+        const x = RAIN_TREE[0] + r
+        const z = RAIN_TREE[1]
         const dTree = Math.hypot(r, treeLight.y - head)
         const tree = irradiance(treeLight.intensity, dTree, treeLight.decay)
         const island = islandWarmIrradianceAt(x, head, z, 1, burn, 3.7)

@@ -17,7 +17,7 @@ import {
 import { ROOM_CAPACITY } from '../../net/protocol'
 import type { RemotePlayerView } from '../../net/interpolation'
 import { localPose } from '../../player/localPose'
-import { TREE } from '../marine/composition'
+import { RAIN_TREE as TREE } from '../marine/composition'
 import { displayName } from '../social/nameTags'
 import { socialBus } from '../social/bus'
 import { emptyPlacement, formatDistance, placeOnEdge } from './edge'

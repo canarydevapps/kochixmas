@@ -37,6 +37,28 @@ import { UNIT_REACH_ACROSS } from './island/outline'
 export const TREE: readonly [number, number] = [-22, -91]
 
 /**
+ * How far the rain tree ITSELF stands from `TREE`, world metres.
+ *
+ * `TREE` above is now the ANCHOR of the Veli frame -- the point every module
+ * built in the old survey frame (park, maidan, stage, clubs, DJ, fence, land)
+ * is carried by -- and it no longer says where the trunk is. The client asked
+ * for the big tree "some left of the image": the opening camera looks north
+ * with +x to the right of frame, so left is -x, and the tree moved 30 m due
+ * west onto the open west ground. Only the tree and what belongs to it (its
+ * lights, the stall ring and lane, the resolution stars, its collider, its
+ * crowd ring, the passport and photo spots) follow this; nothing else does.
+ *
+ * Read `RAIN_TREE` for the trunk in world metres, never `TREE`.
+ */
+export const RAIN_TREE_SHIFT: readonly [number, number] = [-30, 0]
+
+/** The rain tree's trunk, world metres. See `RAIN_TREE_SHIFT`. */
+export const RAIN_TREE: readonly [number, number] = [
+  TREE[0] + RAIN_TREE_SHIFT[0],
+  TREE[1] + RAIN_TREE_SHIFT[1],
+]
+
+/**
  * The promenade: a gentle S running up the middle of the frame, bottom to
  * top, passing the ground on its east side and arriving at the bridge.
  * Curvature is deliberately mild -- the walkway builder holds a constant 12 m
@@ -103,11 +125,14 @@ export const BRIDGE: readonly [number, number] = [46, -158]
 export const PARK_NORTH_LIMIT = -139.8
 
 /**
- * The channel under the bridge: the "horizontal water passage" the client
- * asked for, running east-west across the frame and opening into the
- * backwaters on the right. Drawn as a polygon, 26 m wide to match the span.
+ * The canal ITSELF, before the Pappanji's bay is cut into it: the straight
+ * "horizontal water passage" the client asked for, running east-west across the
+ * frame and opening into the backwaters on the right. 26 m wide to match the
+ * span. Every "where is the bank" number below is measured off THIS, not off
+ * `CHANNEL`, because the bay makes `CHANNEL`'s northernmost point the back of
+ * the bay rather than the canal's bank.
  */
-export const CHANNEL: readonly (readonly [number, number])[] = [
+export const CANAL_RECT: readonly (readonly [number, number])[] = [
   // Centred on BRIDGE[1] and 26 m wide to match the 25.9 m span, so the deck
   // clears the water it crosses with the abutments landing on dry bank.
   [-300, -171], [210, -171], [210, -145], [-300, -145],
@@ -116,18 +141,21 @@ export const CHANNEL: readonly (readonly [number, number])[] = [
 /* ------------------------------------------------------------------------ *
  * The canal, measured
  *
- * MEASURED FROM `CHANNEL`, never typed in. Three modules were already reading
- * the canal's width and centreline by eye out of the polygon above -- the
+ * MEASURED FROM `CANAL_RECT`, never typed in. Three modules were already
+ * reading the canal's width and centreline by eye out of the polygon -- the
  * bridge ("centred in the channel it spans"), the jetty, the park's debt --
  * and a fourth, the soil island below, needs all of it. One derivation, read
  * by everybody.
  * ------------------------------------------------------------------------ */
 
-/** The canal's up-frame (north) bank, world z. Party Side is beyond it. */
-export const CHANNEL_NORTH_BANK_Z = Math.min(...CHANNEL.map((p) => p[1]))
+/**
+ * The canal's up-frame (north) bank, world z. Party Side is beyond it -- except
+ * where the Pappanji's bay (`ISLAND_BAY`) is cut back into Party Side.
+ */
+export const CHANNEL_NORTH_BANK_Z = Math.min(...CANAL_RECT.map((p) => p[1]))
 
 /** The canal's down-frame (south) bank, world z. Tree Side is beyond it. */
-export const CHANNEL_SOUTH_BANK_Z = Math.max(...CHANNEL.map((p) => p[1]))
+export const CHANNEL_SOUTH_BANK_Z = Math.max(...CANAL_RECT.map((p) => p[1]))
 
 /** Bank to bank, metres. 26.0 m, matching the bridge's 25.9 m span. */
 export const CHANNEL_WIDTH = CHANNEL_SOUTH_BANK_Z - CHANNEL_NORTH_BANK_Z
@@ -144,27 +172,99 @@ export const CHANNEL_CENTRE_Z = (CHANNEL_NORTH_BANK_Z + CHANNEL_SOUTH_BANK_Z) / 
  * ------------------------------------------------------------------------ */
 
 /**
- * The natural soil island in the middle of the canal, where the big Pappanji
- * stands. Centre, world metres.
+ * How far the big Pappanji stands from the Tree Side canal wall, metres,
+ * measured due north across the water to his feet.
  *
- * x is SIX METRES EAST OF THE RAIN TREE -- the same offset `stage/site.ts`
- * gives `PAPPANJI_SITE`, written here as the same arithmetic rather than as the
- * -16 it comes to, so the island stays under the effigy if the Veli cluster is
- * ever re-seated. z is the canal's own centreline, which is what "centre of the
- * canal width" means and which also puts the island squarely between the two
- * legs of boat lane 0 (see `LANE_HALF_WIDTH`).
- *
- * The effigy's own site is 2 m down-frame of this, at z = -156, and nothing
- * here moves it: a 13 m island carries a figure standing 2 m off its crown
- * without comment. `marine/island/islandSite.ts` publishes the ground height
- * at any point on the bank, which is the number the effigy has to stand at.
- *
- * Clear water all round, measured: the island's waterline stops 55.1 m short of
- * the bridge deck at x = 46, and no closer than 49 m to the pier's centreline.
- * `tests/unit/island.test.ts` re-measures both against `BRIDGE` and `JETTY`
- * rather than against these two sentences.
+ * MOVED BACK TWICE on 2026-12-24, both times because the client, looking
+ * across from Tree Side, found him looming over the crowd: "some back, in water
+ * itself, but well back", then "move more back, 25 m". He was 11 m off the wall
+ * on the canal's centreline, then 17.5 m against the canal's far bank, and is
+ * now 42.5 m -- 16.5 m PAST the canal's north bank, which the 26 m canal could
+ * not hold. So a bay (`ISLAND_BAY`) is cut into Party Side round his island,
+ * and he still stands on his island in the water.
  */
-export const ISLAND_CENTRE: readonly [number, number] = [TREE[0] + 6, CHANNEL_CENTRE_Z]
+export const ISLAND_SETBACK = 42.5
+
+/**
+ * The natural soil island where the big Pappanji stands, in the bay off the
+ * canal's north bank. Centre, world metres.
+ *
+ * x is TWO METRES WEST OF `TREE` (the Veli anchor, not the trunk -- see
+ * `RAIN_TREE`): the bay has to fit between the two Party Side club effigies at
+ * x = -58 and x = 4 with 10 m of dry ground round each, and an island centred
+ * at x = -24 is what leaves the bay clear of both. Written as arithmetic on
+ * `TREE` so the island stays with the Veli cluster if it is ever re-seated.
+ *
+ * z is `ISLAND_SETBACK` north of the Tree Side wall. The effigy stands ON the
+ * crown (`stage/site.ts` `PAPPANJI_SITE`), so that is also where his feet are.
+ *
+ * Clear water all round, measured: at least 6 m from the waterline to the bay's
+ * shore on every side (`tests/unit/island.test.ts`), 70 m from the bridge deck
+ * and far from the pier. Boats do not enter the bay: lane 0 turns short of it.
+ */
+export const ISLAND_CENTRE: readonly [number, number] = [
+  TREE[0] - 2,
+  CHANNEL_SOUTH_BANK_Z - ISLAND_SETBACK,
+]
+
+/**
+ * The Pappanji's bay: a rounded lagoon cut into Party Side off the canal's
+ * north bank, with the island standing in the middle of it.
+ *
+ * A superellipse -- squarer than an ellipse, rounder than a box, which is what
+ * a dredged bay with a soft bank looks like -- centred a little south of the
+ * island so its mouth opens wide onto the canal instead of pinching. Open to
+ * the canal along z = `CHANNEL_NORTH_BANK_Z`, 35 m across there.
+ */
+export const ISLAND_BAY_SHAPE = {
+  /** Centre of the superellipse, world metres. */
+  cx: ISLAND_CENTRE[0] - 1,
+  cz: ISLAND_CENTRE[1] + 7.5,
+  /** Semi-axes, metres: across (x) and up-frame (z). */
+  a: 17.5,
+  b: 22,
+  /** Superellipse exponent: 2 is an ellipse, higher is boxier. */
+  n: 2.5,
+} as const
+
+/**
+ * The bay's shoreline, west mouth to east mouth round the back, world metres.
+ * Both ends sit exactly on the canal's north bank.
+ */
+export const ISLAND_BAY: readonly (readonly [number, number])[] = (() => {
+  const { cx, cz, a, b, n } = ISLAND_BAY_SHAPE
+  const e = 2 / n
+  const pow = (v: number) => Math.sign(v) * Math.abs(v) ** e
+  // Where the curve meets the bank: |sin t|^(2/n) = (cz - bank) / b ... solved
+  // for t, so the two mouth points land on z = CHANNEL_NORTH_BANK_Z exactly.
+  const sinMouth = ((CHANNEL_NORTH_BANK_Z - cz) / b) ** (n / 2)
+  const t0 = Math.asin(Math.min(1, Math.max(0, sinMouth)))
+  const from = Math.PI - t0
+  const to = 2 * Math.PI + t0
+  const steps = 40
+  const out: [number, number][] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const t = from + ((to - from) * i) / steps
+    const z = i === 0 || i === steps ? CHANNEL_NORTH_BANK_Z : cz + b * pow(Math.sin(t))
+    out.push([cx + a * pow(Math.cos(t)), z])
+  }
+  return out
+})()
+
+/**
+ * The water under the bridge and round the Pappanji: the canal with the bay
+ * cut into its north bank. THIS is the polygon to ask "is it water here?" --
+ * the terrain, the water surface, navigation, the crowd, the fence and the
+ * audio all read it -- and NOT the one to measure the canal's banks from; use
+ * `CHANNEL_NORTH_BANK_Z` / `CHANNEL_SOUTH_BANK_Z` for those.
+ */
+export const CHANNEL: readonly (readonly [number, number])[] = [
+  CANAL_RECT[0],
+  ...ISLAND_BAY,
+  CANAL_RECT[1],
+  CANAL_RECT[2],
+  CANAL_RECT[3],
+]
 
 /**
  * How far the island's waterline spans ACROSS the canal, metres.
@@ -235,6 +335,13 @@ export const WIDEST_CHANNEL_BEAM = Math.max(
  * fleet SILENTLY narrows this lane back down, which is a clearance you think
  * you have and do not. 9.78 is under it, so the number written here is the
  * number the boats actually run at; `tests/unit/island.test.ts` holds that line.
+ *
+ * ## Since the island moved back (2026-12-24)
+ *
+ * The island now sits in its own bay off the north bank (`ISLAND_BAY`), so it
+ * is no longer inside this racetrack: lane 0 turns short of it, east of the island,
+ * and the width is kept at the same 9.75 m because it is still the right width
+ * for the canal -- each leg midway between the centreline and its bank.
  */
 export const CHANNEL_LANE_HALF_WIDTH = (CHANNEL_HALF_WIDTH + ISLAND_REACH_ACROSS) / 2
 
@@ -315,7 +422,13 @@ export const JETTY: readonly (readonly [number, number])[] = [
 export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
   // Follows the channel, so it must move with BRIDGE[1]. A lane left on the
   // old z=-186 would have run the boats under 28 m of dry bank.
-  [[-250, -158], [-120, -158], [40, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
+  //
+  // The WEST END is x = 12, not -250: boats keep out of the Pappanji's bay
+  // (`ISLAND_BAY`, whose east shore meets the canal at x = -7.3). The racetrack
+  // reaches `CHANNEL_LANE_HALF_WIDTH` (9.75 m) past this end, so the turn
+  // sweeps to x = 2.25, 9.5 m short of the bay mouth. Boats still come in under
+  // the bridge and turn in sight of the figure.
+  [[12, -158], [40, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
   [[260, 380], [300, 230], [346, 60], [386, -110], [430, -270]],
   // Redrawn. The old eastern circuit passed 12.9 m from lane 1 while both run
   // 13 m wide, so their out and return legs physically interleaved and NINE of

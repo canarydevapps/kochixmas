@@ -75,6 +75,7 @@ import {
 } from '../../src/world/marine/jetty/jettySite'
 import { jettyFleetBerths } from '../../src/world/marine/jetty/fleetBerths'
 import { jettyPierBudget } from '../../src/world/marine/jetty/JettyPier'
+import { inWaterMetroFootprint } from '../../src/world/marine/watermetro/waterMetroSite'
 import { berthRefusal, stepRefusal } from '../../src/world/marine/boats/berth'
 import { CRUISE, LAUNCHES } from '../../src/world/marine/boats/craft'
 import {
@@ -753,11 +754,13 @@ describe('there is exactly one jetty on this water', () => {
     expect(offenders).toEqual([])
   })
 
-  it('opens exactly one gap in the promenade railing, and it is this gate', () => {
+  it('opens the promenade railing only at this gate and the Water Metro gate', () => {
     /*
      * Measured by sweeping the kerb the promenade railing actually stands on
-     * and asking, every 0.25 m, whether ANY railing capsule covers it. Two gaps
-     * is the old world: one for each pier. None is a pier you bounce off.
+     * and asking, every 0.25 m, whether ANY railing capsule covers it. None is
+     * a pier you bounce off. The SECOND pier is back, deliberately: the Kochi
+     * Water Metro terminal (`marine/watermetro`) has its own gate, and that is
+     * the only other opening allowed. Its own test pins that its gate is open.
      */
     const ribbon = buildRibbon(
       WALKWAY.map((p) => [p[0], p[1]] as const),
@@ -797,13 +800,13 @@ describe('there is exactly one jetty on this water', () => {
     for (const r of open) {
       for (const p of r) {
         expect(
-          inJettyFootprint(p[0], p[1], 2.5),
-          `railing open at (${p[0].toFixed(2)}, ${p[1].toFixed(2)}), which is not the jetty gate`,
+          inJettyFootprint(p[0], p[1], 2.5) || inWaterMetroFootprint(p[0], p[1], 2.5),
+          `railing open at (${p[0].toFixed(2)}, ${p[1].toFixed(2)}), which is not a pier gate`,
         ).toBe(true)
       }
     }
     // There IS an opening -- a pier with its gate railed shut is unreachable.
-    expect(open.flat().length).toBeGreaterThan(20)
+    expect(open.flat().filter((p) => inJettyFootprint(p[0], p[1], 2.5)).length).toBeGreaterThan(20)
   })
 })
 

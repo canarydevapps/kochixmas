@@ -52,7 +52,7 @@ import {
   type IUniform,
 } from 'three'
 import { FIELD_CENTRE, FIELD_HALF, groundField, sampleField, type Vec2 } from './groundField'
-import { TREE, WALKWAY } from '../marine/composition'
+import { RAIN_TREE as TREE, WALKWAY } from '../marine/composition'
 
 /**
  * Side of the wrap cell, metres. Must be more than twice FADE[1].

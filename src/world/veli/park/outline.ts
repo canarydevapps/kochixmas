@@ -68,6 +68,7 @@ import {
   BRIDGE,
   ISLAND_CENTRE,
   PARK_NORTH_LIMIT,
+  RAIN_TREE_SHIFT,
   TREE as COMPOSED_TREE,
 } from '../../marine/composition'
 
@@ -100,6 +101,20 @@ export const TREE = {
   rimHeightMax: 10.56,
   /** Trunk and buttress roots: build nothing, and walk nobody, inside this. */
   trunkKeepOut: 4.5,
+} as const
+
+/**
+ * Where the rain tree's trunk ACTUALLY stands, Veli survey metres.
+ *
+ * `TREE` above is the frame anchor (`veli/frame`, `Scene.tsx`'s one offset) and
+ * the park's L was cut against it; the tree itself has since moved
+ * `composition.RAIN_TREE_SHIFT` west. Everything about the tree as a tree --
+ * its crown, its trunk keep-out, the stall ring under it, the people round it
+ * -- reads this. The park keeps its outline where it is.
+ */
+export const RAIN_TREE_AT = {
+  x: TREE.x + RAIN_TREE_SHIFT[0],
+  z: TREE.z + RAIN_TREE_SHIFT[1],
 } as const
 
 /**
@@ -207,8 +222,12 @@ export const CANAL_EDGE_Z = worldToPark(0, PARK_NORTH_LIMIT)[1]
  */
 export const PAPPANJI_X = worldToPark(ISLAND_CENTRE[0], 0)[0]
 
-/** Open bank the canal arm leaves between its west end and the Pappanji. */
-export const PAPPANJI_BANK_MIN = 20
+/**
+ * Open bank the canal arm leaves between its west end and the Pappanji.
+ * 28, was 20: the island moved 8 m west into its bay (2026-12-24) and the park
+ * did not, so the arm's west end stays exactly where it was.
+ */
+export const PAPPANJI_BANK_MIN = 28
 
 /**
  * How far the lights reach from the trunk, metres. The lit crown's widest

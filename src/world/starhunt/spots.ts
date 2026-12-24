@@ -29,9 +29,10 @@ export type StarSpot = {
 }
 
 export const STAR_SPOTS: readonly StarSpot[] = [
-  // Tree Side, round the rain tree (trunk at -22, -91) and its bazaar.
-  { id: 'tree-shade', where: 'in the rain tree shade, behind the trunk from the spawn', x: -27, z: -99 },
-  { id: 'bazaar-west', where: 'behind the west run of bazaar stalls', x: -43, z: -90 },
+  // Tree Side, round the rain tree (trunk at -52, -91, `composition.RAIN_TREE`)
+  // and its bazaar. Both moved 30 m west with the tree, same place relative to it.
+  { id: 'tree-shade', where: 'in the rain tree shade, behind the trunk from the spawn', x: -57, z: -99 },
+  { id: 'bazaar-west', where: 'behind the west run of bazaar stalls', x: -73, z: -90 },
   // The maidan's food stalls, on the open ground east of the tree.
   { id: 'maidan-tea', where: 'behind the southern maidan food stalls', x: 20.5, z: -38 },
   { id: 'maidan-north', where: 'between the northern maidan stalls and the park bench', x: 28, z: -100 },
@@ -43,12 +44,14 @@ export const STAR_SPOTS: readonly StarSpot[] = [
   { id: 'jetty-head', where: 'out at the head of the jetty, by the bench', x: 90, z: -112 },
   { id: 'promenade-bench', where: 'under a palm by a bench on Marine Drive walkway', x: 53, z: -16 },
   { id: 'promenade-palm', where: 'beside a palm at the south end of the walkway', x: 60.5, z: 51 },
-  // The main stage, on Tree Side's open west ground (deck centre -88, -82,
-  // facing the Pappanji): 6 m upstage of the deck centre, 2.4 m off its back.
-  { id: 'behind-stage', where: 'behind the main stage', x: -93.6, z: -79.1 },
+  // The main stage, on Party Side north-west of the Pappanji's bay (deck
+  // centre -69, -235, facing the island): 6 m upstage of the deck centre,
+  // 2.4 m off its back.
+  { id: 'behind-stage', where: 'behind the main stage on Party Side', x: -73.1, z: -239.4 },
   // Party Side, over the bridge.
   { id: 'dj-rig', where: 'beside the DJ rig on Party Side', x: 22, z: -222 },
-  { id: 'canal-bank', where: 'on the Party Side canal bank, facing the Pappanji island', x: -16, z: -179 },
+  // West shore of the Pappanji's bay (the old spot, -16, -179, is in the bay now).
+  { id: 'canal-bank', where: 'on the Party Side canal bank, facing the Pappanji island', x: -48, z: -174 },
 ]
 
 export const STAR_TOTAL = STAR_SPOTS.length

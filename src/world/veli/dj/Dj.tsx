@@ -622,12 +622,13 @@ export default function Dj({ night, phase, clock, seed = 4411 }: DjProps) {
     <group ref={spot}>
       {/* Same group, same origin, as the figure he stands in for. */}
       {real && <primitive object={real.set.group} />}
+      {/* No castShadow: he moves, and the shadow map is static (grade/StaticShadows.tsx). */}
       <group ref={root}>
-        <mesh geometry={parts.legs} material={material} castShadow />
+        <mesh geometry={parts.legs} material={material} />
         <group ref={torso} position={[0, HIP_Y, 0]}>
-          <mesh geometry={parts.torso} material={material} castShadow />
+          <mesh geometry={parts.torso} material={material} />
           <group ref={head} position={[0, NECK_LOCAL_Y + 0.02, 0]}>
-            <mesh geometry={parts.head} material={material} castShadow />
+            <mesh geometry={parts.head} material={material} />
           </group>
           <group ref={upperLeft} position={[0, SHOULDER_LOCAL_Y, -SHOULDER_HALF_BREADTH]}>
             <mesh geometry={parts.upperLeft} material={material} />

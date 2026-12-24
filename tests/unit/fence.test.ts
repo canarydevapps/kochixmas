@@ -18,7 +18,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { LAND_CORE, LAND_EDGE, onLand } from '../../src/world/city/extent'
-import { JETTY, TREE, WALKWAY } from '../../src/world/marine/composition'
+import { JETTY, RAIN_TREE, TREE, WALKWAY } from '../../src/world/marine/composition'
 import {
   END_GAP,
   FENCE,
@@ -115,7 +115,7 @@ describe('the two lands', () => {
   it('fences Tree Side south of the canal and Party Side north of it, separately', () => {
     expect(FENCE_LANDS.map((l) => l.id)).toEqual(['treeSide', 'partySide'])
     // Tree Side holds the rain tree; Party Side the bridge's far landing.
-    expect(fencedLandAt(TREE[0], TREE[1])).toBe('treeSide')
+    expect(fencedLandAt(RAIN_TREE[0], RAIN_TREE[1])).toBe('treeSide')
     expect(fencedLandAt(BRIDGE_NAV.x, BRIDGE_APPROACH_FEET.north - 2)).toBe('partySide')
     // And they do not overlap anywhere on dry ground.
     for (let x = LAND_CORE.minX; x <= LAND_CORE.maxX; x += 4) {
@@ -350,7 +350,7 @@ describe('solid', () => {
 
 describe('everything that belongs inside is inside', () => {
   it('the spawn, both bridge landings and the jetty root', () => {
-    const spawn: P = [TREE[0], TREE[1] + 44]
+    const spawn: P = [RAIN_TREE[0], RAIN_TREE[1] + 44]
     const checks: [string, P, 'treeSide' | 'partySide'][] = [
       ['spawn', spawn, 'treeSide'],
       ['bridge south landing', [BRIDGE_NAV.x, BRIDGE_APPROACH_FEET.south], 'treeSide'],

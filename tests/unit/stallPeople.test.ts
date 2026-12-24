@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Group, Vector3, type InstancedMesh } from 'three'
-import { BRIDGE, TREE, WALKWAY } from '../../src/world/marine/composition'
+import { BRIDGE, RAIN_TREE, TREE, WALKWAY } from '../../src/world/marine/composition'
 import { TREE as TREE_VELI } from '../../src/world/veli/park/site'
 import { worldToVeli } from '../../src/world/veli/frame'
 import { buildStalls } from '../../src/world/shops/stallBuild'
@@ -96,7 +96,7 @@ function frameFromWorld(camera: readonly [number, number]) {
 }
 
 /** Where the camera sits, in world metres. */
-const UNDER_THE_TREE: readonly [number, number] = [TREE[0], TREE[1]]
+const UNDER_THE_TREE: readonly [number, number] = [RAIN_TREE[0], RAIN_TREE[1]]
 /** On the promenade, abreast of the maidan food frontage. */
 const PROMENADE = WALKWAY[Math.floor(WALKWAY.length / 2)]
 /** The south foot of the arch bridge. */
@@ -115,7 +115,7 @@ describe('the camera has to be in the stalls own frame', () => {
 
   it('and the two frames really are 1.7 km apart', () => {
     const [vx, vz] = worldToVeli(TREE[0], TREE[1])
-    expect(Math.hypot(vx - TREE[0], vz - TREE[1])).toBeGreaterThan(1600)
+    expect(Math.hypot(vx - RAIN_TREE[0], vz - RAIN_TREE[1])).toBeGreaterThan(1600)
   })
 })
 
@@ -491,7 +491,7 @@ describe('near the camera the people at a stall are real people', () => {
   it('a world-frame camera makes nobody real either', () => {
     // The frame bug, one layer up: the real radius is measured in the same
     // survey frame as the pitch ranking and dies the same way.
-    const { drawn, stood, people } = frameWithReal(TREE[0], TREE[1])
+    const { drawn, stood, people } = frameWithReal(RAIN_TREE[0], RAIN_TREE[1])
     expect(drawn.real).toBe(0)
     expect(stood).toHaveLength(0)
     people.figureParts.dispose()

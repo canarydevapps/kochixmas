@@ -34,7 +34,7 @@ import {
   EFFIGY_SCALE,
   LEGACY_EFFIGY_HEIGHT,
 } from '../../src/world/pappanji/burn'
-import { BRIDGE, TREE } from '../../src/world/marine/composition'
+import { BRIDGE, RAIN_TREE } from '../../src/world/marine/composition'
 import { CANOPY_RADIUS, CANOPY_RIM_Y, TREE_HEIGHT } from '../../src/world/raintree/crown'
 import { DECK_WORLD_Y, RAILING_HEIGHT } from '../../src/world/marine/bridge/bridgeGeometry'
 import {
@@ -594,9 +594,9 @@ describe('he fits inside the opening shot, hat included', () => {
         const u = j / 8
         const radius = CANOPY_RADIUS * Math.sqrt(1 - u * u)
         const p = new Vector3(
-          TREE[0] + Math.cos(th) * radius,
+          RAIN_TREE[0] + Math.cos(th) * radius,
           CANOPY_RIM_Y + (TREE_HEIGHT - CANOPY_RIM_Y) * u,
-          TREE[1] + Math.sin(th) * radius,
+          RAIN_TREE[1] + Math.sin(th) * radius,
         )
         sampled++
         const d = new Vector3().subVectors(p, CAM)

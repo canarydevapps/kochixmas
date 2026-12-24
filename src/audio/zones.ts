@@ -1,4 +1,4 @@
-import { CHANNEL } from '../world/marine/composition'
+import { CANAL_RECT as CHANNEL } from '../world/marine/composition'
 import { DANCE_FLOOR, PLACES } from './site'
 import { PARK_ZONE_SPOTS } from '../world/veli/parkSounds'
 import { smoothstep } from './spatial'

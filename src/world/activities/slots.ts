@@ -18,7 +18,7 @@
  * (or have `raintree/hangers.ts` export a `leafFloorAt(x, z)`), see report.
  */
 
-import { TREE } from '../marine/composition'
+import { RAIN_TREE as TREE } from '../marine/composition'
 
 export const SLOT_RINGS = 6
 export const SLOT_SECTORS = 60

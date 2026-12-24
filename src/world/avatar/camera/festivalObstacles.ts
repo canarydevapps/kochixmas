@@ -10,6 +10,7 @@ import {
   CANOPIES,
   EQUIPMENT,
   FORT,
+  RAIN_TREE_AT,
   TREE,
 } from '../../veli/park/site'
 import {
@@ -66,8 +67,8 @@ export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
    * people came to see.
    */
   cylinders.push({
-    x: TREE.x,
-    z: TREE.z,
+    x: RAIN_TREE_AT.x,
+    z: RAIN_TREE_AT.z,
     radius: TREE.trunkKeepOut + clearance,
     bottom: 0,
     top: 12,

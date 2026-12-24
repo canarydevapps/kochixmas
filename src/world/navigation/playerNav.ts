@@ -57,6 +57,7 @@ import {
   inWater,
   jettyHeightAt,
   JETTY_NAV,
+  waterMetroHeightAt,
 } from './festivalSolids'
 import type { Solid, SolidTag } from './festivalSolids'
 
@@ -593,6 +594,24 @@ export function buildPlayerNav(): PlayerNav {
     const jetty = jettyHeightAt(x, z)
     if (jetty !== null) {
       out.y = jetty
+      out.standable = true
+      out.surface = 'paving'
+      out.speedScale = 1
+      out.onBridge = false
+      out.onJetty = true
+      return out
+    }
+    /*
+     * The Kochi Water Metro terminal, the second pier (`marine/watermetro`),
+     * for the same reason and in the same place: its hall straddles the shore
+     * and its walkway, gangway and pontoon are all over water. Reported as
+     * `onJetty` because to everything downstream (footsteps, slope cost) it is
+     * the same kind of surface. Its footprint is 40 m clear of the jetty's, so
+     * the order of the two blocks cannot matter.
+     */
+    const metro = waterMetroHeightAt(x, z)
+    if (metro !== null) {
+      out.y = metro
       out.standable = true
       out.surface = 'paving'
       out.speedScale = 1

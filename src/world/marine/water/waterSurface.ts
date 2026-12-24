@@ -35,6 +35,7 @@ import {
   Vector3,
   type IUniform,
 } from 'three'
+import { chopGlsl, chopTexture } from './chop'
 import { MAX_REFLECTORS, reflectionsGlsl } from './reflections'
 
 export type Vec2 = readonly [number, number]
@@ -911,6 +912,13 @@ export type WaterMaterialOptions = {
   /** Silty shallows near the bank. */
   shallowColor?: string
   foamColor?: string
+  /**
+   * Near-field wind chop (see `chop.ts`). On by default. Off compiles the
+   * shader without it -- three texture reads and a few dozen ALU a fragment
+   * fewer -- for an A/B measurement (`?nofix=waterchop`). Decided at
+   * creation; never toggled at runtime, so it never costs a recompile.
+   */
+  chop?: boolean
 }
 
 export const WATER_COLORS = {
@@ -972,6 +980,27 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
   if (capacity > 0) {
     uniforms.uReflectorPos = { value: Array.from({ length: capacity }, () => new Vector3()) }
     uniforms.uReflectorColor = { value: Array.from({ length: capacity }, () => new Vector3()) }
+  }
+
+  const chop = options.chop !== false
+  /*
+   * Light the waves pick up. Added AFTER the merge on purpose: UniformsUtils
+   * clones what it merges, and a cloned texture is a second GPU upload of the
+   * same 64 KB.
+   *
+   * uSunDir / uSunColor: the scene's key light (sun at sunset, moon at night),
+   * found and copied in by Backwaters each frame -- what puts a glitter path
+   * on the water. uHorizonColor: the haze at the horizon, which is what most
+   * of a wave face actually reflects from eye height. uSparkle: the sharp
+   * glint, turned down under prefers-reduced-motion.
+   */
+  uniforms.uSunDir = { value: new Vector3(-0.9, 0.12, -0.4).normalize() }
+  uniforms.uSunColor = { value: new Color(0, 0, 0) }
+  uniforms.uHorizonColor = { value: new Color('#0b1a35') }
+  uniforms.uSparkle = { value: 1 }
+  if (chop) {
+    uniforms.uChopTex = { value: chopTexture() }
+    uniforms.uChop = { value: 1 }
   }
 
   const material = new ShaderMaterial({
@@ -1036,6 +1065,10 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       uniform float uFoamWidth;
       uniform float uShallowDepth;
       uniform float uSheen;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uHorizonColor;
+      uniform float uSparkle;
 
       varying vec3 vWorldPos;
       varying vec2 vSlope;
@@ -1053,6 +1086,7 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
 
       ${waterDetailGlsl()}
       ${reflectionsGlsl(capacity)}
+      ${chop ? chopGlsl() : ''}
 
       /**
        * Centimetre-scale ripple, as shading only -- it never moves a vertex, so
@@ -1089,10 +1123,23 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // Past this it is below the sampling rate and reads as noise.
         float detail = 1.0 - smoothstep(55.0, 170.0, eyeDist);
 
-        vec2 slope =
+        // The swell: long waves, as before. Drives the far look on its own.
+        vec2 swell =
           vSlope +
           canaryWaterDetail(vWorldPos.xz, uTime) * vDamp * detail +
-          canaryMicroSlope(vWorldPos.xz, uTime, near) * uAmplitude;
+          canaryMicroSlope(vWorldPos.xz, uTime, ${chop ? '0.0' : 'near'}) * uAmplitude;
+
+        // The chop: short crossing wind waves near the eye (chop.ts). Replaces
+        // the fine sine ripple above, which was too regular to read as water.
+        ${
+          chop
+            ? 'vec4 chop = canaryChop(vWorldPos.xz, uTime, eyeDist);'
+            : 'vec4 chop = vec4(0.0);'
+        }
+        vec2 slope = swell + chop.xy * uAmplitude;
+        float chopOn = chop.w;
+        float crest = chop.z;
+
         vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
 
@@ -1101,6 +1148,16 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // up the sky instead of its own body colour.
         float facing = clamp(dot(viewDir, normal), 0.0, 1.0);
         float fresnel = pow(1.0 - facing, 4.0);
+
+        // What each wave face actually mirrors. A face turned towards the eye
+        // reflects higher sky; a face turned away reflects the horizon haze,
+        // and the back of a wave -- reflecting below the horizon -- picks up
+        // the dark far bank. That light/dark split, face by face, is what reads
+        // as waves rather than as a tilted sheet.
+        vec3 R = reflect(-viewDir, normal);
+        vec3 horizon = mix(uHorizonColor, uSkyColor, 0.45 * uNight);
+        vec3 skyRefl = mix(horizon, uSkyColor, smoothstep(0.03, 0.5, R.y));
+        skyRefl *= mix(1.0, 0.45 + 0.55 * smoothstep(-0.18, 0.02, R.y), chopOn);
 
         vec3 body = mix(uDayColor, uNightColor, uNight);
 
@@ -1112,8 +1169,12 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // Sky sheen plus a small unconditional floor, so the darkest patch of
         // water still sits above black and the shoreline reads against it.
         vec3 colour = body
-          + uSkyColor * fresnel * mix(0.60, 0.42, uNight) * uSheen
+          + skyRefl * fresnel * mix(0.60, 0.42, uNight) * uSheen
           + uSkyColor * 0.14;
+
+        // Light coming up through the thin top of a crest: the greenish-brown
+        // of backwater silt, only where the chop is, mostly before dark.
+        colour += uShallowColor * smoothstep(0.58, 0.95, crest) * chopOn * mix(0.16, 0.05, uNight);
 
         // Ripple shading, and the whole texture of the surface by day: without
         // it the daylit estuary rendered as a painted slab with a six percent
@@ -1122,14 +1183,27 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // azimuth, which is what gives water its light and dark banding rather
         // than a uniform lift. Weighted down at night, where the reflection
         // streaks carry the variation instead.
+        //
+        // On the SWELL slope only: the chop has its own, physical, banding
+        // through skyRefl above, and fed through here its steeper faces just
+        // saturate the clamp into a hard two-tone.
         vec2 viewAz = normalize(vec2(cameraPosition.x - vWorldPos.x, cameraPosition.z - vWorldPos.z) + 1e-5);
-        float facet = 0.5 + 0.5 * clamp(dot(slope, viewAz) / 0.045, -1.0, 1.0);
+        float facet = 0.5 + 0.5 * clamp(dot(swell, viewAz) / 0.045, -1.0, 1.0);
         colour += uSkyColor * (facet - 0.25) * mix(0.30, 0.10, uNight) * uSheen;
+
+        // Sun (or moon) glint. A broad lobe draws the glitter path towards a
+        // low sun; a very tight one, on the chop's faces, is the sparkle.
+        // uSunColor is zero when the light is below the horizon (Backwaters).
+        float toSun = max(dot(R, uSunDir), 0.0);
+        float broad = pow(toSun, 70.0);
+        float sharp = pow(toSun, 1100.0);
+        colour += uSunColor * (broad * 0.10 + sharp * 5.0 * uSparkle * chopOn) * (0.25 + fresnel);
 
         // The headline: shore lights streaking down the water. Gated on night,
         // because a street lamp throws no visible reflection at noon -- without
-        // this the daylit estuary came out brighter than the night one.
-        colour += canaryReflections(vWorldPos, slope, cameraPosition, uTime) * uNight;
+        // this the daylit estuary came out brighter than the night one. Only a
+        // third of the chop goes in: the streaks should shiver, not shatter.
+        colour += canaryReflections(vWorldPos, swell + chop.xy * 0.35 * uAmplitude, cameraPosition, uTime) * uNight;
 
         /* ---------------------------------------------------------------- *
          * The bank.
@@ -1173,8 +1247,11 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
                    * sin(vWorldPos.z * 4.3 + vWorldPos.x * 2.1 - uTime * 1.1),
           0.0
         );
-        float crest = (vShore - lip * 0.45) / (lip * 0.55 + 0.03);
-        float foam = exp(-crest * crest) * lace;
+        // Near the eye the chop's own crests decide where the lace gathers, so
+        // the foam follows the waves that are visibly arriving at the wall.
+        lace *= mix(1.0, 0.35 + 1.3 * crest, chopOn);
+        float run = (vShore - lip * 0.45) / (lip * 0.55 + 0.03);
+        float foam = exp(-run * run) * lace;
         // And a thin wash right at the wall, so the crest never looks as though
         // it is floating offshore with clear water behind it.
         foam += (1.0 - smoothstep(0.0, lip * 0.5 + 0.05, vShore)) * 0.5 * lace;

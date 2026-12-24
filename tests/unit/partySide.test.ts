@@ -55,7 +55,7 @@ import {
   DEFAULT_SPAN,
   deckLength,
 } from '../../src/world/marine/bridge/bridgeGeometry'
-import { BRIDGE, CHANNEL, OPEN_WATER, TREE } from '../../src/world/marine/composition'
+import { BRIDGE, CANAL_RECT, CHANNEL, OPEN_WATER, RAIN_TREE } from '../../src/world/marine/composition'
 import {
   PLAYER_RADIUS,
   buildFestivalSolids,
@@ -118,8 +118,8 @@ function polygonArea(ring: readonly (readonly [number, number])[]): number {
 }
 
 /** The canal, as the one fact that separates the two sides. */
-const CANAL_NORTH_Z = Math.min(...CHANNEL.map((p) => p[1]))
-const CANAL_SOUTH_Z = Math.max(...CHANNEL.map((p) => p[1]))
+const CANAL_NORTH_Z = Math.min(...CANAL_RECT.map((p) => p[1]))
+const CANAL_SOUTH_Z = Math.max(...CANAL_RECT.map((p) => p[1]))
 
 /** True for a WORLD point on the far bank — Party Side. */
 const onPartySide = (z: number): boolean => z < CANAL_NORTH_Z
@@ -134,7 +134,7 @@ describe('the two sides of the canal', () => {
     // this file hangs off those two z lines.
     expect(CANAL_SOUTH_Z - CANAL_NORTH_Z).toBeCloseTo(26, 6)
     // The rain tree — Tree Side, by definition.
-    expect(onTreeSide(TREE[1])).toBe(true)
+    expect(onTreeSide(RAIN_TREE[1])).toBe(true)
     // The bridge crosses it, so mid-span is on neither side.
     expect(onPartySide(BRIDGE[1])).toBe(false)
     expect(onTreeSide(BRIDGE[1])).toBe(false)
@@ -381,7 +381,7 @@ describe('CHANGE 1 — Tree Side keeps nothing of the stage', () => {
     let nearest = Infinity
     for (const p of pieces) {
       const [wx, wz] = W(p)
-      nearest = Math.min(nearest, Math.hypot(wx - TREE[0], wz - TREE[1]))
+      nearest = Math.min(nearest, Math.hypot(wx - RAIN_TREE[0], wz - RAIN_TREE[1]))
     }
     // The crown's half-spread is 34.6 m and the stall ring sits at 17.5 m.
     // Across the canal is a great deal further than either.
@@ -415,7 +415,7 @@ describe('CHANGE 1 — bass only across the water, voices clear at the tree', ()
   }
 
   it('is a faint bass at the tree and a full-range roar on the floor', () => {
-    const atTree = paAt(TREE[0], TREE[1])
+    const atTree = paAt(RAIN_TREE[0], RAIN_TREE[1])
     const onFloor = paAt(PLACES.danceFloor.x, PLACES.danceFloor.z)
     const atBarrier = paAt(pa.x, pa.z + def.near)
 
@@ -519,7 +519,7 @@ describe('CHANGE 1 — bass only across the water, voices clear at the tree', ()
      * water, in the band a voice actually occupies.
      */
     const voice = SOURCES.crowd_murmur
-    const atTree = paAt(TREE[0], TREE[1])
+    const atTree = paAt(RAIN_TREE[0], RAIN_TREE[1])
     // Someone talking to you at 2 m, through the same distance law.
     const nearbyVoice = attenuation(2, voice.near, voice.far) * voice.gain
     const bleed = atTree.gain * SOURCES.dj_stage.gain
@@ -549,7 +549,7 @@ describe('negative control — the stage must not drift back to Tree Side', () =
      */
     const rig = W(RIG_ORIGIN)
     expect(onPartySide(rig[1])).toBe(true)
-    expect(onTreeSide(TREE[1])).toBe(true)
+    expect(onTreeSide(RAIN_TREE[1])).toBe(true)
 
     // The straight line between them crosses the water. Sampled, because a
     // check on the endpoints alone is how this tree previously shipped
@@ -557,21 +557,21 @@ describe('negative control — the stage must not drift back to Tree Side', () =
     let wetSamples = 0
     for (let i = 0; i <= 400; i++) {
       const t = i / 400
-      const x = rig[0] + (TREE[0] - rig[0]) * t
-      const z = rig[1] + (TREE[1] - rig[1]) * t
+      const x = rig[0] + (RAIN_TREE[0] - rig[0]) * t
+      const z = rig[1] + (RAIN_TREE[1] - rig[1]) * t
       if (pointInPolygon(x, z, CHANNEL) || pointInPolygon(x, z, OPEN_WATER)) wetSamples++
     }
     expect(wetSamples).toBeGreaterThan(0)
 
     // And the bridge is genuinely between them: it is the only crossing, so
     // the detour through it is longer than the straight line.
-    const direct = Math.hypot(TREE[0] - rig[0], TREE[1] - rig[1])
+    const direct = Math.hypot(RAIN_TREE[0] - rig[0], RAIN_TREE[1] - rig[1])
     const foot = W(BRIDGE_FOOT)
     const viaBridge =
       Math.hypot(foot[0] - rig[0], foot[1] - rig[1]) +
       deckLength(DEFAULT_SPAN) +
       2 * APPROACH_LENGTH +
-      Math.hypot(TREE[0] - BRIDGE[0], TREE[1] - (BRIDGE[1] + deckLength(DEFAULT_SPAN) / 2))
+      Math.hypot(RAIN_TREE[0] - BRIDGE[0], RAIN_TREE[1] - (BRIDGE[1] + deckLength(DEFAULT_SPAN) / 2))
     expect(viaBridge).toBeGreaterThan(direct)
   })
 })
@@ -753,21 +753,57 @@ describe('Tree Side has no stage solid left on it', () => {
      * still refuse a body with nothing drawn on it.
      */
     const nav = getPlayerNav()
+    /*
+     * THE RAIN TREE HAS SINCE MOVED ONTO THIS GROUND (composition.RAIN_TREE_SHIFT,
+     * 30 m west), and its stall ring and lane stand on part of where the floor
+     * was. A point refused by one of THOSE is a real stall, not an orphan, so a
+     * refusal only counts if no live tree-side solid -- a stall, the trunk, a
+     * lamp, a bench, a club effigy -- is within a body's reach of it. Anything
+     * left over is a rig, speaker or barricade collider with nothing drawn.
+     */
+    const live = buildFestivalSolids().filter((s) =>
+      ['stall', 'trunk', 'lamp', 'bench', 'effigy', 'tree', 'shrub', 'fence'].includes(s.tag),
+    )
+    const reach = PLAYER_RADIUS + 0.05
+    const explained = (x: number, z: number): boolean =>
+      live.some((s) => {
+        if (s.kind === 'circle') return Math.hypot(x - s.x, z - s.z) <= s.r + reach
+        if (s.kind === 'capsule') {
+          const dx = s.bx - s.ax
+          const dz = s.bz - s.az
+          const len2 = dx * dx + dz * dz || 1e-9
+          const t = Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / len2))
+          return Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) <= s.r + reach
+        }
+        const u = (x - s.x) * s.cu + (z - s.z) * s.su
+        const v = -(x - s.x) * s.su + (z - s.z) * s.cu
+        return Math.abs(u) <= s.hu + reach && Math.abs(v) <= s.hv + reach
+      })
     const old = veliToWorld(RAIN_TREE_CENTRE[0] - 52.9, RAIN_TREE_CENTRE[1] + 0.2)
-    expect(nav.canStand(old[0], old[1], PLAYER_RADIUS)).toBe(true)
+    expect(nav.canStand(old[0], old[1], PLAYER_RADIUS) || explained(old[0], old[1])).toBe(true)
     // And the ground the old dance floor covered, sampled across its whole
     // 22 x 30 m, rather than at one lucky point.
     const refused: string[] = []
+    let sampled = 0
+    let explainedCount = 0
     for (let dx = 4; dx <= 26; dx += 2) {
       for (let dz = -14; dz <= 14; dz += 2) {
         const p = veliToWorld(
           RAIN_TREE_CENTRE[0] - 52.9 + dx,
           RAIN_TREE_CENTRE[1] + 0.2 + dz,
         )
-        if (!nav.canStand(p[0], p[1], PLAYER_RADIUS)) refused.push(`(${p[0].toFixed(1)}, ${p[1].toFixed(1)})`)
+        sampled += 1
+        if (nav.canStand(p[0], p[1], PLAYER_RADIUS)) continue
+        if (explained(p[0], p[1])) {
+          explainedCount += 1
+          continue
+        }
+        refused.push(`(${p[0].toFixed(1)}, ${p[1].toFixed(1)})`)
       }
     }
     expect(refused.slice(0, 10)).toEqual([])
+    // The exemption must stay an exemption: most of the old floor is open.
+    expect(explainedCount).toBeLessThan(sampled * 0.25)
   })
 })
 
@@ -795,7 +831,7 @@ describe('the rain tree is still the brightest warm thing on Tree Side', () => {
     console.log(
       `  DJ key light reach ${KEY_LIGHT.distance} m; ` +
         `nearest Tree Side ground is ${nearestTreeSideGround.toFixed(1)} m from the deck; ` +
-        `the rain tree is ${Math.hypot(TREE[0] - deck[0], TREE[1] - deck[1]).toFixed(1)} m`,
+        `the rain tree is ${Math.hypot(RAIN_TREE[0] - deck[0], RAIN_TREE[1] - deck[1]).toFixed(1)} m`,
     )
     expect(KEY_LIGHT.distance).toBeLessThan(nearestTreeSideGround)
     // three.js windows a point light to zero at `distance`; stating the
@@ -805,7 +841,7 @@ describe('the rain tree is still the brightest warm thing on Tree Side', () => {
       Math.pow(Math.max(0, 1 - Math.pow(d / KEY_LIGHT.distance, 4)), 2)
     expect(attenuationAt(KEY_LIGHT.distance)).toBe(0)
     expect(attenuationAt(nearestTreeSideGround)).toBe(0)
-    expect(attenuationAt(Math.hypot(TREE[0] - deck[0], TREE[1] - deck[1]))).toBe(0)
+    expect(attenuationAt(Math.hypot(RAIN_TREE[0] - deck[0], RAIN_TREE[1] - deck[1]))).toBe(0)
   })
 
   it('subtends far more of the sky than the LED wall does, from Tree Side', () => {
@@ -818,10 +854,10 @@ describe('the rain tree is still the brightest warm thing on Tree Side', () => {
      * Measured from the scene's own spawn, 44 m down-frame of the trunk, which
      * is the first thing anybody sees.
      */
-    const spawn: [number, number] = [TREE[0], TREE[1] + 44]
+    const spawn: [number, number] = [RAIN_TREE[0], RAIN_TREE[1] + 44]
     const wallCentre = W(rigToVeli(0, 0))
     const toWall = Math.hypot(wallCentre[0] - spawn[0], wallCentre[1] - spawn[1])
-    const toTree = Math.hypot(TREE[0] - spawn[0], TREE[1] - spawn[1])
+    const toTree = Math.hypot(RAIN_TREE[0] - spawn[0], RAIN_TREE[1] - spawn[1])
 
     // Solid angle, small-angle: projected area over distance squared.
     const wallSr = (WALL_WIDTH * WALL_HEIGHT) / (toWall * toWall)
@@ -931,8 +967,8 @@ describe('everything that glows travels with the rig', () => {
 
 describe('Tree Side and Party Side are named from the canal', () => {
   it('names both banks and the crossing', () => {
-    expect(sideAt(TREE[0], TREE[1])).toBe('tree-side')
-    expect(sideLabelAt(TREE[0], TREE[1])).toBe('Tree Side')
+    expect(sideAt(RAIN_TREE[0], RAIN_TREE[1])).toBe('tree-side')
+    expect(sideLabelAt(RAIN_TREE[0], RAIN_TREE[1])).toBe('Tree Side')
     expect(sideAt(...W(RIG_ORIGIN))).toBe('party-side')
     expect(sideLabelAt(...W(DANCE_ZONE_CENTRE))).toBe('Party Side')
     expect(sideAt(BRIDGE[0], BRIDGE[1])).toBe('crossing')

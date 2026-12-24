@@ -30,7 +30,7 @@ import {
   deckLength,
   walkableWidth,
 } from '../../src/world/marine/bridge/bridgeGeometry'
-import { CHANNEL } from '../../src/world/marine/composition'
+import { CANAL_RECT } from '../../src/world/marine/composition'
 import {
   overlookDeckHeightAt,
   overlookSite,
@@ -81,7 +81,7 @@ describe('the bridge contract the standalone check copies', () => {
 })
 
 describe('nothing stands in the water', () => {
-  const banks = { south: Math.max(...CHANNEL.map((p) => p[1])), north: Math.min(...CHANNEL.map((p) => p[1])) }
+  const banks = { south: Math.max(...CANAL_RECT.map((p) => p[1])), north: Math.min(...CANAL_RECT.map((p) => p[1])) }
 
   it('found the channel banks from the polygon', () => {
     expect(banks.south).toBe(-145)

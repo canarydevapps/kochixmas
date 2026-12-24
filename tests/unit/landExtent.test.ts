@@ -41,7 +41,7 @@ import {
 } from '../../src/world/navigation/festivalSolids'
 import { buildPlayerNav, createGroundSample } from '../../src/world/navigation/playerNav'
 import { standingSurfaceY } from '../../src/world/crowd/sites'
-import { CHANNEL, OPEN_WATER, TREE } from '../../src/world/marine/composition'
+import { CANAL_RECT, CHANNEL, OPEN_WATER, TREE } from '../../src/world/marine/composition'
 import { waterPoints } from '../../src/audio/site'
 import { FIELD_CENTRE, FIELD_HALF, FIELD_SIZE, FIELD_TEXEL } from '../../src/world/detail/groundField'
 import { overlookSite } from '../../src/world/marine/overlook/site'
@@ -322,8 +322,8 @@ describe('the player stops at the edge, and does not fall off it', () => {
 
 describe('the canal still crosses the world', () => {
   it('spans the land from edge to edge, so a boat can pass under the bridge', () => {
-    const zs = CHANNEL.map((p) => p[1])
-    const xs = CHANNEL.map((p) => p[0])
+    const zs = CANAL_RECT.map((p) => p[1])
+    const xs = CANAL_RECT.map((p) => p[0])
     expect(Math.min(...xs)).toBeLessThanOrEqual(LAND_OUTER.minX)
     expect(Math.max(...xs)).toBeGreaterThanOrEqual(LAND_OUTER.maxX)
     // And it is water the whole way across, at the land's own width.

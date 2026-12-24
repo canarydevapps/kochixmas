@@ -16,7 +16,8 @@
  */
 
 import { BRIDGE_NAV } from '../navigation/festivalSolids'
-import { JETTY, TREE, WALKWAY } from '../marine/composition'
+import { JETTY, RAIN_TREE as TREE, WALKWAY } from '../marine/composition'
+import { WM_PASSPORT_SPOT } from '../marine/watermetro/waterMetroSite'
 import { CHANNEL_SOUTH_BANK_Z, EFFIGY_STANCE } from '../marine/island/islandSite'
 import { veliToWorld } from '../veli/frame'
 import { STAGE_SITE } from '../stage/site'
@@ -178,7 +179,7 @@ export const LANDMARKS: readonly Landmark[] = [
   {
     id: 'stage',
     name: 'Main Stage',
-    hint: 'Find the main stage by the canal',
+    hint: 'Find the main stage over the bridge',
     icon: 'stage',
     ink: '#d9480f',
     spots: [{ x: STAGE[0], z: STAGE[1], radius: 14 }],
@@ -245,6 +246,16 @@ export const LANDMARKS: readonly Landmark[] = [
     spots: [{ x: JETTY_OUT[0], z: JETTY_OUT[1], radius: 12 }],
     dwellMs: 0,
     marker: [JETTY_OUT[0], 3.5, JETTY_OUT[1]],
+  },
+  {
+    id: 'watermetro',
+    name: 'Water Metro',
+    hint: 'Walk down to the Kochi Water Metro ferry',
+    icon: 'boat',
+    ink: '#6a3d9a',
+    spots: [{ x: WM_PASSPORT_SPOT.x, z: WM_PASSPORT_SPOT.z, radius: WM_PASSPORT_SPOT.radius }],
+    dwellMs: 0,
+    marker: [WM_PASSPORT_SPOT.x, 1.6, WM_PASSPORT_SPOT.z],
   },
   {
     id: 'promenade',

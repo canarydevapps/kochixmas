@@ -53,7 +53,7 @@ import {
 } from '../veli/dj/danceZone'
 import { stallKeepOut, stallSites } from '../shops'
 import { maidanLanes } from '../veli/maidan/site'
-import { APPROACH_PATHS, GATE, PARK, TREE, hedgeRuns } from '../veli/park/site'
+import { APPROACH_PATHS, GATE, PARK, RAIN_TREE_AT, TREE, hedgeRuns } from '../veli/park/site'
 import {
   PARK_WALKWAYS,
   PLAY_ZONES,
@@ -161,7 +161,7 @@ export function veliBarriers(): Barrier[] {
 
   // The trunk and its buttress roots. The CROWN is not carved: see the file
   // header. A 4.5 m disc is what the park publishes as "walk nobody inside".
-  barriers.push({ kind: 'disc', at: [TREE.x, TREE.z], radius: TREE.trunkKeepOut })
+  barriers.push({ kind: 'disc', at: [RAIN_TREE_AT.x, RAIN_TREE_AT.z], radius: TREE.trunkKeepOut })
 
   // The rig deck, the two speaker stacks and the barricade in front of them.
   barriers.push({
@@ -267,8 +267,8 @@ export function veliExtraWays(): { points: Vec2[]; kind: 'footway'; width: numbe
   const lanes = maidanLanes()
   ways.push({
     points: [
-      [TREE.x - 12, TREE.z],
-      [TREE.x + 14, TREE.z],
+      [RAIN_TREE_AT.x - 12, RAIN_TREE_AT.z],
+      [RAIN_TREE_AT.x + 14, RAIN_TREE_AT.z],
       ...lanes[1].map((p) => [p[0], p[1]] as Vec2),
     ],
     kind: 'footway',

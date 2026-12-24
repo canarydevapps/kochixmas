@@ -31,7 +31,7 @@ import { createStageLightRig } from './stageLights'
 import type { LightingPreset, PerformerRole } from './programme'
 
 /**
- * The main stage, on Tree Side's open west ground facing the Pappanji — placed
+ * The main stage, on Party Side west of the DJ, facing the Pappanji — placed
  * by `STAGE_SITE` / `STAGE_SITE_YAW` in `site.ts`, the one place to move it.
  *
  * Sized like a real touring stage rather than a plinth: a 12 m × 6 m deck at

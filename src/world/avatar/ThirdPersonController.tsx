@@ -58,6 +58,7 @@ import {
   createGroundSample,
   createPlayerMove,
   jettyHeightAt,
+  waterMetroHeightAt,
   PLAYER_RADIUS,
   type PlayerNav,
 } from '../navigation'
@@ -335,7 +336,7 @@ export { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
  * feet are, rather than written down.
  */
 const groundSurfaceAt = (x: number, z: number): number =>
-  bridgeHeightAt(x, z) ?? jettyHeightAt(x, z) ?? 0
+  bridgeHeightAt(x, z) ?? jettyHeightAt(x, z) ?? waterMetroHeightAt(x, z) ?? 0
 
 export const VELI_SITE_OFFSET: readonly [number, number] = [
   SITE_TREE[0] - PARK_TREE.x,
@@ -1217,7 +1218,7 @@ export default function ThirdPersonController({
 
   return (
     <>
-      <AvatarRig ref={rig} appearance={appearance}>
+      <AvatarRig ref={rig} appearance={appearance} castShadow={false}>
         {children}
       </AvatarRig>
       {realPlayer && <primitive object={realPlayer.group} />}

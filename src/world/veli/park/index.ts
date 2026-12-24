@@ -50,6 +50,7 @@ export {
   PARK_RADIUS,
   PARK_SPINE,
   PARK_TURN,
+  RAIN_TREE_AT,
   TREE,
   UNDER_CANOPY_HEIGHT_LIMIT,
   canopyClearanceAt,

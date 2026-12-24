@@ -31,7 +31,7 @@
  * just walking past goes straight through it.
  */
 
-import { BRIDGE, CHANNEL_SOUTH_BANK_Z, ISLAND_CENTRE, TREE } from '../marine/composition'
+import { BRIDGE, CHANNEL_SOUTH_BANK_Z, ISLAND_CENTRE, RAIN_TREE as TREE } from '../marine/composition'
 import { DEFAULT_SPAN, approachFootX } from '../marine/bridge/bridgeGeometry'
 import { STAGE_SITE, siteWorldPosition, stageSiteToWorld } from '../stage/site'
 
@@ -115,7 +115,10 @@ export const PHOTO_SPOTS: readonly PhotoSpot[] = [
     'pappanji',
     1,
     'Pappanji',
-    ISLAND_CENTRE[0] + 7,
+    // 15 m east of the island's axis: the same spot on the Tree Side bank as
+    // before the island moved 8 m west into its bay (server/photospots.mjs
+    // pins it), and clear of the wish box just west of the axis.
+    ISLAND_CENTRE[0] + 15,
     CHANNEL_SOUTH_BANK_Z + 4.5,
     ISLAND_CENTRE[0],
     ISLAND_CENTRE[1],

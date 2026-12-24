@@ -78,6 +78,7 @@ import {
   parkWestEdgeAt,
 } from '../../src/world/veli/maidan'
 import {
+  RAIN_TREE_AT,
   TREE,
   isInsidePark,
 } from '../../src/world/veli/park/site'
@@ -691,10 +692,13 @@ describe('flat grass or packed earth matching the ground around the tree', () =>
     const justWestOfTheApron = wearAt(MAIDAN.west - MAIDAN_WEAR_FEATHER - 2, TREE.z - 20)
     expect(justWestOfTheApron).toBeLessThan(0.1)
     // The trunk's own root plate and the busiest desire line in the scene are
-    // both still there, untouched by this change.
-    const underTree = wearAt(TREE.x + 4, TREE.z + 4)
+    // both still there, untouched by this change. Measured off the TRUNK,
+    // which moved 30 m west of the frame anchor `TREE` (RAIN_TREE_SHIFT): the
+    // root plate went with it, and nothing is worn where the trunk used to be.
+    const underTree = wearAt(RAIN_TREE_AT.x + 4, RAIN_TREE_AT.z + 4)
     expect(underTree).toBeGreaterThan(0.6)
-    const westOfTree = wearAt(TREE.x - 40, TREE.z - 30)
+    expect(RAIN_TREE_AT.x).toBeLessThan(TREE.x - 25)
+    const westOfTree = wearAt(RAIN_TREE_AT.x - 40, RAIN_TREE_AT.z - 30)
     expect(westOfTree).toBeLessThan(MAIDAN_WEAR)
     console.log(
       `wear 5.5 m west of the apron edge: ${justWestOfTheApron.toFixed(3)} ` +

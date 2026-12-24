@@ -212,14 +212,55 @@ export function renderPortraits(people: People): Portraits {
 
 let pending: Promise<Portraits> | null = null
 
+/** Longest a portrait waits for the world before drawing anyway, ms. */
+const WORLD_WAIT_MS = 30_000
+
+/**
+ * Resolves once the world has put its first frame on screen (the
+ * `world:first-frame` mark NightGrade leaves), or after WORLD_WAIT_MS.
+ *
+ * MEASURED, production build, Intel UHD laptop: drawn while the world was
+ * still loading, the portraits' throw-away context spent 1-26 s of main
+ * thread in texture uploads and uniform reads, because every synchronous call
+ * into the GPU process queued behind the world's own megabytes of first-frame
+ * uploads. After the first frame that queue is empty and the same thirteen
+ * draws are quick. The picker shows its swatches until then, as it always did
+ * while these were pending.
+ */
+export function afterWorldFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof performance === 'undefined' || typeof PerformanceObserver === 'undefined') {
+      resolve()
+      return
+    }
+    if (performance.getEntriesByName('world:first-frame').length > 0) {
+      resolve()
+      return
+    }
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      observer.disconnect()
+      window.clearTimeout(timer)
+      resolve()
+    }
+    const observer = new PerformanceObserver((list) => {
+      if (list.getEntriesByName('world:first-frame').length > 0) finish()
+    })
+    observer.observe({ type: 'mark', buffered: true })
+    const timer = window.setTimeout(finish, WORLD_WAIT_MS)
+  })
+}
+
 /**
  * Everyone's portrait, made once and shared. Rejects when the figures cannot
  * be loaded or no portrait could be drawn (no WebGL2, a lost context): callers
  * then show a plain swatch, exactly as they do while this is still pending.
  */
 export function loadPortraits(): Promise<Portraits> {
-  pending ??= loadPeople().then(
-    (people) =>
+  pending ??= Promise.all([loadPeople(), afterWorldFrame()]).then(
+    ([people]) =>
       new Promise<Portraits>((resolve, reject) => {
         const draw = () => {
           try {

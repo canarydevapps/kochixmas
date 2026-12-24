@@ -31,7 +31,7 @@
  * measured in plain Node. `build.ts` turns it into geometry.
  */
 
-import { CHANNEL, OPEN_WATER } from '../composition'
+import { CANAL_RECT, CHANNEL, OPEN_WATER } from '../composition'
 // Type only — erased at build time, so no runtime import and no module cycle.
 import type { Solid } from '../../navigation/festivalSolids'
 
@@ -165,7 +165,9 @@ function wet(x: number, z: number): boolean {
 function channelBanks(): { south: number; north: number } {
   let south = -Infinity
   let north = Infinity
-  for (const p of CHANNEL) {
+  // The canal's own rectangle, not `CHANNEL`: that one has the Pappanji's bay
+  // cut into its north bank, and the back of the bay is not the canal's bank.
+  for (const p of CANAL_RECT) {
     if (p[1] > south) south = p[1]
     if (p[1] < north) north = p[1]
   }

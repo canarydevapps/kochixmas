@@ -379,6 +379,12 @@ export function settingsForNight(night: number): BloomSettings {
  */
 const SKIP_BELOW = 0.04
 
+/**
+ * Bloom strength the chain idles at by day when `keepChain` is set: above
+ * zero so `render` does not take the bypass, far below anything visible.
+ */
+const CHAIN_IDLE_STRENGTH = 1e-4
+
 /** Scratch, so `setSize` allocates nothing. */
 const SIZE = new Vector2()
 
@@ -594,9 +600,25 @@ export class NightBloom {
     this.rtFarTmp.setSize(Math.max(1, this.mipWidth >> 1), Math.max(1, this.mipHeight >> 1))
   }
 
+  /**
+   * Keep the chain running below SKIP_BELOW instead of bypassing it.
+   *
+   * Bypassing draws the scene straight to the canvas, and three keys every
+   * lit program on the target it draws into (tone mapping, output colour
+   * space). So a world that crosses SKIP_BELOW while it runs recompiles every
+   * lit material inside a frame -- a multi-second freeze on an Intel UHD
+   * laptop. With the fixed looks (../look.ts) the day preset sits below it
+   * and the evening above, so NightGrade sets this: by day the chain runs
+   * with the neutral DAY grade and a bloom too faint to see, and the program
+   * set is the same in every look.
+   */
+  keepChain = false
+
   setNight(night: number): void {
     this.settings =
-      night < SKIP_BELOW ? { ...DAY, strength: 0 } : settingsForNight(night)
+      night < SKIP_BELOW
+        ? { ...DAY, strength: this.keepChain ? CHAIN_IDLE_STRENGTH : 0 }
+        : settingsForNight(night)
   }
 
   /** Override any part of the look, after `setNight`. */

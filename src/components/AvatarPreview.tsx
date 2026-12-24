@@ -7,7 +7,7 @@ import AvatarRig from '../world/avatar/AvatarRig'
 import { rowAt, type Avatar } from '../world/people/assets'
 import { PeopleCrowd } from '../world/people/PeopleCrowd'
 import { cloneAtlas, excerptAvatar } from '../world/people/portraits'
-import { usePeople, usePortraits } from '../world/people/usePeople'
+import { usePeople, usePortraits, useWorldDrawn } from '../world/people/usePeople'
 
 /**
  * Who the visitor will be, shown as the actual figure they will walk around
@@ -213,13 +213,16 @@ function AvatarPreview({ preset, spin = true, className = 'h-40 w-28' }: AvatarP
   // Checked once: a device does not grow a GPU mid-session.
   const [canRender3D] = useState(supportsWebGL)
   const people = usePeople()
+  // The preview's own canvas waits for the world's first frame: see useWorldDrawn.
+  const worldDrawn = useWorldDrawn()
+  const waiting = people === null || !worldDrawn
 
   // No GPU, or the figures are still on their way: a flat stand-in, in the
   // same box, so the panel does not jump when the real one arrives.
-  if (!canRender3D || people === null) {
+  if (!canRender3D || waiting) {
     return (
       <div
-        className={`flex items-center justify-center ${people === null && canRender3D ? 'motion-safe:animate-pulse' : ''} ${className}`}
+        className={`flex items-center justify-center ${waiting && canRender3D ? 'motion-safe:animate-pulse' : ''} ${className}`}
       >
         <AvatarSwatch preset={preset} className="h-12 w-12" />
       </div>

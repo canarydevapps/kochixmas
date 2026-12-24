@@ -40,7 +40,7 @@ import {
   resetActivityState,
 } from '../../src/world/activities/store'
 import { IDLE_T } from '../../src/world/pappanji/midnightSequence'
-import { TREE } from '../../src/world/marine/composition'
+import { RAIN_TREE } from '../../src/world/marine/composition'
 
 type Sent = string[]
 
@@ -118,7 +118,9 @@ describe('activities: placement (server and client agree)', () => {
 
   it('every slot hangs under the crown, above the stalls and people', () => {
     for (const slot of SLOTS) {
-      const r = Math.hypot(slot.x - TREE[0], slot.z - TREE[1])
+      // Measured from the TRUNK, which stands RAIN_TREE_SHIFT west of the
+      // frame anchor `TREE`: the stars moved with the tree, not with the frame.
+      const r = Math.hypot(slot.x - RAIN_TREE[0], slot.z - RAIN_TREE[1])
       expect(r).toBeGreaterThan(12)
       expect(r).toBeLessThan(26)
       expect(slot.y).toBeGreaterThan(4)

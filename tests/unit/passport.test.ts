@@ -18,7 +18,7 @@ import {
   getPlayerNav,
   safeSpawn,
 } from '../../src/world/navigation'
-import { TREE } from '../../src/world/marine/composition'
+import { RAIN_TREE } from '../../src/world/marine/composition'
 import {
   LANDMARKS,
   STAMP_TOTAL,
@@ -67,7 +67,7 @@ function floodFromSpawn(): Reach {
   const out = createPlayerMove()
 
   // Same spawn rule as Scene.tsx.
-  const [sx, sz] = safeSpawn(TREE[0], TREE[1] + 44)
+  const [sx, sz] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
   let si = Math.round(sx) - minX
   let sj = Math.round(sz) - minZ
   nav.move(sx, sz, si + minX - sx, sj + minZ - sz, PLAYER_RADIUS, out)
@@ -151,7 +151,7 @@ describe('passport landmarks', () => {
   })
 
   it('no stamp is collected just by arriving at the spawn', () => {
-    const [sx, sz] = safeSpawn(TREE[0], TREE[1] + 44)
+    const [sx, sz] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
     for (const landmark of LANDMARKS) {
       expect(insideLandmark(landmark, sx, sz), landmark.id).toBe(false)
     }

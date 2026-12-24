@@ -42,7 +42,7 @@ import {
   RGBAFormat,
   UnsignedByteType,
 } from 'three'
-import { CHANNEL, OPEN_WATER, TREE, WALKWAY } from '../marine/composition'
+import { CHANNEL, OPEN_WATER, RAIN_TREE, TREE, WALKWAY } from '../marine/composition'
 import { VELI_RING_RADIUS } from '../shops/stallLayout'
 import {
   BRIDGE_FOOT,
@@ -262,7 +262,7 @@ function packedDistance(segs: Float64Array, o: number, x: number, z: number): nu
  * computes for the hard-surface mask. One distance, two uses.
  */
 function desireLines(): DesireLine[] {
-  const tree: Vec2 = [TREE[0], TREE[1]]
+  const tree: Vec2 = [RAIN_TREE[0], RAIN_TREE[1]]
   const dance = DANCE_ZONE_POLYGON.map(toWorld)
 
   return [
@@ -493,8 +493,8 @@ export function bakeGroundField(): GroundFieldData {
     packRing(CHANNEL.map((p) => [p[0], p[1]] as Vec2)),
     packRing(OPEN_WATER.map((p) => [p[0], p[1]] as Vec2)),
   ]
-  const treeX = TREE[0]
-  const treeZ = TREE[1]
+  const treeX = RAIN_TREE[0]
+  const treeZ = RAIN_TREE[1]
 
   const x0 = FIELD_CENTRE[0] - FIELD_HALF
   const z0 = FIELD_CENTRE[1] - FIELD_HALF

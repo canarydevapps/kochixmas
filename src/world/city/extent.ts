@@ -110,7 +110,7 @@ import {
   DEFAULT_SPAN,
   deckLength,
 } from '../marine/bridge/bridgeGeometry'
-import { BRIDGE, CHANNEL, JETTY, OPEN_WATER, TREE, WALKWAY } from '../marine/composition'
+import { BRIDGE, CHANNEL, JETTY, OPEN_WATER, RAIN_TREE, TREE, WALKWAY } from '../marine/composition'
 import { ISLAND_EXTENT } from '../marine/island/islandSite'
 import { JETTY_ZONES, fromJettyFrame } from '../marine/jetty/jettySite'
 import { WALKWAY_WIDTH } from '../marine/walkway/paving'
@@ -209,10 +209,10 @@ function zoneCorners(
  * stall ring, the lamps and the shade people stand in all live under its rim.
  */
 const TREE_SITE: Bounds = {
-  minX: TREE[0] - PARK_TREE.halfSpread,
-  maxX: TREE[0] + PARK_TREE.halfSpread,
-  minZ: TREE[1] - PARK_TREE.halfSpread,
-  maxZ: TREE[1] + PARK_TREE.halfSpread,
+  minX: RAIN_TREE[0] - PARK_TREE.halfSpread,
+  maxX: RAIN_TREE[0] + PARK_TREE.halfSpread,
+  minZ: RAIN_TREE[1] - PARK_TREE.halfSpread,
+  maxZ: RAIN_TREE[1] + PARK_TREE.halfSpread,
 }
 
 /**

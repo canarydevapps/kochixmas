@@ -400,7 +400,10 @@ export function createFigureParts(
       new Float32Array(mesh.count * 3).fill(1),
       3,
     )
-    mesh.castShadow = true
+    // No cast: the shadow map is drawn once for the fixed look and refreshed
+    // only every few seconds (grade/StaticShadows.tsx), so a moving performer
+    // would leave a shadow standing where they were.
+    mesh.castShadow = false
     // The cast is always close to the camera it matters for; culling by the
     // union bounds of a moving instanced mesh is more trouble than it saves.
     mesh.frustumCulled = false

@@ -55,7 +55,7 @@ import {
 } from '../../marine/bridge/bridgeGeometry'
 import {
   BRIDGE,
-  CHANNEL,
+  CANAL_RECT,
   OPEN_WATER,
 } from '../../marine/composition'
 import {
@@ -67,6 +67,7 @@ import {
   PARK_GROUND_Y,
   PARK_LENGTH,
   PARK_OUTLINE,
+  RAIN_TREE_AT,
   TREE,
   isInsideOutline,
 } from './outline'
@@ -99,6 +100,7 @@ export {
   PARK_LENGTH,
   PARK_OUTLINE,
   PARK_OUTLINE_WORLD,
+  RAIN_TREE_AT,
   TREE,
   TREE_KEEPOUT_RADIUS,
   TREE_LIGHT_CLEARANCE,
@@ -136,7 +138,7 @@ export type Vec2 = readonly [number, number]
 
 /** Is this point beneath the rain tree's crown? */
 export function underCanopy(x: number, z: number): boolean {
-  return Math.hypot(x - TREE.x, z - TREE.z) < TREE.halfSpread
+  return Math.hypot(x - RAIN_TREE_AT.x, z - RAIN_TREE_AT.z) < TREE.halfSpread
 }
 
 /**
@@ -146,7 +148,7 @@ export function underCanopy(x: number, z: number): boolean {
  */
 export function canopyClearanceAt(x: number, z: number): number {
   if (!underCanopy(x, z)) return Number.POSITIVE_INFINITY
-  const r = Math.hypot(x - TREE.x, z - TREE.z) / TREE.halfSpread
+  const r = Math.hypot(x - RAIN_TREE_AT.x, z - RAIN_TREE_AT.z) / TREE.halfSpread
   // Linear from the rim up towards the apex is pessimistic, which is what a
   // clearance check wants to be.
   return TREE.rimHeightMin + (25 - TREE.rimHeightMin) * (1 - r) * 0.5
@@ -220,7 +222,7 @@ export const BRIDGE_FOOT_WORLD: Vec2 = [
 export const GATE_APPROACH = 22
 
 /** The up-frame edge of the canal: everything beyond it is Land 2. */
-const CHANNEL_FAR_Z = Math.min(...CHANNEL.map((p) => p[1]))
+const CHANNEL_FAR_Z = Math.min(...CANAL_RECT.map((p) => p[1]))
 
 /**
  * The water's edge on Land 2, world x.

@@ -16,7 +16,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { PLAYER_RADIUS, buildPlayerNav, createGroundSample, safeSpawn } from '../../src/world/navigation/playerNav'
 import type { PlayerNav } from '../../src/world/navigation/playerNav'
 import { PLAY_BOUNDS, inWater } from '../../src/world/navigation/festivalSolids'
-import { CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z, TREE } from '../../src/world/marine/composition'
+import { CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z, RAIN_TREE } from '../../src/world/marine/composition'
 import { FENCE_LANDS, fencedLandAt } from '../../src/world/fence/plan'
 import {
   FINDER_BONUS_TOKENS,
@@ -62,7 +62,7 @@ describe('star spots', () => {
     const h = Math.ceil((PLAY_BOUNDS.maxZ - minZ) / step)
     const seen = new Uint8Array(w * h)
     const queue = new Int32Array(w * h)
-    const [sx, sz] = safeSpawn(TREE[0], TREE[1] + 44)
+    const [sx, sz] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
     const si = Math.round((sx - minX) / step)
     const sj = Math.round((sz - minZ) / step)
     let head = 0
@@ -123,7 +123,7 @@ describe('star spots', () => {
   })
 
   it('are spread across the site, on both banks, away from the spawn', () => {
-    const [sx, sz] = safeSpawn(TREE[0], TREE[1] + 44)
+    const [sx, sz] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
     for (let a = 0; a < STAR_SPOTS.length; a++) {
       const s = STAR_SPOTS[a]
       expect(Math.hypot(s.x - sx, s.z - sz), `${s.id}: in plain sight of the spawn`).toBeGreaterThan(30)

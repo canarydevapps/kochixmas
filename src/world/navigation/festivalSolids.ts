@@ -37,7 +37,7 @@
  * contributes its trunk, the stalls their counter frames.
  */
 
-import { CHANNEL, OPEN_WATER, TREE as TREE_SITE, WALKWAY, BRIDGE } from '../marine/composition'
+import { CHANNEL, OPEN_WATER, RAIN_TREE, TREE as TREE_SITE, WALKWAY, BRIDGE } from '../marine/composition'
 import { LAND_OUTER } from '../city/extent'
 import { CITY_RADIUS } from '../city/radius'
 import {
@@ -75,6 +75,15 @@ import {
   inJettyFootprint,
   jettyHeightAt,
 } from '../marine/jetty/jettySite'
+import {
+  WATER_METRO_RAILS,
+  WM_BOXES,
+  WM_POSTS,
+  WM_RAIL_RADIUS,
+  fromWaterMetroFrame,
+  inWaterMetroFootprint,
+  waterMetroHeightAt,
+} from '../marine/watermetro/waterMetroSite'
 import { buildRibbon, ribbonPoint } from '../marine/walkway/paving'
 import { buildFurniture } from '../marine/walkway/furniture'
 import { stallSites } from '../shops'
@@ -551,6 +560,13 @@ export const JETTY_NAV = {
 
 export { inJettyFootprint, jettyHeightAt }
 
+/**
+ * The Kochi Water Metro terminal, the second pier (`marine/watermetro`). Same
+ * deal as the jetty: flush hall and walkway, a gangway, a floating pontoon, and
+ * its own height function that `playerNav.groundAt` asks before the water.
+ */
+export { inWaterMetroFootprint, waterMetroHeightAt }
+
 /*
  * THERE IS NO SECOND JETTY. `marine/boatjetty`, the small landing that stood
  * at the bridge foot, was merged into the pier above: one gate, one gap in the
@@ -949,7 +965,7 @@ function parkGroundSolids(out: Solid[]): void {
  * `veliToWorld` here exactly as the group carries them.
  *
  * The effigy is on its island, where the water already keeps a body out; the
- * stage stands on Tree Side's open west ground, where this box is the only
+ * stage stands on Party Side's open ground west of the DJ, where this box is the only
  * thing that does.
  */
 function stageAndEffigySolids(out: Solid[]): void {
@@ -1002,7 +1018,7 @@ export function buildFestivalSolids(): Solid[] {
   /* --- the rain tree ------------------------------------------------- */
   // The crown is 34.6 m across and hangs 6.97 m up: it is shade, not a wall.
   // Only the trunk and its buttress roots are solid.
-  out.push({ kind: 'circle', tag: 'trunk', x: TREE_SITE[0], z: TREE_SITE[1], r: TREE.trunkKeepOut })
+  out.push({ kind: 'circle', tag: 'trunk', x: RAIN_TREE[0], z: RAIN_TREE[1], r: TREE.trunkKeepOut })
 
   /* --- the park ------------------------------------------------------- */
   // The boundary hedge and its gate piers, then everything that stands on the
@@ -1156,7 +1172,8 @@ export function buildFestivalSolids(): Solid[] {
     const edge = ribbon.right
     for (let i = 0; i + 1 < edge.length; i += 1) {
       pushRun(out, 'railing', edge[i][0], edge[i][1], edge[i + 1][0], edge[i + 1][1], 0.1, (mx, mz) =>
-        inJettyFootprint(mx, mz, 1),
+        // ...and at the Water Metro terminal's gate, the second pier.
+        inJettyFootprint(mx, mz, 1) || inWaterMetroFootprint(mx, mz, 1),
       )
     }
     // The clipped hedge on the land side, WITH its gaps. `buildFurniture`
@@ -1250,6 +1267,37 @@ export function buildFestivalSolids(): Solid[] {
     }
   }
 
+  /* --- the Kochi Water Metro terminal (marine/watermetro) ------------- */
+  {
+    // Every open edge railed (the shore gate and the zone mouths are absences
+    // in `WATER_METRO_RAILS`), the roof posts that stand on those rails, and
+    // the ticket counter, fare gates and seats as boxes on the deck.
+    for (const [s0, t0, s1, t1] of WATER_METRO_RAILS) {
+      const a = fromWaterMetroFrame(s0, t0)
+      const b = fromWaterMetroFrame(s1, t1)
+      pushRun(out, 'railing', a[0], a[1], b[0], b[1], WM_RAIL_RADIUS)
+    }
+    for (const post of WM_POSTS) {
+      out.push({ kind: 'circle', tag: 'canopy-post', x: post.x, z: post.z, r: post.r })
+    }
+    // +s is due east, so a box's u axis (along s) is world +x.
+    const origin = fromWaterMetroFrame(0, 0)
+    const along = fromWaterMetroFrame(1, 0)
+    for (const piece of WM_BOXES) {
+      const at = fromWaterMetroFrame(piece.s, piece.t)
+      out.push({
+        kind: 'box',
+        tag: piece.tag,
+        x: at[0],
+        z: at[1],
+        hu: piece.alongS / 2,
+        hv: piece.alongT / 2,
+        cu: along[0] - origin[0],
+        su: along[1] - origin[1],
+      })
+    }
+  }
+
   /* --- the boundary fence --------------------------------------------- */
   // Round the dry sides of each land, open at its gate; its ends run into the
   // water so nobody slips round them. Drawn from the same posts by `fence/`.
@@ -1282,6 +1330,8 @@ export function buildFestivalSolids(): Solid[] {
         // level surface across both. A shore wall through the middle of it
         // would stop the player 2.8 m short of a pier they are standing on.
         if (inJettyFootprint(mx, mz, 1)) return true
+        // The Water Metro hall straddles the shore the same way.
+        if (inWaterMetroFootprint(mx, mz, 1)) return true
         for (let k = 0; k < WATER_RINGS.length; k += 1) {
           if (k !== r && inRing(WATER_RINGS[k], mx, mz)) return true
         }

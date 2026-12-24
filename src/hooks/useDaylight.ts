@@ -1,40 +1,58 @@
 import { useEffect, useState } from 'react'
-import {
-  computeDaylight,
-  computeDaylightForHour,
-  type Daylight,
-} from '../world/daylight'
+import { kochiHour, type Daylight } from '../world/daylight'
+import { chooseLook, hourOverride, lookDaylight, lookPinned } from '../world/look'
 
-/**
- * `?hour=21` freezes the world at that Kochi hour. Handy for checking the night
- * scene in the middle of the afternoon; ordinary visitors never pass it.
- */
-function frozenHour(): number | null {
-  if (typeof window === 'undefined') return null
-  const raw = new URLSearchParams(window.location.search).get('hour')
-  if (raw == null) return null
-  const value = Number(raw)
-  return Number.isFinite(value) ? Math.min(Math.max(value, 0), 24) : null
+function search(): string {
+  return typeof window === 'undefined' ? '' : window.location.search
 }
 
 /**
- * Re-reads the clock every minute. Sky colours shift slowly enough that a
- * minute is imperceptible, and it keeps the scene off the render loop.
+ * How often the clock is asked whether the look should change. The looks are
+ * fixed presets (see world/look.ts) with three boundaries a day -- 06:00,
+ * 18:00, 18:30 -- so a minute is the whole error. Asking costs nothing: the
+ * answer is the same string until a boundary, and React skips the update.
  */
-export function useDaylight(intervalMs = 60_000): Daylight {
-  const [override] = useState(frozenHour)
-  const [daylight, setDaylight] = useState(() =>
-    override == null ? computeDaylight(new Date()) : computeDaylightForHour(override),
-  )
+const LOOK_RECHECK_MS = 60_000
+
+/**
+ * The world's lighting: one of the fixed presets in `world/look.ts`, chosen
+ * from the Kochi clock when the page opens. `?look=day|evening|night` names
+ * one outright; `?hour=21` maps that hour onto its band.
+ *
+ * The object is the SAME instance until the preset changes, so the memoised
+ * scene does not re-render for the look in between.
+ */
+export function useDaylight(intervalMs = LOOK_RECHECK_MS): Daylight {
+  const [pinned] = useState(() => lookPinned(search()))
+  const [look, setLook] = useState(() => chooseLook(search(), new Date()))
 
   useEffect(() => {
-    if (override != null) return
-    const id = window.setInterval(
-      () => setDaylight(computeDaylight(new Date())),
-      intervalMs,
-    )
+    if (pinned) return
+    const id = window.setInterval(() => setLook(chooseLook(search(), new Date())), intervalMs)
+    return () => window.clearInterval(id)
+  }, [intervalMs, pinned])
+
+  return lookDaylight(look)
+}
+
+/**
+ * The Kochi hour, fractional, for the event's TIMELINE -- the crowd filling
+ * up, the stage running order -- which keeps moving with the real clock even
+ * though the look does not. `?hour=21` freezes it at that hour, as it always
+ * has, so a test URL moves the programme and the crowd as well as the look.
+ *
+ * Re-read every minute: the running order changes on the quarter hour at the
+ * finest, and only the components that ask for it re-render.
+ */
+export function useKochiHour(intervalMs = 60_000): number {
+  const [override] = useState(() => hourOverride(search()))
+  const [hour, setHour] = useState(() => override ?? kochiHour(new Date()))
+
+  useEffect(() => {
+    if (override !== null) return
+    const id = window.setInterval(() => setHour(kochiHour(new Date())), intervalMs)
     return () => window.clearInterval(id)
   }, [intervalMs, override])
 
-  return daylight
+  return hour
 }

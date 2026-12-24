@@ -22,6 +22,7 @@
 import { GROUND_EDGE, GROUND_EDGES, isBlocked, isOnParadeGround, type Vec2 } from '../stage/audienceZones'
 import { createRng } from '../layout'
 import { FRONTAGE_YAW, maidanStallRuns } from '../veli/maidan/site'
+import { RAIN_TREE_AT } from '../veli/park/outline'
 
 export type StallKind =
   | 'tea'
@@ -108,8 +109,13 @@ export const POLE_EMBED = 0.04
  */
 export const STALL_MAX_HEIGHT = 3.8
 
-/** The rain tree at Veli Ground, on the surveyed coordinates. */
-export const VELI_TREE_CENTRE: Vec2 = { x: 294.9, z: 1576.8 }
+/**
+ * The rain tree's trunk, Veli survey metres: where it actually stands, which is
+ * `composition.RAIN_TREE_SHIFT` west of the surveyed point the frame is pinned
+ * to. The ring and the lane are built about THIS, so they moved with the tree;
+ * the maidan's frontage is not, and stayed.
+ */
+export const VELI_TREE_CENTRE: Vec2 = { x: RAIN_TREE_AT.x, z: RAIN_TREE_AT.z }
 
 /**
  * 17.5 m from the trunk, down from 19. Pulling the ring IN only increases every

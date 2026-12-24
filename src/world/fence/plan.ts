@@ -12,10 +12,10 @@
  * than the land itself):
  *
  *   treeSide   down-frame (south) of the canal: the rain tree, the stalls, the
- *              park and maidan, the main stage, the palm promenade and the
- *              jetty. Spawn is here.
- *   partySide  up-frame (north) of the canal: the bridge's far landing and the
- *              DJ stage with its dance floor.
+ *              park and maidan, the palm promenade and the jetty. Spawn is
+ *              here.
+ *   partySide  up-frame (north) of the canal: the bridge's far landing, the
+ *              DJ stage with its dance floor, and the main stage west of it.
  *
  * The Pappanji's soil island stands IN the canal and is neither; it is left out.
  *

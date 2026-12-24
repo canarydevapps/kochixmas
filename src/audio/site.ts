@@ -3,6 +3,7 @@ import {
   CHANNEL,
   JETTY,
   OPEN_WATER,
+  RAIN_TREE,
   TREE,
   WALKWAY,
 } from '../world/marine/composition'
@@ -141,7 +142,7 @@ const parkVoice: Vec2 = (() => {
 /** Everything the soundscape is hung on, in world metres. */
 export const PLACES = {
   /** The rain tree's trunk. */
-  tree: { x: TREE[0], z: TREE[1] } as const,
+  tree: { x: RAIN_TREE[0], z: RAIN_TREE[1] } as const,
   /** The DJ rig's origin — the decks. */
   rig: { x: fromVeli(RIG_ORIGIN)[0], z: fromVeli(RIG_ORIGIN)[1] } as const,
   /** Between the two speaker stacks: where the PA actually radiates from. */

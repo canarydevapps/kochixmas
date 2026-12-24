@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BOAT_LANES, BRIDGE, CHANNEL, JETTY, OPEN_WATER, PARK_NORTH_LIMIT, TREE, WALKWAY,
+  BOAT_LANES, BRIDGE, CANAL_RECT, CHANNEL, JETTY, OPEN_WATER, PARK_NORTH_LIMIT, TREE, WALKWAY,
 } from '../../src/world/marine/composition'
 import { CITY_RADIUS } from '../../src/world/city/radius'
 
@@ -101,15 +101,15 @@ describe('the bridge', () => {
   })
 
   it('is centred in the channel it spans', () => {
-    const zs = CHANNEL.map((p) => p[1])
+    const zs = CANAL_RECT.map((p) => p[1])
     expect((Math.min(...zs) + Math.max(...zs)) / 2).toBeCloseTo(BRIDGE[1], 1)
   })
 })
 
 describe('the channel', () => {
   it('opens into the backwaters so a boat can run straight out', () => {
-    const mid = (Math.min(...CHANNEL.map((p) => p[1])) + Math.max(...CHANNEL.map((p) => p[1]))) / 2
-    const mouth = Math.max(...CHANNEL.map((p) => p[0]))
+    const mid = (Math.min(...CANAL_RECT.map((p) => p[1])) + Math.max(...CANAL_RECT.map((p) => p[1]))) / 2
+    const mouth = Math.max(...CANAL_RECT.map((p) => p[0]))
     expect(isWet([mouth - 1, mid]), 'channel mouth is dry').toBe(true)
     expect(isWet([mouth + 6, mid]), 'channel does not continue into open water').toBe(true)
   })
@@ -154,7 +154,7 @@ describe('the park debt', () => {
     // PARK_NORTH_LIMIT is what the park owes the composition now the bridge has
     // moved down-frame. If this ever reads as inside the channel, the swings
     // are in the water.
-    const channelSouth = Math.max(...CHANNEL.map((p) => p[1]))
+    const channelSouth = Math.max(...CANAL_RECT.map((p) => p[1]))
     expect(PARK_NORTH_LIMIT).toBeGreaterThan(channelSouth)
     expect(PARK_NORTH_LIMIT - channelSouth).toBeGreaterThan(3)
   })

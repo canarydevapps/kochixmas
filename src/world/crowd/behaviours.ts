@@ -67,6 +67,7 @@ import {
   CANOPIES,
   PARK_WALKWAYS,
   PLAY_ZONES,
+  RAIN_TREE_AT,
   TREE,
   activityAt,
   distanceToFort,
@@ -126,6 +127,14 @@ export const DEFAULT_CENTER: Vec2 = [TREE.x, TREE.z]
  */
 const GROUND = { north: 1498, south: 1744, west: 240, eastInset: 2.5 } as const
 
+/**
+ * Where the trunk actually stands, survey metres. NOT `DEFAULT_CENTER`: that is
+ * the frame anchor the world offset is measured from, and the tree has since
+ * moved off it (`composition.RAIN_TREE_SHIFT`). Every "round the tree" thing
+ * below -- the trunk clearance, the canopy ring, the bazaar annulus -- reads this.
+ */
+const TRUNK = RAIN_TREE_AT
+
 /** People stand under the crown by choice — it is a rain tree — but not in it. */
 const TRUNK_CLEAR = TREE.trunkKeepOut + 1.6
 
@@ -166,7 +175,7 @@ const STALL_BODY = 0.3
  */
 const STALL_FIELD = STALL_KEEP_OUT.reduce(
   (acc, k) => {
-    const r = Math.hypot(k.x - TREE.x, k.z - TREE.z)
+    const r = Math.hypot(k.x - TRUNK.x, k.z - TRUNK.z)
     return {
       inner: Math.min(acc.inner, r - k.radius - STALL_BODY),
       outer: Math.max(acc.outer, r + k.radius + STALL_BODY),
@@ -180,7 +189,7 @@ const STALL_FIELD = STALL_KEEP_OUT.reduce(
  * Survey metres in and out, like `pushOutOfCanopyPost` beside it.
  */
 function pushOutOfStall(x: number, z: number, margin = 0): Vec2 | null {
-  const trunk = Math.hypot(x - TREE.x, z - TREE.z)
+  const trunk = Math.hypot(x - TRUNK.x, z - TRUNK.z)
   if (trunk < STALL_FIELD.inner - margin || trunk > STALL_FIELD.outer + margin) return null
 
   for (const k of STALL_KEEP_OUT) {
@@ -192,8 +201,8 @@ function pushOutOfStall(x: number, z: number, margin = 0): Vec2 | null {
     if (d < 1e-4) {
       // Dead on the pitch: out along the radius from the trunk, which leaves
       // the ring rather than crossing into the pitch next door.
-      const ux = trunk > 1e-6 ? (x - TREE.x) / trunk : 1
-      const uz = trunk > 1e-6 ? (z - TREE.z) / trunk : 0
+      const ux = trunk > 1e-6 ? (x - TRUNK.x) / trunk : 1
+      const uz = trunk > 1e-6 ? (z - TRUNK.z) / trunk : 0
       return [k.x + ux * want, k.z + uz * want]
     }
     const scale = want / d
@@ -1085,7 +1094,7 @@ function pushOutOfCanopyPost(x: number, z: number): Vec2 | null {
 function isOpenGround(x: number, z: number, margin = 1): boolean {
   if (z < GROUND.north + margin || z > GROUND.south - margin) return false
   if (x < GROUND.west + margin || x > groundEastEdgeAt(z) - GROUND.eastInset - margin) return false
-  if (Math.hypot(x - TREE.x, z - TREE.z) < TRUNK_CLEAR + margin) return false
+  if (Math.hypot(x - TRUNK.x, z - TRUNK.z) < TRUNK_CLEAR + margin) return false
   if (isOnDanceFloor(x, z)) return false
   // `margin` of clearance, so nobody stands with a shoulder through the fence.
   // Tested BEFORE the fort, which is inside the park and costs ten times as
@@ -2537,8 +2546,8 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
         zone === 'canopy'
           ? lerp(TRUNK_CLEAR, CANOPY_RING, Math.sqrt(rng()))
           : lerp(CANOPY_RING, CANOPY_RING + 95, Math.sqrt(rng()))
-      x = TREE.x + Math.cos(angle) * reach
-      z = TREE.z + Math.sin(angle) * reach
+      x = TRUNK.x + Math.cos(angle) * reach
+      z = TRUNK.z + Math.sin(angle) * reach
       tryHere()
     }
 
@@ -2551,8 +2560,8 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
       for (let k = 0; k < 240 && !ok; k++) {
         const reach = TRUNK_CLEAR + 3 + Math.sqrt((k + 0.5) / 240) * 92
         const angle = k * 2.39996
-        x = TREE.x + Math.cos(angle) * reach
-        z = TREE.z + Math.sin(angle) * reach
+        x = TRUNK.x + Math.cos(angle) * reach
+        z = TRUNK.z + Math.sin(angle) * reach
         tryHere()
       }
     }
@@ -2568,15 +2577,15 @@ export function createCrowd(options: CrowdOptions): CrowdWorld {
         // of all three by construction — the floor is west, the fence starts at
         // x 318 and the walkway is 50 m further east again — so the crowd is
         // wrong rather than broken, and visibly so.
-        x = TREE.x + 10
-        z = TREE.z
+        x = TRUNK.x + 10
+        z = TRUNK.z
       }
     }
     placedGroups.push({ x: x + offsetX, z: z + offsetZ, r: radius })
 
     // Round the tree everyone turns inwards; on the lawn they face anywhere.
     const facing =
-      zone === 'canopy' ? Math.atan2(TREE.x - x, TREE.z - z) : rng() * Math.PI * 2
+      zone === 'canopy' ? Math.atan2(TRUNK.x - x, TRUNK.z - z) : rng() * Math.PI * 2
 
     addGroup(build, {
       zone,
@@ -3552,8 +3561,8 @@ export function stepCrowd(world: CrowdWorld, dt: number): void {
   const agents = world.agents
   const time = world.time
   const { offsetX, offsetZ } = world
-  const treeX = TREE.x + offsetX
-  const treeZ = TREE.z + offsetZ
+  const treeX = TRUNK.x + offsetX
+  const treeZ = TRUNK.z + offsetZ
   const player = world.player
   world.playerYielding = 0
   // Truncated, never reallocated: the step allocates nothing.

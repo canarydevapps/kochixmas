@@ -114,6 +114,8 @@ export {
   inJettyFootprint,
   inWater,
   jettyHeightAt,
+  inWaterMetroFootprint,
+  waterMetroHeightAt,
   onLand,
   veliToWorld,
 } from './festivalSolids'

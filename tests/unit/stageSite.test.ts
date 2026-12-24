@@ -3,23 +3,31 @@
  *
  * Reported 2026-12-24: the stage was drawn in the canal. `stage/site.ts` put it
  * at world (-84, -148), which was dry bank before the canal rebuild (bd1abd5)
- * re-cut `CHANNEL` to z -171..-145 and so sat 3 m inside the water. These pin
- * the fix: the deck and the standing room in front of it are on Tree Side's
- * fenced land, off the water, clear of every solid, and away from the tree,
- * the stalls, the effigy and the bridge — and everything that reads the site
- * (the solid, the passport stamp, the photo spot) follows it.
+ * re-cut `CHANNEL` to z -171..-145 and so sat 3 m inside the water. It then
+ * went to Tree Side's west lawn, and the client asked the same day for it on
+ * the SECOND LAND, Party Side, north of the canal. These pin that: the deck and
+ * the standing room in front of it are on Party Side's fenced land, off the
+ * water, clear of every solid, the DJ's ground, the bridge landing and the club
+ * effigies — and everything that reads the site (the solid, the passport
+ * stamp, the photo spot, the star) follows it.
  */
 import { describe, expect, it } from 'vitest'
 import { buildFestivalSolids, type Solid } from '../../src/world/navigation/festivalSolids'
 import { PLAYER_RADIUS, buildPlayerNav } from '../../src/world/navigation/playerNav'
 import { overWater, insideFence } from '../../src/world/fence/plan'
 import { onLand } from '../../src/world/city/extent'
-import { BRIDGE, CHANNEL_SOUTH_BANK_Z, TREE } from '../../src/world/marine/composition'
+import { KEPT_SITES } from '../../src/world/city/extent'
+import { FENCE } from '../../src/world/fence/plan'
+import { BRIDGE, CHANNEL_NORTH_BANK_Z, ISLAND_CENTRE, TREE } from '../../src/world/marine/composition'
+import { APPROACH_LENGTH, DEFAULT_SPAN, deckLength } from '../../src/world/marine/bridge/bridgeGeometry'
+import { EFFIGY_STANCE } from '../../src/world/marine/island/islandSite'
 import {
+  CLUB_SITES,
   PAPPANJI_SITE,
   STAGE_AUDIENCE,
   STAGE_SITE,
   STAGE_SITE_YAW,
+  STAGE_WORLD,
   siteWorldPosition,
   stageSiteToWorld,
 } from '../../src/world/stage/site'
@@ -68,20 +76,49 @@ const RIG_HALF_DEPTH = STAGE_DEPTH / 2 + 0.6
 const rigPoints = grid(-RIG_HALF_DEPTH, RIG_HALF_DEPTH, RIG_HALF_WIDTH, 0.5)
 const audiencePoints = grid(STAGE_AUDIENCE.near, STAGE_AUDIENCE.far, STAGE_AUDIENCE.halfWidth, 1)
 
+/** Distance from (x, z) to the nearest bay of a land's fence, metres. */
+function toFence(land: 'treeSide' | 'partySide', x: number, z: number): number {
+  const posts = FENCE[land].posts
+  let best = Infinity
+  for (let i = 0; i + 1 < posts.length; i++) {
+    const a = posts[i]
+    const b = posts[i + 1]
+    const ex = b.x - a.x
+    const ez = b.z - a.z
+    const len2 = ex * ex + ez * ez
+    const t = Math.max(0, Math.min(1, ((x - a.x) * ex + (z - a.z) * ez) / (len2 || 1)))
+    best = Math.min(best, Math.hypot(x - (a.x + ex * t), z - (a.z + ez * t)))
+  }
+  return best
+}
+
 describe('the main stage is on dry land', () => {
-  it('stands on Tree Side, 66 m west and 9 m south of the rain tree', () => {
-    expect(stageWorld[0]).toBeCloseTo(TREE[0] - 66, 6)
-    expect(stageWorld[1]).toBeCloseTo(TREE[1] + 9, 6)
-    expect(stageWorld).toEqual([-88, -82])
-    // South of the canal, with real bank between.
-    expect(stageWorld[1] - CHANNEL_SOUTH_BANK_Z).toBeGreaterThan(30)
+  it('stands on Party Side, the second land, north-west of the Pappanji bay at world (-69, -235)', () => {
+    expect(STAGE_WORLD).toEqual([-69, -235])
+    expect(stageWorld[0]).toBeCloseTo(-69, 9)
+    expect(stageWorld[1]).toBeCloseTo(-235, 9)
+    // North of the canal (+z is south), with real ground between.
+    expect(CHANNEL_NORTH_BANK_Z - stageWorld[1]).toBeGreaterThan(40)
+    expect(insideFence('partySide', stageWorld[0], stageWorld[1])).toBe(true)
+    expect(insideFence('treeSide', stageWorld[0], stageWorld[1])).toBe(false)
   })
 
-  it('has every point of the rig on land, off the water and inside the Tree Side fence', () => {
+  it('is placed in world metres, not dragged by the rain tree', () => {
+    // The Veli-frame site converts back to exactly STAGE_WORLD through the same
+    // tree the Scene's mount uses, whatever that tree's world position is.
+    expect(Math.hypot(stageWorld[0] - STAGE_WORLD[0], stageWorld[1] - STAGE_WORLD[1])).toBeLessThan(1e-9)
+  })
+
+  it('has every point of the rig on land, off the water and inside the Party Side fence', () => {
     const wet = rigPoints.filter(([x, z]) => overWater(x, z) || !onLand(x, z))
-    const outside = rigPoints.filter(([x, z]) => !insideFence('treeSide', x, z))
+    const outside = rigPoints.filter(([x, z]) => !insideFence('partySide', x, z))
     expect(wet).toEqual([])
     expect(outside).toEqual([])
+  })
+
+  it('stands well inside the fence, with room behind the deck', () => {
+    const tight = rigPoints.filter(([x, z]) => toFence('partySide', x, z) < 6)
+    expect(tight).toEqual([])
   })
 
   it('is solid itself, and the deck overlaps no other solid', () => {
@@ -101,29 +138,52 @@ describe('the main stage is on dry land', () => {
     const reach = Math.hypot(RIG_HALF_WIDTH, RIG_HALF_DEPTH)
     expect(Math.hypot(stageWorld[0] - TREE[0], stageWorld[1] - TREE[1]) - reach).toBeGreaterThan(40)
     expect(Math.hypot(stageWorld[0] - ex, stageWorld[1] - ez) - reach).toBeGreaterThan(PAPPANJI_KEEP_OUT_RADIUS + 40)
-    expect(Math.hypot(stageWorld[0] - BRIDGE[0], stageWorld[1] - BRIDGE[1])).toBeGreaterThan(120)
+    // The bridge's north foot and its landing: the whole deck-plus-approach
+    // corridor's far end, with the rig and the crowd well west of it.
+    const northFootZ = BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - APPROACH_LENGTH
+    expect(Math.hypot(stageWorld[0] - BRIDGE[0], stageWorld[1] - northFootZ)).toBeGreaterThan(80)
+    for (const [x] of [...rigPoints, ...audiencePoints]) expect(BRIDGE[0] - x).toBeGreaterThan(50)
     for (const s of solids) {
       if (s.tag !== 'stall' || s.kind !== 'box') continue
       expect(Math.hypot(s.x - stageWorld[0], s.z - stageWorld[1])).toBeGreaterThan(reach + 25)
     }
   })
 
-  it('still faces the effigy', () => {
-    const [ex, ez] = siteWorldPosition(PAPPANJI_SITE)
+  it('leaves the DJ rig, its stacks, barrier and dance floor their own ground', () => {
+    const dj = KEPT_SITES.find((k) => k.id === 'djStage')!.bounds
+    // Every point of the stage and its crowd at least 30 m west of anything
+    // the DJ owns, so both crowds have room and neither stands in the other.
+    const gap = Math.min(...[...rigPoints, ...audiencePoints].map(([x]) => dj.minX - x))
+    expect(gap).toBeGreaterThan(30)
+  })
+
+  it('faces the effigy on his island, read from the island module', () => {
+    expect(EFFIGY_STANCE).toEqual(ISLAND_CENTRE)
+    const [ex, ez] = EFFIGY_STANCE
     const [fx, fz] = stageSiteToWorld(1, 0)
     const ahead = Math.atan2(ex - stageWorld[0], ez - stageWorld[1])
     expect(Math.atan2(fx - stageWorld[0], fz - stageWorld[1])).toBeCloseTo(ahead, 9)
     expect(STAGE_SITE_YAW).toBeCloseTo(ahead, 9)
+    // Facing down-frame, over the canal, toward Tree Side.
+    expect(Math.cos(STAGE_SITE_YAW)).toBeGreaterThan(0.7)
   })
 })
 
 describe('the audience area in front of the stage', () => {
-  it('is all dry land inside the Tree Side fence', () => {
+  it('is all dry land inside the Party Side fence', () => {
     expect(audiencePoints.length).toBeGreaterThan(500)
     const bad = audiencePoints.filter(
-      ([x, z]) => overWater(x, z) || !onLand(x, z) || !insideFence('treeSide', x, z),
+      ([x, z]) => overWater(x, z) || !onLand(x, z) || !insideFence('partySide', x, z),
     )
     expect(bad).toEqual([])
+  })
+
+  it('keeps out of every club effigy\'s ground (each stands up to 9 m off its site)', () => {
+    for (const site of CLUB_SITES) {
+      const [cx, cz] = siteWorldPosition(site)
+      const nearest = Math.min(...audiencePoints.map(([x, z]) => Math.hypot(x - cx, z - cz)))
+      expect(nearest, `club site (${cx}, ${cz})`).toBeGreaterThan(10.5)
+    }
   })
 
   it('is standable everywhere: nothing solid stands in the crowd', () => {
@@ -141,9 +201,9 @@ describe('the audience area in front of the stage', () => {
   }, 240_000)
 
   it('stays back from the canal bank', () => {
-    // +z is south: the bank is the smallest z the crowd may reach.
-    const furthestNorth = Math.min(...audiencePoints.map(([, z]) => z))
-    expect(furthestNorth - CHANNEL_SOUTH_BANK_Z).toBeGreaterThan(5)
+    // +z is south: on Party Side the north bank is the largest z the crowd may reach.
+    const furthestSouth = Math.max(...audiencePoints.map(([, z]) => z))
+    expect(CHANNEL_NORTH_BANK_Z - furthestSouth).toBeGreaterThan(5)
   })
 })
 
@@ -170,7 +230,7 @@ describe('what reads the stage site follows it', () => {
     const p = PHOTO_SPOTS.find((s) => s.id === 'stage')!
     expect(overWater(p.x, p.z)).toBe(false)
     expect(onLand(p.x, p.z)).toBe(true)
-    expect(insideFence('treeSide', p.x, p.z)).toBe(true)
+    expect(insideFence('partySide', p.x, p.z)).toBe(true)
     expect(nav.canStand(p.x, p.z)).toBe(true)
     const d = Math.hypot(stageWorld[0] - p.x, stageWorld[1] - p.z)
     expect(d).toBeGreaterThan(10)

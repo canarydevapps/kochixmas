@@ -37,6 +37,7 @@ export {
   STAGE_SITE,
   STAGE_SITE_YAW,
   STAGE_TO_EFFIGY,
+  STAGE_WORLD,
   siteWorldPosition,
   stageSiteToWorld,
 } from './site'

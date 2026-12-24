@@ -10,7 +10,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { loadPeople, type People } from './assets'
-import { loadPortraits, type Portraits } from './portraits'
+import { afterWorldFrame, loadPortraits, type Portraits } from './portraits'
 
 /** Still loading, loaded, or not coming. */
 export type Loaded<T> = T | null | 'failed'
@@ -45,6 +45,7 @@ function resource<T>(load: () => Promise<T>) {
 
 const people = resource<People>(loadPeople)
 const portraits = resource<Portraits>(loadPortraits)
+const worldFrame = resource<true>(() => afterWorldFrame().then(() => true as const))
 
 /** The loaded figures; null while loading; 'failed' if they will not arrive. */
 export function usePeople(): Loaded<People> {
@@ -54,4 +55,14 @@ export function usePeople(): Loaded<People> {
 /** Everyone's portrait by person id; null while loading; 'failed' if none. */
 export function usePortraits(): Loaded<Portraits> {
   return useSyncExternalStore(portraits.subscribe, portraits.read, portraits.read)
+}
+
+/**
+ * True once the world has drawn its first frame (or given up waiting; see
+ * `afterWorldFrame`). A second WebGL canvas started before that compiles and
+ * uploads behind the world's whole first-frame queue, synchronously, on the
+ * main thread -- measured at ~3 s for the entry panel's preview figure.
+ */
+export function useWorldDrawn(): boolean {
+  return useSyncExternalStore(worldFrame.subscribe, worldFrame.read, worldFrame.read) === true
 }
