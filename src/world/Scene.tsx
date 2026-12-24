@@ -5,6 +5,7 @@ import { STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { localPose, setLocalPose } from '../player/localPose'
 import RemotePlayers from './RemotePlayers'
+import { GreetingsWorld } from './greetings'
 import { PhotoModeRig, SocialLayer } from './social'
 import { EVENT } from '../event'
 import { serverNow } from '../net/serverClock'
@@ -20,6 +21,7 @@ import { Island } from './marine/island'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
 import BridgeOverlook from './marine/overlook'
+import BoundaryFence from './fence/BoundaryFence'
 import { Boats } from './marine/boats'
 import JettyPier, { inJettyFootprint } from './marine/jetty'
 import { waterHeightAt } from './marine/water'
@@ -28,13 +30,26 @@ import {
 } from './marine/composition'
 import Fireworks from './Fireworks'
 import RainTree from './RainTree'
+import FriendsLayer from './friends/FriendsLayer'
 import SkyDome from './SkyDome'
 import SkyLanterns from './SkyLanterns'
-import ThirdPersonController from './avatar/ThirdPersonController'
+import PassportMarkers from './passport/PassportMarkers'
+import StarHunt from './starhunt/StarHunt'
+import LanternLayer from './lanterns/LanternLayer'
+import ActivitiesLayer from './activities/ActivitiesLayer'
+// The controller with the local player's emotes plugged into its `emote` prop
+// (cheer at midnight, keys 1-5). Same props; see midnight/LocalEmoteController.
+// Wrapped once more by the dance game, which pauses walking while its panel is
+// open; it still goes through midnight/LocalEmoteController.
+import ThirdPersonController from './dancegame/DanceAwareController'
+import { DanceGameRig } from './dancegame'
 import { surfaceSpeedFactor } from './avatar/speed'
 import FortKochiCity from './city'
 import Pappanji, { IslandLights } from './pappanji'
 import Stalls from './shops/Stalls'
+import HeldFood from './food/HeldFood'
+import StallGameBooths from './stallgames/StallGameBooths'
+import PhotoSpots from './photospots/PhotoSpots'
 import StarLanterns from './festive/StarLanterns'
 import { Stage, ledMessageAt, programmeAt } from './stage'
 import { VeliDj, useDjBeatClock } from './veli/dj'
@@ -437,6 +452,8 @@ function Scene({
       <group position={[TREE[0], 0, TREE[1]]}>
         <RainTree night={night} />
       </group>
+      {/* Ring toss and balloon shoot booths, world frame: src/world/stallgames. */}
+      <StallGameBooths night={night} />
 
       {/*
         People. Rebased onto surveyed metres, so agent coordinates and the
@@ -494,9 +511,9 @@ function Scene({
         <StarLanterns night={night} />
 
         {/*
-          The main stage, on the quiet 78 m north-east edge of the real Parade
-          Ground, facing down the ground's long axis with the Pappanji 85 m
-          straight ahead. The running order drives it: who is on the deck, the
+          The main stage, on Tree Side's open west ground (stage/site.ts),
+          facing the Pappanji on his island 103 m to the north-east across the
+          audience. The running order drives it: who is on the deck, the
           lighting preset, the tempo and what the LED wall says all come from
           the hour, so at 21:00 it is a folk set and by 23:30 it is the DJ build.
         */}
@@ -559,6 +576,10 @@ function Scene({
       */}
 
       {/* Everyone else in the room. Nothing renders when there is no server. */}
+      {/* Greeting cards: click/tap targets on players and sparkles; world space. */}
+      <GreetingsWorld active={inWorld} sample={room.sample} blockedIds={blockedIds} />
+      {/* Friends: gold markers, edge pointers, the rain-tree meeting light. World space. */}
+      <FriendsLayer active={inWorld} sample={room.sample} />
 
       {/*
         Marine Drive. These three are written in the survey frame that this
@@ -658,6 +679,8 @@ function Scene({
         follows the centreline if it is ever re-seated again.
       */}
       <JettyPier night={night} />
+      {/* Food held in people's right hands, at the scene root (world metres). */}
+      <HeldFood night={night} />
       {/*
         The bridge module builds its deck along LOCAL +x. Our walkway runs
         north-south and the channel runs east-west, so the deck has to be
@@ -691,6 +714,13 @@ function Scene({
         follows the crossing whenever the crossing moves.
       */}
       <BridgeOverlook night={night} bridge={BRIDGE_NAV} />
+      {/* Group photo spots: frame stands and "Stand here" markers. World metres, no transform. */}
+      <PhotoSpots night={night} />
+      {/* Resolution stars on the rain tree and the wish box by the Pappanji. World metres, no transform. */}
+      <ActivitiesLayer night={night} inWorld={inWorld} />
+
+      {/* The wooden boundary fence round each land: world metres, no transform. See fence/plan.ts. */}
+      <BoundaryFence night={night} />
 
       {/*
         THE SECOND JETTY IS GONE. `marine/boatjetty`, the small landing that
@@ -715,6 +745,16 @@ function Scene({
           <pointLight intensity={0} distance={380} decay={1.7} />
         )}
       </group>
+
+      {/* Sky lanterns: the stand on the walkway and every lantern in the air. World metres, two draw calls. */}
+      <LanternLayer />
+
+      {/* Festival passport: faint rings over unstamped landmarks. World metres, one draw call. */}
+      <PassportMarkers active={inWorld} />
+      {/* Star hunt: twelve hidden golden stars and the pickup. World metres, two draw calls. */}
+      <StarHunt active={inWorld} night={night} />
+      {/* Dance game + dance-offs on the DJ floor; same beat clock. World metres. */}
+      <DanceGameRig beat={beat} phase={phase} room={room} inWorld={inWorld} />
 
       {inWorld ? (
         <ThirdPersonController

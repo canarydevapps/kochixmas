@@ -33,10 +33,12 @@ export {
   PAPPANJI_SITE,
   PAPPANJI_SITE_YAW,
   SITE_TREE,
+  STAGE_AUDIENCE,
   STAGE_SITE,
   STAGE_SITE_YAW,
   STAGE_TO_EFFIGY,
   siteWorldPosition,
+  stageSiteToWorld,
 } from './site'
 export { default as Performers, type PerformersProps } from './Performers'
 

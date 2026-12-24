@@ -137,6 +137,20 @@ export const MSG = {
   KEEPALIVE: 'k',
   ERROR: 'e',
   VOICE: 'v',
+  /** Preset greeting card. See GREETINGS below and server/greetings.mjs. */
+  GREET: 'g',
+  /** Dance-off at the Veli DJ, {t:'d', p:{k, ...}}. Inner shapes, checks and
+   *  limits: server/danceoff.mjs and src/world/dancegame/wire.ts. */
+  DANCE: 'd',
+  /** Sky lantern released, {t:'sl', x, z, s}; relayed with id and age.
+   *  Position and seed only, never text. See server/lanterns.mjs. */
+  LANTERN: 'sl',
+  /** What a player holds from a food stall, {t:'fd', h}. See FOOD_IDS below. */
+  FOOD: 'fd',
+  /** Group photo countdown at a photo spot, {t:'ph', s}; relayed with the
+   *  server time and starter id. Index only, never a picture. See
+   *  server/photospots.mjs. */
+  GROUP_PHOTO: 'ph',
 }
 
 /** Animation/pose hint. A plain object, not an enum, so the client mirror can
@@ -456,6 +470,8 @@ export function playerRecord(player) {
     // Only when there is one, so a record for a player without a chosen figure
     // is byte-for-byte what it was in v2.
     ...(typeof player.person === 'string' ? { f: player.person } : {}),
+    // What they hold from a food stall, while it lasts. See FOOD below.
+    ...foodField(player, Date.now()),
   }
 }
 
@@ -540,6 +556,57 @@ export function readVoice(message) {
   return { to: payload.to, type: payload.type, payload }
 }
 
+// ---------------------------------------------------------------------------
+// GREETINGS ('g') — KEEP IN LOCKSTEP with the GREET_* block in src/net/protocol.ts
+// ---------------------------------------------------------------------------
+//   -> {t:'g', o:toId, c:presetCode}   send a preset card to one nearby player
+//   <- {t:'g', f:fromId, c:presetCode} you were greeted (recipient only)
+//   <- {t:'g', f:fromId}               someone near you greeted someone
+//                                      (bystanders: draws the sparkle only)
+//   <- {t:'g', x:reason}               your greeting was refused:
+//                                      'wait' | 'far' | 'away'
+// Only an INDEX into a fixed list travels, never text, so there is nothing to
+// moderate. The server knows only how many presets exist.
+
+/** Preset codes are 0..GREET_PRESET_COUNT-1. Append-only on the client. */
+export const GREET_PRESET_COUNT = 8
+/** One greeting per sender per this many ms, to anyone. */
+export const GREET_SENDER_COOLDOWN_MS = 5000
+/** At most this many greetings from one sender to one receiver per window. */
+export const GREET_PAIR_LIMIT = 3
+export const GREET_PAIR_WINDOW_MS = 60_000
+/** At most this many greetings delivered to one receiver per window, from
+ *  everyone together, so a crowd cannot bury one person in cards. */
+export const GREET_INBOX_LIMIT = 10
+export const GREET_INBOX_WINDOW_MS = 60_000
+/** Server-side reach. The client offers greeting at 5 m; the slack covers
+ *  interpolation lag and the 10 Hz position beat. */
+export const GREET_MAX_DISTANCE_M = 8
+/** Bystanders within this distance of the sender see the sparkle. */
+export const GREET_SPARK_RADIUS_M = 30
+
+/** Validates a client 'g' frame. Returns {to, code} or null. */
+export function readGreet(message) {
+  const to = message.o
+  const code = message.c
+  if (typeof to !== 'string' || to.length === 0 || to.length > 64) return null
+  if (typeof code !== 'number' || !Number.isInteger(code)) return null
+  if (code < 0 || code >= GREET_PRESET_COUNT) return null
+  return { to, code }
+}
+
+export function encodeGreet(fromId, code) {
+  return encode({ t: MSG.GREET, f: fromId, c: code })
+}
+
+export function encodeGreetSpark(fromId) {
+  return encode({ t: MSG.GREET, f: fromId })
+}
+
+export function encodeGreetRefused(reason) {
+  return encode({ t: MSG.GREET, x: reason })
+}
+
 /**
  * Validates a client 'm' frame. Returns null when it is unusable, so the
  * caller can count the violation instead of trusting the numbers.
@@ -558,4 +625,49 @@ export function readMove(message) {
     yaw: ((Math.round(yaw) % 360) + 360) % 360,
     state: Number.isFinite(state) ? Math.min(MAX_STATE, Math.max(0, Math.round(state))) : STATE.IDLE,
   }
+}
+
+// ---------------------------------------------------------------------------
+// FOOD ('fd') — KEEP IN LOCKSTEP with FOOD_IDS in src/net/protocol.ts
+// ---------------------------------------------------------------------------
+//   -> {t:'fd', h:itemId}   I am holding this (bought at a stall)
+//   -> {t:'fd'}             I am holding nothing (finished or dropped)
+//   <- {t:'fd', i:id, h:itemId} / {t:'fd', i:id}   relayed to the room
+// Only an id from the fixed list below travels, never text. Records in
+// welcome/join carry `fd` while the item can still be in hand.
+
+/** Everything a stall sells. Ids only; names and models live in the client. */
+export const FOOD_IDS = [
+  'chai',
+  'sulaimani',
+  'parippu-vada',
+  'pazham-pori',
+  'unniyappam',
+  'kappa-meen',
+  'biryani',
+  'corn',
+  'icecream',
+  'kulfi',
+  'cottoncandy',
+]
+
+const KNOWN_FOOD_IDS = new Set(FOOD_IDS)
+
+/** Nothing is in hand longer than this (the client finishes it at 40 s). */
+export const FOOD_HOLD_MS = 45_000
+
+/** A food id off the wire, or null for "nothing" / anything unknown. */
+export function sanitizeFood(value) {
+  return typeof value === 'string' && KNOWN_FOOD_IDS.has(value) ? value : null
+}
+
+/** The `fd` field of a record: present only while the item can still be held. */
+export function foodField(player, now) {
+  return typeof player.food === 'string' && now - (player.foodAt ?? 0) < FOOD_HOLD_MS
+    ? { fd: player.food }
+    : {}
+}
+
+export function encodeFood(playerId, item) {
+  return encode(item === null ? { t: MSG.FOOD, i: playerId } : { t: MSG.FOOD, i: playerId, h: item })
 }

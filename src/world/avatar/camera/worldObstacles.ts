@@ -84,6 +84,11 @@ export const SOLID_CAMERA_HEIGHT: Record<SolidTag, number> = {
   stage: 11,
   /** The figure itself, from its feet to the top of the hat. */
   effigy: EFFIGY_SITE.hatTopAboveFeet,
+  /**
+   * The boundary fence: waist high, so the lens stops short of the boards
+   * but the ordinary 1.7 m shot looks straight over it.
+   */
+  fence: 1.3,
 }
 
 export type WorldObstacleOptions = {

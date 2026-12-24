@@ -117,7 +117,10 @@ export type CrowdProps = {
  * by MAX_POSE_UPDATES and the articulated figures by ARTICULATED_BUDGET, so
  * raising it buys bodies rather than animation.
  */
-const DEFAULT_COUNT = 880
+// 2026-12-24: cut by 90% (880 -> 88) at the owner's request, to take the lag
+// out of the opening and of play on ordinary laptops. Raise it here again
+// once the world runs smoothly.
+const DEFAULT_COUNT = 88
 
 /**
  * Mid-to-late evening: the floor in front of the decks is busy and the park is

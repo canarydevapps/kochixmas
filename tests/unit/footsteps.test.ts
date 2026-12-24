@@ -26,6 +26,7 @@ import { FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS } from '../../src/audio/footste
 import { FOOTSTEP_BY_SURFACE, type Surface } from '../../src/audio/sources'
 import { PLACES, surfaceAt, toVeli } from '../../src/audio/site'
 import { BRIDGE, WALKWAY } from '../../src/world/marine/composition'
+import { deckRailZ } from '../../src/world/marine/bridge/bridgeGeometry'
 import {
   BRIDGE_APPROACH_FEET,
   BRIDGE_NAV,
@@ -322,7 +323,8 @@ describe('the surface under the avatar is the structure that is there', () => {
     expect(BRIDGE_NAV.halfLength).toBeLessThan(16)
     const justPastPlate = BRIDGE_NAV.z + BRIDGE_NAV.halfLength + 0.5
     expect(surfaceAt(BRIDGE_NAV.x, justPastPlate)).not.toBe('bridge')
-    const outboard = BRIDGE_NAV.x + BRIDGE_NAV.halfWidth + 0.5
+    // Outboard of the handrail at mid-span, where the round deck is widest.
+    const outboard = BRIDGE_NAV.x + deckRailZ(0) + 0.5
     expect(surfaceAt(outboard, BRIDGE_NAV.z)).not.toBe('bridge')
   })
 

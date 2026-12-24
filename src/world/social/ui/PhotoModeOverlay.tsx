@@ -21,8 +21,9 @@
  * surviving badge in a corner ruins every picture taken that evening.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
+import { groupPhoto } from '../../photospots/session'
 import { socialBus } from '../bus'
 import { PHOTO_ASPECTS, aspectRatioFor, cropRect, type PhotoAspectId } from '../photo'
 import { usePrefersReducedMotion } from '../../../hooks/usePrefersReducedMotion'
@@ -49,6 +50,10 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
   const [flash, setFlash] = useState(false)
   const reduceMotion = usePrefersReducedMotion()
   const [viewport, setViewport] = useState(() => readViewport())
+  /* A group photo (world/photospots) borrows photo mode for a second: it wants
+   * the hidden HUD and the flash, but none of the framing controls. */
+  const groupPhase = useSyncExternalStore(groupPhoto.subscribe, () => groupPhoto.view().phase)
+  const groupShotOn = groupPhase === 'framing' || groupPhase === 'preview'
 
   /* The letterbox has to match the real crop, which is in DEVICE pixels, so it
    * follows the window rather than assuming anything about it. */
@@ -85,6 +90,16 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
    * width it was placed at.
    */
   if (!readout.photoActive) return null
+
+  const flashLayer =
+    flash &&
+    (reduceMotion ? (
+      <div aria-hidden className="pointer-events-none absolute inset-0 ring-4 ring-amber-300/80 ring-inset" />
+    ) : (
+      <div aria-hidden className="pointer-events-none absolute inset-0 bg-white/80" />
+    ))
+
+  if (groupShotOn) return <div className="pointer-events-none absolute inset-0 z-40">{flashLayer}</div>
 
   const ratio = aspectRatioFor(aspect)
   const crop = cropRect(viewport.width, viewport.height, ratio)
@@ -138,12 +153,7 @@ export default function PhotoModeOverlay({ available }: PhotoModeOverlayProps) {
       {/* With reduced motion the full-screen white flash (a photosensitivity
           risk, and it is conditionally rendered so the global CSS rule never
           touches it) becomes a brief amber frame around the crop instead. */}
-      {flash &&
-        (reduceMotion ? (
-          <div aria-hidden className="pointer-events-none absolute inset-0 ring-4 ring-amber-300/80 ring-inset" />
-        ) : (
-          <div aria-hidden className="pointer-events-none absolute inset-0 bg-white/80" />
-        ))}
+      {flashLayer}
 
       {/* Controls. One row, bottom, inside the safe area. */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">

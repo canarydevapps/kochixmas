@@ -46,7 +46,6 @@ import {
 } from '../../src/world/avatar/body/footIK'
 import type { FootIKContext, FootIKState, SurfaceProbe } from '../../src/world/avatar/body/footIK'
 import {
-  BRIDGE_APPROACH_FEET,
   BRIDGE_NAV,
   createGroundSample,
   getPlayerNav,
@@ -532,18 +531,18 @@ function worstSink(frames: readonly Frame[]): number {
  * ------------------------------------------------------------------ */
 
 /**
- * Promenade -> south apron -> bridge deck.
+ * Straight along the bridge deck's axis, one end of the plate to the other.
  *
- * The deck is FLUSH with the promenade (`BRIDGE_NAV.deckY` is `DECK_WORLD_Y`,
- * which is 0) and the approaches are level aprons, so this leg is a flat walk
- * by construction — which is exactly why it is here. It is the control: any
- * error the grounding layer shows along it is an error it invented.
+ * The deck is one level plate (`BRIDGE_NAV.deckY`, 4.5 m above the promenade
+ * at the head of 30 stair risers), so this leg is a flat walk by construction
+ * — which is exactly why it is here. It is the control: any error the
+ * grounding layer shows along it is an error it invented. The stairs are not
+ * on it; they are steps, not a grade.
  */
 const BRIDGE_ROUTE: readonly (readonly [number, number])[] = [
-  [BRIDGE_NAV.x, BRIDGE_APPROACH_FEET.south + 8],
-  [BRIDGE_NAV.x, BRIDGE_APPROACH_FEET.south],
-  [BRIDGE_NAV.x, BRIDGE_NAV.z + BRIDGE_NAV.halfLength],
+  [BRIDGE_NAV.x, BRIDGE_NAV.z + BRIDGE_NAV.halfLength - 1],
   [BRIDGE_NAV.x, BRIDGE_NAV.z],
+  [BRIDGE_NAV.x, BRIDGE_NAV.z - BRIDGE_NAV.halfLength + 1],
 ]
 
 /** Jetty deck -> head -> the 1 : 5.16 gangway -> the floating pontoon. */

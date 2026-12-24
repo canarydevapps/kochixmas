@@ -411,7 +411,11 @@ function buildSite(nav: BridgeDeckContract): OverlookSite {
       /* --- the viewing bay, on the abutment ---------------------------- */
       const bayOuterX = inX + xSign * BAY_WIDTH
       const bayWaterZ = waterEdge + zSign * BAY_WATER_SETBACK
-      bays.push({
+      // A RAISED deck gets no bays: the Rainbow Bridge's deck is 3.6 m up and
+      // 10 m wide over the water, and IS the viewing platform people stand at
+      // the rail of — a masonry bastion beside it would be a second, invented
+      // one in the way of its stairs. A flush deck still gets its terraces.
+      if (!raised) bays.push({
         id,
         raised,
         floorY: nav.deckY,

@@ -9,6 +9,7 @@ import { ROOM_CAPACITY, STATE, type PlayerState } from '../net/protocol'
 import type { RoomApi } from '../net/useRoom'
 import { PROMENADE_HEIGHT } from './layout'
 import { loadPeople, type People } from './people/assets'
+import { pinToWorld } from './people/pinToWorld'
 import { RemotePeople, type RemoteMotion } from './people/remotePeople'
 
 /**
@@ -280,10 +281,30 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
   const avatars = useRef<Group>(null)
   const drawn = useRef(0)
 
+  /*
+   * THE BODIES ARE PINNED TO THE WORLD, wherever this component is mounted.
+   *
+   * WHY: the room hands out positions in world metres, but Scene mounts this
+   * component inside the group that carries the Veli cluster to Marine Drive
+   * (VELI_TO_MARINE, about 1.7 km). Drawn in that group's frame every other
+   * player's body stood 1.7 km from their name tag and nobody ever saw one --
+   * the tags people do see are SocialLayer's, which is mounted in world space
+   * for exactly this reason. Rather than depend on where a parent happens to
+   * put us, the group holding the bodies cancels whatever its parent does
+   * (`pinToWorld`, every frame), so a body is at the world position the room
+   * gave, full stop.
+   *
+   * The sprite tags further down are deliberately NOT inside this group: they
+   * are left exactly where they have always been, because pinned they would
+   * draw a second name on top of the one SocialLayer already draws.
+   */
+  const bodies = useRef<Group>(null)
+
   useFrame(({ camera, clock }, rawDelta) => {
     const count = room.sample(views.current)
     // Clamped: a backgrounded tab must not fast-forward everyone's stride.
     const delta = Math.min(rawDelta, 0.1)
+    if (bodies.current !== null) pinToWorld(bodies.current)
     if (remote !== null) {
       remote.begin()
       camera.getWorldDirection(forward)
@@ -437,45 +458,47 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
 
   return (
     <group>
-      {remote !== null ? (
-        // Real people. A primitive, so React neither builds nor disposes it:
-        // the effect above owns its lifetime.
-        <primitive object={remote.group} />
-      ) : (
-        <group ref={avatars}>
-          {/* Bodies — one draw call. Same capsule as the ambient crowd. */}
-          <BodyInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
-            <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
-            <meshStandardMaterial roughness={0.75} />
-            {slots.map((slot) => (
-              <BodyInstance
-                key={`body-${slot}`}
-                ref={(instance) => {
-                  bodyRefs.current[slot] = instance
-                }}
-                position={[0, PARKED_Y, 0]}
-                scale={PARKED_SCALE}
-              />
-            ))}
-          </BodyInstances>
+      <group ref={bodies} matrixAutoUpdate={false}>
+        {remote !== null ? (
+          // Real people. A primitive, so React neither builds nor disposes it:
+          // the effect above owns its lifetime.
+          <primitive object={remote.group} />
+        ) : (
+          <group ref={avatars}>
+            {/* Bodies — one draw call. Same capsule as the ambient crowd. */}
+            <BodyInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+              <capsuleGeometry args={[0.17, 1.05, 4, 8]} />
+              <meshStandardMaterial roughness={0.75} />
+              {slots.map((slot) => (
+                <BodyInstance
+                  key={`body-${slot}`}
+                  ref={(instance) => {
+                    bodyRefs.current[slot] = instance
+                  }}
+                  position={[0, PARKED_Y, 0]}
+                  scale={PARKED_SCALE}
+                />
+              ))}
+            </BodyInstances>
 
-          {/* Heads — one draw call. */}
-          <HeadInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
-            <sphereGeometry args={[0.17, 10, 8]} />
-            <meshStandardMaterial roughness={0.8} />
-            {slots.map((slot) => (
-              <HeadInstance
-                key={`head-${slot}`}
-                ref={(instance) => {
-                  headRefs.current[slot] = instance
-                }}
-                position={[0, PARKED_Y, 0]}
-                scale={PARKED_SCALE}
-              />
-            ))}
-          </HeadInstances>
-        </group>
-      )}
+            {/* Heads — one draw call. */}
+            <HeadInstances limit={ROOM_CAPACITY} castShadow frustumCulled={false}>
+              <sphereGeometry args={[0.17, 10, 8]} />
+              <meshStandardMaterial roughness={0.8} />
+              {slots.map((slot) => (
+                <HeadInstance
+                  key={`head-${slot}`}
+                  ref={(instance) => {
+                    headRefs.current[slot] = instance
+                  }}
+                  position={[0, PARKED_Y, 0]}
+                  scale={PARKED_SCALE}
+                />
+              ))}
+            </HeadInstances>
+          </group>
+        )}
+      </group>
 
       {/* Name tags. Sprites rather than drei <Text>: no SDF atlas, no troika
           worker, and the texture is a 256x64 canvas drawn once per name. */}

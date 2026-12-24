@@ -23,6 +23,7 @@
 import type { Group, InstancedMesh } from 'three'
 import type { People } from './assets'
 import { ClipBlend, gaitRate } from './clipBlend'
+import { noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
 import { resolvePlayerAvatar } from './realPlayer'
 
@@ -224,7 +225,12 @@ export class RemotePeople {
     who.tracked = true
 
     const avatar = this.people.avatars[who.avatar]
-    const clipName = remoteClip(motion, who.speed, who.clipName)
+    let clipName = remoteClip(motion, who.speed, who.clipName)
+    // Standing still, the idle can be swapped (holding food): handBone.ts.
+    if (clipName === 'idle') {
+      const stand = standClipFor(id)
+      if (stand !== null && avatar.clips.has(stand)) clipName = stand
+    }
     const clip = avatar.clips.get(clipName) ?? avatar.clips.get('idle')
     if (clip === undefined) return false
     who.clipName = clipName
@@ -246,6 +252,11 @@ export class RemotePeople {
       who.playhead.blend,
     )
     if (ok) this.placed++
+    // For anything held in the hand: handBone.ts.
+    if (ok) {
+      const p = who.playhead
+      noteBody(id, avatar, this.crowd.group, x, y, z, heading + Math.PI, scale, p.rowA, p.rowB, p.blend)
+    }
     return ok
   }
 

@@ -89,9 +89,9 @@ import {
 export const PARADE_GROUND_CENTRE: readonly [number, number, number] = [-2.9, 0, -5.8]
 
 /**
- * Where the effigy actually stands: on the bank of the channel, 65 m north and
- * 6 m east of the rain tree, with the water and the firework barges behind it
- * and the stage 68 m away facing it. See stage/site.ts for why, and for the one
+ * Where the effigy actually stands: on the soil island in the canal, 65 m north
+ * and 6 m east of the rain tree, with the stage 103 m south-west on Tree Side
+ * facing him. See stage/site.ts for why, and for the one
  * line to change if the Scene's mount moves.
  */
 export const PAPPANJI_POSITION: readonly [number, number, number] = [
@@ -104,7 +104,7 @@ export const PAPPANJI_POSITION: readonly [number, number, number] = [
  * Which way he faces, in radians about y.
  *
  * The brief: "standing upright FACING THE BRIDGE AND WALKWAY". He used to face
- * the stage, 68 m west, because the stage was what the crowd stood in front of.
+ * the stage (then 68 m west), because the stage was what the crowd stood in front of.
  * The crowd is on the walkway and the bridge now, and both are EAST, so he has
  * turned about 180°.
  *

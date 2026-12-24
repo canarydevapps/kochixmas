@@ -599,6 +599,9 @@ describe('gravity/against the real navigation surface', () => {
         ] as const) {
           nav.groundAt(x + dx, z + dz, b)
           if (!b.standable) continue
+          // A drop with a solid standing on it (the bridge handrail along the
+          // raised deck and stair sides) is guarded, not walked off.
+          if (Math.abs(b.y - from) > BODY_GRAVITY.stepDown && !nav.canStand(x + dx / 2, z + dz / 2, 0.01)) continue
           const step = Math.abs(b.y - from)
           if (step > worst) {
             worst = step

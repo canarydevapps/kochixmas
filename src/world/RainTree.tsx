@@ -20,7 +20,7 @@ import {
 } from 'three'
 import { createRng } from './layout'
 import { CANOPY_RADIUS, TREE_HEIGHT, buildShellGeometry } from './raintree/crown'
-import { buildFoliage, buildTwigs } from './raintree/foliage'
+import { LEAF_SEED, TREE_SEED, bakeFoliage, buildTwigs, planFoliage } from './raintree/foliage'
 import {
   FINIAL_MAST,
   FINIAL_RADIUS,
@@ -398,7 +398,14 @@ export default function RainTree({ night }: RainTreeProps) {
     // rig can no longer silently move the stars, and the leaves cannot move
     // the bulbs — which is what happened when all three drew from a single
     // sequence in file order.
-    const rig = buildLights(createRng(1886))
+    //
+    // The leaves are PLACED first and lit second, with the rig strung in
+    // between: the bulbs sit on the leaves, and the leaves bake the bulbs.
+    // Twigs before leaves: some of the leaf clusters hang off them.
+    const leafRng = createRng(LEAF_SEED)
+    const twigs = buildTwigs(leafRng)
+    const leafPlan = planFoliage(leafRng, twigs.twigs)
+    const rig = buildLights(createRng(TREE_SEED), leafPlan.surface)
 
     const geom = new BufferGeometry()
     geom.setAttribute('position', new BufferAttribute(rig.positions, 3))
@@ -423,12 +430,9 @@ export default function RainTree({ night }: RainTreeProps) {
     )
 
     // --- Leaves ------------------------------------------------------------
-    // Built after the bulbs, because every leaf vertex bakes how much bulb
-    // light reaches it. Twigs first: some of the leaf clusters hang off them.
-    // Its own random stream, deliberately — see above.
-    const leafRng = createRng(1886 ^ 0x1eaf)
-    const twigs = buildTwigs(leafRng)
-    const foliage = buildFoliage(leafRng, rig.canopyBulbs, twigs.twigs)
+    // Lit after the bulbs are strung, because every leaf vertex bakes how much
+    // bulb light reaches it. The leaf stream then goes on to draw the atlas.
+    const foliage = bakeFoliage(leafPlan, rig.canopyBulbs)
     const atlas = buildLeafAtlas(leafRng)
 
     const sharedUniforms = {
@@ -535,7 +539,7 @@ export default function RainTree({ night }: RainTreeProps) {
     // Third stream. These used to take whatever the light rig had left the
     // shared sequence on, which made every star and bell in the tree a hostage
     // to the bulb count; pinning them here is what lets the rig be tuned.
-    const hung = buildHangers(createRng(1886 ^ 0x57a5), foliage)
+    const hung = buildHangers(createRng(TREE_SEED ^ 0x57a5), foliage)
 
     /**
      * Paper, lit like paper by day and from inside at night.

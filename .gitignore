@@ -28,3 +28,6 @@ dist-perf
 
 # Raw third-party source assets (converted copies live in public/people)
 assets-src/
+
+# Room server activity saves (resolution stars, wish-box slip times)
+server/data/

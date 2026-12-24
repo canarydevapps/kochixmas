@@ -31,7 +31,8 @@ import { createStageLightRig } from './stageLights'
 import type { LightingPreset, PerformerRole } from './programme'
 
 /**
- * The main stage at the north-east end of the Parade Ground.
+ * The main stage, on Tree Side's open west ground facing the Pappanji — placed
+ * by `STAGE_SITE` / `STAGE_SITE_YAW` in `site.ts`, the one place to move it.
  *
  * Sized like a real touring stage rather than a plinth: a 12 m × 6 m deck at
  * 1.4 m, four lattice towers carrying a roof at 10.4 m, a 7 × 4 m LED wall
@@ -40,11 +41,9 @@ import type { LightingPreset, PerformerRole } from './programme'
  * on the centre line, and the cable, cases and stairs that make a stage look
  * worked rather than modelled.
  *
- * TALLEST POINT: 10.4 m at the roof apex, 1.67 km from the rain tree at Veli
- * Ground — no canopy interaction at all. Everything here is anchored to
- * `STAGE_POSITION`, which is derived from the real Parade Ground outline in
- * `audienceZones.ts`, so it moves with the surveyed geometry and never from a
- * hardcoded guess.
+ * TALLEST POINT: 10.4 m at the roof apex, 67 m from the rain tree's trunk and
+ * well outside its 34.6 m crown — no canopy interaction at all. Deck size and
+ * height come from `audienceZones.ts`; the position does not (see site.ts).
  *
  * Local frame: origin at the deck centre on the ground, +Z downstage toward
  * the crowd, +Y up. The group is placed and rotated into world space once.

@@ -56,6 +56,7 @@ import {
   surfaceNormal,
   tailReach,
 } from './crown'
+import { createRng } from '../layout'
 import { MASS_TILES, TUFT_TILES } from './leafTexture'
 
 /**
@@ -117,8 +118,15 @@ const BILLOW_DEPTH = 0.13
 
 /** Metres over which one bulb still noticeably lights a leaf. */
 const GLOW_RADIUS = 3.6
-/** Higher saturates the glow sooner; tuned so strand structure stays visible. */
-const GLOW_GAIN = 0.13
+/**
+ * Higher saturates the glow sooner; tuned so strand structure stays visible.
+ *
+ * It was 0.13 while the bulbs stood a metre or more off the leaves. They lie
+ * on them now, so each leaf has several times the light within reach, and at
+ * the old gain four fifths of the crown baked to full gold with no structure
+ * left in it. This puts the mean back where it was before the rig moved.
+ */
+const GLOW_GAIN = 0.045
 
 /**
  * The far field, and the fix for the one view nobody had checked.
@@ -293,7 +301,7 @@ export function buildTwigs(rng: () => number): TwigBuild {
   return { geometry, twigs, triangles: indices.length / 3 }
 }
 
-type Placement = {
+export type Placement = {
   centre: Vector3
   normal: Vector3
   /** What the card is shaded by: the billow it sits on, not its own flat face. */
@@ -371,6 +379,258 @@ export type FoliageBuild = {
 }
 
 /* -------------------------------------------------------------------------
+ * The outside of what was built
+ * ---------------------------------------------------------------------- */
+
+/** Cells each way across the direction grid of `LeafSurface.reach`. */
+export const SURFACE_GRID = 192
+/** Bearings the rim is measured at. */
+export const EDGE_BINS = 720
+/**
+ * Metres between the samples taken across a card.
+ *
+ * Under half the smallest footprint a direction cell has on the crown's skin
+ * (about 0.24 m, part way up the dome), so no cell a skin card reaches into
+ * goes unsampled. `reachAlong` answers from one cell alone, and that is only
+ * honest if the cell has seen everything in it.
+ */
+const SURFACE_STEP = 0.12
+/** The furthest below the leaves around it that a string may dip, metres. */
+const SURFACE_SAG = 1.2
+/** How near a cell boundary, in cells, a lookup also reads the cell beyond. */
+const SURFACE_MARGIN = 0.35
+
+/**
+ * The outside of the leaves as they were placed, for stringing lights on.
+ *
+ * The light rig used to be drawn on the crown's ideal surface and the leaves
+ * kept a few percent inside it. That left the wires arcing two metres over
+ * the top leaf and the curtains hanging four to seven metres outside the last
+ * one: a cage round the tree rather than lights in it. This is the measurement
+ * that lets the rig be laid on the leaves instead.
+ *
+ * Two views of the same cards:
+ *
+ *  - `reach`: for every direction out of the crown's anchor, how far the
+ *    furthest leaf card in that direction is. A bulb put just past that, on
+ *    that ray, is on the crown's skin and has nothing green outside it. The
+ *    directions are a stereographic grid — the upper hemisphere flattened onto
+ *    a disc — so the cells stay a foot or so across from the apex to the rim
+ *    instead of pinching to nothing at the top as rings of azimuth would.
+ *  - `edge`: at every bearing, how far out the widest leaf is and how high.
+ *    That is the lip of the crown, and a curtain hung just outside it hangs
+ *    clear of every leaf below.
+ */
+export type LeafSurface = {
+  /** Metres from the anchor to the furthest card, per direction cell; 0 = none. */
+  reach: Float32Array
+  /**
+   * Which card quads each direction cell sees, as a compressed list: cell `c`
+   * owns `cellQuads[cellStart[c] .. cellStart[c + 1])`. The cell's `reach` is
+   * its highest point; a bulb wants the leaf on its own ray, which on the
+   * flank of a card can be a foot lower, so the cards themselves are kept.
+   */
+  cellStart: Uint32Array
+  cellQuads: Uint32Array
+  /** Every quad as a corner and its two edges: nine numbers each. */
+  quads: Float32Array
+  /** Horizontal radius of the widest leaf at each bearing; 0 = none. */
+  edge: Float32Array
+  /** Height of that widest leaf. */
+  edgeY: Float32Array
+}
+
+export type FoliagePlan = {
+  placements: Placement[]
+  groups: number[]
+  surface: LeafSurface
+}
+
+function surfaceCell(dx: number, dy: number, dz: number) {
+  const k = (SURFACE_GRID * 0.5) / (1 + dy)
+  const ix = Math.min(SURFACE_GRID - 1, Math.max(0, Math.floor(dx * k + SURFACE_GRID * 0.5)))
+  const iz = Math.min(SURFACE_GRID - 1, Math.max(0, Math.floor(dz * k + SURFACE_GRID * 0.5)))
+  return iz * SURFACE_GRID + ix
+}
+
+function measureSurface(placements: Placement[]): LeafSurface {
+  const reach = new Float32Array(SURFACE_GRID * SURFACE_GRID)
+  const edge = new Float32Array(EDGE_BINS)
+  const edgeY = new Float32Array(EDGE_BINS)
+  const quads = new Float32Array(placements.length * 2 * 9)
+  // (cell, quad) pairs as they are found; the same quad is not listed twice
+  // running in one cell, which is all the de-duplication the lookup needs.
+  const seenIn = new Int32Array(SURFACE_GRID * SURFACE_GRID).fill(-1)
+  const pairCell: number[] = []
+  const pairQuad: number[] = []
+  let quadId = -1
+  for (const p of placements) {
+    for (let quad = 0; quad < 2; quad++) {
+      const other = quad === 0 ? p.axisY : p.normal
+      const size = quad === 0 ? 1 : CROSS
+      const halfA = p.halfA * size
+      const halfB = p.halfB * size
+      quadId++
+      const q = quadId * 9
+      quads[q] = p.centre.x - p.axisX.x * halfA - other.x * halfB
+      quads[q + 1] = p.centre.y - p.axisX.y * halfA - other.y * halfB
+      quads[q + 2] = p.centre.z - p.axisX.z * halfA - other.z * halfB
+      quads[q + 3] = p.axisX.x * halfA * 2
+      quads[q + 4] = p.axisX.y * halfA * 2
+      quads[q + 5] = p.axisX.z * halfA * 2
+      quads[q + 6] = other.x * halfB * 2
+      quads[q + 7] = other.y * halfB * 2
+      quads[q + 8] = other.z * halfB * 2
+      // The whole rectangle, corners and all: this is a bound, and a bound
+      // that trusted the tiles to be round would be wrong by a leaf.
+      const na = Math.max(1, Math.ceil((halfA * 2) / SURFACE_STEP))
+      const nb = Math.max(1, Math.ceil((halfB * 2) / SURFACE_STEP))
+      for (let a = 0; a <= na; a++) {
+        const fa = ((a / na) * 2 - 1) * halfA
+        for (let b = 0; b <= nb; b++) {
+          const fb = ((b / nb) * 2 - 1) * halfB
+          const x = p.centre.x + p.axisX.x * fa + other.x * fb
+          const y = p.centre.y + p.axisX.y * fa + other.y * fb
+          const z = p.centre.z + p.axisX.z * fa + other.z * fb
+          const ry = y - CANOPY_ANCHOR_Y
+          const distance = Math.sqrt(x * x + ry * ry + z * z)
+          if (ry > 0 && distance > 1e-6) {
+            const cell = surfaceCell(x / distance, ry / distance, z / distance)
+            if (distance > reach[cell]) reach[cell] = distance
+            if (seenIn[cell] !== quadId) {
+              seenIn[cell] = quadId
+              pairCell.push(cell)
+              pairQuad.push(quadId)
+            }
+          }
+          const spread = Math.sqrt(x * x + z * z)
+          if (spread > 18) {
+            const bin =
+              Math.floor(((Math.atan2(z, x) + Math.PI) / (Math.PI * 2)) * EDGE_BINS) % EDGE_BINS
+            if (spread > edge[bin]) {
+              edge[bin] = spread
+              edgeY[bin] = y
+            }
+          }
+        }
+      }
+    }
+  }
+  // Counting sort of the pairs into one list per cell.
+  const cellStart = new Uint32Array(SURFACE_GRID * SURFACE_GRID + 1)
+  for (let i = 0; i < pairCell.length; i++) cellStart[pairCell[i] + 1]++
+  for (let c = 0; c < SURFACE_GRID * SURFACE_GRID; c++) cellStart[c + 1] += cellStart[c]
+  const cellQuads = new Uint32Array(pairCell.length)
+  const fill = cellStart.slice(0, SURFACE_GRID * SURFACE_GRID)
+  for (let i = 0; i < pairCell.length; i++) cellQuads[fill[pairCell[i]]++] = pairQuad[i]
+
+  return { reach, cellStart, cellQuads, quads, edge, edgeY }
+}
+
+/**
+ * How far the leaves reach along a unit direction out of the crown's anchor.
+ *
+ * The furthest card the ray itself passes through, found among the cards its
+ * own direction cell sees: not the cell's highest point, or a bulb on the
+ * flank of a billow would be lifted to the height of the crown a foot away
+ * and float. Where the cell is empty — a hole in the skin —
+ * it looks further afield, so a string crosses the gap at the height of the
+ * leaves either side of it. 0 only where there is no crown at all.
+ */
+export function reachAlong(surface: LeafSurface, dx: number, dy: number, dz: number) {
+  const k = (SURFACE_GRID * 0.5) / (1 + dy)
+  const gx = dx * k + SURFACE_GRID * 0.5
+  const gz = dz * k + SURFACE_GRID * 0.5
+  const cx = Math.floor(gx)
+  const cz = Math.floor(gz)
+  // Its own cell, and whichever neighbours it is within a third of a cell of:
+  // the cards were sampled at points, so a corner can poke that far into a
+  // cell without having left a sample in it.
+  //
+  // In those cells, the furthest card this very ray passes through. Only if
+  // it threads between all of them does the cell's own highest point stand in.
+  const { quads, cellStart, cellQuads } = surface
+  let near = 0
+  let exact = 0
+  let seen = -1
+  for (let oz = -1; oz <= 1; oz += 2) {
+    const iz = Math.floor(gz + oz * SURFACE_MARGIN)
+    if (iz < 0 || iz >= SURFACE_GRID) continue
+    for (let ox = -1; ox <= 1; ox += 2) {
+      const ix = Math.floor(gx + ox * SURFACE_MARGIN)
+      if (ix < 0 || ix >= SURFACE_GRID) continue
+      const cell = iz * SURFACE_GRID + ix
+      if (cell === seen) continue
+      seen = cell
+      const value = surface.reach[cell]
+      if (value > near) near = value
+      for (let n = cellStart[cell]; n < cellStart[cell + 1]; n++) {
+        const q = cellQuads[n] * 9
+        const ex = quads[q + 3]
+        const ey = quads[q + 4]
+        const ez = quads[q + 5]
+        const fx = quads[q + 6]
+        const fy = quads[q + 7]
+        const fz = quads[q + 8]
+        const nx = ey * fz - ez * fy
+        const ny = ez * fx - ex * fz
+        const nz = ex * fy - ey * fx
+        const along = nx * dx + ny * dy + nz * dz
+        if (along > -1e-9 && along < 1e-9) continue
+        const ox0 = quads[q]
+        const oy0 = quads[q + 1] - CANOPY_ANCHOR_Y
+        const oz0 = quads[q + 2]
+        const t = (nx * ox0 + ny * oy0 + nz * oz0) / along
+        if (t <= exact) continue
+        const hx = dx * t - ox0
+        const hy = dy * t - oy0
+        const hz = dz * t - oz0
+        // A few centimetres of margin round the card, for the sprite's sake.
+        const a = (hx * ex + hy * ey + hz * ez) / (ex * ex + ey * ey + ez * ez)
+        if (a < -0.03 || a > 1.03) continue
+        const b = (hx * fx + hy * fy + hz * fz) / (fx * fx + fy * fy + fz * fz)
+        if (b < -0.03 || b > 1.03) continue
+        exact = t
+      }
+    }
+  }
+  // A ray that slips between the skin's cards meets one deep inside the
+  // crown instead. A bulb is strung across such a gap, not dropped down it.
+  if (exact > 0) return Math.max(exact, near - SURFACE_SAG)
+  if (near > 0) return near
+  for (let ring = 1; ring <= 8; ring++) {
+    let best = 0
+    for (let oz = -ring; oz <= ring; oz++) {
+      const iz = cz + oz
+      if (iz < 0 || iz >= SURFACE_GRID) continue
+      for (let ox = -ring; ox <= ring; ox++) {
+        const ix = cx + ox
+        if (ix < 0 || ix >= SURFACE_GRID) continue
+        const value = surface.reach[iz * SURFACE_GRID + ix]
+        if (value > best) best = value
+      }
+    }
+    if (best > 0) return best
+  }
+  return 0
+}
+
+/** The lip of the crown at a bearing: its widest leaf within a bin either way. */
+export function lipAt(surface: LeafSurface, bearing: number, out = { radius: 0, y: 0 }) {
+  const centre = Math.floor(((bearing + Math.PI) / (Math.PI * 2)) * EDGE_BINS)
+  out.radius = 0
+  out.y = 0
+  for (let o = -1; o <= 1; o++) {
+    const bin = (((centre + o) % EDGE_BINS) + EDGE_BINS) % EDGE_BINS
+    if (surface.edge[bin] > out.radius) {
+      out.radius = surface.edge[bin]
+      out.y = surface.edgeY[bin]
+    }
+  }
+  return out
+}
+
+/* -------------------------------------------------------------------------
  * The underside of what was built
  * ---------------------------------------------------------------------- */
 
@@ -403,6 +663,67 @@ export function floorCell(x: number, z: number) {
   const size = FLOOR_HALF * 2
   if (ix < 0 || iz < 0 || ix >= size || iz >= size) return -1
   return iz * size + ix
+}
+
+function measureFloor(placements: Placement[]): LeafFloor {
+  const cells = FLOOR_HALF * 2 * (FLOOR_HALF * 2)
+  const floor: LeafFloor = {
+    low: new Float32Array(cells).fill(Infinity),
+    high: new Float32Array(cells).fill(-Infinity),
+  }
+  for (const p of placements) {
+    for (let quad = 0; quad < 2; quad++) {
+      const other = quad === 0 ? p.axisY : p.normal
+      const size = quad === 0 ? 1 : CROSS
+      // Only the disc inscribed in the quad is sampled: the tiles are round,
+      // so the corners of a card are empty air and must not count as
+      // something to hang clear of.
+      for (let a = -3; a <= 3; a++) {
+        for (let b = -3; b <= 3; b++) {
+          if (a * a + b * b > 9) continue
+          const fa = (a / 3) * 0.94 * p.halfA * size
+          const fb = (b / 3) * 0.94 * p.halfB * size
+          const cell = floorCell(
+            p.centre.x + p.axisX.x * fa + other.x * fb,
+            p.centre.z + p.axisX.z * fa + other.z * fb,
+          )
+          if (cell < 0) continue
+          const y = p.centre.y + p.axisX.y * fa + other.y * fb
+          if (y < floor.low[cell]) floor.low[cell] = y
+          if (y > floor.high[cell]) floor.high[cell] = y
+        }
+      }
+    }
+  }
+  return floor
+}
+
+/** Seeds of the one rain tree in the world: its lights, and its leaves. */
+export const TREE_SEED = 1886
+export const LEAF_SEED = TREE_SEED ^ 0x1eaf
+
+/** The floor of the tree most recently built, or of the world's own tree. */
+let builtFloor: LeafFloor | null = null
+
+/**
+ * Height of the lowest leaf over a point on the ground, in the tree's own
+ * frame (trunk at the origin), or NaN where there is no leaf overhead.
+ *
+ * For anything outside this folder that wants to hang something in the tree:
+ * it reads the same measured floor the stars and bells are hung from. Free
+ * once the tree has been built. Asked before that, it places the world's tree
+ * once (leaves only, no lighting) and keeps the result.
+ */
+export function leafFloorAt(x: number, z: number) {
+  if (!builtFloor) {
+    const rng = createRng(LEAF_SEED)
+    const twigs = buildTwigs(rng)
+    builtFloor = measureFloor(planFoliage(rng, twigs.twigs).placements)
+  }
+  const cell = floorCell(x, z)
+  if (cell < 0) return NaN
+  const low = builtFloor.low[cell]
+  return low === Infinity ? NaN : low
 }
 
 /** Lowest leaf within `reach` metres of a plan position. */
@@ -572,6 +893,20 @@ type Ask = {
  * nowhere near the leaves.
  */
 export function buildFoliage(rng: () => number, bulbs: Float32Array, twigs: Twig[]): FoliageBuild {
+  return bakeFoliage(planFoliage(rng, twigs), bulbs)
+}
+
+/**
+ * Where every leaf card goes, before anything is lit.
+ *
+ * The build is in two halves because the lights and the leaves each need the
+ * other. The leaves bake the glow of the bulbs near them, so they need the
+ * bulbs; and the bulbs are strung ON the leaves, so they need to know where
+ * the leaves are. This half draws every random number the foliage uses and
+ * measures the outside of what it placed; `buildLights` strings the rig on
+ * that; `bakeFoliage` then lights the cards from the rig.
+ */
+export function planFoliage(rng: () => number, twigs: Twig[]): FoliagePlan {
   const placements: Placement[] = []
   const groups = [0, 0, 0, 0, 0]
 
@@ -883,7 +1218,12 @@ export function buildFoliage(rng: () => number, bulbs: Float32Array, twigs: Twig
   // Outside first. See `FoliageBuild.indexFromInside`.
   placements.sort((a, b) => b.scale - a.scale)
 
-  return assemble(placements, groups, bulbs)
+  return { placements, groups, surface: measureSurface(placements) }
+}
+
+/** Light the planned cards from the rig's bulbs, and build the geometry. */
+export function bakeFoliage(plan: FoliagePlan, bulbs: Float32Array): FoliageBuild {
+  return assemble(plan.placements, plan.groups, bulbs)
 }
 
 /**
@@ -930,11 +1270,8 @@ function assemble(placements: Placement[], groups: number[], bulbs: Float32Array
   const grid = buildBulbGrid(bulbs, GLOW_RADIUS)
 
   const cards = new Float32Array(count * 5)
-  const cells = FLOOR_HALF * 2 * (FLOOR_HALF * 2)
-  const floor: LeafFloor = {
-    low: new Float32Array(cells).fill(Infinity),
-    high: new Float32Array(cells).fill(-Infinity),
-  }
+  const floor = measureFloor(placements)
+  builtFloor = floor
 
   // Every FAR_STRIDE'th bulb, as a flat xyz list, for the far-field pass.
   const far: number[] = []
@@ -989,23 +1326,6 @@ function assemble(placements: Placement[], groups: number[], bulbs: Float32Array
       const axisX = p.axisX
       const axisY = quad === 0 ? p.axisY : p.normal
       const size = quad === 0 ? 1 : CROSS
-
-      // Where this quad's leaves are, into the floor. Only the disc inscribed
-      // in the quad is sampled: the tiles are round, so the corners of a card
-      // are empty air and must not count as something to hang clear of.
-      for (let a = -3; a <= 3; a++) {
-        for (let b = -3; b <= 3; b++) {
-          if (a * a + b * b > 9) continue
-          vertex
-            .copy(p.centre)
-            .addScaledVector(axisX, (a / 3) * 0.94 * p.halfA * size)
-            .addScaledVector(axisY, (b / 3) * 0.94 * p.halfB * size)
-          const cell = floorCell(vertex.x, vertex.z)
-          if (cell < 0) continue
-          if (vertex.y < floor.low[cell]) floor.low[cell] = vertex.y
-          if (vertex.y > floor.high[cell]) floor.high[cell] = vertex.y
-        }
-      }
 
       for (let corner = 0; corner < 4; corner++) {
         const sx = corner === 0 || corner === 3 ? -1 : 1

@@ -1,0 +1,76 @@
+/* The star hunt HUD's few animations. Everything else is Tailwind. */
+
+@keyframes starhunt-toast {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  10% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.starhunt-toast {
+  animation: starhunt-toast var(--starhunt-life, 2.6s) ease-out both;
+}
+
+@keyframes starhunt-bump {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.starhunt-bump {
+  animation: starhunt-bump 0.45s ease-out;
+}
+
+@keyframes starhunt-ray {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--angle)) translateY(0) scale(0.4);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--angle)) translateY(calc(-1 * var(--reach, 90px))) scale(1);
+  }
+}
+
+.starhunt-ray {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: -6px 0 0 -6px;
+  width: 12px;
+  height: 12px;
+  animation: starhunt-ray 1.4s cubic-bezier(0.2, 0.7, 0.3, 1) var(--delay, 0s) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .starhunt-toast {
+    animation-name: none;
+  }
+  .starhunt-bump {
+    animation: none;
+  }
+  .starhunt-ray {
+    display: none;
+  }
+}

@@ -15,6 +15,7 @@
 import type { Group } from 'three'
 import type { People } from './assets'
 import { ClipBlend, gaitRate } from './clipBlend'
+import { LOCAL_BODY, noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
 
 /** The states the controller reports. Kept as a string so this file does not
@@ -109,7 +110,12 @@ export class RealPlayer {
     delta: number,
   ): void {
     const avatar = this.people.avatars[this.avatarIndex]
-    const next = avatar.clips.get(CLIP_OF[motion]) ?? avatar.clips.get('idle')
+    // Standing still, the idle can be swapped (holding food): handBone.ts.
+    const stand = motion === 'idle' ? standClipFor(LOCAL_BODY) : null
+    const next =
+      (stand !== null ? avatar.clips.get(stand) : undefined) ??
+      avatar.clips.get(CLIP_OF[motion]) ??
+      avatar.clips.get('idle')
     if (!next) return
     const scale = height / avatar.height
 
@@ -124,6 +130,9 @@ export class RealPlayer {
     // Slot 0: this crowd was built from the one avatar.
     this.crowd.add(0, x, y, z, yaw, scale, playhead.rowA, playhead.rowB, playhead.blend)
     this.crowd.end()
+    // For anything held in the hand: handBone.ts.
+    const p = playhead
+    noteBody(LOCAL_BODY, avatar, this.crowd.group, x, y, z, yaw, scale, p.rowA, p.rowB, p.blend)
   }
 
   dispose(): void {

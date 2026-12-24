@@ -55,6 +55,16 @@ export const MSG = {
   KEEPALIVE: 'k',
   ERROR: 'e',
   VOICE: 'v',
+  /** Preset greeting card; see the GREET_* block below. */
+  GREET: 'g',
+  /** Dance-off frame {t:'d', p}; inner shapes in src/world/dancegame/wire.ts. */
+  DANCE: 'd',
+  /** Sky lantern released; see src/world/lanterns/wire.ts. No text, ever. */
+  LANTERN: 'sl',
+  /** What a player holds from a food stall; see the FOOD block at the end. */
+  FOOD: 'fd',
+  /** Group photo countdown; routed raw in useRoom, see src/world/photospots/wire.ts. */
+  GROUP_PHOTO: 'ph',
 } as const
 
 /** A const object rather than an enum: the project's tsconfig sets
@@ -145,6 +155,8 @@ export type PlayerRecord = {
   z: number
   yaw: number
   state: PlayerState
+  /** What they hold from a food stall, if anything (`fd`). */
+  food?: FoodId | null
 }
 
 /** One row of a snapshot: [id, xDecimetres, zDecimetres, yawDegrees, state] */
@@ -178,6 +190,11 @@ export type ServerMessage =
   | { kind: 'pong'; clientTime: number; serverTime: number }
   | { kind: 'error'; code: string; text: string }
   | { kind: 'voice'; signal: VoiceSignal }
+  | GreetMessage
+  /** Dance-off; `payload` is validated by src/world/dancegame/wire.ts. */
+  | { kind: 'dance'; payload: Record<string, unknown> }
+  /** Somebody now holds `item` from a food stall, or nothing (null). */
+  | { kind: 'food'; id: string; item: FoodId | null }
 
 // ---------------------------------------------------------------------------
 // Quantisation
@@ -282,6 +299,57 @@ export function encodeVoice(signal: VoiceSignal): string {
   return JSON.stringify({ t: MSG.VOICE, p: signal })
 }
 
+/** Wraps a dance-off frame (src/world/dancegame/wire.ts) for the server. */
+export function encodeDance(payload: object): string {
+  return JSON.stringify({ t: MSG.DANCE, p: payload })
+}
+
+// ---------------------------------------------------------------------------
+// Greetings ('g'). KEEP IN LOCKSTEP with the GREET block in server/protocol.mjs.
+// Only a preset INDEX travels, never text. Presets: src/world/greetings/presets.ts
+// ---------------------------------------------------------------------------
+
+export const GREET_PRESET_COUNT = 8
+export const GREET_SENDER_COOLDOWN_MS = 5000
+export const GREET_PAIR_LIMIT = 3
+export const GREET_PAIR_WINDOW_MS = 60_000
+export const GREET_INBOX_LIMIT = 10
+export const GREET_INBOX_WINDOW_MS = 60_000
+export const GREET_MAX_DISTANCE_M = 8
+export const GREET_SPARK_RADIUS_M = 30
+
+/**
+ * A greeting frame from the server:
+ *   - `code` set: you were greeted by `from`;
+ *   - `code` null, `from` set: someone near you greeted someone (sparkle only);
+ *   - `refused` set: your own greeting was refused ('wait' | 'far' | 'away').
+ */
+export type GreetMessage = {
+  kind: 'greet'
+  from: string | null
+  code: number | null
+  refused: string | null
+}
+
+export function encodeGreet(to: string, code: number): string {
+  return JSON.stringify({ t: MSG.GREET, o: to, c: code })
+}
+
+function decodeGreet(raw: Record<string, unknown>): GreetMessage | null {
+  if (typeof raw.x === 'string') {
+    return { kind: 'greet', from: null, code: null, refused: raw.x.slice(0, 16) }
+  }
+  if (typeof raw.f !== 'string' || raw.f.length === 0) return null
+  const code =
+    typeof raw.c === 'number' && Number.isInteger(raw.c) && raw.c >= 0 && raw.c < GREET_PRESET_COUNT
+      ? raw.c
+      : null
+  // A frame carrying a code this build does not know is dropped whole, rather
+  // than shown as a sparkle that pretends nothing was said.
+  if (raw.c !== undefined && code === null) return null
+  return { kind: 'greet', from: raw.f, code, refused: null }
+}
+
 // ---------------------------------------------------------------------------
 // Decoding (server -> client)
 // ---------------------------------------------------------------------------
@@ -325,6 +393,7 @@ function asPlayerRecord(value: unknown): PlayerRecord | null {
     name: typeof raw.n === 'string' ? sanitizeName(raw.n) : 'guest',
     appearance: asAppearance(raw.a),
     person: asPersonId(raw.f),
+    food: asFoodId(raw.fd),
     x: dequantPos(asNumber(raw.x)),
     z: dequantPos(asNumber(raw.z)),
     yaw: dequantYaw(asNumber(raw.y)),
@@ -402,10 +471,18 @@ export function decodeServerMessage(data: string): ServerMessage | null {
       if (!Number.isFinite(raw.c) || !Number.isFinite(raw.n)) return null
       return { kind: 'pong', clientTime: raw.c, serverTime: raw.n }
     }
+    case MSG.GREET:
+      return decodeGreet(raw)
     case MSG.VOICE: {
       const signal = asRecord(raw.p)
       return signal === null ? null : { kind: 'voice', signal }
     }
+    case MSG.DANCE: {
+      const payload = asRecord(raw.p)
+      return payload === null ? null : { kind: 'dance', payload }
+    }
+    case MSG.FOOD:
+      return decodeFood(raw)
     case MSG.ERROR: {
       return {
         kind: 'error',
@@ -417,4 +494,46 @@ export function decodeServerMessage(data: string): ServerMessage | null {
       // Unknown type from a newer server: ignore rather than disconnect.
       return null
   }
+}
+
+// ---------------------------------------------------------------------------
+// Food ('fd'). KEEP IN LOCKSTEP with the FOOD block in server/protocol.mjs.
+// Only an id from FOOD_IDS travels. Names, prices and models:
+// src/world/food/menu.ts.
+// ---------------------------------------------------------------------------
+
+export const FOOD_IDS = [
+  'chai',
+  'sulaimani',
+  'parippu-vada',
+  'pazham-pori',
+  'unniyappam',
+  'kappa-meen',
+  'biryani',
+  'corn',
+  'icecream',
+  'kulfi',
+  'cottoncandy',
+] as const
+
+export type FoodId = (typeof FOOD_IDS)[number]
+
+const KNOWN_FOOD_IDS: ReadonlySet<string> = new Set(FOOD_IDS)
+
+/** Narrows anything at all to a known food id, or null. */
+export function asFoodId(value: unknown): FoodId | null {
+  return typeof value === 'string' && KNOWN_FOOD_IDS.has(value) ? (value as FoodId) : null
+}
+
+/** What I hold now, or nothing. An unknown id is sent as nothing. */
+export function encodeFood(item: string | null): string {
+  const food = asFoodId(item)
+  return JSON.stringify(food === null ? { t: MSG.FOOD } : { t: MSG.FOOD, h: food })
+}
+
+function decodeFood(raw: Record<string, unknown>): ServerMessage | null {
+  if (typeof raw.i !== 'string' || raw.i.length === 0 || raw.i.length > 64) return null
+  // Absent is "nothing in hand"; present but unknown (a newer build's menu) is
+  // drawn as nothing rather than guessed at.
+  return { kind: 'food', id: raw.i, item: asFoodId(raw.h) }
 }

@@ -45,6 +45,9 @@ import { addAfterEffect, useThree } from '@react-three/fiber'
 import { useEffect, useRef, useState } from 'react'
 import type { Camera, PerspectiveCamera, Scene, WebGLRenderer } from 'three'
 
+import { groupShot } from '../photospots/groupShot'
+import { createShotPose, solveGroupShot } from '../photospots/shot'
+import { PHOTO_SPOTS } from '../photospots/sites'
 import { socialBus } from './bus'
 import {
   aspectRatioFor,
@@ -94,6 +97,8 @@ export default function PhotoModeRig({
   const solved = useRef({ posX: 0, posY: 0, posZ: 0, aimX: 0, aimY: 0, aimZ: 0 })
   /** Saved so the third-person camera is handed back exactly as it was found. */
   const saved = useRef<{ fov: number } | null>(null)
+  /** The group photo's camera, solved into this every frame it is in use. */
+  const shot = useRef(createShotPose())
 
   // ---- The camera, placed as the last word before anything is drawn.
   useEffect(() => {
@@ -135,6 +140,34 @@ export default function PhotoModeRig({
         return
       }
       if (!isPerspective(camera)) return
+
+      /*
+       * A group photo (world/photospots) borrows photo mode for its hidden HUD
+       * and this shutter, but not the orbit: the camera stands where the spot
+       * says, in front of the frame stand, looking back at the group. Any drag
+       * or wheel input in the meantime is swallowed rather than saved up for
+       * the orbit to replay afterwards.
+       */
+      const groupSpot = groupShot.spot >= 0 ? PHOTO_SPOTS[groupShot.spot] : undefined
+      if (groupSpot !== undefined) {
+        if (saved.current === null) saved.current = { fov: camera.fov }
+        socialBus.consumeNudges()
+        const pose = solveGroupShot(
+          groupSpot,
+          camera.aspect,
+          groundHeight?.(groupSpot.x, groupSpot.z) ?? 0,
+          shot.current,
+        )
+        camera.position.set(pose.posX, pose.posY, pose.posZ)
+        camera.up.set(0, 1, 0)
+        camera.lookAt(pose.aimX, pose.aimY, pose.aimZ)
+        if (camera.fov !== pose.fov) {
+          camera.fov = pose.fov
+          camera.updateProjectionMatrix()
+        }
+        camera.updateMatrixWorld(true)
+        return
+      }
 
       const self = getSelf()
       if (controls.resetRequested) {
@@ -253,6 +286,25 @@ function Shutter({ brand, venue }: { brand: string; venue: string }) {
   useEffect(() => {
     return addAfterEffect(() => {
       const controls = socialBus.photo
+
+      // A group photo: fire once, when the camera has held the group for a
+      // moment, and hand the picture over instead of downloading it — the
+      // preview offers Save and Share. Enter in the meantime is ignored.
+      if (groupShot.spot >= 0) {
+        controls.captureRequested = false
+        if (groupShot.fired || performance.now() < groupShot.captureAt) return
+        groupShot.fired = true
+        const picture = captureCanvas(gl.domElement, {
+          ratio: 0,
+          caption: groupShot.caption,
+          brand: groupShot.brand,
+          maxEdge: groupShot.maxEdge,
+        })
+        socialBus.emit({ kind: 'photo-captured', ok: picture !== null })
+        groupShot.onCaptured?.(picture)
+        return
+      }
+
       if (!controls.captureRequested) return
       controls.captureRequested = false
 

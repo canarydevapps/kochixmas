@@ -142,8 +142,11 @@ describe('it towers over the bridge railings', () => {
   const hatTopY = mountY + EFFIGY_HEIGHT
 
   it('clears the railing by thirty metres', () => {
-    expect(railTopY).toBeCloseTo(1.12, 2)
-    expect(hatTopY - railTopY).toBeGreaterThan(28)
+    // Deck 4.5 m above the promenade (30 risers) plus the 1.05 m handrail.
+    expect(railTopY).toBeCloseTo(5.55, 2)
+    // 26.1 m since the bridge deck was raised 0.9 m for a boat opening (it was
+    // ~27 over the researched 3.6 m deck and 28+ over the old flush one).
+    expect(hatTopY - railTopY).toBeGreaterThan(25)
   })
 
   it('clears it by more than twice what the old figure did', () => {

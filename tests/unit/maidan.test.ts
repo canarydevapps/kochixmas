@@ -60,6 +60,7 @@ import type { Solid } from '../../src/world/navigation'
 import type { Barrier } from '../../src/world/navigation/walkable'
 import { veliBarriers, veliExtraWays } from '../../src/world/navigation/veliSite'
 import { WALKWAY } from '../../src/world/marine/composition'
+import { STALL_GAME_BOOTHS } from '../../src/world/navigation/festivalSolids'
 import { bakeGroundField, sampleField } from '../../src/world/detail/groundField'
 import {
   FAR_LANE_PROMENADE_Z,
@@ -270,6 +271,15 @@ describe('the old park area is fully clear and walkable', () => {
      */
     const orphans = blocked.filter((s) => {
       if (insideFrontage(s.x, s.z, 0.45)) return false
+      // Or one of the two stall-game booths, which stand in a gap of the food
+      // frontage on purpose (src/world/stallgames) and are solid.
+      if (
+        STALL_GAME_BOOTHS.some(
+          (b) => s.x >= b.minX - 0.6 && s.x <= b.maxX + 0.6 && s.z >= b.minZ - 0.6 && s.z <= b.maxZ + 0.6,
+        )
+      ) {
+        return false
+      }
       // Or something standing on the promenade whose footprint reaches in.
       const near = nav.solidsNear(s.x, s.z, 1.4)
       return !near.some((solid) => {

@@ -49,13 +49,14 @@
  *     65 m north of the rain tree. The water is behind it and the firework
  *     barges are on that water, so the burn and the show are in the same shot.
  *     It is clear of the park's west fence (31 m) and of the stall ring (46 m).
- *   * The **stage** is 68 m west of the effigy, facing it down the open ground,
- *     so the crowd between them faces the LED wall for the countdown and the
- *     effigy for the burn without anybody having to walk anywhere. It is 42 m
- *     north of the DJ's dance floor and 60 m from the rig, which is far enough
- *     that the two are separate stages and close enough that you can hear the
- *     main stage from the floor.
+ *   * The **stage** is 103 m south-west of the effigy on Tree Side's open west
+ *     ground, facing it, so the crowd between them faces the LED wall for the
+ *     countdown and the effigy for the burn without anybody having to walk
+ *     anywhere. (It used to be 68 m west of him on the old bank, which the
+ *     canal rebuild put under water — see `STAGE_SITE`.)
  */
+
+import { CHANNEL_SOUTH_BANK_Z } from '../marine/composition'
 
 /**
  * Veli Ground in the Veli frame — the point Scene.tsx's group offset maps onto
@@ -81,8 +82,26 @@ function fromTree(east: number, north: number): readonly [number, number] {
 /** Where the Pappanji stands: 6 m east, 65 m north of the tree, on the bank. */
 export const PAPPANJI_SITE: readonly [number, number] = fromTree(6, 65)
 
-/** Where the stage stands: 62 m west, 57 m north of the tree. */
-export const STAGE_SITE: readonly [number, number] = fromTree(-62, 57)
+/**
+ * Where the stage stands: 66 m west, 9 m south of the tree, on Tree Side's open
+ * west ground — world (-88, -82).
+ *
+ * MOVED 2026-12-24. It was at fromTree(-62, 57) = world (-84, -148), which was
+ * dry bank when the channel ran z -199..-173, but the canal rebuild (bd1abd5)
+ * re-cut `CHANNEL` to z -171..-145 and this line never moved with it, so the
+ * deck stood 3 m inside the water. Same deck, same look, same rule for its yaw
+ * (it still faces the effigy): only the spot changed.
+ *
+ * Why here: it is the one stretch of Tree Side with nothing on it. The stall
+ * ring stops at x = -42, the park and promenade are east of the tree, and the
+ * fence's west run is ~25 m behind the deck. Facing the Pappanji (103 m
+ * north-east) puts the audience box (`STAGE_AUDIENCE`, 38 m deep, 26 m wide)
+ * on open grass between the deck and the canal bank, so the crowd that watches
+ * the countdown on the LED wall turns round and has the effigy 60 m away over
+ * the water for the burn. `stageSite.test.ts` checks deck and audience against
+ * water, fence and every solid.
+ */
+export const STAGE_SITE: readonly [number, number] = fromTree(-66, -9)
 
 /**
  * The stage's yaw, solved so the deck faces the effigy rather than typed in.
@@ -116,6 +135,28 @@ export const STAGE_TO_EFFIGY: number = Math.hypot(
 )
 
 /**
+ * The standing room in front of the deck, in the stage's own frame: `near` to
+ * `far` metres downstage of the deck centre, `halfWidth` either side of the
+ * centre line. `near` is the crowd barrier (deck front 3 m + 2.5 m gap) and
+ * `far` the front-of-house tower (deck front + 40 m) — both from Stage.tsx —
+ * and the width is the barrier's 26 m run.
+ */
+export const STAGE_AUDIENCE = { near: 5.5, far: 43, halfWidth: 13 } as const
+
+/**
+ * A point in the stage's frame — `forward` metres downstage (toward the crowd),
+ * `lateral` metres along the deck's local +x — as WORLD metres. Same convention
+ * as the solid in `navigation/festivalSolids`: forward is (sin yaw, cos yaw),
+ * local +x is (cos yaw, -sin yaw).
+ */
+export function stageSiteToWorld(forward: number, lateral: number): readonly [number, number] {
+  const [x, z] = siteWorldPosition(STAGE_SITE)
+  const s = Math.sin(STAGE_SITE_YAW)
+  const c = Math.cos(STAGE_SITE_YAW)
+  return [x + forward * s + lateral * c, z + forward * c - lateral * s]
+}
+
+/**
  * A Veli-frame position as it lands in the WORLD, given Scene.tsx's current
  * mount. Only for checks and for reporting — nothing renders through it.
  */
@@ -129,11 +170,11 @@ export function siteWorldPosition(
 }
 
 /**
- * The channel's near bank, in world z. From `CHANNEL` in
- * `marine/composition.ts`: the water runs from z = -199 to z = -173, so -173 is
- * the south edge — the bank the effigy stands on.
+ * The channel's near (south, Tree Side) bank, in world z. Read from
+ * `marine/composition.ts` rather than typed: it was typed as -173, the old cut,
+ * and stayed there when the canal was re-cut to z -171..-145.
  */
-export const CHANNEL_BANK_Z = -173
+export const CHANNEL_BANK_Z = CHANNEL_SOUTH_BANK_Z
 
 /**
  * Where the small club-made effigies stand.
@@ -147,12 +188,17 @@ export const CHANNEL_BANK_Z = -173
  * would be standing on pavements that are not rendered, in a city that is not
  * rendered, mostly outside the fog.
  *
- * So these eight are placed by hand, on open ground around the festival, and
- * checked: clear of the water (the channel bank is at world z = -173), clear of
- * the fenced park (world x > 1.1, z -167.8 .. -7.8), clear of the dance floor
- * (world x -70.9 .. -48.9, z -105.8 .. -75.8), clear of the stall ring (19 m
- * around the tree), clear of the stage deck, and outside the effigy's 14 m
- * barricade. The test suite re-checks every one of those.
+ * So these eight are placed by hand, on open ground around the festival.
+ * `clubEffigies.tsx` stands each one 5-9 m off its site in a random direction,
+ * so a site needs a ~10 m disc of dry, fenced, solid-free ground round it.
+ * `clubSites.test.ts` checks exactly that, plus the stage, the stars, the photo
+ * spots, the wish box and the bridge.
+ *
+ * MOVED 2026-12-24: three of them (the "on the bank" ones) were on the old
+ * channel's bank and the canal rebuild put them in the water, world z -166 to
+ * -170. They now stand on the nearest dry bank, Party Side's, 13 m back from
+ * the water at z = -184 with the same spacing as before — the Tree Side bank is
+ * where the burn crowd, the wish box and the stage audience already stand.
  *
  * Eight rather than eighty because this world is 230 m across and these are the
  * ones you would actually walk past. Each still catches on its own schedule, so
@@ -160,12 +206,12 @@ export const CHANNEL_BANK_Z = -173
  * which is the thing people describe about the real night.
  */
 export const CLUB_SITES: readonly (readonly [number, number])[] = [
-  fromTree(-78, 31), // west of the stage approach
-  fromTree(-88, 75), // behind the stage, by the bank
-  fromTree(-36, 79), // on the bank, west of the effigy
-  fromTree(18, 79), // on the bank, east of the effigy
+  fromTree(-78, 31), // Tree Side, west, by the canal bank
+  fromTree(-87, 93), // Party Side bank, far west — world (-109, -184)
+  fromTree(-36, 93), // Party Side bank, west of the effigy — world (-58, -184)
+  fromTree(26, 93), // Party Side bank, east of the effigy — world (4, -184)
   fromTree(14, 33), // north-west corner of the park fence
-  fromTree(-76, -25), // west of the dance floor
+  fromTree(-76, -25), // Tree Side, west, beside the main stage
   fromTree(-24, -47), // south of the tree, outside the stall ring
   fromTree(16, -51), // south-east, by the park entrance
 ]

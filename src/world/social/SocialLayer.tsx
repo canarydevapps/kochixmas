@@ -63,10 +63,11 @@ import {
 import { EmoteRegistry, hashId, MAX_ACTIVE_EMOTES, type ActiveEmoteView } from './emoteState'
 import { setLocalEmote } from './localEmote'
 import { LanternFlock, MAX_LANTERNS, type LanternView } from './lanterns'
+import { RemoteCheerWatcher } from '../midnight/crowdCheer'
+import { readSharedTimeline } from '../midnight/sharedTimeline'
 import {
   CountIn,
   joinWindowOpen,
-  midnightPhaseAt,
   momentIntensity,
   type MidnightTimeline,
 } from './midnight'
@@ -199,6 +200,7 @@ export default function SocialLayer({
     const occlusion = new OcclusionScheduler()
     const flock = new LanternFlock()
     const countIn = new CountIn()
+    const cheers = new RemoteCheerWatcher()
     /* Seeded at zero rather than `Date.now()`: reading the clock during render
      * is impure, and the first `refill` sees an enormous elapsed time and fills
      * the bucket — which is exactly what walking into the world should do. */
@@ -246,6 +248,7 @@ export default function SocialLayer({
       occlusion,
       flock,
       countIn,
+      cheers,
       bucket,
       glyphTexture,
       tagTexture,
@@ -296,6 +299,7 @@ export default function SocialLayer({
     candidates: [] as TagCandidate[],
     planned: [] as PlannedTag[],
     lanternViews: [] as LanternView[],
+    lateIds: [] as string[],
     intents: [] as EmoteId[],
     testIds: [] as string[],
     plannedIds: [] as string[],
@@ -338,6 +342,7 @@ export default function SocialLayer({
     core.flock.clear()
     core.occlusion.clear()
     core.countIn.clear()
+    core.cheers.clear()
     socialBus.reset()
   }, [active, core])
 
@@ -365,10 +370,16 @@ export default function SocialLayer({
     // Resolved fresh every frame, preferring whichever source is live. The
     // midnight agent's timeline wins when present; otherwise the phases are
     // derived here from the clock, so the module works before that lands.
+    // The derived default follows the midnight SEQUENCE's clock (rehearsals and
+    // hourly replays included) so the count lands with the effigy and the sky.
     const phases =
       getTimeline?.() ??
       timeline ??
-      midnightPhaseAt(getSecondsToMidnight?.() ?? secondsToMidnight)
+      readSharedTimeline(getSecondsToMidnight?.() ?? secondsToMidnight)
+
+    // A finished moment resets for the next one (an hourly replay, a looping
+    // rehearsal), or the lanterns would only ever go up once per page load.
+    if (phases.phase === 'off' && countIn.fired) countIn.clear()
 
     if (!active) {
       plumes.commit(0)
@@ -405,6 +416,20 @@ export default function SocialLayer({
 
     // ---- 2. Everyone else.
     const viewCount = sample(s.views)
+
+    // Remote emotes arrive as the avatar's pose (STATE.CHEER and friends). With
+    // no emote relay wired, the start of that pose IS the emote: draw its plume
+    // and count it, so a remote player's cheer at midnight is seen and heard in
+    // the roar exactly like your own.
+    if (subscribeEmotes === undefined) {
+      for (let i = 0; i < viewCount; i++) {
+        const view = s.views[i]
+        const started = core.cheers.observe(view.id, view.state, now)
+        if (started === null) continue
+        if (blockedIds !== undefined && blockedIds.has(view.id)) continue
+        if (registry.trigger(view.id, started, now)) meter.record(hashId(view.id), now)
+      }
+    }
 
     // ---- 3. The crowd reading. One number, computed once, read by everything.
     meter.read(now, delta, s.reading)
@@ -546,6 +571,20 @@ export default function SocialLayer({
         if (view === null) return
         flock.release(id, view.x, view.z, ground(view.x, view.z), now)
       })
+    }
+    // Anyone who joined a frame or two after the strike (the cheer everybody
+    // does at zero lands just after it) still sends their lantern up.
+    if (countIn.fired) {
+      const lateCount = countIn.takeLate(s.lateIds)
+      for (let i = 0; i < lateCount; i++) {
+        const id = s.lateIds[i]
+        if (id === selfId || id === 'self') {
+          flock.release(id, self.x, self.z, ground(self.x, self.z), now)
+          continue
+        }
+        const view = findView(s.views, viewCount, id)
+        if (view !== null) flock.release(id, view.x, view.z, ground(view.x, view.z), now)
+      }
     }
 
     const lanternCount = flock.sample(now, s.lanternViews)
@@ -727,6 +766,7 @@ export default function SocialLayer({
       s.lastPruneAt = now
       occlusion.prune(now)
       registry.pruneBuckets(now)
+      core.cheers.prune(now)
     }
 
     // ---- 8. Publish. The UI polls this; nothing is pushed at React.

@@ -21,6 +21,8 @@
  * had joined but were not cheering.
  */
 
+import { EVENT } from '../../../event'
+import { useMidnightMoment } from '../../midnight/moment'
 import { socialBus } from '../bus'
 import { useSocialReadout } from './useSocialReadout'
 
@@ -30,13 +32,17 @@ export type MidnightPromptProps = {
 
 export default function MidnightPrompt({ visible }: MidnightPromptProps) {
   const readout = useSocialReadout()
+  // At zero the title card (components/midnight/MidnightMoment) takes the
+  // centre of the screen; this steps aside rather than stacking under it.
+  const { titleCard } = useMidnightMoment()
   if (!visible || readout.photoActive) return null
 
   const { phase, count, joined, selfJoined } = readout
   if (phase === 'off') return null
 
   const counting = phase === 'countin' && count > 0
-  const after = phase === 'strike' || phase === 'release' || phase === 'afterglow'
+  // A short line once the card has gone, then out of the way: play goes on.
+  const after = !titleCard && (phase === 'strike' || phase === 'release')
 
   return (
     <div className="pointer-events-none absolute inset-x-0 top-[22%] z-20 flex flex-col items-center gap-3 px-4 text-center">
@@ -69,11 +75,22 @@ export default function MidnightPrompt({ visible }: MidnightPromptProps) {
            * server clock that produced the number.
            */
           key={count}
-          className="block animate-[social-count_0.9s_ease-out] font-semibold text-amber-200 tabular-nums drop-shadow-[0_2px_18px_rgba(0,0,0,0.75)] motion-reduce:animate-none"
-          style={{ fontSize: 'clamp(4rem, 22vmin, 14rem)', lineHeight: 0.9 }}
+          className="block animate-[social-count_0.9s_ease-out] font-semibold text-amber-200 tabular-nums motion-reduce:animate-none"
+          style={{
+            fontSize: 'clamp(5rem, 26vmin, 16rem)',
+            lineHeight: 0.9,
+            // Dark under-shadow for legibility over a bright sky, warm glow on
+            // top so it reads as part of the night rather than a sticker.
+            textShadow: '0 3px 18px rgba(0,0,0,0.8), 0 0 42px rgba(251,191,36,0.45)',
+          }}
         >
           {count}
         </span>
+      )}
+      {counting && (
+        <p className="text-xs font-semibold tracking-[0.2em] text-amber-100/90 uppercase drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)] sm:text-sm">
+          to {EVENT.year}
+        </p>
       )}
 
       {phase === 'gathering' && !selfJoined && (

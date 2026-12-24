@@ -28,6 +28,19 @@ import type { RemotePlayerView } from './net/interpolation'
 import Scene from './world/Scene'
 import { SocialOverlay } from './world/social'
 import { BoatPassPrompt } from './world/marine/jetty'
+import InteractPrompt from './world/interact/InteractPrompt'
+import FoodStalls from './components/food/FoodStalls'
+import DanceGameOverlay from './components/dancegame/DanceGameOverlay'
+import FriendsCorner from './components/friends/FriendsCorner'
+import FriendPointers from './components/friends/FriendPointers'
+import { CardsButton, GreetingsOverlay } from './components/greetings'
+import PassportHud from './components/passport/PassportHud'
+import StarHuntHud from './components/starhunt/StarHuntHud'
+import ActivitiesOverlay from './components/activities/ActivitiesOverlay'
+import MidnightMoment from './components/midnight/MidnightMoment'
+import StallGameOverlay from './components/stallgames/StallGameOverlay'
+import LanternPanel from './components/lanterns/LanternPanel'
+import GroupPhotoOverlay from './components/photospots/GroupPhotoOverlay'
 /*
  * NOT lazy, and `src/LazyScene.tsx` is NOT mounted, because measuring it
  * showed it buys nothing yet.
@@ -288,6 +301,7 @@ export default function App() {
                 <>
                   <AudioControls variant="icon" onEnable={audio.unlock} inWorld />
                   <PhotoButton />
+                  <CardsButton />
                 </>
               ) : undefined
             }
@@ -295,6 +309,8 @@ export default function App() {
 
           {/* In the world, sound is an icon in the identity chip above. */}
           {!inWorld && <AudioControls onEnable={audio.unlock} />}
+          {/* Invite link, friends here, meet at the rain tree. src/components/friends. */}
+          <FriendsCorner inWorld={inWorld} status={status} selfId={selfId} playerCount={playerCount} capacity={capacity} />
         </div>
       </HideInPhotoMode>
 
@@ -327,9 +343,36 @@ export default function App() {
       {inWorld && <HintLine />}
 
       <SocialOverlay inWorld={inWorld} />
+      {/* Midnight: the cheer at zero, the title card and the "I was there"
+          badge. Always mounted so it hears T-0; draws only in the world. */}
+      <MidnightMoment inWorld={inWorld} />
       {/* The boat pass. Positions itself bottom-centre clear of the emote bar
           and binds KeyE; inert until you are at the jetty kiosk. */}
       <BoatPassPrompt inWorld={inWorld} />
+      {/* The one shared "press E" for every activity: src/world/interact. */}
+      <InteractPrompt inWorld={inWorld} />
+      {/* Food at the stalls: menu, and what you are holding. */}
+      <FoodStalls inWorld={inWorld} />
+      {/* Dance game at the Veli DJ: rhythm panel, dance-off invites, toasts. */}
+      <DanceGameOverlay inWorld={inWorld} />
+      {/* Group photo spots: countdown and preview. src/world/photospots. */}
+      <GroupPhotoOverlay inWorld={inWorld} />
+      {/* Screen-edge pointers to friends and the meeting spot; moved by FriendsLayer. */}
+      <FriendPointers inWorld={inWorld} />
+      {/* Ring toss and balloon shoot at the food frontage: src/world/stallgames. */}
+      <StallGameOverlay inWorld={inWorld} />
+      {/* Greeting cards (G): chip, menu, received cards. src/components/greetings. */}
+      <GreetingsOverlay inWorld={inWorld} room={room} blockedIds={blockedIds} />
+      {/* Festival passport: button (B), book, stamps. src/components/passport. */}
+      <PassportHud inWorld={inWorld} />
+      {/* Star hunt: counter (above the passport button), hint, toasts. src/components/starhunt. */}
+      <HideInPhotoMode>
+        <StarHuntHud inWorld={inWorld} playerName={visitor?.name ?? null} />
+      </HideInPhotoMode>
+      {/* Resolution stars and the wish box: panels, notices, "Let it go". src/components/activities. */}
+      <ActivitiesOverlay inWorld={inWorld} name={visitor?.name ?? ''} />
+      {/* Sky lanterns at the walkway stand: wish, pay, let go. src/components/lanterns. */}
+      <LanternPanel inWorld={inWorld} />
 
       <Attribution />
 

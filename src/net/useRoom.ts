@@ -37,12 +37,22 @@ import {
   encodeMove,
   encodePing,
   encodeVoice,
+  encodeDance,
+  encodeGreet,
+  type GreetMessage,
   toPlayerState,
 } from './protocol'
 import { resolveServerUrl } from './serverUrl'
 import { serverClock, serverNow } from './serverClock'
 import { localIdentity } from '../player/localIdentity'
 import { localPose } from '../player/localPose'
+import { deliverDanceFrame, setDanceSender } from '../world/dancegame/wire'
+import { friendChannel } from '../world/friends/channel'
+import { bindActivitySocket, routeActivityFrame } from '../world/activities/net'
+import { bindLanternSender, receiveLanternFrame, sendOnSocket } from '../world/lanterns/store'
+import { isLanternFrame } from '../world/lanterns/wire'
+import { bindGroupPhotoSocket, isGroupPhotoFrame, receiveGroupPhotoFrame } from '../world/photospots/net'
+import { foodFromRoom, foodRoomGone } from '../world/food/foodNet'
 
 export type RoomStatus = 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
@@ -116,6 +126,12 @@ export type RoomApi = {
    * format. Returns an unsubscribe function.
    */
   subscribeVoice: (listener: (signal: VoiceSignal) => void) => () => void
+  /** Sends a preset greeting (index into src/world/greetings/presets.ts) to a
+   *  player in this room. False when there is no live socket. Optional only so
+   *  hand-built RoomApi objects (Scene's memo, tests) need not carry it. */
+  sendGreeting?: (to: string, code: number) => boolean
+  /** Inbound greeting frames (cards, sparkles, refusals). Returns unsubscribe. */
+  subscribeGreetings?: (listener: (message: GreetMessage) => void) => () => void
 }
 
 const SEND_INTERVAL_MS = 1000 / TICK_HZ
@@ -295,10 +311,17 @@ export function useRoom(options: UseRoomOptions): RoomApi {
   }, [name, appearance])
 
   const socketRef = useRef<WebSocket | null>(null)
+  // The activities send on this socket; see src/world/activities/net.ts.
+  useEffect(() => bindActivitySocket(() => socketRef.current), [])
+  // So do sky lanterns; see src/world/lanterns/store.ts.
+  useEffect(() => bindLanternSender(sendOnSocket(socketRef)), [])
+  // And group photo countdowns; see src/world/photospots/net.ts.
+  useEffect(() => bindGroupPhotoSocket(() => socketRef.current), [])
 
   /** Inbound voice listeners. A Set in a ref, so subscribing does not re-render
    *  and the connect effect does not depend on the listener list. */
   const voiceListeners = useRef(new Set<(signal: VoiceSignal) => void>())
+  const greetListeners = useRef(new Set<(message: GreetMessage) => void>())
 
   const target = resolveServerUrl(url)
   const wantedRoom = requestedRoomId !== undefined ? requestedRoomId : roomFromLocation()
@@ -367,7 +390,8 @@ export function useRoom(options: UseRoomOptions): RoomApi {
         // Can throw synchronously: malformed URL, mixed content, or a page CSP
         // that forbids connect-src. All of those mean "no multiplayer", not
         // "crash the world".
-        socket = new WebSocket(`${target}${query}`)
+        // `friendChannel.inviteQuery` adds `join=<code>` from a friend's invite link.
+        socket = new WebSocket(`${target}${query}${friendChannel.inviteQuery(query.length > 0)}`)
       } catch {
         socket = null
         socketRef.current = null
@@ -397,6 +421,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           scheduleRetry()
           return
         }
+        friendChannel.bind(socket)
 
         // Fixed-rate publisher. setInterval rather than rAF on purpose: a
         // backgrounded tab still needs to report in, and the send rate must not
@@ -461,9 +486,27 @@ export function useRoom(options: UseRoomOptions): RoomApi {
         if (disposed) return
         if (typeof event.data !== 'string') return
         lastMessageAt = Date.now()
+        // Resolution stars and the wish box ('a…' frames): src/world/activities.
+        if (routeActivityFrame(event.data)) return
+        // Sky lanterns ('sl' frames): src/world/lanterns/store.ts.
+        if (isLanternFrame(event.data)) {
+          receiveLanternFrame(event.data)
+          return
+        }
+        // Group photo countdowns ('ph' frames): src/world/photospots/net.ts.
+        if (isGroupPhotoFrame(event.data)) {
+          receiveGroupPhotoFrame(event.data)
+          return
+        }
 
         const message = decodeServerMessage(event.data)
-        if (message === null) return
+        // Not ours: perhaps a friends frame (src/world/friends/channel.ts).
+        if (message === null) {
+          friendChannel.receive(event.data)
+          return
+        }
+        // Who holds what from the food stalls: src/world/food/foodNet.ts.
+        foodFromRoom(message, socket)
 
         switch (message.kind) {
           case 'welcome': {
@@ -577,6 +620,22 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           }
           case 'error': {
             setError(message.code)
+            friendChannel.noteRoomError(message.code)
+            break
+          }
+          case 'greet': {
+            for (const listener of greetListeners.current) {
+              try {
+                listener(message)
+              } catch (cause) {
+                console.warn('[room] greet listener threw', cause)
+              }
+            }
+            break
+          }
+          case 'dance': {
+            // Dance-offs: validated and dispatched in src/world/dancegame/wire.ts.
+            deliverDanceFrame(message.payload)
             break
           }
           case 'voice': {
@@ -609,6 +668,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
         // offset itself, so the countdown stays right while we reconnect.
         serverClock.invalidate()
         tracks.clear()
+        foodRoomGone()
         setSelfId(null)
         setPlayerCount(0)
         scheduleRetry()
@@ -637,6 +697,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
         }
       }
       tracks.clear()
+      foodRoomGone()
       setRoomId(null)
       setSelfId(null)
       setPlayerCount(0)
@@ -669,6 +730,37 @@ export function useRoom(options: UseRoomOptions): RoomApi {
     }
   }, [])
 
+  // Dance-off frames go out through this one sender (src/world/dancegame/wire.ts).
+  useEffect(
+    () =>
+      setDanceSender((payload) => {
+        const live = socketRef.current
+        if (live === null || live.readyState !== WebSocket.OPEN) return false
+        live.send(encodeDance(payload))
+        return true
+      }),
+    [],
+  )
+
+  const sendGreeting = useCallback((to: string, code: number) => {
+    const live = socketRef.current
+    if (live === null || live.readyState !== WebSocket.OPEN) return false
+    try {
+      live.send(encodeGreet(to, code))
+      return true
+    } catch {
+      return false
+    }
+  }, [])
+
+  const subscribeGreetings = useCallback((listener: (message: GreetMessage) => void) => {
+    const listeners = greetListeners.current
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }, [])
+
   const subscribeVoice = useCallback((listener: (signal: VoiceSignal) => void) => {
     const listeners = voiceListeners.current
     listeners.add(listener)
@@ -693,5 +785,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
     sample,
     sendVoice,
     subscribeVoice,
+    sendGreeting,
+    subscribeGreetings,
   }
 }

@@ -87,54 +87,70 @@ export type MidnightTimeline = {
  * two that agree today.
  */
 export function midnightPhaseAt(secondsToMidnight: number): MidnightTimeline {
+  return midnightPhaseInto(secondsToMidnight, {
+    phase: 'off',
+    progress: 0,
+    secondsToMidnight: 0,
+    count: -1,
+  })
+}
+
+/**
+ * `midnightPhaseAt`, written into a caller-owned object. The render loop asks
+ * this every frame, and a fresh object per frame is sixty small allocations a
+ * second for a value that changes once a second.
+ */
+export function midnightPhaseInto(
+  secondsToMidnight: number,
+  out: MidnightTimeline,
+): MidnightTimeline {
   const s = Number.isFinite(secondsToMidnight) ? secondsToMidnight : Number.POSITIVE_INFINITY
   const W = MIDNIGHT_WINDOW
+  out.secondsToMidnight = s
 
   if (s > W.gatheringS) {
-    return { phase: 'off', progress: 0, secondsToMidnight: s, count: -1 }
+    out.phase = 'off'
+    out.progress = 0
+    out.count = -1
+    return out
   }
   if (s > W.countInS) {
-    const span = W.gatheringS - W.countInS
-    return {
-      phase: 'gathering',
-      progress: clamp01((W.gatheringS - s) / span),
-      secondsToMidnight: s,
-      count: -1,
-    }
+    out.phase = 'gathering'
+    out.progress = clamp01((W.gatheringS - s) / (W.gatheringS - W.countInS))
+    out.count = -1
+    return out
   }
   if (s > 0) {
     // ceil, so the last whole second before zero still shows "1" rather than
     // flicking to 0 half a second early. Everyone's clock is the server's, so
     // everyone's ceil lands on the same integer.
-    return {
-      phase: 'countin',
-      progress: clamp01((W.countInS - s) / W.countInS),
-      secondsToMidnight: s,
-      count: Math.max(1, Math.min(W.countInS, Math.ceil(s))),
-    }
+    out.phase = 'countin'
+    out.progress = clamp01((W.countInS - s) / W.countInS)
+    out.count = Math.max(1, Math.min(W.countInS, Math.ceil(s)))
+    return out
   }
 
   const after = -s
+  out.count = 0
   if (after <= W.strikeS) {
-    return { phase: 'strike', progress: clamp01(after / W.strikeS), secondsToMidnight: s, count: 0 }
+    out.phase = 'strike'
+    out.progress = clamp01(after / W.strikeS)
+    return out
   }
   if (after <= W.strikeS + W.releaseS) {
-    return {
-      phase: 'release',
-      progress: clamp01((after - W.strikeS) / W.releaseS),
-      secondsToMidnight: s,
-      count: 0,
-    }
+    out.phase = 'release'
+    out.progress = clamp01((after - W.strikeS) / W.releaseS)
+    return out
   }
   if (after <= W.strikeS + W.releaseS + W.afterglowS) {
-    return {
-      phase: 'afterglow',
-      progress: clamp01((after - W.strikeS - W.releaseS) / W.afterglowS),
-      secondsToMidnight: s,
-      count: 0,
-    }
+    out.phase = 'afterglow'
+    out.progress = clamp01((after - W.strikeS - W.releaseS) / W.afterglowS)
+    return out
   }
-  return { phase: 'off', progress: 1, secondsToMidnight: s, count: -1 }
+  out.phase = 'off'
+  out.progress = 1
+  out.count = -1
+  return out
 }
 
 function clamp01(value: number): number {
@@ -195,12 +211,32 @@ export class CountIn {
   private roomJoined = 0
   private selfJoined = false
   private firedAt: number | null = null
+  /**
+   * People who joined AFTER the release fired — the everyone-cheers-at-zero
+   * moment lands a frame or two after the strike, and someone who taps at
+   * T+0.3 is not late. Drained by `takeLate` so their lantern follows the rest.
+   */
+  private readonly late: string[] = []
 
   join(id: string, isSelf = false): boolean {
     if (isSelf) this.selfJoined = true
     if (this.joined.has(id)) return false
-    if (this.joined.size < MAX_JOINED) this.joined.add(id)
+    if (this.joined.size < MAX_JOINED) {
+      this.joined.add(id)
+      if (this.firedAt !== null && this.late.length < MAX_JOINED) this.late.push(id)
+    }
     return true
+  }
+
+  /**
+   * Moves ids that joined after the release into `out`; returns how many.
+   * Allocation-free once `out` has grown to its working size.
+   */
+  takeLate(out: string[]): number {
+    const n = this.late.length
+    for (let i = 0; i < n; i++) out[i] = this.late[i]
+    this.late.length = 0
+    return n
   }
 
   /** Server's room-wide count of people in the count. Replaces, never adds. */
@@ -250,5 +286,6 @@ export class CountIn {
     this.roomJoined = 0
     this.selfJoined = false
     this.firedAt = null
+    this.late.length = 0
   }
 }

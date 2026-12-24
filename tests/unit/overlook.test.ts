@@ -70,10 +70,13 @@ describe('the bridge contract the standalone check copies', () => {
     // BRIDGE_NAV is in the WORLD, where the deck is flush with the promenade.
     // The bays are laid at deckY, so pinning 2.4 here floated all four of them.
     expect(BRIDGE_NAV.deckY).toBe(DECK_WORLD_Y)
-    expect(BRIDGE_NAV.halfWidth).toBeCloseTo(walkableWidth(DEFAULT_DECK_WIDTH) / 2, 9)
+    // The running corridor is the STAIR's clear width (the narrowest part of
+    // the walk); the round deck swells to walkableWidth(DEFAULT_DECK_WIDTH)
+    // over the water.
+    expect(BRIDGE_NAV.halfWidth).toBeLessThan(walkableWidth(DEFAULT_DECK_WIDTH) / 2)
     expect(BRIDGE_NAV.halfLength).toBeCloseTo(deckLength(DEFAULT_SPAN) / 2, 9)
-    // The clear width the whole brief turns on.
-    expect(2 * BRIDGE_NAV.halfWidth).toBeCloseTo(3.8, 9)
+    // The researched clear width of the real stair: ~3.0 m (was 3.8, a guess).
+    expect(2 * BRIDGE_NAV.halfWidth).toBeCloseTo(3.0, 9)
   })
 })
 

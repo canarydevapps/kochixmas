@@ -19,8 +19,10 @@
  * back, because "it ran without throwing" is not evidence anybody was drawn.
  */
 
+import { readFileSync } from 'node:fs'
+
 import { describe, expect, it } from 'vitest'
-import type { InstancedMesh } from 'three'
+import { Group, Matrix4, Vector3, type InstancedMesh } from 'three'
 
 import { STATE } from '../../src/net/protocol'
 import { handshakeLook, wirePose } from '../../src/net/useRoom'
@@ -28,6 +30,7 @@ import { localIdentity, setLocalIdentity } from '../../src/player/localIdentity'
 import { localPose, setLocalMotion } from '../../src/player/localPose'
 import { AVATAR_PRESETS, findAvatarPreset } from '../../src/player/avatarPresets'
 import { ClipBlend, gaitRate } from '../../src/world/people/clipBlend'
+import { pinToWorld } from '../../src/world/people/pinToWorld'
 import {
   RealPlayer,
   pickPlayerAvatar,
@@ -464,5 +467,85 @@ describe('what the handshake says about the local visitor', () => {
     setLocalMotion('idle')
     expect(wirePose(STATE.CHEER)).toBe(STATE.CHEER)
     expect(localPose.motion).toBe('idle')
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * 4. WHERE. In the world, not in whatever frame the component sits in.
+ * ------------------------------------------------------------------ */
+
+describe('other players stand where the room says, wherever they are mounted', () => {
+  /*
+   * The bug this pins down: `RemotePlayers` is mounted inside the group that
+   * carries the Veli cluster to Marine Drive, about 1.7 km. Positions off the
+   * wire are world metres, so every body was drawn 1.7 km from its name tag
+   * and no visitor ever saw another one. Nothing failed; nobody was there.
+   */
+  const VELI_TO_MARINE = new Vector3(-316.9, 0, -1667.8)
+
+  function mounted(): { carrier: Group; bodies: Group; figure: Group } {
+    const scene = new Group()
+    const carrier = new Group()
+    carrier.position.copy(VELI_TO_MARINE)
+    const wrapper = new Group()
+    const bodies = new Group()
+    // Stands in for the instanced figures: identity, placed by world position.
+    const figure = new Group()
+    figure.matrixAutoUpdate = false
+    scene.add(carrier)
+    carrier.add(wrapper)
+    wrapper.add(bodies)
+    bodies.add(figure)
+    return { carrier, bodies, figure }
+  }
+
+  it('NEGATIVE CONTROL: unpinned, the carrying group drags the bodies off with it', () => {
+    const { carrier, figure } = mounted()
+    carrier.parent?.updateMatrixWorld(true)
+    const at = new Vector3().setFromMatrixPosition(figure.matrixWorld)
+    expect(at.distanceTo(VELI_TO_MARINE)).toBeLessThan(1e-6)
+    expect(at.length()).toBeGreaterThan(1000)
+  })
+
+  it('pinned, a figure given a world position is drawn at that world position', () => {
+    const { carrier, bodies, figure } = mounted()
+    pinToWorld(bodies)
+    // What the renderer does before it draws.
+    carrier.parent?.updateMatrixWorld()
+    expect(figure.matrixWorld.equals(new Matrix4())).toBe(true)
+  })
+
+  it('stays pinned when the parent is rotated, scaled or moved afterwards', () => {
+    const { carrier, bodies, figure } = mounted()
+    pinToWorld(bodies)
+    carrier.parent?.updateMatrixWorld()
+    carrier.position.set(40, 3, -12)
+    carrier.rotation.y = 1.1
+    carrier.scale.setScalar(2)
+    pinToWorld(bodies)
+    carrier.parent?.updateMatrixWorld()
+    const identity = new Matrix4()
+    for (let i = 0; i < 16; i++) {
+      expect(figure.matrixWorld.elements[i]).toBeCloseTo(identity.elements[i], 9)
+    }
+  })
+
+  it('needs no parent, and does nothing surprising mounted at the scene root', () => {
+    const loose = new Group()
+    loose.position.set(5, 5, 5)
+    pinToWorld(loose)
+    loose.updateMatrixWorld()
+    expect(loose.matrixWorld.equals(new Matrix4())).toBe(true)
+  })
+
+  it('is what the component that draws them actually calls', () => {
+    // The helper is worthless if the component stops using it; a render test
+    // of a whole react-three-fiber tree would be slower than the bug is subtle.
+    const source = readFileSync(
+      new URL('../../src/world/RemotePlayers.tsx', import.meta.url),
+      'utf8',
+    )
+    expect(source).toMatch(/pinToWorld\(/)
+    expect(source).toMatch(/<group ref=\{bodies\}/)
   })
 })

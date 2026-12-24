@@ -43,17 +43,24 @@ import { CITY_RADIUS } from '../city/radius'
 import {
   APPROACH_GATE,
   APPROACH_LENGTH,
+  ARCH_PLINTH_HALF,
+  BANK_Y,
   DECK_WORLD_Y,
-  DEFAULT_DECK_WIDTH,
   DEFAULT_SPAN,
+  KIOSK as BRIDGE_KIOSK,
+  STAIR_CLEAR_HALF_WIDTH,
+  STAIR_RUN,
+  archLegCapsules,
+  bridgeSurfaceY,
   deckLength,
-  walkableWidth,
+  deckRailZ,
+  railPolylines,
+  resolveDims,
 } from '../marine/bridge/bridgeGeometry'
 import {
   overlookDeckHeightAt,
   overlookPavedRuns,
   overlookSolids,
-  railRuns,
 } from '../marine/overlook/site'
 import {
   DECK_Y as JETTY_DECK_Y,
@@ -107,7 +114,18 @@ import { FESTOON_POSTS } from '../veli/park/Lighting'
 import { PAPPANJI_SITE, STAGE_SITE, STAGE_SITE_YAW } from '../stage/site'
 import { STAGE_DEPTH, STAGE_WIDTH } from '../stage/audienceZones'
 import { EFFIGY_SITE } from '../pappanji/islandBurnSite'
+import { activitySolids } from '../activities/sites'
+import { photoSpotSolids } from '../photospots/sites'
+import { LANTERN_STAND } from '../lanterns/config'
+import { FENCE_REACH, fenceSolids } from '../fence/plan'
 import type { Vec2 } from './layoutSource'
+
+/** Footprints of the stall-game booths, world metres (see stallgames/config
+ *  `boothBoxes`; kept equal by tests/unit/stallgamesSolid.test.ts). */
+export const STALL_GAME_BOOTHS = [
+  { minX: 21.8431, maxX: 23.6431, minZ: -56.0876, maxZ: -53.0876 },
+  { minX: 23.6993, maxX: 25.4993, minZ: -50.6771, maxZ: -47.6771 },
+] as const
 
 /* ------------------------------------------------------------- frames --- */
 
@@ -255,6 +273,9 @@ const DJ_WORLD_BOX = (() => {
   return { minX, maxX, minZ, maxZ }
 })()
 
+/** Ground kept past the boundary fence's outermost post, metres. */
+const FENCE_WALK_ROOM = 1.5
+
 export const PLAY_BOUNDS = {
   /**
    * -100, which used to be "22 m clear west of the DJ rig's west face at
@@ -265,7 +286,13 @@ export const PLAY_BOUNDS = {
    * because the thing it was measured from left is how you strand whatever
    * moved in afterwards. `DJ_WORLD_BOX` below is what holds the setup now.
    */
-  minX: Math.max(-100, LAND_SQUARE.minX + 8),
+  minX: Math.min(
+    Math.max(-100, LAND_SQUARE.minX + 8),
+    // ...or out to just past the boundary fence (`fence/plan.ts`), so the
+    // player is stopped BY the fence and not by an invisible line in front of
+    // it. A min, so shrinking the fence never pulls this inside -100.
+    Math.max(FENCE_REACH.minX - FENCE_WALK_ROOM, LAND_SQUARE.minX + 8),
+  ),
   /**
    * Past the water's edge; the water itself stops you sooner.
    *
@@ -301,6 +328,8 @@ export const PLAY_BOUNDS = {
     // so 6 m rather than the park's 4. Clamped to ground that exists, exactly
     // as the park's term is.
     Math.max(DJ_WORLD_BOX.minZ - 6, LAND_SQUARE.minZ + 8),
+    // And the boundary fence behind Party Side, for the same reason as `minX`.
+    Math.max(FENCE_REACH.minZ - FENCE_WALK_ROOM, LAND_SQUARE.minZ + 8),
   ),
   /** `LAND_SQUARE.maxZ` less 8 m. */
   maxZ: LAND_SQUARE.maxZ - 8,
@@ -309,124 +338,184 @@ export const PLAY_BOUNDS = {
 /* -------------------------------------------------------------- bridge --- */
 
 /**
- * The bridge, as navigation sees it: a walking corridor with an approach at
- * each end.
+ * The Rainbow Bridge, as navigation sees it: ONE STRAIGHT FLIGHT OF 24 STEPS
+ * up from the promenade at each end, a wide lens-shaped deck 3.6 m above the
+ * walkway over the canal, and a level paved forecourt between the foot of
+ * each flight and the promenade. See `marine/bridge/bridgeGeometry` for the
+ * real bridge's measurements and where each came from.
  *
- * CORRECTED, and this is worth reading before anyone changes `deckY` back.
- * This block used to say "the deck is FLAT and 2.4 m up", and the 2.4 came from
- * `DEFAULT_DECK_HEIGHT`, which is the deck's height above the WATER. The
- * reasoning was that "this composition puts the water at the same level as the
- * ground", so the two were interchangeable. That was true once. It has not been
- * true since `Scene.tsx` dropped the backwaters to `level={-2.4}` and remounted
- * the bridge group at the waterline, and the consequence was measured rather
- * than argued: raycasting the drawn deck in world space (see
- * `check-bridge-surface.mjs`) put the walking surface at y = 0 over the ENTIRE
- * 55 m corridor while this table walked people at y = 2.4 — a flat 2.400000 m
- * of disagreement at all 26,688 sample points. The player was walking in the
- * air above the handrails, and `marine/overlook`, which lays its viewing bays
- * at `deckY`, was floating them beside the bridge for the same reason.
+ * THE DECK IS NO LONGER FLUSH. It used to be pinned level with the promenade;
+ * the real bridge is climbed, and so is this one. `deckY` is 3.6 m, every
+ * riser 0.15 m (under the body's 0.20 m step-down limit, so walking down the
+ * flight never leaves the ground), and the walking surface is published as
+ * exact treads by `bridgeHeightAt` below, not as a ramp.
  *
- * The deck is FLUSH with the promenade. That is not a coincidence to be worked
- * around but the point of `DEFAULT_DECK_HEIGHT = SEA_WALL_DROP`: the promenade
- * stands one sea wall above the water, so a deck one sea wall above the water
- * meets it without a step. `DECK_WORLD_Y` is that same surface in the WORLD
- * frame, which is the frame this table is in, and it is zero.
+ * The contract keeps its old shape because the overlook, the crowd, the audio
+ * and the camera all read it: `halfWidth` is now the clear half-width of the
+ * FLIGHTS (1.5 m — the 3.0 m stair), which is the narrowest part of the
+ * crossing and the corridor every route uses; the deck itself is wider (up to
+ * 10 m) and `bridgeHeightAt` answers for all of it.
  *
- * So the approaches CLIMB NOTHING — see `APPROACH_RISE` in the bridge module,
- * where it is derived rather than assumed. They are still 12 m long and still
- * the full width of the corridor, because they are real paved aprons that the
- * bridge module now BUILDS: parapets, kerbs, bays, splayed mouths. What was
- * removed is the invisible 1 : 5 slope, which had nothing under it.
+ * FRAME. The scene mounts the bridge at `BRIDGE` turned a quarter turn about
+ * Y, so bridge-local +x (along the deck) is world -z and local +z (across) is
+ * world +x. `bridgeLocal` below is that transform, once.
  */
 export const BRIDGE_NAV = {
   /** Deck centre in world metres — `composition.BRIDGE`, on the walkway path. */
   x: BRIDGE[0],
   z: BRIDGE[1],
-  /**
-   * Walking surface, WORLD y. Flat along the whole span.
-   *
-   * Imported, not written out: it is the bridge module's own published figure
-   * for where its paving lands under the mount its header asks for. Reading
-   * `DEFAULT_DECK_HEIGHT` here instead is the bug described above.
-   */
+  /** Walking surface on the deck, WORLD y: 3.6 m, 24 risers of 0.15. */
   deckY: DECK_WORLD_Y,
-  /**
-   * Half the clear width between the handrails, along world x.
-   *
-   * The scene turns the bridge a quarter turn about Y so its local +x deck
-   * axis runs along world -z. Local +z — the deck's width — therefore runs
-   * along world +x. That rotation is why this is a half-width in x and a
-   * half-length in z and not the other way round.
-   */
-  halfWidth: walkableWidth(DEFAULT_DECK_WIDTH) / 2,
+  /** Half the clear width of the flights (and of the corridor), along world x. */
+  halfWidth: STAIR_CLEAR_HALF_WIDTH,
   /** Half the deck plate's length, along world z. Span plus both bank seats. */
   halfLength: deckLength(DEFAULT_SPAN) / 2,
   /**
-   * Length of each approach, metres, measured from the deck end. The bridge
-   * module's `APPROACH_LENGTH`, which is the apron it actually lays, and which
-   * `composition.ts` reserves when it stops paving the promenade. One number,
-   * three readers.
+   * Each approach, from the deck end: the 6.44 m flight, then the level
+   * forecourt, 12 m in all — the figure `composition.ts` reserves when it
+   * stops paving the promenade.
    */
   approachLength: APPROACH_RUN,
+  /** Horizontal length of each flight, from the deck end. */
+  stairRun: STAIR_RUN,
   /**
-   * Where each approach parapet is broken so a visitor can step sideways onto
-   * the apron: metres past the deck end, near edge then far.
-   *
-   * Carried on the contract rather than invented by whoever needs it, because
-   * three things have to agree on it — the bridge module DRAWS the gap, the
-   * overlook module's `railRuns` cuts the solid railing to match, and the
-   * railing capsules below are laid from those runs. The bridge owns the
-   * parapet, so the bridge publishes the gate and this is the one copy.
+   * The open stretch of each approach, metres past the deck end: the level
+   * forecourt, where nothing is railed. `marine/overlook` cuts its runs from it.
    */
   gate: APPROACH_GATE,
 } as const
 
-/** The two approach feet, where the apron meets the open ground. */
+/** The two approach feet, where the forecourt meets the promenade. */
 export const BRIDGE_APPROACH_FEET = {
   south: BRIDGE_NAV.z + BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength,
   north: BRIDGE_NAV.z - BRIDGE_NAV.halfLength - BRIDGE_NAV.approachLength,
 } as const
 
-/**
- * Walking height on the bridge corridor, or `null` off it.
- *
- * This is the whole of the bridge's third dimension. Deck and approaches are
- * one corridor of constant width, so the test is two comparisons and, on the
- * approaches, one multiply. There is no ambiguity about which surface the
- * player is on: the approaches run from the deck down to the bank at y = 0, so
- * the deck is the only standing surface anywhere inside the corridor and
- * nothing is ever underneath it on land.
- *
- * The interpolation is kept even though `deckY` is currently zero, which makes
- * it return a constant. It is the general case — deck height down to bank
- * height over the approach length — and it is the line that would come back to
- * life, correctly, if the promenade were ever re-levelled against the water.
- * The bridge module lays its aprons from the same two numbers.
- */
-export function bridgeHeightAt(x: number, z: number): number | null {
-  if (x < BRIDGE_NAV.x - BRIDGE_NAV.halfWidth || x > BRIDGE_NAV.x + BRIDGE_NAV.halfWidth) {
-    // Off the running width, but possibly on one of the four viewing bays
-    // corbelled off the abutments at deck level. They can only ever be OUTSIDE
-    // the corridor, so the deck's own hot path above is untouched.
-    return overlookDeckHeightAt(BRIDGE_NAV, x, z)
-  }
-  const along = Math.abs(z - BRIDGE_NAV.z)
-  if (along <= BRIDGE_NAV.halfLength) return BRIDGE_NAV.deckY
-  const up = along - BRIDGE_NAV.halfLength
-  if (up >= BRIDGE_NAV.approachLength) return null
-  return BRIDGE_NAV.deckY * (1 - up / BRIDGE_NAV.approachLength)
+/** Bridge-local (x along the deck, z across) to world (x, z). */
+function bridgeToWorld(lx: number, lz: number): Vec2 {
+  return [BRIDGE_NAV.x + lz, BRIDGE_NAV.z - lx]
 }
 
-/** True inside the deck-and-approaches footprint, `pad` metres grown on every side. */
-export function inBridgeCorridor(x: number, z: number, pad = 0): boolean {
-  if (
-    x < BRIDGE_NAV.x - BRIDGE_NAV.halfWidth - pad ||
-    x > BRIDGE_NAV.x + BRIDGE_NAV.halfWidth + pad
-  ) {
-    return false
+const BRIDGE_DIMS = resolveDims()
+
+/**
+ * Walking height on the bridge, WORLD y, or `null` where the bridge is not
+ * underfoot: the deck (4.5), the 29 treads of each flight, and 0 on the level
+ * forecourts. Lateral limits are the rail lines, so a rail stands on the
+ * surface it guards and the camera's table plants it at the right height.
+ *
+ * Under the deck's narrow ends, over the bank, this answers DECK height —
+ * which is right, because the abutment walls there are solid (a body on the
+ * bank cannot get in under them) and the 2D solid table cannot describe a
+ * walk-under anyway.
+ */
+export function bridgeHeightAt(x: number, z: number): number | null {
+  // Cheap reject: outside the whole structure's box.
+  const along = BRIDGE_NAV.z - z
+  const across = x - BRIDGE_NAV.x
+  if (Math.abs(along) > BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength) return null
+  if (Math.abs(across) > 6) return null
+  const local = bridgeSurfaceY(BRIDGE_DIMS, along, across)
+  if (local === null) {
+    // The overlook publishes no bays any more (the deck is the viewing
+    // platform), but its contract is still asked, so it can add some back.
+    return overlookDeckHeightAt(BRIDGE_NAV, x, z)
   }
+  return local - BANK_Y
+}
+
+/**
+ * True inside the bridge's walking footprint — the corridor of the flights and
+ * forecourts end to end, plus the deck's lens — `pad` metres grown.
+ */
+export function inBridgeCorridor(x: number, z: number, pad = 0): boolean {
   const along = Math.abs(z - BRIDGE_NAV.z)
-  return along <= BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength + pad
+  if (along > BRIDGE_NAV.halfLength + BRIDGE_NAV.approachLength + pad) return false
+  const across = Math.abs(x - BRIDGE_NAV.x)
+  if (across <= BRIDGE_NAV.halfWidth + pad) return true
+  return along <= BRIDGE_NAV.halfLength && across <= deckRailZ(along) + pad
+}
+
+/** Metres a thinned collider line may stray from the drawn one. */
+const RAIL_SIMPLIFY = 0.02
+
+/**
+ * The fewest points of `line` (ends always kept) such that every dropped
+ * point lies within `tolerance` of the chord that replaces it. Greedy: from
+ * each kept point, reach as far along the line as the tolerance allows.
+ */
+export function simplifyPolyline(
+  line: readonly (readonly [number, number])[],
+  tolerance: number,
+): (readonly [number, number])[] {
+  if (line.length <= 2) return line.slice()
+  const out: (readonly [number, number])[] = [line[0]]
+  let start = 0
+  while (start < line.length - 1) {
+    let end = start + 1
+    for (let next = start + 2; next < line.length; next++) {
+      const ax = line[start][0]
+      const az = line[start][1]
+      const dx = line[next][0] - ax
+      const dz = line[next][1] - az
+      const len = Math.hypot(dx, dz) || 1
+      let fits = true
+      for (let k = start + 1; k < next; k++) {
+        const off = Math.abs((line[k][0] - ax) * dz - (line[k][1] - az) * dx) / len
+        if (off > tolerance) {
+          fits = false
+          break
+        }
+      }
+      if (!fits) break
+      end = next
+    }
+    out.push(line[end])
+    start = end
+  }
+  return out
+}
+
+/** Every solid the bridge puts in a body's way, world frame. */
+function bridgeSolids(out: Solid[]): void {
+  // The rail lines: stair walls, the narrow deck over the bank seats and the
+  // lens edge over the water. From the foot of one flight to the foot of the
+  // other, both sides; open past the feet, where the forecourt is.
+  // The drawn rail is sampled every 0.25 m so it looks round; a collider does
+  // not need that, and every extra capsule is paid for on every collision
+  // query near the bridge. So each line is thinned to the fewest points that
+  // stay within RAIL_SIMPLIFY of the drawn curve (2 cm on a 36 m radius is a
+  // chord of about 2.4 m), straights collapse to their ends.
+  for (const line of railPolylines()) {
+    const kept = simplifyPolyline(line, RAIL_SIMPLIFY)
+    for (let i = 0; i + 1 < kept.length; i += 1) {
+      const a = bridgeToWorld(kept[i][0], kept[i][1])
+      const b = bridgeToWorld(kept[i + 1][0], kept[i + 1][1])
+      pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.1)
+    }
+  }
+  // The four arch legs where they come down to the walkway, and their footings.
+  for (const leg of archLegCapsules(BRIDGE_DIMS)) {
+    const a = bridgeToWorld(leg.ax, leg.az)
+    const b = bridgeToWorld(leg.bx, leg.bz)
+    pushRun(out, 'wall', a[0], a[1], b[0], b[1], leg.r)
+    out.push({ kind: 'box', tag: 'wall', x: a[0], z: a[1], hu: ARCH_PLINTH_HALF, hv: ARCH_PLINTH_HALF, cu: 1, su: 0 })
+  }
+  // The kiosk beside the foot of the south flight.
+  {
+    const k = BRIDGE_KIOSK
+    const c = bridgeToWorld((k.x0 + k.x1) / 2, (k.z0 + k.z1) / 2)
+    out.push({
+      kind: 'box',
+      tag: 'stall',
+      x: c[0],
+      z: c[1],
+      hu: Math.abs(k.z1 - k.z0) / 2,
+      hv: Math.abs(k.x1 - k.x0) / 2,
+      cu: 1,
+      su: 0,
+    })
+  }
 }
 
 /* --------------------------------------------------------------- jetty --- */
@@ -553,6 +642,8 @@ export type SolidTag =
   | 'stage'
   /** The Pappanji's feet. */
   | 'effigy'
+  /** The wooden boundary fence round each land (`fence/plan.ts`). */
+  | 'fence'
 
 export const SOLID_TAGS: readonly SolidTag[] = [
   'wall',
@@ -573,6 +664,7 @@ export const SOLID_TAGS: readonly SolidTag[] = [
   'tree',
   'stage',
   'effigy',
+  'fence',
 ]
 
 /**
@@ -856,10 +948,9 @@ function parkGroundSolids(out: Solid[]): void {
  * placed by `stage/site.ts` in the Veli frame — so both go through
  * `veliToWorld` here exactly as the group carries them.
  *
- * Today both stand where nobody can reach them (the effigy on its island, the
- * stage over the water's edge), so the water already keeps a body out. They
- * are here anyway because they are the two biggest things in the festival and
- * "unreachable" is a fact about this week's layout, not about the objects.
+ * The effigy is on its island, where the water already keeps a body out; the
+ * stage stands on Tree Side's open west ground, where this box is the only
+ * thing that does.
  */
 function stageAndEffigySolids(out: Solid[]): void {
   // Deck plus the four towers, which stand 0.65 m outboard of the deck's
@@ -1091,23 +1182,8 @@ export function buildFestivalSolids(): Solid[] {
   }
 
   /* --- the bridge ----------------------------------------------------- */
-  {
-    // Handrails down both sides of the deck AND both approaches, so a visitor
-    // is held to the footway over the channel and walks in at a proper mouth.
-    // Stopped 1.5 m short of each foot, which leaves a clean mouth to walk in
-    // at instead of a slot the player has to aim for.
-    const z0 = BRIDGE_APPROACH_FEET.north + 1.5
-    const z1 = BRIDGE_APPROACH_FEET.south - 1.5
-    for (const side of [-1, 1] as const) {
-      const x = BRIDGE_NAV.x + side * BRIDGE_NAV.halfWidth
-      // ...with a gap at each viewing bay, which is the only way onto one. A
-      // continuous rail walls all four of them off and nobody ever stands in
-      // one, so the overlook module publishes the runs that remain.
-      for (const [a, b] of railRuns(BRIDGE_NAV, z0, z1)) {
-        pushRun(out, 'railing', x, a, x, b, 0.08)
-      }
-    }
-  }
+  // Stair walls, deck rails, arch legs, the kiosk: see `bridgeSolids`.
+  bridgeSolids(out)
 
   /* --- the bridgehead overlooks --------------------------------------- */
   // Parapets, bench frames, lamps, bins, bollards and planting on the four
@@ -1174,6 +1250,11 @@ export function buildFestivalSolids(): Solid[] {
     }
   }
 
+  /* --- the boundary fence --------------------------------------------- */
+  // Round the dry sides of each land, open at its gate; its ends run into the
+  // water so nobody slips round them. Drawn from the same posts by `fence/`.
+  for (const solid of fenceSolids()) out.push(solid)
+
   /* --- the water's edge ----------------------------------------------- */
   // The shore is a wall like any other, which is what gives walking into the
   // channel the same slide as walking into the park fence instead of a dead
@@ -1207,6 +1288,41 @@ export function buildFestivalSolids(): Solid[] {
         return false
       })
     }
+  }
+
+  /* --- the wish box on the south bank (src/world/activities) ---------- */
+  for (const solid of activitySolids()) out.push(solid)
+
+  /* --- the group-photo frame posts (src/world/photospots) ------------ */
+  for (const solid of photoSpotSolids()) out.push(solid)
+
+  /* --- the sky-lantern stand on the walkway (src/world/lanterns) ------- */
+  out.push({
+    kind: 'box',
+    tag: 'stall',
+    x: LANTERN_STAND.x,
+    z: LANTERN_STAND.z,
+    hu: LANTERN_STAND.halfX + 0.05,
+    hv: LANTERN_STAND.halfZ + 0.05,
+    cu: 1,
+    su: 0,
+  })
+
+  /* --- the two stall-game booths (src/world/stallgames) --------------- */
+  // Copied, not imported: stallgames/config imports this module's package, so
+  // importing it here would be a load-order cycle. tests/unit/stallgamesSolid
+  // .test.ts fails if these drift from `boothBoxes()`.
+  for (const box of STALL_GAME_BOOTHS) {
+    out.push({
+      kind: 'box',
+      tag: 'stall',
+      x: (box.minX + box.maxX) / 2,
+      z: (box.minZ + box.maxZ) / 2,
+      hu: (box.maxX - box.minX) / 2 + 0.05,
+      hv: (box.maxZ - box.minZ) / 2 + 0.05,
+      cu: 1,
+      su: 0,
+    })
   }
 
   return out

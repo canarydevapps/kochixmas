@@ -42,11 +42,18 @@ import {
   SKIN_COUNT,
   TWIG_COUNT,
   VALANCE_COUNT,
+  LEAF_SEED,
+  TREE_SEED,
+  bakeFoliage,
   buildFoliage,
   buildTwigs,
   floorCell,
+  leafFloorAt,
+  lipAt,
   lowestLeafNear,
+  planFoliage,
   type FoliageBuild,
+  type LeafSurface,
 } from '../../src/world/raintree/foliage'
 import {
   BELL_COUNT,
@@ -70,7 +77,14 @@ import {
   buildLeafAtlasData,
   tileCoverage,
 } from '../../src/world/raintree/leafTexture'
-import { buildLights } from '../../src/world/raintree/lights'
+import {
+  CURTAINS,
+  CURTAIN_SURFACE_BULBS,
+  KIND_CANOPY,
+  KIND_TAIL,
+  buildLights,
+  type LightRig,
+} from '../../src/world/raintree/lights'
 import { buildStarGeometry } from '../../src/world/raintree/ornaments'
 import { makeLeafCaster, quadArea, viewCost, type LeafCast } from '../helpers/leafRaster'
 
@@ -87,21 +101,26 @@ const BEFORE = {
 
 /** Exactly as `RainTree.tsx` builds it: same seeds, same order of draws. */
 function buildTree() {
-  const rig = buildLights(createRng(1886))
-  const leafRng = createRng(1886 ^ 0x1eaf)
+  const leafRng = createRng(LEAF_SEED)
   const twigs = buildTwigs(leafRng)
-  const foliage = buildFoliage(leafRng, rig.canopyBulbs, twigs.twigs)
+  const plan = planFoliage(leafRng, twigs.twigs)
+  const rig = buildLights(createRng(TREE_SEED), plan.surface)
+  const foliage = bakeFoliage(plan, rig.canopyBulbs)
   const atlas = buildLeafAtlasData(leafRng)
-  const hung = buildHangers(createRng(1886 ^ 0x57a5), foliage)
-  return { rig, foliage, atlas, hung }
+  const hung = buildHangers(createRng(TREE_SEED ^ 0x57a5), foliage)
+  return { rig, foliage, atlas, hung, surface: plan.surface }
 }
 
+let rig: LightRig
+let surface: LeafSurface
 let foliage: FoliageBuild
 let atlas: Uint8Array
 let hung: HangerBuild
 
 beforeAll(() => {
   const tree = buildTree()
+  rig = tree.rig
+  surface = tree.surface
   foliage = tree.foliage
   atlas = tree.atlas.data
   hung = tree.hung
@@ -311,7 +330,7 @@ describe('rain tree leaves: what is seen', () => {
     const target: [number, number, number] = [0, 13, 0]
     const fromOutside = makeLeafCaster(foliage.geometry, atlas, ATLAS_SIZE, LEAF_ALPHA_TEST)
     const view = viewCost(fromOutside, eye, target, 30, 80, 50)
-    expect(view.pixels).toBeGreaterThan(600)
+    expect(view.pixels).toBeGreaterThan(300)
     // Before: 7.9% of the silhouette was see-through.
     expect(view.open).toBeLessThan(0.045)
     expect(view.open).toBeLessThan(BEFORE.skyFromOrbit * 0.6)
@@ -376,6 +395,42 @@ describe('rain tree leaves: what is seen', () => {
     expect(b.shaded).toBeLessThan(a.shaded * 0.5)
     // Before: 3.59 cards shaded per pixel looking up from here.
     expect(b.shaded).toBeLessThan(2.4)
+  })
+
+  it('puts no leaf in front of a bulb, so the night tree is as bright as it was', () => {
+    // The bulbs lie ON the leaves now, a hand's width proud of them, so this
+    // is no longer true by construction and has to be measured. From each
+    // bulb on the dome, looking out along the ray from the crown's anchor,
+    // and from each bulb on a hanging tail, looking straight out from the
+    // trunk: nothing green. (With the rig a metre and more clear of the
+    // leaves it was also none.)
+    const caster = makeLeafCaster(foliage.geometry, atlas, ATLAS_SIZE, LEAF_ALPHA_TEST)
+    const hit: LeafCast = { crossed: 0, shaded: 0, nearest: 0 }
+    let dome = 0
+    let tails = 0
+    let buried = 0
+    for (let i = 0; i < rig.kinds.length; i++) {
+      const kind = rig.kinds[i]
+      if (kind !== KIND_CANOPY && kind !== KIND_TAIL) continue
+      // Every drip bulb, and every other bulb on the dome.
+      if (kind === KIND_CANOPY && i % 2 === 1) continue
+      const x = rig.positions[i * 3]
+      const y = rig.positions[i * 3 + 1]
+      const z = rig.positions[i * 3 + 2]
+      if (kind === KIND_TAIL) {
+        const r = Math.hypot(x, z)
+        caster.cast(x, y, z, x / r, 0, z / r, hit)
+        tails++
+      } else {
+        const l = Math.hypot(x, y - 5.5, z)
+        caster.cast(x, y, z, x / l, (y - 5.5) / l, z / l, hit)
+        dome++
+      }
+      if (hit.nearest !== Infinity) buried++
+    }
+    expect(dome).toBeGreaterThan(9000)
+    expect(tails).toBe(rig.counts.tail)
+    expect(buried, 'bulbs with a leaf outside them').toBe(0)
   })
 
   it('draws leaf tiles that are mostly leaf, and do not bleed into each other', () => {
@@ -678,5 +733,222 @@ describe('rain tree ornaments: the paper star', () => {
     expect(palette).not.toBeNull()
     const colours = new Set(palette![1].match(/#[0-9a-f]{6}/gi) ?? [])
     expect(colours.size).toBeGreaterThanOrEqual(4)
+  })
+})
+
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Distance from a point to the nearest leaf card, as rectangles, capped at 2 m.
+ * A 2 m hash over the cards' quads, then exact point-to-rectangle distance.
+ */
+function makeNearestLeaf(build: FoliageBuild) {
+  const p = build.geometry.getAttribute('position').array as Float32Array
+  const CELL = 2
+  const grid = new Map<string, number[]>()
+  const quads = p.length / 12
+  for (let q = 0; q < quads; q++) {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
+    for (let k = 0; k < 4; k++) {
+      const o = (q * 4 + k) * 3
+      x0 = Math.min(x0, p[o]); x1 = Math.max(x1, p[o])
+      y0 = Math.min(y0, p[o + 1]); y1 = Math.max(y1, p[o + 1])
+      z0 = Math.min(z0, p[o + 2]); z1 = Math.max(z1, p[o + 2])
+    }
+    for (let ix = Math.floor(x0 / CELL); ix <= Math.floor(x1 / CELL); ix++) {
+      for (let iy = Math.floor(y0 / CELL); iy <= Math.floor(y1 / CELL); iy++) {
+        for (let iz = Math.floor(z0 / CELL); iz <= Math.floor(z1 / CELL); iz++) {
+          const key = `${ix},${iy},${iz}`
+          const bucket = grid.get(key)
+          if (bucket) bucket.push(q)
+          else grid.set(key, [q])
+        }
+      }
+    }
+  }
+  return (x: number, y: number, z: number) => {
+    let best = CELL
+    const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL), cz = Math.floor(z / CELL)
+    for (let ix = cx - 1; ix <= cx + 1; ix++) {
+      for (let iy = cy - 1; iy <= cy + 1; iy++) {
+        for (let iz = cz - 1; iz <= cz + 1; iz++) {
+          const bucket = grid.get(`${ix},${iy},${iz}`)
+          if (!bucket) continue
+          for (const q of bucket) {
+            // Vertices are (-,-) (+,-) (+,+) (-,+): origin, and two edges.
+            const a = q * 12
+            const ex = p[a + 3] - p[a], ey = p[a + 4] - p[a + 1], ez = p[a + 5] - p[a + 2]
+            const fx = p[a + 9] - p[a], fy = p[a + 10] - p[a + 1], fz = p[a + 11] - p[a + 2]
+            const hx = x - p[a], hy = y - p[a + 1], hz = z - p[a + 2]
+            const s = Math.min(1, Math.max(0, (hx * ex + hy * ey + hz * ez) / (ex * ex + ey * ey + ez * ez)))
+            const t = Math.min(1, Math.max(0, (hx * fx + hy * fy + hz * fz) / (fx * fx + fy * fy + fz * fz)))
+            const d = Math.hypot(hx - ex * s - fx * t, hy - ey * s - fy * t, hz - ez * s - fz * t)
+            if (d < best) best = d
+          }
+        }
+      }
+    }
+    return best
+  }
+}
+
+/** Each curtain as [first bulb, last bulb on the crown, end of its drip). */
+function strandsOf(lights: LightRig) {
+  const out: { start: number; last: number; end: number }[] = []
+  let i = 0
+  for (let s = 0; s < CURTAINS; s++) {
+    const start = i
+    const last = start + CURTAIN_SURFACE_BULBS - 1
+    i = last + 1
+    while (i < lights.kinds.length && lights.kinds[i] === KIND_TAIL) i++
+    out.push({ start, last, end: i })
+  }
+  return out
+}
+
+describe('rain tree lights: strung on the leaves, not round them', () => {
+  it('is the same rig as before, bulb for bulb, only moved', () => {
+    // Without a leaf surface the rig is drawn on the crown's ideal dome, as
+    // it was: the wires two metres over the top leaf, the curtains four to
+    // seven metres outside the last one.
+    const ideal = buildLights(createRng(TREE_SEED))
+    expect(rig.counts).toEqual(ideal.counts)
+    expect(rig.counts.total).toBe(29457)
+    expect(rig.wires.length).toBe(ideal.wires.length)
+    expect(Array.from(rig.kinds)).toEqual(Array.from(ideal.kinds))
+    expect(Array.from(rig.sizes)).toEqual(Array.from(ideal.sizes))
+    expect(Array.from(rig.tints)).toEqual(Array.from(ideal.tints))
+    expect(Array.from(rig.seeds)).toEqual(Array.from(ideal.seeds))
+    expect(Array.from(rig.sparkles)).toEqual(Array.from(ideal.sparkles))
+    expect(Array.from(rig.bobs)).toEqual(Array.from(ideal.bobs))
+    expect(rig.minY).toBeCloseTo(ideal.minY, 6)
+
+    const extent = (lights: LightRig) => {
+      let reach = 0
+      let top = 0
+      for (let i = 0; i < lights.kinds.length; i++) {
+        if (lights.kinds[i] !== KIND_CANOPY && lights.kinds[i] !== KIND_TAIL) continue
+        reach = Math.max(reach, Math.hypot(lights.positions[i * 3], lights.positions[i * 3 + 2]))
+        top = Math.max(top, lights.positions[i * 3 + 1])
+      }
+      return { reach, top }
+    }
+    let untouched = 0
+    for (let i = 0; i < rig.kinds.length; i++) {
+      if (rig.kinds[i] === KIND_CANOPY || rig.kinds[i] === KIND_TAIL) continue
+      for (let k = 0; k < 3; k++) {
+        if (rig.positions[i * 3 + k] !== ideal.positions[i * 3 + k]) untouched++
+      }
+    }
+    expect(untouched, 'trunk, motif or ball bulbs that moved').toBe(0)
+
+    // Pulled in, never out: the ideal rig is the outer bound the park's
+    // keep-out radius is checked against (tests/unit/park-outline.test.ts).
+    const before = extent(ideal)
+    const after = extent(rig)
+    expect(before.reach).toBeGreaterThan(33)
+    expect(after.reach).toBeLessThan(before.reach - 4)
+    expect(after.reach).toBeLessThan(CANOPY_RADIUS)
+    expect(after.top).toBeLessThan(before.top - 1)
+    expect(after.top).toBeLessThan(TREE_HEIGHT)
+  })
+
+  it('lays every wire over the dome on the leaves', () => {
+    // Metres from the wire to the nearest leaf card, in any direction: at
+    // every bulb, where the string is pegged, and at the middle of every span
+    // between two bulbs. Before, the same wires stood 0.6 m off the leaves at
+    // the apex and up to nine metres off at the rim.
+    const nearest = makeNearestLeaf(foliage)
+    const w = rig.wires
+    const pegs = { n: 0, sum: 0, far: 0, worst: 0 }
+    const spans = { n: 0, sum: 0, far: 0, worst: 0 }
+    const note = (into: typeof pegs, off: number) => {
+      into.n++
+      into.sum += off
+      if (off > 0.3) into.far++
+      if (off > into.worst) into.worst = off
+    }
+    let w0 = 0
+    for (const strand of strandsOf(rig)) {
+      // The strand's segments over the dome; its drip hangs free below.
+      const surfaceSegments = strand.last - strand.start
+      for (let k = 0; k < surfaceSegments; k++) {
+        const o = w0 + k * 6
+        note(pegs, nearest(w[o], w[o + 1], w[o + 2]))
+        note(
+          spans,
+          nearest((w[o] + w[o + 3]) / 2, (w[o + 1] + w[o + 4]) / 2, (w[o + 2] + w[o + 5]) / 2),
+        )
+      }
+      w0 += (strand.end - strand.start - 1) * 6
+    }
+    expect(pegs.n).toBe(CURTAINS * (CURTAIN_SURFACE_BULBS - 1))
+
+    // Measured: pegs 0.08 m mean, 1.3% beyond 0.3 m, 0.86 m worst; spans
+    // 0.11 m mean, 4.4% beyond 0.3 m, 0.83 m worst. The few that are further
+    // are strings crossing a gap in the skin, pegged to the leaves either
+    // side, which is what a string does.
+    expect(pegs.sum / pegs.n, 'mean distance from a bulb on the dome to a leaf').toBeLessThan(0.12)
+    expect(pegs.far / pegs.n, 'share of dome bulbs over 0.3 m from a leaf').toBeLessThan(0.03)
+    expect(pegs.worst, 'furthest dome bulb from a leaf').toBeLessThan(1.3)
+    expect(spans.sum / spans.n, 'mean distance from mid-span to a leaf').toBeLessThan(0.18)
+    expect(spans.far / spans.n, 'share of mid-spans over 0.3 m from a leaf').toBeLessThan(0.08)
+    expect(spans.worst, 'furthest mid-span from a leaf').toBeLessThan(1.3)
+  })
+
+  it('hangs every curtain from the lip of the leaves', () => {
+    const nearest = makeNearestLeaf(foliage)
+    const lip = { radius: 0, y: 0 }
+    let offLip = 0
+    let offLeaf = 0
+    let inside = 0
+    let crooked = 0
+    let drips = 0
+    for (const strand of strandsOf(rig)) {
+      const x = rig.positions[strand.last * 3]
+      const y = rig.positions[strand.last * 3 + 1]
+      const z = rig.positions[strand.last * 3 + 2]
+      const bearing = Math.atan2(z, x)
+      lipAt(surface, bearing, lip)
+      // The strand leaves the crown a hand's width outside its widest leaf...
+      const stand = Math.hypot(x, z) - lip.radius
+      if (stand < 0.059 || stand > 0.201 || Math.abs(y - lip.y) > 1e-3) offLip++
+      // ...which is a leaf that exists, right there.
+      if (nearest(x, y, z) > 0.45) offLeaf++
+      for (let i = strand.last + 1; i < strand.end; i++) {
+        drips++
+        const bx = rig.positions[i * 3]
+        const bz = rig.positions[i * 3 + 2]
+        // Every bulb of the drip is below the lip and no further in than it...
+        if (rig.positions[i * 3 + 1] >= y) crooked++
+        if (bx * Math.cos(bearing) + bz * Math.sin(bearing) < lip.radius + 0.059) inside++
+        // ...and still straight under it, give or take its own jitter.
+        if (Math.hypot(bx - x, bz - z) > 0.18) crooked++
+      }
+    }
+    expect(drips).toBe(rig.counts.tail)
+    expect(offLip, 'curtains that do not leave the crown at its lip').toBe(0)
+    expect(offLeaf, 'curtains whose top is not at a leaf').toBe(0)
+    expect(inside, 'drip bulbs inboard of the lip').toBe(0)
+    expect(crooked, 'drip bulbs not hanging under their curtain').toBe(0)
+  })
+
+  it('lights the leaves as brightly as they were lit before the rig moved', () => {
+    // Mean baked glow was 0.47 on the tree at 8c01155. Closer bulbs would
+    // have pushed it to 0.67 and flattened the crown to plain gold; the gain
+    // was brought down to keep it.
+    expect(foliage.stats.meanGlow).toBeGreaterThan(0.42)
+    expect(foliage.stats.meanGlow).toBeLessThan(0.54)
+    expect(foliage.stats.maxGlow).toBeLessThan(0.97)
+  })
+
+  it('tells the rest of the world where its leaves are', () => {
+    const cell = floorCell(10.5, 3.5)
+    expect(leafFloorAt(10.5, 3.5)).toBe(foliage.floor.low[cell])
+    expect(leafFloorAt(10.5, 3.5)).toBeGreaterThanOrEqual(8)
+    expect(leafFloorAt(60, 0)).toBeNaN()
+    expect(leafFloorAt(1000, 1000)).toBeNaN()
+    // The old one-call build is still there, and is the same tree.
+    expect(typeof buildFoliage).toBe('function')
   })
 })

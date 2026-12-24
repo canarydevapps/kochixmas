@@ -1,0 +1,179 @@
+/* Festival passport: stamp slam, toast, confetti, book paper. */
+
+.passport-paper {
+  background-color: #f7edd8;
+  background-image:
+    radial-gradient(circle at 20% 15%, rgba(255, 255, 255, 0.55), transparent 55%),
+    radial-gradient(circle at 85% 90%, rgba(180, 120, 60, 0.12), transparent 60%),
+    repeating-linear-gradient(0deg, rgba(120, 80, 40, 0.035) 0 1px, transparent 1px 4px);
+  color: #3b2a1a;
+}
+
+/* The big stamp: drops in large, slams down with a little overshoot, holds,
+   then lifts away. 2.2 s in all; the component unmounts it after. */
+@keyframes passport-slam {
+  0% {
+    opacity: 0;
+    transform: scale(2.3) rotate(var(--tilt, 0deg));
+  }
+  14% {
+    opacity: 1;
+    transform: scale(0.94) rotate(var(--tilt, 0deg));
+  }
+  20% {
+    transform: scale(1.03) rotate(var(--tilt, 0deg));
+  }
+  26%,
+  80% {
+    opacity: 1;
+    transform: scale(1) rotate(var(--tilt, 0deg));
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.9) translateY(-10px) rotate(var(--tilt, 0deg));
+  }
+}
+
+@keyframes passport-ink-ring {
+  0%,
+  12% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  16% {
+    opacity: 0.55;
+  }
+  45% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
+@keyframes passport-thud {
+  0%,
+  13% {
+    transform: none;
+  }
+  15% {
+    transform: translateY(3px);
+  }
+  18% {
+    transform: translateY(-1px);
+  }
+  21%,
+  100% {
+    transform: none;
+  }
+}
+
+.passport-slam {
+  animation: passport-slam 2.2s cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+
+.passport-ink-ring {
+  animation: passport-ink-ring 2.2s ease-out both;
+}
+
+.passport-thud {
+  animation: passport-thud 2.2s linear both;
+}
+
+@keyframes passport-toast {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  8%,
+  88% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.passport-toast {
+  animation: passport-toast 3.2s ease-out both;
+}
+
+@keyframes passport-confetti {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift, 0px), 105vh, 0) rotate(var(--spin, 540deg));
+  }
+}
+
+.passport-confetti {
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+  animation: passport-confetti var(--fall, 2.6s) cubic-bezier(0.25, 0.6, 0.4, 1) var(--delay, 0s) both;
+}
+
+@keyframes passport-badge-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.passport-badge-in {
+  animation: passport-badge-in 600ms cubic-bezier(0.3, 0.7, 0.3, 1.2) both;
+}
+
+@keyframes passport-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(252, 211, 77, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(252, 211, 77, 0);
+  }
+}
+
+.passport-pulse {
+  animation: passport-pulse 1.4s ease-out 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Everything simply appears and goes; the component removes it on a timer. */
+  .passport-slam,
+  .passport-thud,
+  .passport-toast,
+  .passport-badge-in,
+  .passport-pulse {
+    animation: none;
+  }
+  .passport-slam {
+    transform: rotate(var(--tilt, 0deg));
+  }
+  .passport-ink-ring {
+    display: none;
+  }
+  .passport-confetti {
+    display: none;
+  }
+}

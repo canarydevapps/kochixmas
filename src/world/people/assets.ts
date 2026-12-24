@@ -97,6 +97,12 @@ export interface Avatar {
   /** Baked skin rows, see bake.ts. */
   anim: DataTexture
   clips: Map<string, ClipRows>
+  /**
+   * Inverse bind per bone (`TRANSFORM_STRIDE` floats each, see bake.ts), kept
+   * so the CPU can find where a bone is: handBone.ts. Optional only so a
+   * hand-built Avatar in a test need not carry one.
+   */
+  bind?: Float32Array
 }
 
 export interface People {
@@ -234,6 +240,7 @@ export function loadPeople(): Promise<People> {
           atlas,
           anim,
           clips,
+          bind: new Float32Array(bin, meta.layout.bind.offset, meta.layout.bind.length),
         }
       }),
     )

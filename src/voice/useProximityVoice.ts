@@ -9,6 +9,7 @@ import {
 import { MAX_PEERS, PeerMesh, VOICE_OPEN_RADIUS_M, webRtcAvailable, type PeerProblem } from './peerMesh'
 import { SpatialVoice, VOICE_PLAYBACK_LIMIT, voiceGainForDistance } from './spatialVoice'
 import { voiceBus, type VoiceBusState } from './voiceBus'
+import { voiceReachFor } from './voiceReach'
 
 /**
  * useProximityVoice — the one piece of voice the app mounts.
@@ -283,12 +284,15 @@ export function useProximityVoice({
 
       // 1. Who is near enough to be worth a connection?
       const distances = new Map<string, number>()
-      const nearby: { peer: VoicePeerInput; distance: number }[] = []
+      const nearby: { peer: VoicePeerInput; distance: number; metres: number }[] = []
       for (const peer of snapshot.peers) {
         if (peer.id === selfId || blocked.has(peer.id)) continue
-        const d = distance2d(self.x, self.z, peer.x, peer.z)
+        const metres = distance2d(self.x, self.z, peer.x, peer.z)
+        // Friends carry further (voiceReach.ts): opened, ranked and panned as
+        // if they stood closer. 1 for everyone else, so nothing else changes.
+        const d = metres / voiceReachFor(peer.id)
         distances.set(peer.id, d)
-        if (d <= VOICE_OPEN_RADIUS_M) nearby.push({ peer, distance: d })
+        if (d <= VOICE_OPEN_RADIUS_M) nearby.push({ peer, distance: d, metres })
       }
       mesh.syncPeers(distances)
 
@@ -305,7 +309,13 @@ export function useProximityVoice({
         const isMuted = muted.has(peer.id)
         const gain = withinBudget && !isMuted ? stageGain : 0
         if (withinBudget && !isMuted) audible.add(peer.id)
-        graph.setVoice(peer.id, peer.x, peer.z, gain)
+        const reach = voiceReachFor(peer.id)
+        graph.setVoice(
+          peer.id,
+          self.x + (peer.x - self.x) / reach,
+          self.z + (peer.z - self.z) / reach,
+          gain,
+        )
       })
 
       // 4. Levels → speaking indicators and ducking.
@@ -315,14 +325,14 @@ export function useProximityVoice({
       if (localSpeaking && talkingRef.current) speakingIds.push(selfId)
 
       let duckNow = false
-      const next: VoiceSpeaker[] = nearby.map(({ peer, distance }) => {
+      const next: VoiceSpeaker[] = nearby.map(({ peer, distance, metres }) => {
         const speaking = speakingSet.has(peer.id)
         if (speaking) speakingIds.push(peer.id)
         if (speaking && !muted.has(peer.id) && distance <= DUCK_RADIUS_M) duckNow = true
         return {
           id: peer.id,
           name: peer.name,
-          distance,
+          distance: metres,
           speaking,
           muted: muted.has(peer.id),
           audible: audible.has(peer.id),

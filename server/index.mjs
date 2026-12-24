@@ -124,6 +124,16 @@ import {
   sendToPlayer,
   tickRoom,
 } from './rooms.mjs'
+import { handleGreet } from './greetings.mjs'
+import { FRIEND_POSITION_HZ, createFriends, encodeFriendError, sanitizeInviteCode } from './friends.mjs'
+import { createDanceoffs } from './danceoff.mjs'
+import { activities } from './activities.mjs'
+import { handleLanternMessage, lanternBacklog } from './lanterns.mjs'
+import { handleFood } from './food.mjs'
+import { createGroupPhotoLimiter, handleGroupPhoto } from './photospots.mjs'
+
+/** One countdown per photo spot per room, and per player, every 10 s. */
+const groupPhotoLimiter = createGroupPhotoLimiter()
 
 const PORT = Number(process.env.PORT ?? 8787)
 const HOST = process.env.HOST ?? '0.0.0.0'
@@ -162,6 +172,10 @@ const ALLOWED_ORIGINS = (process.env.ORIGINS ?? '')
   .filter((value) => value.length > 0)
 
 const registry = createRoomRegistry()
+/** Invite links and friend marks; see friends.mjs. A code dies with its room. */
+const friends = createFriends({ isLive: (room) => registry.rooms.get(room.id) === room })
+/** Dance-offs at the Veli DJ; see danceoff.mjs. */
+const danceoffs = createDanceoffs()
 /** @type {Map<string, number>} */
 const connectionsPerIp = new Map()
 
@@ -365,6 +379,8 @@ wss.on('connection', (ws, req, ip) => {
 
   const url = new URL(req.url ?? '/', 'http://localhost')
   const requestedRoom = sanitizeRoomId(url.searchParams.get('room'))
+  // `?join=` from a friend's invite link: an opaque code, checked for shape here.
+  const inviteCode = sanitizeInviteCode(url.searchParams.get('join'))
 
   /** Set once the hello frame lands: {room, player}. Null means "connected but
    *  not yet a player", which is a real state we must tolerate. */
@@ -557,6 +573,11 @@ wss.on('connection', (ws, req, ip) => {
               true,
             ),
           )
+          // The client dropped its friend list with its roster; hand it back.
+          friends.resend(claim.room, player)
+          activities.sendState(claim.room, send)
+          // Sky lanterns still in the air (server/lanterns.mjs).
+          for (const frame of lanternBacklog(claim.room, now)) send(frame)
           return
         }
         // An unknown or expired key is not an error worth telling anyone about:
@@ -566,7 +587,21 @@ wss.on('connection', (ws, req, ip) => {
         stats.resumesRejected++
       }
 
-      const room = registry.acquireRoom(requestedRoom)
+      // A friend's invite link wins over `?room=`. A code that cannot be used
+      // is answered with 'fe' and the player simply joins as usual; a full
+      // friend's room is refused plainly, and the client then joins another.
+      let invited = null
+      if (inviteCode !== null) {
+        const lookup = friends.resolve(inviteCode, ip, now)
+        if (lookup.party === undefined) send(encodeFriendError(lookup.error))
+        else if (!friends.hasSpace(lookup.party)) {
+          send(encodeError('full', "your friend's room is full (50 max)"))
+          ws.close(1013, 'full')
+          return
+        } else invited = lookup.party
+      }
+
+      const room = invited !== null ? invited.room : registry.acquireRoom(requestedRoom)
       if (room === null) {
         // Distinguish the two reasons: a full *named* room means the player
         // followed a friend's link to a room of 50, and dropping ?room= will
@@ -618,6 +653,21 @@ wss.on('connection', (ws, req, ip) => {
           false,
         ),
       )
+      if (invited !== null) friends.joinParty(invited, player)
+      // The room's resolution stars and wish-box slips (server/activities.mjs).
+      activities.sendState(room, send)
+      // Sky lanterns still in the air, so a late arrival sees them mid-climb.
+      for (const frame of lanternBacklog(room, now)) send(frame)
+      return
+    }
+
+    // Resolution stars and the wish box: 'ah' / 'as'. See server/activities.mjs.
+    if (activities.handle(session, message, now)) return
+
+    // Food in hand: {t:'fd', h}. See server/food.mjs.
+    if (message.t === MSG.FOOD) {
+      if (session === null) return
+      if (!handleFood(session.room, session.player, message, now)) strikes++
       return
     }
 
@@ -662,6 +712,42 @@ wss.on('connection', (ws, req, ip) => {
       // left or is in another room is dropped without an error — by the time it
       // arrives the peer is simply gone.
       sendToPlayer(session.room, voice.to, encodeVoice(voice.payload))
+      return
+    }
+
+    // Preset greeting cards: validation, reach and rate limits in greetings.mjs.
+    if (message.t === MSG.GREET) {
+      if (session === null) return
+      if (!handleGreet(session.room, session.player, message, now)) strikes++
+      return
+    }
+
+    // Friends: invite code requests and "meet at the rain tree". See friends.mjs.
+    if (friends.handles(message.t)) {
+      if (session === null) return
+      if (!friends.handle(session.room, session.player, message, now)) strikes++
+      return
+    }
+
+    // Dance-offs: checks, rate limits and the result are all in danceoff.mjs.
+    if (message.t === MSG.DANCE) {
+      if (session === null) return
+      if (!danceoffs.handle(session.room, session.player, message, now)) strikes++
+      return
+    }
+
+    // Sky lanterns: checks, cooldown, room cap and relay in lanterns.mjs.
+    if (message.t === MSG.LANTERN) {
+      if (session === null) return
+      if (!handleLanternMessage(session.room, session.player, message, now)) strikes++
+      return
+    }
+
+    // Group photo countdowns: checks, cooldowns and relay in photospots.mjs.
+    // A refusal is two friends pressing at once, not abuse, so no strike.
+    if (message.t === MSG.GROUP_PHOTO) {
+      if (session === null) return
+      handleGroupPhoto(session.room, session.player, message, now, groupPhotoLimiter)
       return
     }
 
@@ -763,13 +849,21 @@ const tick = setInterval(() => {
     for (const player of expired) {
       registry.dropResumeKey(player)
       stats.holdsExpired++
+      // Ids are reused within a room: the friendship must not outlive the record.
+      friends.forget(room, player.id)
     }
     // Nudge anyone who has not changed in a while, so a crowd standing
     // perfectly still is still heard from before clients prune them.
     refreshStaleVersions(room, now)
     tickRoom(room, now, tickStats.count)
+    // Friends' positions, past the interest radius, for the edge arrows.
+    if (tickStats.count % (TICK_HZ / FRIEND_POSITION_HZ) === 0) friends.tick(room, now)
     if (room.players.size === 0) registry.retireIfEmpty(room)
   }
+  // Expired invite codes, closed rooms, idle limiter entries: every 10 s.
+  if (tickStats.count % (TICK_HZ * 10) === 0) friends.sweep(now)
+  // Dance-offs: expire challenges, settle overdue or abandoned ones. 1 Hz.
+  if (tickStats.count % TICK_HZ === 0) danceoffs.sweep(now)
 
   const workMs = Date.now() - startedAt
   tickStats.totalWorkMs += workMs
@@ -794,6 +888,7 @@ const heartbeat = setInterval(() => {
 function shutdown() {
   clearInterval(tick)
   clearInterval(heartbeat)
+  activities.flush() // resolution stars survive the restart
   for (const ws of wss.clients) ws.close(1012, 'server restarting')
   http.close(() => process.exit(0))
   // Do not wait forever for sockets to drain during a deploy.

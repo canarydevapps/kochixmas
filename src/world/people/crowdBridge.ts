@@ -20,9 +20,14 @@ import type { Agent } from '../crowd/behaviours'
 import type { Behaviour } from '../crowd/gait'
 import { rowAt, type ClipRows, type People } from './assets'
 import { PeopleCrowd } from './PeopleCrowd'
+import { crowdCheerClip } from '../midnight/crowdCheer'
+import { midnightBus } from '../pappanji/midnightSequence'
 
 /** Most real people drawn at once. */
-export const REAL_BUDGET = 72
+// 2026-12-24: cut by 90% (72 -> 7) at the owner's request, for lag. The
+// realistic figures are the most expensive thing in the crowd; the rest of
+// the near crowd falls back to the built figures.
+export const REAL_BUDGET = 7
 /** Nobody further than this from the camera is drawn as a real person, metres. */
 export const REAL_RADIUS_MAX = 34
 /** Whoever is this close is real whatever the budget says, metres. */
@@ -49,6 +54,13 @@ const DANCES = ['dance', 'dance2', 'dance3', 'cheer', 'dance', 'cheer2', 'dance2
  * of copies.
  */
 export function clipFor(behaviour: Behaviour, speed: number, seed: number, intensity: number): string | null {
+  // Midnight: everyone who is standing still throws their arms up together and
+  // drops out one by one as the cheer fades (see midnight/crowdCheer.ts).
+  // Walkers keep walking: a cheer clip on a moving body would skate.
+  if (behaviour !== 'walk' && behaviour !== 'sit') {
+    const cheer = crowdCheerClip(seed, midnightBus.state.cheer)
+    if (cheer !== null) return cheer
+  }
   switch (behaviour) {
     case 'walk':
       if (speed < 0.95) return 'stroll'
