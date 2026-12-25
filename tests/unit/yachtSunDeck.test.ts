@@ -181,7 +181,7 @@ describe('the yacht sun deck', () => {
 describe('riding the yacht on her sun deck', () => {
   it('E boards straight up onto the sun deck, the ride stays up there, E gets off ashore', () => {
     // She lies at the jetty until a minute before the jetty departure.
-    let clock = YACHT_DEPART_JETTY - 60
+    let clock = YACHT_DEPART_JETTY - 15
     const rn = createRideNav(nav, () => clock)
     const p = pose()
     YACHT_TRIP.poseAt(clock, p)
@@ -246,7 +246,7 @@ describe('riding the yacht: the camera', () => {
   const fly = luxuryBoat(TRIP_BOAT_ID)
 
   it('E seats the rider mid sun deck facing the bow, and frames her in a chase view', () => {
-    let clock = YACHT_DEPART_JETTY - 60
+    let clock = YACHT_DEPART_JETTY - 15
     const rn = createRideNav(nav, () => clock)
     const view = createRideView()
     const carried = { x: 0, z: 0 }
@@ -269,7 +269,7 @@ describe('riding the yacht: the camera', () => {
   })
 
   it('a whole crossing: the lens stays clear of her, sees the rider, and rides with her', () => {
-    let clock = YACHT_DEPART_JETTY - 60
+    let clock = YACHT_DEPART_JETTY - 15
     const rn = createRideNav(nav, () => clock)
     const view = createRideView()
     const carried = { x: 0, z: 0 }

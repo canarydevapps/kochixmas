@@ -122,14 +122,31 @@ function isDrawable(object: Object3D): object is Drawable {
  * The scene's lights as three counts them for a program key: by type, shadow
  * and spot map. Two equal signatures compile to the same lit programs.
  */
-/** What, besides the material object itself, picks an object's program variant. */
+/**
+ * What, besides the material object itself, picks an object's program
+ * variant, folded into one number. Includes the switches a component may set
+ * in an effect AFTER the material was first compiled -- MEASURED: the terrain
+ * turns its ground materials double-sided in a `useEffect`, and the first
+ * frame then compiled the 9 s ground program itself.
+ */
 function variantSignature(object: Object3D): number {
   const o = object as Drawable & { instanceColor?: unknown }
   const m = o.material
-  let version = 0
-  if (Array.isArray(m)) for (const x of m) version += x.version
-  else if (m) version = m.version
-  return version * 2 + (o.instanceColor ? 1 : 0)
+  let sig = o.instanceColor ? 1 : 0
+  for (const x of Array.isArray(m) ? m : m ? [m] : []) {
+    const f = x as Material & { vertexColors?: boolean; flatShading?: boolean; fog?: boolean }
+    sig =
+      (sig * 31 +
+        x.version * 64 +
+        x.side * 16 +
+        (f.vertexColors ? 8 : 0) +
+        (f.flatShading ? 4 : 0) +
+        (x.alphaTest > 0 ? 2 : 0) +
+        (x.toneMapped ? 1 : 0) +
+        (f.fog ? 128 : 0)) %
+      2147483647
+  }
+  return sig
 }
 
 export function lightSignature(scene: Object3D): string {
@@ -261,10 +278,14 @@ export class ShaderWarmup {
       // object was first compiled: `needsUpdate` on its material, or an
       // instance colour buffer added on first `setColorAt`. Missed, each was a
       // program the first frame compiled synchronously.
-      const sig = this.firstBatchDone ? 0 : variantSignature(object)
-      if (seen.get(object) === material && this.seenSig.get(object) === sig) return
+      if (this.firstBatchDone) {
+        if (seen.get(object) === material) return
+      } else {
+        const sig = variantSignature(object)
+        if (seen.get(object) === material && this.seenSig.get(object) === sig) return
+        this.seenSig.set(object, sig)
+      }
       seen.set(object, material)
-      this.seenSig.set(object, sig)
       fresh.push(object)
     })
 

@@ -55,6 +55,10 @@ import { bindGroupPhotoSocket, isGroupPhotoFrame, receiveGroupPhotoFrame } from 
 import { foodFromRoom, foodRoomGone } from '../world/food/foodNet'
 import { beachPropsPlayerLeft, bindBeachPropSender, receiveBeachPropFrame } from '../world/beach/props/net'
 import { isBeachPropFrame } from '../world/beach/props/wire'
+import { bindFlashSender, flashPlayerLeft, flashWelcome, receiveFlashFrame } from '../world/flashtower/store'
+import { isFlashFrame } from '../world/flashtower/wire'
+import { bindParkSender, parkPlayerLeft, parkWelcome, receiveParkFrame } from '../world/veli/park/play/store'
+import { isParkFrame } from '../world/veli/park/play/wire'
 
 export type RoomStatus = 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
@@ -321,6 +325,10 @@ export function useRoom(options: UseRoomOptions): RoomApi {
   useEffect(() => bindGroupPhotoSocket(() => socketRef.current), [])
   // And the beach toys; see src/world/beach/props/net.ts.
   useEffect(() => bindBeachPropSender(sendOnSocket(socketRef)), [])
+  // And the Flash Tower's seats; see src/world/flashtower/store.ts.
+  useEffect(() => bindFlashSender(sendOnSocket(socketRef)), [])
+  // And the park's swings, seesaws and slides; see src/world/veli/park/play/store.ts.
+  useEffect(() => bindParkSender(sendOnSocket(socketRef)), [])
 
   /** Inbound voice listeners. A Set in a ref, so subscribing does not re-render
    *  and the connect effect does not depend on the listener list. */
@@ -502,6 +510,16 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           receiveBeachPropFrame(event.data)
           return
         }
+        // Flash Tower seats ('ft' frames): src/world/flashtower/store.ts.
+        if (isFlashFrame(event.data)) {
+          receiveFlashFrame(event.data, serverNow())
+          return
+        }
+        // Park play slots ('pp' frames): src/world/veli/park/play/store.ts.
+        if (isParkFrame(event.data)) {
+          receiveParkFrame(event.data, serverNow())
+          return
+        }
         // Group photo countdowns ('ph' frames): src/world/photospots/net.ts.
         if (isGroupPhotoFrame(event.data)) {
           receiveGroupPhotoFrame(event.data)
@@ -532,6 +550,9 @@ export function useRoom(options: UseRoomOptions): RoomApi {
             writeStoredResume(resumeRef.current)
             setRoomId(message.roomId)
             setSelfId(message.selfId)
+            // The room re-sends who rides which Flash Tower seat; claim ours again.
+            flashWelcome()
+            parkWelcome()
             setCapacity(message.capacity)
             // A reconnect lands in a room with a fresh roster; drop the old one
             // rather than leaving ghosts from the previous session.
@@ -577,6 +598,8 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           case 'leave': {
             tracks.remove(message.id)
             beachPropsPlayerLeft(message.id, serverNow())
+            flashPlayerLeft(message.id)
+            parkPlayerLeft(message.id)
             setPlayerCount((count) => (count > 1 ? count - 1 : 1))
             break
           }

@@ -34,6 +34,7 @@
  * needs nothing.
  */
 
+import { putFoodAway } from '../food/held'
 import { surfaceHeightAt } from '../marine/water/datum'
 import {
   BEACH_WATER_Y,
@@ -504,6 +505,8 @@ export function stepBeachBody(
         freeRingAt(r, time, freeScratch)
         if (Math.hypot(freeScratch.x - x, freeScratch.z - z) <= RING_REACH + 0.5) {
           ride.mode = 'ring'
+          // Both hands on the ring: any food is put away (food/held.ts).
+          putFoodAway()
           ride.index = request.index
           ride.time = 0
           ride.driftDir = freeScratch.yaw

@@ -9,14 +9,22 @@ import { createFireworkAudio, type Burst } from './fireworkDelay'
 import { createFootsteps, type FootstepStats } from './footsteps'
 import { eachMover } from './movers'
 import { stallSites } from '../world/shops/stallLayout'
-import { DANCE_FLOOR, PLACES, fromVeli, occlusionBetween, surfaceAt as siteSurfaceAt, waterPoints } from './site'
-import { FOOTSTEP_BY_SURFACE, SOURCES, type SourceId, type Surface } from './sources'
+import {
+  DANCE_FLOOR,
+  PLACES,
+  footstepSurfaceAt,
+  fromVeli,
+  occlusionBetween,
+  surfaceAt as siteSurfaceAt,
+} from './site'
+import { canalLevel, createShoreTracker, nearestCanal, nearestSea, seaLevel, windTrimAt } from './shore'
+import { FOOTSTEP_BY_STEP_SURFACE, SOURCES, type SourceId, type StepSurface, type Surface } from './sources'
 import {
   PARK_AUDIBLE_EMITTERS,
   parkGainAt,
 } from '../world/veli/parkSounds'
 import { clamp, smoothstep, type ListenerPose } from './spatial'
-import { bedLevelAt, dominantZone, isOnDanceFloor, type ZoneId } from './zones'
+import { dominantZone, isOnDanceFloor, type ZoneId } from './zones'
 
 /**
  * The bridge between the world and the engine.
@@ -81,12 +89,26 @@ export interface WorldPhase {
 
 export interface AudioDebug {
   readonly zone: ZoneId
-  readonly surface: Surface
+  readonly surface: StepSurface
   readonly occlusionToPa: number
   readonly distanceToPa: number
   readonly footsteps: FootstepStats
   readonly music: MusicStats
   readonly engine: EngineStats
+  /**
+   * The proximity ambience at the listener (shore.ts), before the sliders:
+   * metres to the nearest sea and canal waterline and the level each voice is
+   * playing at, plus the wind bed's level.
+   */
+  readonly ambience: {
+    readonly seaDistance: number
+    readonly sea: number
+    readonly canalDistance: number
+    readonly canal: number
+    readonly wind: number
+  }
+  /** Every loop voice the engine is playing, by key, at its current gain. */
+  readonly voices: Readonly<Record<string, number>>
 }
 
 export interface SpatialAudioApi {
@@ -113,7 +135,7 @@ export interface SpatialAudioApi {
   /** Midnight. Santa Cruz first, St Francis a beat behind it. */
   readonly churchBells: (strikes?: number) => void
   /** Fire one footstep by hand. The gait fires its own; this is for emotes. */
-  readonly footstep: (surface?: Surface) => void
+  readonly footstep: (surface?: StepSurface) => void
   /**
    * THE BODY LANDED, at `velocity` metres per second DOWNWARD — the physics
    * layer's own impact velocity, not anything derived from the ground speed.
@@ -155,8 +177,6 @@ const CLUSTER_RADIUS = 6
 const CLUSTER_FULL = 8
 /** How fast a cheer travels through a crowd (people reacting, not sound). */
 const CHEER_SPREAD_SPEED = 35
-/** How many water emitters to carry per body. The pool culls below this anyway. */
-const WATER_VOICES = 5
 /** Mean seconds between clay bells while you are standing under the tree. */
 const CHIME_INTERVAL = 2.6
 
@@ -347,14 +367,14 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
     const fireworks = createFireworkAudio(engine)
     const feet = createFootsteps(engine)
     const music = createDjMusic(engine)
-    const water = waterPoints()
+    const shore = createShoreTracker()
     const floorKnots = danceFloorKnots()
     const stallRing = stallKnots()
-    /** Scratch for the water search; never reallocated. */
-    const nearWater: { i: number; d: number }[] = []
     let chimeDue = CHIME_INTERVAL
 
     const surfaceAt = (x: number, z: number): Surface => siteSurfaceAt(x, z)
+    // What the FEET hear: the movement surface plus wading water and boat decks.
+    const stepSurfaceAt = (x: number, z: number): StepSurface => footstepSurfaceAt(x, z)
 
     const buildEmitters = (nowMs: number): void => {
       const s = state.current
@@ -362,14 +382,20 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
       const phase = clamp(s.phase.phase, 0, 1)
       emitters.length = 0
 
+      // Where the nearest sea and canal waterlines are. Throttled to 10 Hz
+      // inside the tracker; the engine's ramps smooth everything in between.
+      const shoreNow = shore.update(l.x, l.z, nowMs)
+
       // 1. The air. One global bed, trimmed by where you are standing: hushed
-      //    under the canopy, exposed out on the bridge deck. See zones.ts.
+      //    under the canopy, almost gone on the dance floor, ~10 dB under what
+      //    it was everywhere, and lifting a little on the exposed shoreline.
+      //    See zones.ts and shore.ts.
       emitters.push({
         key: 'bed',
         sourceId: 'bed_open',
         x: l.x,
         z: l.z,
-        gain: bedLevelAt(l.x, l.z),
+        gain: shoreNow.wind,
         global: true,
       })
 
@@ -385,30 +411,25 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         gain: clamp(0.75 + boost, 0, 1.6),
       })
 
-      // 3. Water, from the composed water edge. The nearest few either side of
-      //    the avatar, so walking the promenade pans the channel correctly and
-      //    walking parallel to it does not fade it out.
-      nearWater.length = 0
-      for (let i = 0; i < water.length; i++) {
-        const p = water[i]
-        if (!p) continue
-        const far = SOURCES[p.kind === 'channel' ? 'water_lap' : 'sea_waves'].far
-        const d = Math.hypot(p.x - l.x, p.z - l.z)
-        if (d < far) nearWater.push({ i, d })
-      }
-      nearWater.sort((a, b) => a.d - b.d)
-      for (let n = 0; n < Math.min(nearWater.length, WATER_VOICES * 2); n++) {
-        const entry = nearWater[n]
-        if (!entry) continue
-        const p = water[entry.i]
-        if (!p) continue
-        emitters.push({
-          key: `water:${entry.i}`,
-          sourceId: p.kind === 'channel' ? 'water_lap' : 'sea_waves',
-          x: p.x,
-          z: p.z,
-        })
-      }
+      // 3. Water: ONE voice per body, stood on the nearest point of its own
+      //    waterline and moved as you walk (shore.ts). Its level is a single
+      //    curve of metres-from-the-edge -- loud on the sea wall and the
+      //    beach, gone by the middle of the ground -- and it pans from the side
+      //    the water is on. Walking parallel to the bank keeps the distance,
+      //    so it does not fade; the stable key means it never restarts.
+      //    Out on the sea itself the voice stands on you: full and centred.
+      emitters.push({
+        key: 'water:sea',
+        sourceId: 'sea_waves',
+        x: shoreNow.sea.x,
+        z: shoreNow.sea.z,
+      })
+      emitters.push({
+        key: 'water:canal',
+        sourceId: 'water_lap',
+        x: shoreNow.canal.x,
+        z: shoreNow.canal.z,
+      })
 
       // 4. The crowd. NOT one loop, and not one bed either: knots of people at
       //    the places there are people, so an empty lane is literally silent,
@@ -593,9 +614,9 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
             'crowd_murmur',
             'rain_tree_chime',
             // Every surface, derived rather than listed: a surface added to
-            // `FOOTSTEP_BY_SURFACE` and forgotten here is the one that renders
+            // `FOOTSTEP_BY_STEP_SURFACE` and forgotten here is the one that renders
             // mid-stride the first time you walk onto it.
-            ...new Set(Object.values(FOOTSTEP_BY_SURFACE)),
+            ...new Set(Object.values(FOOTSTEP_BY_STEP_SURFACE)),
             'firework_crack',
           ])
         }
@@ -746,8 +767,8 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
 
       footstep: (surface) => {
         const l = state.current.listener
-        const kind = surface ?? surfaceAt(l.x, l.z)
-        engine.playOneShot(FOOTSTEP_BY_SURFACE[kind], {
+        const kind = surface ?? stepSurfaceAt(l.x, l.z)
+        engine.playOneShot(FOOTSTEP_BY_STEP_SURFACE[kind], {
           x: l.x,
           z: l.z,
           rate: 0.95 + Math.random() * 0.1,
@@ -759,7 +780,7 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         // The feet's own position rule: where the BODY is, from the published
         // pose, so the arrival is placed on the surface it actually hit rather
         // than on whatever the listener happens to be.
-        return feet.land({ velocity, x: localPose.x, z: localPose.z, age }, localPose, surfaceAt)
+        return feet.land({ velocity, x: localPose.x, z: localPose.z, age }, localPose, stepSurfaceAt)
       },
 
       setAirborne: (flag) => feet.setAirborne(flag),
@@ -820,10 +841,10 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
             feet.land(
               { velocity: impactSpeed, x: localPose.x, z: localPose.z },
               localPose,
-              surfaceAt,
+              stepSurfaceAt,
             )
           }
-          if (dt > 0) feet.update(dt, localPose, surfaceAt)
+          if (dt > 0) feet.update(dt, localPose, stepSurfaceAt)
         }
 
         // A clay bell every few seconds while you are under the tree. In the
@@ -869,12 +890,24 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
         const l = state.current.listener
         return {
           zone: dominantZone(l.x, l.z),
-          surface: surfaceAt(l.x, l.z),
+          surface: stepSurfaceAt(l.x, l.z),
           occlusionToPa: occlusionBetween(l.x, l.z, PLACES.pa.x, PLACES.pa.z),
           distanceToPa: Math.hypot(l.x - PLACES.pa.x, l.z - PLACES.pa.z),
           footsteps: feet.stats(),
           music: music.stats(),
           engine: engine.stats(),
+          ambience: (() => {
+            const sea = nearestSea(l.x, l.z)
+            const canal = nearestCanal(l.x, l.z)
+            return {
+              seaDistance: sea.d,
+              sea: seaLevel(sea.d),
+              canalDistance: canal.d,
+              canal: canalLevel(canal.d),
+              wind: SOURCES.bed_open.gain * windTrimAt(l.x, l.z),
+            }
+          })(),
+          voices: engine.voiceLevels(),
         }
       },
     }

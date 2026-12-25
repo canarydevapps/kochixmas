@@ -33,6 +33,15 @@ export type StallKind =
   | 'santa-caps'
   | 'cottoncandy'
   | 'corn'
+  /** Ice cream too: soft serve and sundaes. */
+  | 'softy'
+  /** Ice cream too: kulfi on a stick and falooda. */
+  | 'kulfi'
+
+/** The trades that scoop ice cream (freezer chest, cart, the cool glow). */
+export function isIceCream(kind: StallKind): boolean {
+  return kind === 'icecream' || kind === 'softy' || kind === 'kulfi'
+}
 
 /** What the vendor is doing with their hands. One per trade. */
 export type VendorCraft =
@@ -151,11 +160,15 @@ export const VELI_RING_RADIUS = 17.5
 const VELI_ARC_START = (38 * Math.PI) / 180
 const VELI_ARC_SWEEP = ((360 - 76) * Math.PI) / 180
 
-/** Trade per stall. Cycled, never sampled: a random pick clumps. */
+/**
+ * Trade per stall. Cycled, never sampled: a random pick clumps. The corn slot
+ * is a softy stall now (corn is still roasted in the lane and on the maidan):
+ * the owner wants mostly ice cream.
+ */
 const RING_KINDS: readonly StallKind[] = [
   'tea',
   'snacks',
-  'corn',
+  'softy',
   'balloons',
   'icecream',
   'toys',
@@ -169,6 +182,8 @@ export const CRAFT_OF: Record<StallKind, VendorCraft> = {
   corn: 'turn',
   icecream: 'scoop',
   cottoncandy: 'spin',
+  softy: 'scoop',
+  kulfi: 'scoop',
   balloons: 'wrap',
   toys: 'wrap',
   'santa-caps': 'wrap',
@@ -201,7 +216,8 @@ const LANE_PER_SIDE = 4
 /** Half the walkable aisle, measured to the stall centres, not the counters. */
 const LANE_HALF = 2.3 + STALL_DEPTH / 2
 
-const LANE_KINDS: readonly StallKind[] = ['snacks', 'tea', 'corn', 'icecream', 'toys', 'snacks', 'cottoncandy', 'tea']
+/** Three ice cream counters and the van at the end: the lane for a cone. */
+const LANE_KINDS: readonly StallKind[] = ['snacks', 'tea', 'corn', 'icecream', 'toys', 'softy', 'cottoncandy', 'kulfi']
 
 function siteAt(
   kind: StallKind,

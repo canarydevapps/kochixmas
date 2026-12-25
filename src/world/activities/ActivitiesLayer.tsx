@@ -3,6 +3,7 @@
  * everything here is in world metres, the frame `localPose` uses).
  *
  *   ResolutionStars  the stars players hang on the rain tree
+ *   ResolutionBoard  the sign by the tree showing the latest resolutions
  *   WishBox          the box on the south bank facing the Pappanji
  *
  * plus the one frame-loop that ties both to midnight. It samples the Pappanji's
@@ -22,6 +23,7 @@ import { EVENT } from '../../event'
 import { serverNow } from '../../net/serverClock'
 import { IDLE_T, liveSequenceSeconds } from '../pappanji/midnightSequence'
 import { SLIP_BURN_T, crossed, reachedMoment } from './midnight'
+import ResolutionBoard from './ResolutionBoard'
 import ResolutionStars from './ResolutionStars'
 import { activityState, burnSlips, lightStars } from './store'
 import WishBox from './WishBox'
@@ -46,6 +48,7 @@ export default function ActivitiesLayer({ night, inWorld }: { night: number; inW
     <>
       <MidnightTicker />
       <ResolutionStars night={night} inWorld={inWorld} />
+      <ResolutionBoard night={night} />
       <WishBox night={night} />
     </>
   )

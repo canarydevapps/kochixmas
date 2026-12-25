@@ -1,351 +1,431 @@
-import { createResonator, createRng, normalise, onePoleCoefficient } from './dsp'
-import type { Surface } from './sources'
+import { createBiquad, createRng, normalise, type BiquadKind } from './dsp'
+import type { StepSurface } from './sources'
 
 /**
- * FOOTSTEPS, SYNTHESISED.
+ * FOOTSTEPS, SYNTHESISED — FROM SHAPED NOISE, NEVER FROM TONES.
  *
- * These are not placeholders waiting for a recording in the way the chenda or a
- * vendor's call is. A footstep is a short, broadband impact with almost no
- * recognisable content, and it is one of the few sounds in this world that
- * synthesis gets genuinely right — which matters, because footsteps are the
- * single loudest "I am really here" cue a third-person world has and we are
- * never going to be handed six surfaces' worth of licensed foley.
+ * WHY THIS WAS REWRITTEN. The owner's verdict on the old footsteps was "it
+ * sounds like walking on metal", and the old renderer earned it. Three things in
+ * it were tones:
  *
- * THE MODEL. A real footstep is four things layered:
+ *   1. Every surface's "thump" carried a pure SINE with a pitch drop — a
+ *      kick-drum, not a heel.
+ *   2. Stone, wood, pontoon and the bridge had sine "modes" with long decays:
+ *      880 Hz on paving, 184/327/521 Hz on the jetty (an inharmonic set, which
+ *      is precisely what a struck bar or a bell is), 88/139 Hz for 0.3 s plus a
+ *      1840 Hz ping on the bridge. An inharmonic set of decaying sines IS the
+ *      sound of metal.
+ *   3. The texture band was a two-pole resonator driven by a cloud of 4-9 ms
+ *      clicks at 2.6-5.2 kHz — a bright ticking that read as a shoe on a plate.
  *
- *   1. A low THUMP — the body's mass arriving. Pitch depends on what is under
- *      the ground: earth swallows it, a timber deck over water rings with it.
- *   2. A spray of GRAINS — dry grass, sand and gravel do not hiss, they
- *      crunch: a dozen discrete micro-impacts spread over ~60 ms. This is the
- *      difference between a footstep and a burst of filtered noise, and it is
- *      the thing most cheap foley gets wrong.
- *   3. Resonant MODES — a hollow bridge deck or a jetty plank is a struck
- *      object with pitch. Paving and grass have none.
- *   4. A SCUFF tail — the foot sliding the last centimetres, long on sand,
- *      absent on stone.
+ * So the tones are not tamed here, they are gone. Every layer below is WHITE
+ * NOISE through BROAD, LOW-Q filters (Q <= 4, and almost all at or under 1),
+ * shaped by an envelope. Nothing in this file calls `Math.sin`. A struck
+ * structure's "hollowness" is a broad band (a formant), not a pitch.
  *
- * Every surface is the same renderer with a different recipe, so the surfaces
- * are genuinely comparable rather than six unrelated noises, and so retuning
- * one is a number rather than a rewrite.
+ * THE MODEL. A real step is a few short noise events, in order:
  *
- * VARIANTS. One buffer plus a random playback rate is the classic machine-gun
- * footstep. Each surface therefore renders several independent variants from
- * different seeds — different grain scatter, different noise — and the engine
- * picks one per step. Six is enough that the repeat is inaudible at a sprint.
+ *   heel     the body's weight arriving: low-passed noise, energy 80-200 Hz,
+ *            a few ms of attack and a few tens of ms of decay.
+ *   body     the surface answering: a broad band — earth, a slab, a plank, a
+ *            hollow deck — at the surface's own centre.
+ *   texture  what lies on it: grass rustling, sand crunching, grit on paving,
+ *            spray off the water. A cloud of tiny soft grains through a band.
+ *   toe      the roll onto the ball of the foot tens of ms later: a softer,
+ *            shorter scuff. On SCUFFED variants it slides longer.
+ *   tail     what keeps going: sand settling, water sloshing.
+ *
+ * VARIATION. Each surface renders `FOOTSTEP_VARIANTS` independent takes from
+ * different seeds, and every take also jitters its own recipe — each band's
+ * centre by ~±10 %, each layer's level by ~±18 %, the heel-to-toe roll by ~±20 %
+ * — so no two takes are the same step played back, and the engine then varies
+ * level, rate and timing again per step (`footsteps.ts`). They are rendered
+ * ONCE, ahead of time (`AudioEngine.prewarm`), and a step is only ever a buffer
+ * playback: nothing is synthesised or wired up per step.
  */
 
-export const FOOTSTEP_VARIANTS = 6
+/** Takes rendered per surface. */
+export const FOOTSTEP_VARIANTS = 8
 
 /**
- * The first variant that is rendered SCUFFED — a long slide tail on the end of
- * the impact, which is what a foot that is being pushed off rather than placed
- * actually does.
- *
- * Why it is baked into the variants rather than layered on at playback: a scuff
- * is a second sound event a few milliseconds after the strike, and the only way
- * to add one at playback is a second one-shot. At a sprint's 3.4 steps a second
- * with a 0.36 s tail that doubles the live voice count against a one-shot
- * budget of `max(6, maxVoices/2)`, and the first thing to be refused once the
- * budget is full is the next footstep. Rendering it into the buffer costs
- * nothing at playback and cannot starve the thing it is decorating.
+ * The first take that is rendered SCUFFED — a longer, louder toe slide, which
+ * is what a foot that is being pushed off rather than placed does. Baked into
+ * the takes rather than layered at playback so it never costs a second voice.
  *
  * `footsteps.ts` draws from [0, FOOTSTEP_SCUFF_FIRST) at a stroll and from
- * [FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS) more and more often as the pace
- * rises. Both bands hold at least two renderings, which is what lets the caller
- * guarantee that no two consecutive steps use the same buffer.
+ * [FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS) more often as the pace rises. Both
+ * bands hold at least two takes, so "never the same take twice running" always
+ * has somewhere to go.
  */
-export const FOOTSTEP_SCUFF_FIRST = 4
+export const FOOTSTEP_SCUFF_FIRST = 5
 
-interface Mode {
+/** The highest filter Q any footstep may use. Above this a band rings. */
+export const FOOTSTEP_MAX_Q = 4
+
+export interface StepFilter {
+  readonly type: BiquadKind
   readonly hz: number
-  readonly decay: number
-  readonly amp: number
+  readonly q: number
 }
 
-interface StepRecipe {
-  readonly seconds: number
-  /** Peak the buffer is normalised to: this is how surfaces differ in loudness. */
-  readonly peak: number
-  /** The body arriving. */
-  readonly thumpHz: number
-  readonly thumpDecay: number
-  readonly thumpAmp: number
-  /** Surface texture: band centre, sharpness, and how long it rattles. */
-  readonly grainHz: number
-  readonly grainQ: number
-  readonly grainAmp: number
-  /** How many discrete micro-impacts, over how long, each decaying how fast. */
-  readonly grains: number
-  readonly grainSpread: number
-  readonly grainDecay: number
-  /** The slide-off. */
-  readonly scuffHz: number
-  readonly scuffDecay: number
-  readonly scuffAmp: number
-  /** Struck-object ring. Empty for ground that does not ring. */
-  readonly modes: readonly Mode[]
+export type StepRole = 'heel' | 'body' | 'texture' | 'toe' | 'tail'
+
+export interface StepLayer {
+  readonly role: StepRole
+  /**
+   * What excites the filters. Only noise exists — `noise` is a continuous
+   * burst, `grains` is the same noise gated by a cloud of tiny envelopes. There
+   * is deliberately no oscillator option.
+   */
+  readonly source: 'noise' | 'grains'
+  /** In series, in order. */
+  readonly filters: readonly StepFilter[]
+  /** Seconds after heel contact this layer starts. */
+  readonly at: number
+  /** Attack and decay time constants, seconds. */
+  readonly attack: number
+  readonly decay: number
+  /** Relative peak of this layer in the mix (each layer is peak-normalised first). */
+  readonly level: number
+  /** `grains` only: how many, spread over how long, each decaying how fast. */
+  readonly grains?: number
+  readonly spread?: number
+  readonly grainDecay?: number
 }
+
+export interface StepProfile {
+  readonly seconds: number
+  /** Peak the take is normalised to: how surfaces differ in loudness. */
+  readonly peak: number
+  readonly layers: readonly StepLayer[]
+}
+
+const lp = (hz: number, q = 0.707): StepFilter => ({ type: 'lowpass', hz, q })
+const hp = (hz: number, q = 0.707): StepFilter => ({ type: 'highpass', hz, q })
+const bp = (hz: number, q: number): StepFilter => ({ type: 'bandpass', hz, q })
 
 /**
- * The six surfaces. Tuned by ear against what each place actually is:
- *
- *   grass    the festival ground itself — dry December grass over packed earth
- *   stone    the promenade paving, the bridge's aprons and the park's paths
- *   sand     the strip the water has wetted, and the park's sandpit
- *   tar      metalled road (kept for when the streets come back)
- *   wood     the jetty's planks, suspended over water
- *   pontoon  the jetty's floating dock: the same planks on sealed floats
- *   matting  the park's rubber safety surfacing, which absorbs everything
- *   bridge   the arch bridge's deck — a hollow box that booms
+ * The heel, shared shape: noise high-passed off the sub-rumble and low-passed
+ * twice (12 + 12 dB/oct) so its energy sits in 80-200 Hz. `hz` is the low-pass
+ * corner, `decay` how long the weight takes to arrive.
  */
-const RECIPES: Readonly<Record<Surface, StepRecipe>> = {
+const heel = (hz: number, decay: number, level = 1, attack = 0.0025): StepLayer => ({
+  role: 'heel',
+  source: 'noise',
+  filters: [hp(55), lp(hz), lp(hz * 1.15)],
+  at: 0,
+  attack,
+  decay,
+  level,
+})
+
+/**
+ * Tuned by ear against what each place is:
+ *
+ *   grass    the festival ground — dry December grass over packed earth
+ *   stone    the promenade paving, the bridge aprons, the park's paths
+ *   sand     the strip the water has wetted, the beach, the park's sandpit
+ *   tar      metalled road (kept for when the streets come back)
+ *   wood     the jetty's planks, 2.4 m of air under them
+ *   pontoon  the jetty's floating dock: the same planks on sealed floats
+ *   deck     a boat being ridden: timber laid on a hull
+ *   matting  the park's rubber safety surfacing, which absorbs everything
+ *   bridge   the arch bridge's deck and stairs — firm, with a dull hollow under
+ *   water    wading in the beach's shallows
+ */
+export const FOOTSTEP_PROFILES: Readonly<Record<StepSurface, StepProfile>> = {
   grass: {
-    seconds: 0.24,
+    // A soft thud into earth, then the blades rustling round the shoe.
+    seconds: 0.26,
     peak: 0.5,
-    thumpHz: 74,
-    thumpDecay: 0.042,
-    thumpAmp: 0.55,
-    grainHz: 2600,
-    grainQ: 1.6,
-    grainAmp: 1,
-    grains: 13,
-    grainSpread: 0.055,
-    grainDecay: 0.009,
-    scuffHz: 1500,
-    scuffDecay: 0.07,
-    scuffAmp: 0.3,
-    modes: [],
-  },
-  stone: {
-    seconds: 0.2,
-    peak: 0.62,
-    thumpHz: 96,
-    thumpDecay: 0.028,
-    thumpAmp: 0.4,
-    grainHz: 4200,
-    grainQ: 1.1,
-    grainAmp: 0.85,
-    grains: 4,
-    grainSpread: 0.012,
-    grainDecay: 0.006,
-    scuffHz: 3200,
-    scuffDecay: 0.022,
-    scuffAmp: 0.22,
-    // A slab under a shoe has one short slap, not a ring.
-    modes: [{ hz: 880, decay: 0.03, amp: 0.3 }],
+    layers: [
+      heel(170, 0.034, 1),
+      { role: 'body', source: 'noise', filters: [bp(420, 0.8)], at: 0.001, attack: 0.003, decay: 0.028, level: 0.5 },
+      {
+        role: 'texture',
+        source: 'grains',
+        filters: [hp(1600), lp(6500)],
+        at: 0.004,
+        attack: 0.004,
+        decay: 0.07,
+        level: 0.3,
+        grains: 28,
+        spread: 0.09,
+        grainDecay: 0.007,
+      },
+      { role: 'toe', source: 'noise', filters: [bp(1100, 0.7)], at: 0.07, attack: 0.008, decay: 0.03, level: 0.3 },
+    ],
   },
   sand: {
-    seconds: 0.32,
-    peak: 0.42,
-    thumpHz: 58,
-    thumpDecay: 0.055,
-    thumpAmp: 0.42,
-    grainHz: 1500,
-    grainQ: 0.8,
-    grainAmp: 0.75,
-    grains: 22,
-    grainSpread: 0.1,
-    grainDecay: 0.016,
-    scuffHz: 900,
-    scuffDecay: 0.14,
-    scuffAmp: 0.6,
-    modes: [],
+    // Dull: the heel sinks rather than lands, a dense low crunch of grains,
+    // and a long soft hiss of sand shifting and settling.
+    seconds: 0.4,
+    peak: 0.44,
+    layers: [
+      heel(150, 0.045, 0.9, 0.004),
+      {
+        role: 'texture',
+        source: 'grains',
+        filters: [bp(1250, 0.7), lp(3500)],
+        at: 0.003,
+        attack: 0.003,
+        decay: 0.06,
+        level: 0.6,
+        grains: 42,
+        spread: 0.075,
+        grainDecay: 0.0045,
+      },
+      { role: 'tail', source: 'noise', filters: [bp(850, 0.6), lp(2400)], at: 0.03, attack: 0.03, decay: 0.09, level: 0.32 },
+      {
+        role: 'toe',
+        source: 'grains',
+        filters: [bp(1000, 0.7)],
+        at: 0.085,
+        attack: 0.006,
+        decay: 0.05,
+        level: 0.24,
+        grains: 16,
+        spread: 0.05,
+        grainDecay: 0.005,
+      },
+    ],
+  },
+  stone: {
+    // Crisp and short: a firm heel, a sole tapping a slab, a little grit.
+    seconds: 0.18,
+    peak: 0.56,
+    layers: [
+      heel(220, 0.022, 1, 0.0015),
+      { role: 'body', source: 'noise', filters: [bp(650, 1)], at: 0, attack: 0.001, decay: 0.012, level: 0.5 },
+      { role: 'texture', source: 'noise', filters: [hp(1500), lp(5500)], at: 0, attack: 0.0004, decay: 0.006, level: 0.45 },
+      {
+        role: 'toe',
+        source: 'grains',
+        filters: [hp(1100), lp(5000)],
+        at: 0.055,
+        attack: 0.0006,
+        decay: 0.02,
+        level: 0.32,
+        grains: 4,
+        spread: 0.012,
+        grainDecay: 0.004,
+      },
+    ],
   },
   tar: {
-    seconds: 0.21,
-    peak: 0.55,
-    thumpHz: 88,
-    thumpDecay: 0.032,
-    thumpAmp: 0.45,
-    grainHz: 3100,
-    grainQ: 1.2,
-    grainAmp: 0.7,
-    grains: 6,
-    grainSpread: 0.02,
-    grainDecay: 0.007,
-    scuffHz: 2200,
-    scuffDecay: 0.035,
-    scuffAmp: 0.28,
-    modes: [],
+    // Stone with the edge taken off: tarmac gives a little.
+    seconds: 0.2,
+    peak: 0.5,
+    layers: [
+      heel(200, 0.026, 1, 0.002),
+      { role: 'body', source: 'noise', filters: [bp(550, 0.9)], at: 0, attack: 0.0015, decay: 0.014, level: 0.45 },
+      {
+        role: 'texture',
+        source: 'grains',
+        filters: [hp(1300), lp(4200)],
+        at: 0.001,
+        attack: 0.002,
+        decay: 0.03,
+        level: 0.28,
+        grains: 9,
+        spread: 0.02,
+        grainDecay: 0.004,
+      },
+      { role: 'toe', source: 'noise', filters: [bp(1300, 0.8)], at: 0.06, attack: 0.002, decay: 0.016, level: 0.26 },
+    ],
   },
   wood: {
-    seconds: 0.36,
-    peak: 0.66,
-    thumpHz: 110,
-    thumpDecay: 0.05,
-    thumpAmp: 0.5,
-    grainHz: 3400,
-    grainQ: 1.4,
-    grainAmp: 0.5,
-    grains: 3,
-    grainSpread: 0.01,
-    grainDecay: 0.005,
-    scuffHz: 2600,
-    scuffDecay: 0.03,
-    scuffAmp: 0.18,
-    // A plank between two joists: a low fundamental and two overtones.
-    modes: [
-      { hz: 184, decay: 0.16, amp: 0.55 },
-      { hz: 327, decay: 0.1, amp: 0.3 },
-      { hz: 521, decay: 0.07, amp: 0.16 },
+    // A hollow KNOCK: a plank over air is a broad formant around 300 Hz, not a
+    // pitch. Q 2.2 there is a ~2 ms ring — "thock", not "tonk".
+    seconds: 0.26,
+    peak: 0.6,
+    layers: [
+      heel(200, 0.03, 0.85, 0.0018),
+      { role: 'body', source: 'noise', filters: [bp(300, 2.2), lp(1200)], at: 0, attack: 0.0015, decay: 0.045, level: 1 },
+      { role: 'body', source: 'noise', filters: [bp(760, 1.4)], at: 0, attack: 0.001, decay: 0.02, level: 0.36 },
+      { role: 'texture', source: 'noise', filters: [hp(1500), lp(5000)], at: 0, attack: 0.0005, decay: 0.004, level: 0.18 },
+      { role: 'toe', source: 'noise', filters: [bp(420, 1.5), lp(1800)], at: 0.06, attack: 0.0015, decay: 0.028, level: 0.36 },
     ],
   },
   pontoon: {
-    /*
-     * A FLOAT, not a plank. The same timber as `wood`, but what is under it is
-     * a sealed drum half in the water instead of 2.4 m of air over a pile, and
-     * the difference is audible in three places:
-     *
-     *   - the thump is lower and longer: the float has mass and the water
-     *     holds it, so the deck moves under you instead of ringing;
-     *   - the modes are lower and HEAVILY damped — water against the skin is a
-     *     dissipative load, which is exactly the opposite of a plank over air;
-     *   - the peak is lower. A pontoon is not loud, it is deep.
-     */
-    seconds: 0.44,
-    peak: 0.6,
-    thumpHz: 68,
-    thumpDecay: 0.082,
-    thumpAmp: 0.74,
-    grainHz: 2900,
-    grainQ: 1.3,
-    grainAmp: 0.42,
-    grains: 3,
-    grainSpread: 0.012,
-    grainDecay: 0.006,
-    scuffHz: 2100,
-    scuffDecay: 0.036,
-    scuffAmp: 0.22,
-    modes: [
-      { hz: 96, decay: 0.21, amp: 0.6 },
-      { hz: 152, decay: 0.12, amp: 0.26 },
-      { hz: 247, decay: 0.055, amp: 0.1 },
+    // The same timber on a float with water against it: lower, deader, and a
+    // little slosh under the deck as it gives.
+    seconds: 0.34,
+    peak: 0.56,
+    layers: [
+      heel(160, 0.045, 1, 0.003),
+      { role: 'body', source: 'noise', filters: [bp(170, 1.8), lp(900)], at: 0, attack: 0.002, decay: 0.055, level: 0.8 },
+      { role: 'body', source: 'noise', filters: [bp(520, 1.2)], at: 0, attack: 0.0015, decay: 0.018, level: 0.4 },
+      { role: 'tail', source: 'noise', filters: [lp(650), hp(120)], at: 0.03, attack: 0.04, decay: 0.11, level: 0.2 },
+      { role: 'toe', source: 'noise', filters: [bp(360, 1.3), lp(1500)], at: 0.065, attack: 0.002, decay: 0.03, level: 0.3 },
+    ],
+  },
+  deck: {
+    // A boat's deck: timber on a hull. Like the jetty's planks, shorter and
+    // more damped — the hull is stiffer than a span between two piles.
+    seconds: 0.24,
+    peak: 0.55,
+    layers: [
+      heel(190, 0.03, 0.9, 0.002),
+      { role: 'body', source: 'noise', filters: [bp(240, 2), lp(1000)], at: 0, attack: 0.0015, decay: 0.035, level: 0.85 },
+      { role: 'body', source: 'noise', filters: [bp(620, 1.2)], at: 0, attack: 0.001, decay: 0.015, level: 0.3 },
+      { role: 'texture', source: 'noise', filters: [hp(1400), lp(4500)], at: 0, attack: 0.0005, decay: 0.004, level: 0.14 },
+      { role: 'toe', source: 'noise', filters: [bp(380, 1.4), lp(1600)], at: 0.06, attack: 0.0015, decay: 0.025, level: 0.3 },
     ],
   },
   matting: {
-    /*
-     * Wet-pour rubber crumb, 40 mm over a sub-base. The quietest ground in the
-     * world and the only one with NOTHING in the top two octaves: the whole
-     * point of the material is that it converts the impact to heat. So: no
-     * grains (there is nothing loose on it), no modes (it cannot ring), a
-     * soft low slap and a short rubbery squeak on the slide.
-     */
-    seconds: 0.19,
+    // Rubber crumb: converts the impact to heat. A soft low slap, no grit,
+    // nothing up top.
+    seconds: 0.18,
     peak: 0.3,
-    thumpHz: 82,
-    thumpDecay: 0.036,
-    thumpAmp: 0.62,
-    grainHz: 700,
-    grainQ: 0.7,
-    grainAmp: 0.2,
-    grains: 2,
-    grainSpread: 0.006,
-    grainDecay: 0.005,
-    scuffHz: 1100,
-    scuffDecay: 0.026,
-    scuffAmp: 0.3,
-    modes: [],
+    layers: [
+      heel(180, 0.03, 1, 0.003),
+      { role: 'body', source: 'noise', filters: [bp(480, 0.7), lp(1500)], at: 0, attack: 0.002, decay: 0.015, level: 0.4 },
+      { role: 'toe', source: 'noise', filters: [bp(850, 0.7), lp(2000)], at: 0.06, attack: 0.004, decay: 0.02, level: 0.14 },
+    ],
   },
   bridge: {
-    seconds: 0.5,
-    peak: 0.78,
-    thumpHz: 62,
-    thumpDecay: 0.09,
-    thumpAmp: 0.72,
-    grainHz: 5200,
-    grainQ: 1.6,
-    grainAmp: 0.5,
-    grains: 3,
-    grainSpread: 0.008,
-    grainDecay: 0.004,
-    scuffHz: 3600,
-    scuffDecay: 0.03,
-    scuffAmp: 0.2,
-    // The deck is a hollow box over water: it answers every step.
-    modes: [
-      { hz: 88, decay: 0.3, amp: 0.7 },
-      { hz: 139, decay: 0.19, amp: 0.4 },
-      { hz: 1840, decay: 0.05, amp: 0.1 },
+    // The arch bridge's deck and stairs: a firm tap like the paving, with a
+    // deep, DULL hollow under it — a broad low band, not a boom that rings.
+    seconds: 0.3,
+    peak: 0.62,
+    layers: [
+      heel(170, 0.04, 1, 0.002),
+      { role: 'body', source: 'noise', filters: [bp(135, 1.5), lp(600)], at: 0, attack: 0.003, decay: 0.065, level: 0.6 },
+      { role: 'body', source: 'noise', filters: [bp(600, 1)], at: 0, attack: 0.001, decay: 0.012, level: 0.42 },
+      { role: 'texture', source: 'noise', filters: [hp(1500), lp(5500)], at: 0, attack: 0.0004, decay: 0.005, level: 0.36 },
+      {
+        role: 'toe',
+        source: 'grains',
+        filters: [hp(1000), lp(4500)],
+        at: 0.055,
+        attack: 0.0008,
+        decay: 0.02,
+        level: 0.22,
+        grains: 3,
+        spread: 0.01,
+        grainDecay: 0.004,
+      },
+    ],
+  },
+  water: {
+    // Wading: the foot plunging, the splash it throws, spray falling back and
+    // the slosh round the shin. Droplet "plinks" are tonal (a bubble is a
+    // sine chirp), so the spray is noise grains and nothing else.
+    seconds: 0.46,
+    peak: 0.5,
+    layers: [
+      { role: 'heel', source: 'noise', filters: [hp(60), lp(320)], at: 0, attack: 0.006, decay: 0.05, level: 0.7 },
+      { role: 'body', source: 'noise', filters: [hp(350), bp(1300, 0.6)], at: 0.004, attack: 0.012, decay: 0.1, level: 1 },
+      {
+        role: 'texture',
+        source: 'grains',
+        filters: [hp(1800), lp(6500)],
+        at: 0.02,
+        attack: 0.01,
+        decay: 0.14,
+        level: 0.32,
+        grains: 32,
+        spread: 0.18,
+        grainDecay: 0.006,
+      },
+      { role: 'tail', source: 'noise', filters: [lp(700), hp(90)], at: 0.06, attack: 0.05, decay: 0.15, level: 0.42 },
+      { role: 'toe', source: 'noise', filters: [bp(900, 0.6)], at: 0.1, attack: 0.02, decay: 0.07, level: 0.28 },
     ],
   },
 }
 
+/** A stable seed per surface and take. String-hashed: 'sand' and 'stone' share a first letter. */
+function seedFor(surface: StepSurface, variant: number): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < surface.length; i++) {
+    h ^= surface.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h ^ Math.imul(variant + 1, 0x9e3779b1)) >>> 0
+}
+
+/** Attack/decay envelope, 0 before `onset`. Peaks below 1; layers are normalised. */
+function envelopeAt(t: number, onset: number, attack: number, decay: number): number {
+  const u = t - onset
+  if (u < 0) return 0
+  return (1 - Math.exp(-u / attack)) * Math.exp(-u / decay)
+}
+
 /**
- * One footstep, mono. Mono deliberately: the engine's StereoPannerNode places
+ * One take of one surface, mono. Mono deliberately: the engine's panner places
  * it, and a step at your own feet has no stereo image of its own worth keeping.
  */
-export function renderFootstep(sampleRate: number, surface: Surface, variant: number): Float32Array[] {
-  const r = RECIPES[surface]
-  const n = Math.max(1, Math.floor(sampleRate * r.seconds))
-  const out = new Float32Array(n)
-  const rng = createRng(0xf007 + variant * 7717 + surface.charCodeAt(0) * 131)
+export function renderFootstep(sampleRate: number, surface: StepSurface, variant: number): Float32Array[] {
+  const profile = FOOTSTEP_PROFILES[surface]
+  const rng = createRng(seedFor(surface, variant))
+  /** 1 +- spread, uniform. */
+  const jitter = (spread: number): number => 1 + (rng() * 2 - 1) * spread
 
-  // Grain envelope: a sum of one-sided exponentials at scattered onsets. Built
-  // first, as a signal, so the texture band can be driven by it rather than
-  // each grain needing its own filter.
-  const env = new Float32Array(n)
-  const onsets = Math.max(1, Math.round(r.grains))
-  for (let g = 0; g < onsets; g++) {
-    // Onsets cluster early: the heel lands, the rest follows as the foot rolls.
-    const u = rng()
-    const at = Math.floor(u * u * r.grainSpread * sampleRate)
-    const amp = 0.35 + 0.65 * rng()
-    const decay = r.grainDecay * (0.6 + 0.8 * rng())
-    for (let i = at; i < n; i++) {
-      const e = amp * Math.exp(-(i - at) / (decay * sampleRate))
-      if (e < 1e-4) break
-      env[i] += e
-    }
-  }
-
-  // A scuffed rendering slides longer and louder off the same impact. Applied
-  // to the RECIPE rather than mixed in afterwards so the normalisation below
-  // still sees one event and the peak stays where the surface says it is.
   const scuffed = variant >= FOOTSTEP_SCUFF_FIRST
-  const scuffDecay = r.scuffDecay * (scuffed ? 2.4 : 1)
-  const scuffAmp = r.scuffAmp * (scuffed ? 1.7 : 1)
+  const n = Math.max(1, Math.floor(sampleRate * profile.seconds * (scuffed ? 1.25 : 1)))
+  const out = new Float32Array(n)
+  const layer = new Float32Array(n)
 
-  const grainBand = createResonator(r.grainHz, r.grainQ, sampleRate)
-  const scuffA = onePoleCoefficient(r.scuffHz, sampleRate)
-  const thumpA = onePoleCoefficient(r.thumpHz * 2.2, sampleRate)
-  let scuff = 0
-  let thumpNoise = 0
+  // One roll per take: how long this particular foot takes from heel to toe.
+  const roll = jitter(0.2)
 
-  for (let i = 0; i < n; i++) {
-    const t = i / sampleRate
-    const white = rng() * 2 - 1
+  for (const spec of profile.layers) {
+    const toe = spec.role === 'toe'
+    const at = spec.at * (toe ? roll : 1) + (spec.at > 0 ? rng() * 0.003 : 0)
+    // A scuffed take drags the toe: longer and a touch louder.
+    const decay = spec.decay * jitter(0.15) * (scuffed && toe ? 2.4 : 1)
+    const level = spec.level * jitter(0.18) * (scuffed && toe ? 1.45 : 1)
+    const filters = spec.filters.map((f) => createBiquad(f.type, f.hz * jitter(0.1), f.q, sampleRate))
 
-    // 1. Texture, gated by the grain envelope.
-    let v = grainBand(white) * Math.min(env[i], 3) * r.grainAmp
-
-    // 2. The body landing. Noise through a low one-pole plus a short pitch
-    //    drop: a pure sine here reads as a kick drum, not a heel.
-    thumpNoise = thumpNoise * thumpA + white * (1 - thumpA)
-    const pitchDrop = Math.exp(-t / (r.thumpDecay * 0.7))
-    v +=
-      (thumpNoise * 4 + Math.sin(2 * Math.PI * r.thumpHz * (1 + 0.5 * pitchDrop) * t) * 0.5) *
-      Math.exp(-t / r.thumpDecay) *
-      r.thumpAmp
-
-    // 3. Struck-object modes.
-    for (const m of r.modes) {
-      v += Math.sin(2 * Math.PI * m.hz * t + variant) * m.amp * Math.exp(-t / m.decay)
+    // The grain cloud, when there is one: soft micro-envelopes (no clicks:
+    // ~0.6 ms attack each) clustered early, as the foot rolls into the ground.
+    let gate: Float32Array | null = null
+    if (spec.source === 'grains') {
+      gate = new Float32Array(n)
+      const count = Math.max(1, Math.round((spec.grains ?? 8) * jitter(0.2)))
+      const spread = (spec.spread ?? 0.05) * (scuffed && toe ? 1.8 : 1)
+      const gDecayBase = spec.grainDecay ?? 0.005
+      for (let g = 0; g < count; g++) {
+        const u = rng()
+        const start = Math.floor((at + u * u * spread) * sampleRate)
+        const amp = 0.3 + 0.7 * rng()
+        const gDecay = gDecayBase * (0.5 + rng())
+        const gAttack = 0.0006
+        for (let i = Math.max(0, start); i < n; i++) {
+          const s = (i - start) / sampleRate
+          const e = amp * (1 - Math.exp(-s / gAttack)) * Math.exp(-s / gDecay)
+          if (s > gAttack * 4 && e < 1e-4) break
+          gate[i] = (gate[i] ?? 0) + e
+        }
+      }
     }
 
-    // 4. Scuff: starts a few milliseconds late, which is the foot settling.
-    scuff = scuff * scuffA + white * (1 - scuffA)
-    const slide = Math.min(1, t / 0.012) * Math.exp(-t / scuffDecay)
-    v += scuff * slide * scuffAmp * 3
-
-    // A 1 ms fade-in kills the DC step that a buffer starting mid-noise makes.
-    out[i] = v * Math.min(1, t / 0.001)
+    let peak = 0
+    for (let i = 0; i < n; i++) {
+      const t = i / sampleRate
+      let v = rng() * 2 - 1
+      for (const f of filters) v = f(v)
+      let e = envelopeAt(t, at, spec.attack, decay)
+      if (gate) e = Math.min(1, e * 4) * Math.min(1.5, gate[i] ?? 0)
+      v *= e
+      layer[i] = v
+      const a = Math.abs(v)
+      if (a > peak) peak = a
+    }
+    if (peak <= 1e-9) continue
+    const k = level / peak
+    for (let i = 0; i < n; i++) out[i] = (out[i] ?? 0) + (layer[i] ?? 0) * k
   }
 
-  // And a fade-out, or stopping mid-tail clicks.
-  const tail = Math.min(n, Math.floor(sampleRate * 0.008))
-  for (let i = 0; i < tail; i++) out[n - 1 - i] *= i / tail
+  // A 0.5 ms fade-in (no DC step) and a 12 ms fade-out (no click on the cut).
+  const fadeIn = Math.max(1, Math.floor(sampleRate * 0.0005))
+  for (let i = 0; i < Math.min(n, fadeIn); i++) out[i] = (out[i] ?? 0) * (i / fadeIn)
+  const tail = Math.min(n, Math.floor(sampleRate * 0.012))
+  for (let i = 0; i < tail; i++) out[n - 1 - i] = (out[n - 1 - i] ?? 0) * (i / tail)
 
   const channels = [out]
-  normalise(channels, r.peak)
+  // Takes differ a little in loudness too, as real steps do.
+  normalise(channels, profile.peak * (0.88 + 0.12 * rng()))
   return channels
 }

@@ -31,6 +31,11 @@ export interface FireworkProfile {
   readonly delay: number
 }
 
+/** Level against distance for a burst, 1 close and 0.35 far. Smooth and never rising with distance. */
+export function fireworkReach(dist: number): number {
+  return 0.35 + 0.65 * smoothstep(700, 60, dist)
+}
+
 /** Close enough that the report is still a crack rather than a boom. */
 const CRACK_RANGE = 150
 
@@ -47,7 +52,11 @@ export function fireworkProfile(dist: number, size = 1): FireworkProfile {
   const sourceId: SourceId = dist <= CRACK_RANGE ? 'firework_crack' : 'firework_boom'
   return {
     sourceId,
-    gain: clamp(size, 0.2, 2),
+    // Both firework rows are `omnipresent`, so the engine skips its distance
+    // law for them; without this a shell over the far bank was exactly as loud
+    // as one overhead. Full within 60 m, easing to a third by 700 m: still
+    // heard across the whole site, but nearer is louder.
+    gain: clamp(size, 0.2, 2) * fireworkReach(dist),
     // 16 kHz up close down to ~350 Hz across the bay.
     cutoffHz: 16000 * Math.pow(0.5, dist / 170) + 350,
     echo: 0.08 + 0.55 * far,

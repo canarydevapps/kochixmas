@@ -21,13 +21,14 @@ import { inJettyFootprint } from '../../src/world/marine/jetty/jettySite'
 import { inYachtFootprint } from '../../src/world/marine/yacht/yachtSite'
 import { inWater } from '../../src/world/navigation/festivalSolids'
 import { LANDING_SITE } from '../../src/world/marine/trips/landingSite'
-import { LIFT_HEIGHT, bridgeLiftAt } from '../../src/world/marine/bridge/bridgeLift'
 import { calmFactor } from '../../src/world/marine/water/calm'
 import {
   CYCLE,
   FERRY_LANDING_BERTH,
   FERRY_BERTHS,
   FERRY_COUNT,
+  FERRY_OFFSET,
+  FERRY_SLOT,
   FERRY_TERMINAL_BERTH,
   FERRY_TIMES,
   TERMINAL_DWELL,
@@ -38,6 +39,7 @@ import {
   nextDepartureAt,
   type FerryState,
 } from '../../src/world/marine/watermetro/ferryTimetable'
+import { ROTATION, slotDeparture } from '../../src/world/marine/trips/route'
 import { WM_FERRY, inWaterMetroFootprint } from '../../src/world/marine/watermetro/waterMetroSite'
 
 type Vec2 = readonly [number, number]
@@ -97,34 +99,28 @@ function cycle(step: number, visit: (t: number, f: FerryState) => void) {
   for (let t = 0; t < CYCLE; t += step) visit(t, ferryAt(0, EPOCH + t, out))
 }
 
-describe('two ferries, two berths', () => {
-  it('is two boats on the same routine, half a cycle apart (each lap below is both of them)', () => {
-    expect(FERRY_COUNT).toBe(2)
-    expect(ferryFleetAt(EPOCH)).toHaveLength(2)
-    const a = makeFerryStates()[0]
-    const b = makeFerryStates()[0]
-    for (const t of [0, 61, 150.5, 333, 487]) {
-      ferryAt(1, EPOCH + t + CYCLE / 2, b)
-      ferryAt(0, EPOCH + t, a)
-      expect(b.x).toBeCloseTo(a.x, 6)
-      expect(b.z).toBeCloseTo(a.z, 6)
-      expect(b.moored).toBe(a.moored)
-    }
+describe('one ferry, the sixth boat of the landing rotation', () => {
+  it('is one boat, leaving the landing in her rotation slot, after the five yachts', () => {
+    expect(FERRY_COUNT).toBe(1)
+    expect(ferryFleetAt(EPOCH)).toHaveLength(1)
+    expect(FERRY_SLOT).toBe(5)
+    expect(CYCLE).toBe(ROTATION)
+    const leaves = (FERRY_OFFSET + FERRY_TIMES.departLanding) % CYCLE
+    expect(leaves).toBeCloseTo(slotDeparture(FERRY_SLOT), 6)
   })
 
-  it('always has a boat at the terminal or one in 85 s at most', () => {
+  it('calls at the terminal once a rotation, and lies there long enough to board', () => {
     const fleet = makeFerryStates()
-    let away = 0
-    let longest = 0
-    for (let t = 0; t < CYCLE * 2; t += 0.5) {
+    let calls = 0
+    let was = ferryFleetAt(EPOCH - 0.5, fleet)[0].moored && fleet[0].berth === 0
+    for (let t = 0; t < CYCLE; t += 0.5) {
       ferryFleetAt(EPOCH + t, fleet)
-      const here = fleet.some((f) => f.moored && f.berth === 0)
-      away = here ? 0 : away + 0.5
-      longest = Math.max(longest, away)
-      // Never both at the one terminal berth.
-      expect(fleet.filter((f) => f.moored && f.berth === 0).length).toBeLessThanOrEqual(1)
+      const here = fleet[0].moored && fleet[0].berth === 0
+      if (here && !was) calls += 1
+      was = here
     }
-    expect(longest).toBeLessThanOrEqual(85.5)
+    expect(calls).toBe(1)
+    expect(TERMINAL_DWELL).toBeGreaterThanOrEqual(14)
   })
 
   it('docks at the terminal exactly where the ferry always lay, bow north, and up the canal at the landing, bow west', () => {
@@ -153,12 +149,12 @@ describe('two ferries, two berths', () => {
 })
 
 describe('the timetable', () => {
-  it('runs a 10-minute round: out, a stop at the landing, round the loop, home, a dwell at the terminal', () => {
-    expect(CYCLE).toBe(600)
+  it('runs a round of one rotation: out, a stop at the landing, round the loop, home, a dwell at the terminal', () => {
+    expect(CYCLE).toBe(ROTATION)
     const T = FERRY_TIMES
-    expect(T.departLanding - T.arriveLanding).toBeGreaterThanOrEqual(30)
-    expect(TERMINAL_DWELL).toBeGreaterThanOrEqual(90)
-    const at = (t: number) => ferryAt(0, EPOCH - (EPOCH % CYCLE) + t, makeFerryStates()[0])
+    expect(T.departLanding - T.arriveLanding).toBeGreaterThanOrEqual(25)
+    expect(TERMINAL_DWELL).toBeGreaterThanOrEqual(14)
+    const at = (t: number) => ferryAt(0, EPOCH - (EPOCH % CYCLE) + FERRY_OFFSET + t, makeFerryStates()[0])
     expect(at(T.arriveLanding + 1)).toMatchObject({ moored: true, berth: 1 })
     expect(at(T.departLanding - 1)).toMatchObject({ moored: true, berth: 1 })
     expect(at(T.arriveTerminal + 1)).toMatchObject({ moored: true, berth: 0 })
@@ -217,7 +213,7 @@ describe('the timetable', () => {
     const dt = 0.1
     for (let t = dt; t < CYCLE + 1; t += dt) {
       ferryAt(0, EPOCH + t, f)
-      expect(Math.hypot(f.x - last.x, f.z - last.z), `at ${t.toFixed(1)}`).toBeLessThan(6 * dt)
+      expect(Math.hypot(f.x - last.x, f.z - last.z), `at ${t.toFixed(1)}`).toBeLessThan(9.5 * dt)
       let dy = Math.abs(f.yaw - last.yaw) % (2 * Math.PI)
       if (dy > Math.PI) dy = 2 * Math.PI - dy
       expect(dy, `yaw at ${t.toFixed(1)}`).toBeLessThan(0.35 * dt)
@@ -225,10 +221,10 @@ describe('the timetable', () => {
     }
   })
 
-  it('cruises at a Water Metro speed (roughly 6-10 knots)', () => {
+  it('cruises briskly (owner: "triple faster"): about 7 m/s, 13-14 knots, at the top', () => {
     for (const v of cruiseSpeeds()) {
-      expect(v).toBeGreaterThan(3)
-      expect(v).toBeLessThan(5.2)
+      expect(v).toBeGreaterThan(6)
+      expect(v).toBeLessThan(9.2)
     }
   })
 })
@@ -245,13 +241,13 @@ describe('the course', () => {
     })
   })
 
-  it('goes under the Rainbow Bridge only while its lifting span is up', () => {
+  it('goes under the fixed Rainbow Bridge mid-span, clear of its piers', () => {
     let under = 0
     cycle(0.5, (t, f) => {
       for (const p of corners(f)) {
         if (Math.abs(p[0] - BRIDGE[0]) > 6 || p[1] < CHANNEL_NORTH_BANK_Z || p[1] > CHANNEL_SOUTH_BANK_Z) continue
         under += 1
-        expect(bridgeLiftAt(EPOCH + t), `at ${t}`).toBeCloseTo(LIFT_HEIGHT, 6)
+        expect(Math.abs(p[1] - BRIDGE[1]), `at ${t}`).toBeLessThan(9)
       }
     })
     expect(under).toBeGreaterThan(10)

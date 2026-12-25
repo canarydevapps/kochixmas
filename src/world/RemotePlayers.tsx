@@ -12,6 +12,8 @@ import { loadPeople, type People } from './people/assets'
 import { pinToWorld } from './people/pinToWorld'
 import { RemotePeople, type RemoteMotion } from './people/remotePeople'
 import { beginRemoteRiders, createBeachPose, noteRemoteRider, remoteBeachPose } from './beach/swim'
+import { createSeatPose, flashRemotePose } from './flashtower/nav'
+import { parkRemotePose } from './veli/park/play/nav'
 
 /** The frame clock, for the beach poses (the swell they bob on is a function of it). */
 const beachClock = { time: 0 }
@@ -204,7 +206,13 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
     // the pose code they send, so the room server needs no new code. See
     // `beach/swim.ts`. Those in a ring get a ring drawn under them.
     const pose = createBeachPose()
+    // In a Flash Tower seat (its sit point is behind the gate, so only a rider
+    // can be there): sat in it, at the seat's height. See `flashtower/nav.ts`.
+    const seated = createSeatPose()
     crowd.bodyPose = (x, z, motion, heading, speed, heightM) => {
+      if (flashRemotePose(x, z, heightM, seated)) return seated
+      // On a park swing, seesaw, slide ...: the ride's pose (`veli/park/play/nav.ts`).
+      if (parkRemotePose(x, z, heightM, seated)) return seated
       const code = motion === 'run' ? STATE.RUN : motion === 'walk' ? STATE.WALK : STATE.IDLE
       if (!remoteBeachPose(x, z, code, heading, speed, heightM, beachClock.time, pose)) return null
       if (pose.kind === 'ring') noteRemoteRider(x, z, pose.heading)

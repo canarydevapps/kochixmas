@@ -27,8 +27,15 @@ import {
   RIG_ORIGIN,
   SPEAKER_STACKS,
 } from '../world/veli/dj/danceZone'
+import { BEACH_WATER_Y, beachHeightAt } from '../world/beach/plan'
+import { LANDING_ZONES, landingHeightAt } from '../world/marine/trips/landingSite'
+import {
+  WATER_METRO_ZONES,
+  inWaterMetroFootprint,
+  toWaterMetroFrame,
+} from '../world/marine/watermetro/waterMetroSite'
 import { clamp, smoothstep } from './spatial'
-import { SOURCES, type Surface } from './sources'
+import { SOURCES, type StepSurface, type Surface } from './sources'
 
 /**
  * WHERE EVERYTHING IS, for the ears.
@@ -547,6 +554,59 @@ export function surfaceAt(x: number, z: number): Surface {
 /** True when the point is in the water at all — useful for debug overlays. */
 export function isOverWater(x: number, z: number): boolean {
   return pointInPolygon(x, z, CHANNEL) || pointInPolygon(x, z, OPEN_WATER)
+}
+
+/**
+ * Still water at least this deep over the sand and a step is a splash. Ankle
+ * height: below it the foot is on wet sand with a film of water.
+ */
+export const WADE_SPLASH_DEPTH = 0.06
+
+/**
+ * What a FOOT sounds like at a world point: `surfaceAt`, refined with the
+ * things only the ear cares about. `surfaceAt` stays the movement answer —
+ * walking speed and slope cost read it — and this is what the footsteps read.
+ *
+ * Asked of the module that builds each structure, like `surfaceAt`:
+ *
+ *  - the jetty and the bridge: exactly what `surfaceAt` says;
+ *  - the Water Metro terminal (`watermetro/waterMetroSite`): a paved hall and
+ *    walkway, a hung gangway, a floating pontoon;
+ *  - the beach's boat landing (`trips/landingSite`): a stone quay and steps,
+ *    and a floating pontoon;
+ *  - the beach (`beach/plan`): sand, and SPLASHING once the sand is under
+ *    `WADE_SPLASH_DEPTH` of still water;
+ *  - anywhere else over open water or the channel: the only thing that can
+ *    hold a body up there is a boat being ridden, so it is a timber DECK —
+ *    which `surfaceAt` would have called grass or wet sand.
+ */
+export function footstepSurfaceAt(x: number, z: number): StepSurface {
+  const base = surfaceAt(x, z)
+  // The jetty, the bridge and the bridge's aprons are already exact.
+  if (base === 'wood' || base === 'pontoon' || base === 'bridge') return base
+
+  if (inWaterMetroFootprint(x, z)) {
+    const [s, t] = toWaterMetroFrame(x, z)
+    for (const zone of WATER_METRO_ZONES) {
+      if (s < zone.s0 || s > zone.s1 || t < zone.t0 || t > zone.t1) continue
+      if (zone.id === 'pontoon') return 'pontoon'
+      if (zone.id === 'gangway') return 'deck'
+      return 'stone'
+    }
+  }
+
+  if (landingHeightAt(x, z) !== null) {
+    for (const zone of LANDING_ZONES) {
+      if (x < zone.x0 || x > zone.x1 || z < zone.z0 || z > zone.z1) continue
+      return zone.id === 'pontoon' ? 'pontoon' : 'stone'
+    }
+  }
+
+  const sand = beachHeightAt(x, z)
+  if (sand !== null) return BEACH_WATER_Y - sand >= WADE_SPLASH_DEPTH ? 'water' : 'sand'
+
+  if (isOverWater(x, z)) return 'deck'
+  return base
 }
 
 /* ------------------------------------------------------------------ *

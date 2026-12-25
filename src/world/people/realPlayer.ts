@@ -15,6 +15,7 @@
 import type { Group } from 'three'
 import type { People } from './assets'
 import { ClipBlend, gaitRate, sprintLean } from './clipBlend'
+import { applyBite, carryClipFor, carryFor } from './carryClips'
 import { LOCAL_BODY, noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
 
@@ -132,18 +133,23 @@ export class RealPlayer {
     const avatar = this.people.avatars[this.avatarIndex]
     // Standing still, the idle can be swapped (holding food): handBone.ts.
     const stand = motion === 'idle' && pose === null ? standClipFor(LOCAL_BODY) : null
-    const next =
+    const plain =
       (pose !== null ? avatar.clips.get(pose.clip) : undefined) ??
       (stand !== null ? avatar.clips.get(stand) : undefined) ??
       avatar.clips.get(CLIP_OF[motion]) ??
       avatar.clips.get('idle')
-    if (!next) return
+    if (!plain) return
+    // Something in hand (food): the same gait, idle or sit with the right arm
+    // up holding it, and now and then a bite (carryClips.ts).
+    const carry = carryFor(LOCAL_BODY)
+    const next = (carry >= 0 ? carryClipFor(avatar.clips, plain.name) : undefined) ?? plain
     const scale = height / avatar.height
 
     // A gait is played at the rate that makes its captured ground speed match
     // the speed the body is really moving at, so the feet do not slide.
     const playhead = this.playhead
     playhead.play(next, pose !== null ? pose.rate : gaitRate(next, speed, scale), delta)
+    if (carry > 0) applyBite(avatar.clips, playhead, carry)
     if (pose !== null) {
       x = pose.x
       y = pose.y

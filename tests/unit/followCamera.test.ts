@@ -51,6 +51,7 @@ import {
   createObstacleIndex,
 } from '../../src/world/avatar/camera/obstacles'
 import { stepSpring } from '../../src/world/avatar/camera/spring'
+import { PHONE_CAMERA } from '../../src/world/avatar/camera/phoneCamera'
 import type { ObstacleIndex } from '../../src/world/avatar/camera/obstacles'
 import { buildWorldCameraObstacles } from '../../src/world/avatar/camera/worldObstacles'
 import { GRAVITY } from '../../src/world/avatar/physics'
@@ -814,6 +815,39 @@ describe('camera collision against the published solids', () => {
   }
 
   /**
+   * The phone framing (`camera/phoneCamera`): a 44 % longer, higher boom. The
+   * same routes, the same orbiting, the same 20 mm bound — a longer boom must
+   * still be pulled in by the same sweep, not poke through a rail.
+   */
+  const PHONE_CFGS: [string, FollowCameraConfig][] = [
+    ['phone portrait', { ...FOLLOW_CAMERA, ...PHONE_CAMERA.portrait }],
+    ['phone landscape', { ...FOLLOW_CAMERA, ...PHONE_CAMERA.landscape }],
+  ]
+  for (const [look, cfg] of PHONE_CFGS) {
+    for (const route of routes) {
+      it(`${look}: ${route.name} (orbit 1.1 rad/s): lens stays out of the solids`, () => {
+        let worst = 0
+        let what = ''
+        drive(route.script, evenSteps(40, 0.5, 30), {
+          cfg,
+          orbitRate: 1.1,
+          groundAt: route.ground,
+          index: createObstacleIndex(world),
+          onFrame: (state) => {
+            const hit = penetration(bands, state.x, state.y, state.z)
+            if (hit.depth > worst) {
+              worst = hit.depth
+              what = hit.what
+            }
+          },
+        })
+        console.log(`  ${look} ${route.name}: worst penetration ${(worst * 1000).toFixed(1)} mm${what ? ` into ${what}` : ''}`)
+        expect(worst).toBeLessThan(0.02)
+      })
+    }
+  }
+
+  /**
    * The same invariant, but over the WHOLE walkable world rather than three
    * hand-picked routes.
    *
@@ -826,7 +860,7 @@ describe('camera collision against the published solids', () => {
    * tests in this file are worth anything — the three routes above would all
    * have passed a camera that only works on a bridge.
    */
-  it('stays out of the solids from everywhere a player can stand', () => {
+  function sweepWorld(cfg: FollowCameraConfig, STRIDE: number) {
     const nav = getPlayerNav()
     const index = createObstacleIndex(world)
     const ground = createGroundSample()
@@ -840,7 +874,6 @@ describe('camera collision against the published solids', () => {
     let where = ''
     let tested = 0
     const { minX, maxX, minZ, maxZ } = nav.bounds
-    const STRIDE = 8
     const FRAMES = 80
     const STEP = 0.025
     const move = createPlayerMove()
@@ -882,6 +915,7 @@ describe('camera collision against the published solids', () => {
           }
           tested++
           drive(script, evenSteps(4, 0.5, 20), {
+            cfg,
             // 1.4 rad/s of drag swings the boom through every bearing twice in
             // the two seconds, so no obstacle is approached from one angle only.
             orbitRate: 1.4,
@@ -900,11 +934,28 @@ describe('camera collision against the published solids', () => {
       }
     }
 
+    return { worst, what, where, tested }
+  }
+
+  it('stays out of the solids from everywhere a player can stand', () => {
+    const { worst, what, where, tested } = sweepWorld(FOLLOW_CAMERA, 8)
     console.log(
       `  ${tested} runs from standable ground: worst penetration ` +
         `${(worst * 1000).toFixed(1)} mm${what ? ` into ${what} ${where}` : ''}`,
     )
     expect(tested).toBeGreaterThan(200)
+    expect(worst).toBeLessThan(0.02)
+  }, 240_000) // the full lattice runs ~84 s on its own, longer beside other files
+
+  // The phone's longer boom over the whole world, on a coarser lattice (a
+  // quarter of the runs) so the file's runtime does not double.
+  it('phone portrait: stays out of the solids from everywhere a player can stand', () => {
+    const { worst, what, where, tested } = sweepWorld({ ...FOLLOW_CAMERA, ...PHONE_CAMERA.portrait }, 16)
+    console.log(
+      `  phone: ${tested} runs from standable ground: worst penetration ` +
+        `${(worst * 1000).toFixed(1)} mm${what ? ` into ${what} ${where}` : ''}`,
+    )
+    expect(tested).toBeGreaterThan(50)
     expect(worst).toBeLessThan(0.02)
   })
 })

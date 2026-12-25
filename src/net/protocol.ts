@@ -69,6 +69,8 @@ export const MSG = {
   BEACH_PROPS: 'bp',
   /** Flash Tower seats; routed raw in useRoom, see src/world/flashtower/wire.ts. */
   FLASH_TOWER: 'ft',
+  /** Park play slots; routed raw in useRoom, see src/world/veli/park/play/wire.ts. */
+  PARK_PLAY: 'pp',
 } as const
 
 /** A const object rather than an enum: the project's tsconfig sets
@@ -161,6 +163,8 @@ export type PlayerRecord = {
   state: PlayerState
   /** What they hold from a food stall, if anything (`fd`). */
   food?: FoodId | null
+  /** How long ago they took it, ms (`fa`); 0 when absent. */
+  foodAge?: number
 }
 
 /** One row of a snapshot: [id, xDecimetres, zDecimetres, yawDegrees, state] */
@@ -197,8 +201,9 @@ export type ServerMessage =
   | GreetMessage
   /** Dance-off; `payload` is validated by src/world/dancegame/wire.ts. */
   | { kind: 'dance'; payload: Record<string, unknown> }
-  /** Somebody now holds `item` from a food stall, or nothing (null). */
-  | { kind: 'food'; id: string; item: FoodId | null }
+  /** Somebody now holds `item` from a food stall, or nothing (null), taken
+   *  `age` ms ago (so everyone shrinks it in step). */
+  | { kind: 'food'; id: string; item: FoodId | null; age: number }
 
 // ---------------------------------------------------------------------------
 // Quantisation
@@ -398,6 +403,7 @@ function asPlayerRecord(value: unknown): PlayerRecord | null {
     appearance: asAppearance(raw.a),
     person: asPersonId(raw.f),
     food: asFoodId(raw.fd),
+    foodAge: asFoodAge(raw.fa),
     x: dequantPos(asNumber(raw.x)),
     z: dequantPos(asNumber(raw.z)),
     yaw: dequantYaw(asNumber(raw.y)),
@@ -518,6 +524,12 @@ export const FOOD_IDS = [
   'icecream',
   'kulfi',
   'cottoncandy',
+  // The ice cream stalls (v3, additive: an older client draws these as nothing).
+  'choco-scoop',
+  'softy',
+  'sundae',
+  'mango-kulfi',
+  'falooda',
 ] as const
 
 export type FoodId = (typeof FOOD_IDS)[number]
@@ -529,15 +541,28 @@ export function asFoodId(value: unknown): FoodId | null {
   return typeof value === 'string' && KNOWN_FOOD_IDS.has(value) ? (value as FoodId) : null
 }
 
-/** What I hold now, or nothing. An unknown id is sent as nothing. */
-export function encodeFood(item: string | null): string {
+/** Nothing is in hand longer than this, ms. Mirrors FOOD_HOLD_MS on the server. */
+export const FOOD_HOLD_MS = 125_000
+
+/** An age off the wire, ms: a whole number in 0..FOOD_HOLD_MS, else 0. */
+export function asFoodAge(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0
+  return Math.min(FOOD_HOLD_MS, Math.round(value))
+}
+
+/**
+ * What I hold now, or nothing, and how long ago I took it (ms). An unknown id
+ * is sent as nothing. The age is what lets a reconnect resend the same ice
+ * cream without everyone else's copy growing back to full.
+ */
+export function encodeFood(item: string | null, age = 0): string {
   const food = asFoodId(item)
-  return JSON.stringify(food === null ? { t: MSG.FOOD } : { t: MSG.FOOD, h: food })
+  return JSON.stringify(food === null ? { t: MSG.FOOD } : { t: MSG.FOOD, h: food, a: asFoodAge(age) })
 }
 
 function decodeFood(raw: Record<string, unknown>): ServerMessage | null {
   if (typeof raw.i !== 'string' || raw.i.length === 0 || raw.i.length > 64) return null
   // Absent is "nothing in hand"; present but unknown (a newer build's menu) is
   // drawn as nothing rather than guessed at.
-  return { kind: 'food', id: raw.i, item: asFoodId(raw.h) }
+  return { kind: 'food', id: raw.i, item: asFoodId(raw.h), age: asFoodAge(raw.a) }
 }

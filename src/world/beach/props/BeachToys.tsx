@@ -25,6 +25,7 @@ import { memo, useEffect, useMemo } from 'react'
 import { Euler, Matrix4, Quaternion, Raycaster, Vector2, Vector3, type InstancedMesh } from 'three'
 
 import { serverNow } from '../../../net/serverClock'
+import { heldFood, putFoodAway, subscribeHeld } from '../../food/held'
 import { localPose } from '../../../player/localPose'
 import { registerInteraction, type Interaction } from '../../interact/registry'
 import { surfaceHeightAt, waterDatum } from '../../marine/water'
@@ -315,6 +316,8 @@ export class ToyLayer {
   take(index: number): boolean {
     const ok = this.world.take(index, serverNow())
     if (ok) {
+      // One thing in hand: a toy picked up puts away any food (food/held.ts).
+      putFoodAway()
       const kind = this.world.toys[index].def.kind
       if (kind === 'duck') playSqueak(0.8)
       else if (kind === 'ball') playBonk(0.4)
@@ -492,11 +495,15 @@ export class ToyLayer {
   private sound(index: number, bounce: number, splash: number, kick: number): void {
     const view = this.views[index]
     if (!view.has) return
-    if (Math.hypot(view.drawn.x - localPose.x, view.drawn.z - localPose.z) > EARSHOT) return
+    const d = Math.hypot(view.drawn.x - localPose.x, view.drawn.z - localPose.z)
+    if (d > EARSHOT) return
+    // Proximity: full within 3 m, quieter with distance, silent at EARSHOT.
+    const t = Math.min(1, Math.max(0, (d - 3) / (EARSHOT - 3)))
+    const near = d <= 3 ? 1 : (3 / d) * (1 - t * t)
     const kind = this.world.toys[index].def.kind
-    if (splash > 0) playSplash(Math.min(1, splash / 6))
-    if (kind === 'ball' && (kick > 0 || bounce > 0)) playBonk(Math.min(1, (kick + bounce) / 6))
-    if (kind === 'duck' && kick > 1.2) playSqueak(Math.min(1, kick / 4))
+    if (splash > 0) playSplash(Math.min(1, splash / 6) * near)
+    if (kind === 'ball' && (kick > 0 || bounce > 0)) playBonk(Math.min(1, (kick + bounce) / 6) * near)
+    if (kind === 'duck' && kick > 1.2) playSqueak(Math.min(1, kick / 4) * near)
   }
 
   /* ------------------------------------------------------------ draw --- */
@@ -792,6 +799,14 @@ function BeachToys({ night = 0 }: BeachToysProps) {
   useEffect(() => layer.setNight(night), [layer, night])
   useEffect(() => addBodyListener(layer.onBody), [layer])
   useEffect(() => registerInteraction(layer.spot), [layer])
+  // One thing in hand: food taken while carrying a toy puts the toy down.
+  useEffect(
+    () =>
+      subscribeHeld(() => {
+        if (heldFood().item !== null && layer.world.held() !== -1) layer.putDown()
+      }),
+    [layer],
+  )
 
   // Debug handle, dev only: window.__beachToys.
   useEffect(() => {

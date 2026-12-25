@@ -23,6 +23,7 @@
 import type { Group, InstancedMesh } from 'three'
 import type { People } from './assets'
 import { ClipBlend, gaitRate, sprintLean } from './clipBlend'
+import { applyBite, carryClipFor, carryFor } from './carryClips'
 import { noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
 import { resolvePlayerAvatar, type PoseOverride } from './realPlayer'
@@ -250,12 +251,17 @@ export class RemotePeople {
       const stand = standClipFor(id)
       if (stand !== null && avatar.clips.has(stand)) clipName = stand
     }
-    const clip = avatar.clips.get(clipName) ?? avatar.clips.get('idle')
-    if (clip === undefined) return false
+    const plain = avatar.clips.get(clipName) ?? avatar.clips.get('idle')
+    if (plain === undefined) return false
     who.clipName = clipName
+    // Something in hand (food): the same gait, idle or sit with the right arm
+    // up holding it, and now and then a bite (carryClips.ts).
+    const carry = carryFor(id)
+    const clip = (carry >= 0 ? carryClipFor(avatar.clips, plain.name) : undefined) ?? plain
 
     const scale = heightM / avatar.height
     who.playhead.play(clip, pose !== null ? pose.rate : gaitRate(clip, who.speed, scale), delta)
+    if (carry > 0) applyBite(avatar.clips, who.playhead, carry)
     if (!draw) return true
 
     // The figure faces +z at yaw 0; a heading of 0 faces -z.

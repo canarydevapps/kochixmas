@@ -1,12 +1,12 @@
 /**
  * THE YACHT TRIPS: all five luxury yachts of the jetty (`yacht/yachtSite`)
  * work the landing's rotation (`./route.ts`: yacht, yacht, yacht, yacht,
- * yacht, then the Water Metro -- a boat leaves the landing every minute),
+ * yacht, then the Water Metro -- a boat leaves the landing every `SLOT` s),
  * each on the same trip:
  *
  *   from the jetty head's end (the flybridge's berth, which each uses in her
  *   turn) north through M8 into M7, west up the canal's north lane under the
- *   Rainbow Bridge (it lifts for them, `bridge/bridgeLift.ts`) to the
+ *   Rainbow Bridge (a fixed span, tall enough for them) to the
  *   Pappanji landing in F7, a stop, on west past the bay, the slow turn at
  *   D7/D8, back east along the south lane, and home.
  *
@@ -16,14 +16,18 @@
  * always back in her own slot, a minute behind the one before her.
  *
  * HOME. Each lies at the jetty head's end bow NORTH, port side to, her stern
- * where the flybridge's always was. She leaves straight ahead up the berth
- * line, steps east and crosses the canal's mouth at x 104 into M7; she comes
- * home down the water east of the berth, pivots there bow north and crabs
- * the last 15 m sideways onto the fenders -- so the yacht coming in never
- * needs the water the one going out is leaving by.
+ * where the flybridge's always was. She leaves briskly (`OUT_OPEN`) up the
+ * berth line, north-west across the old moorings north of the jetty (empty
+ * now all five work the rotation) and north across the canal's mouth at
+ * x `OUT_X`; she comes home east along the south lane past the berth, south
+ * down the water east of it, west along the berth's own line to a point
+ * 18 m off, a quarter turn on the spot to bow north, and the last 18 m
+ * sideways onto the fenders -- so the yacht coming in never crowds the one
+ * before her, still crabbing on or pulling out.
  *
- * Her open-water cruise is SOLVED, not chosen: the slowest that gets her
- * home `JETTY_DWELL` before her rotation is up.
+ * Her homecoming speed across the basin is SOLVED, not chosen: the one that
+ * gets her home `JETTY_DWELL` before her rotation is up (the canal is run
+ * at the loop's `CANAL_SPEED`, three times what it was).
  *
  * Pure arithmetic: no three.js, no React, no clock read here.
  */
@@ -37,12 +41,13 @@ import {
   pivotLeg,
   runLeg,
   trackEndYaw,
+  wrap,
   type Course,
   type CoursePose,
   type Vec2,
 } from './course'
 import { LANDING_SITE, YACHT_GATE_X } from './landingSite'
-import { LANDING_DWELL, loopLateral, loopSpeed, ROTATION, slotDeparture, SOUTH_LANE_Z, turnPoints } from './route'
+import { CANAL_SPEED, LANDING_DWELL, loopLateral, loopSpeed, ROTATION, SLOT, slotDeparture, SOUTH_LANE_Z, turnPoints } from './route'
 
 /** Every trip's cycle: one rotation. */
 export const YACHT_CYCLE = ROTATION
@@ -57,7 +62,7 @@ export const YACHT_LANDING_DWELL = LANDING_DWELL
  * Seconds alongside the jetty: the next yacht crabs onto the berth a minute
  * after this one did, so this leaves the one leaving time to get clear.
  */
-export const JETTY_DWELL = 30
+export const JETTY_DWELL = SLOT - 22
 
 /** Fender gap between a hull and the landing pontoon or the jetty head, metres. */
 export const YACHT_FENDER = 0.45
@@ -68,16 +73,35 @@ const BERTH_STERN_Z = FLY.centre[1] + FLY.length / 2
 
 const mod = (a: number, m: number) => ((a % m) + m) % m
 
-/** Where she crosses the canal's mouth going out (north). */
-const NORTH_X = 104
+/**
+ * Where she crosses the south lane going out, world x: just east of the
+ * canal's mouth, so the yacht going out each minute crosses the lane about
+ * well clear of the last one home going by there (the lane's homecoming
+ * traffic and the outgoing are a slot apart each; `tripRoute.test.ts`
+ * measures every pair of hulls).
+ */
+const OUT_X = 71
+/**
+ * How far east of her pivot she comes down from the south lane: she turns
+ * in to the pivot from the EAST, along the berth's own line, so she never
+ * crowds the yacht before her still crabbing onto the berth.
+ */
+const APPROACH_OFF = 14
 /** How far east of the berth she pivots on the way home, and crabs in from. */
-const CRAB_IN = 15
-const CRAB_TIME = 12
-const PIVOT_RATE = 0.28
+const CRAB_IN = 18
+const CRAB_TIME = 14
+const PIVOT_RATE = 0.22
 
 /** Her bends: the loop's lateral limit, a touch gentler in the open, so a 12 m bend never swings her faster than 0.3 rad/s. */
-const yachtLateral = (x: number) => Math.min(loopLateral(x), 0.33)
-const runOpts = (open: number) => ({ radius: 12, vmax: loopSpeed(open), aLat: yachtLateral, accel: 0.3, brake: 0.25, smooth: 1.2 })
+const yachtLateral = (x: number) => Math.min(loopLateral(x), 0.85)
+const runOpts = (open: number, canal: number) => ({ radius: 12, vmax: loopSpeed(open, canal), aLat: yachtLateral, accel: 0.8, brake: 0.6, smooth: 1.2 })
+/** Her open-water (jetty basin) speed is solved between these, m/s. */
+const MIN_OPEN = 0.5
+/** She leaves the jetty basin briskly, so the next yacht has the berth to herself. */
+const OUT_OPEN = 4
+const MAX_OPEN = 9
+/** The longest she may stand off the berth waiting her turn, seconds: any longer and she would meet the yacht before her still pivoting there. */
+const MAX_STAND_OFF = 15
 
 export type YachtBerth = { readonly x: number; readonly z: number; readonly yaw: number }
 
@@ -94,8 +118,9 @@ export type TripYacht = {
   readonly landingBerth: YachtBerth
   /** Where she pivots before crabbing onto the jetty berth. */
   readonly pivot: Vec2
-  /** Her open-water cruise, m/s (solved). */
+  /** Her open-water cruise and her canal speed, m/s (both solved). */
   readonly cruise: number
+  readonly canal: number
   /** Jetty to jetty, then her time at the jetty: exactly one rotation. */
   readonly course: Course
   /** Seconds after leaving the jetty: alongside the landing, leaving it, alongside the jetty again. */
@@ -141,40 +166,58 @@ function buildYacht(id: LuxuryBoatId, index: number): TripYacht {
   const l = landingBerth
   const pivot: Vec2 = [j.x + CRAB_IN, j.z]
 
+  const runs = (open: number, canal: number) => {
+    const opts = runOpts(open, canal)
+    // Ahead up her berth line clear of the head, north-west across the
+    // water north of the jetty (the old moorings, empty now all five work
+    // the rotation) to x 67, north across the canal's mouth and the south
+    // lane there (`OUT_X`), round into the north lane and west up it.
+    const out = runLeg([[j.x, j.z], [j.x, -128], [OUT_X, -140], [OUT_X, l.z], [l.x, l.z]], runOpts(OUT_OPEN, canal))
+    // On west, the turn at D7/D8, east down the south lane under the bridge
+    // past her berth's line, then south down the water east of the berth,
+    // bow south.
+    const back = runLeg([[l.x, l.z], ...turnPoints(l.z), [pivot[0] + APPROACH_OFF, SOUTH_LANE_Z], [pivot[0] + APPROACH_OFF, pivot[1]], pivot], opts)
+    return { out, back }
+  }
+  // Her canal speed: the loop's (three times what it was: the owner's "triple faster").
+  const canal = CANAL_SPEED
   const build = (open: number) => {
-    const opts = runOpts(open)
-    // Straight up her berth line until her stern is clear of the head, a
-    // step east to cross the canal's mouth at x 104, north into the north
-    // lane, and west up it to the landing.
-    const out = runLeg([[j.x, j.z], [j.x, -136], [j.x + 4, -145], [NORTH_X, -150], [NORTH_X, l.z], [l.x, l.z]], opts)
-    // On west, the turn at D7/D8, east down the south lane under the bridge,
-    // then south down the water east of the berth, bow south.
-    const back = runLeg([[l.x, l.z], ...turnPoints(l.z), [pivot[0], SOUTH_LANE_Z], pivot], opts)
+    const { out, back } = runs(open, canal)
     const arriveYaw = trackEndYaw(back.track, 1, false)
-    // Bow south -> bow north, the bow swinging through east (away from the jetty).
-    const delta = -mod(arriveYaw - j.yaw, 2 * Math.PI)
-    const turn = pivotLeg(pivot, arriveYaw, delta < -1e-6 ? delta : delta - 2 * Math.PI, PIVOT_RATE)
+    // Bow west -> bow north: a quarter turn on the spot.
+    const turn = pivotLeg(pivot, arriveYaw, wrap(j.yaw - arriveYaw), PIVOT_RATE)
     const crab = crabLeg(pivot, [j.x, j.z], j.yaw, CRAB_TIME)
     const underway = out.duration + back.duration + turn.duration + crab.duration
     return { out, back, turn, crab, underway }
   }
-  // The slowest cruise (2..6 m/s) that gets her home JETTY_DWELL before the rotation is up.
+  // The open-water speed that gets her home JETTY_DWELL before the rotation
+  // is up (the canal's speed is already set by the bridge).
   const target = YACHT_CYCLE - LANDING_DWELL - JETTY_DWELL
-  let lo = 2
-  let hi = 6
+  let lo = MIN_OPEN
+  let hi = MAX_OPEN
   if (build(hi).underway > target) throw new Error(`[yachtTrip] ${id} cannot make the rotation`)
-  for (let i = 0; i < 24; i += 1) {
-    const mid = (lo + hi) / 2
-    if (build(mid).underway > target) lo = mid
-    else hi = mid
+  // Early even at the slowest: she stands off east of the berth (after her
+  // pivot, bow north) for what is left, before crabbing on.
+  let standOff = 0
+  if (build(lo).underway <= target) {
+    hi = lo
+    standOff = target - build(lo).underway
+    if (standOff > MAX_STAND_OFF) throw new Error(`[yachtTrip] ${id} would stand off ${standOff.toFixed(1)} s`)
+  } else {
+    for (let i = 0; i < 20; i += 1) {
+      const mid = (lo + hi) / 2
+      if (build(mid).underway > target) lo = mid
+      else hi = mid
+    }
   }
   const legs = build(hi)
-  const jettyDwell = YACHT_CYCLE - LANDING_DWELL - legs.underway
+  const jettyDwell = YACHT_CYCLE - LANDING_DWELL - legs.underway - standOff
   const course = makeCourse([
     legs.out,
     holdLeg([l.x, l.z], l.yaw, LANDING_DWELL),
     legs.back,
     legs.turn,
+    holdLeg(pivot, j.yaw, standOff),
     legs.crab,
     holdLeg([j.x, j.z], j.yaw, jettyDwell),
   ])
@@ -189,10 +232,11 @@ function buildYacht(id: LuxuryBoatId, index: number): TripYacht {
     landingBerth,
     pivot,
     cruise: hi,
+    canal,
     course,
     arriveLanding: course.starts[1],
     departLanding,
-    arriveJetty: course.starts[5],
+    arriveJetty: course.starts[6],
     landingDwell: LANDING_DWELL,
   }
 }

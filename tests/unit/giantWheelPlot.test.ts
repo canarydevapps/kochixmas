@@ -34,7 +34,7 @@ import {
   SPEAKER_STACKS,
 } from '../../src/world/veli/dj/danceZone'
 import { veliToWorld } from '../../src/world/veli/frame'
-import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
+import { OPENING_FACING_GROUND } from '../../src/world/openingView'
 
 const P = GIANT_WHEEL_PLOT
 
@@ -63,8 +63,8 @@ describe('giant wheel plot', () => {
     // The wheel's plane must be square to the line of sight from the opening
     // camera (2026-12-24): its face, the axle direction, points at the camera.
     const plane = [Math.cos(P.planeYaw), Math.sin(P.planeYaw)]
-    const tx = OPENING_CAMERA_POSITION[0] - P.x
-    const tz = OPENING_CAMERA_POSITION[2] - P.z
+    const tx = OPENING_FACING_GROUND[0] - P.x
+    const tz = OPENING_FACING_GROUND[1] - P.z
     const len = Math.hypot(tx, tz)
     // The plane is within a degree of perpendicular to the sight line...
     expect(Math.abs(plane[0] * tx + plane[1] * tz) / len).toBeLessThan(Math.sin(Math.PI / 180))

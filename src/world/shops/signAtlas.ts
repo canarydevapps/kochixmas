@@ -55,13 +55,15 @@ export const SIGN_CAPACITY = SHOPFRONT_LAYOUT.columns * SHOPFRONT_LAYOUT.rows
  * The stall atlas, which is a DIFFERENT shape and a different size on purpose.
  *
  * A stall board is a 2.3 m x 0.46 m strip over the counter, so its cells want an
- * aspect near 5, not the frontage atlas's 6. And the market needs ten boards,
- * not ninety-six: on the 2048 canvas that was 16 MB of texture memory to paint
- * ten strips, which a mid-range Android pays for in the worst possible place --
- * first load, over festival wifi. 1024 x 512 is 2 MB and the boards are still
- * 512 texels wide, which at 3 m is about one screen pixel per texel.
+ * aspect near 5, not the frontage atlas's 6. And the market needs twelve
+ * boards, not ninety-six: on the 2048 canvas that was 16 MB of texture memory
+ * to paint a dozen strips, which a mid-range Android pays for in the worst
+ * possible place -- first load, over festival wifi. 1024 x 614 (six rows of
+ * the same 512 x 102 cells; the softy and kulfi boards took the sixth) is
+ * 2.5 MB and the boards are still 512 texels wide, which at 3 m is about one
+ * screen pixel per texel.
  */
-export const STALL_SIGN_LAYOUT = { width: 1024, height: 512, columns: 2, rows: 5 } as const
+export const STALL_SIGN_LAYOUT = { width: 1024, height: 614, columns: 2, rows: 6 } as const
 
 export type SignLayout = {
   readonly width: number

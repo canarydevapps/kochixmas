@@ -12,8 +12,7 @@
  *
  * No three.js, no React: `FerryFleet.tsx` draws what `ferryAt` returns, the
  * trips module attaches riders to it, `water/calm.ts` reads the landing berth,
- * the Rainbow Bridge lifts for it (`bridge/bridgeLift.ts`, which walks this
- * timetable), and `tests/unit/waterMetroFleet.test.ts` and
+ * it passes under the fixed Rainbow Bridge, and `tests/unit/waterMetroFleet.test.ts` and
  * `tests/unit/tripRoute.test.ts` walk it in plain Node.
  *
  * ---------------------------------------------------------------------------
@@ -29,7 +28,7 @@
  *   OUT           the fairway's outbound (eastern) lane north up x 138, into
  *                 M8/M7, west into the canal's north lane, under the bridge,
  *                 alongside the Pappanji landing -- speed set by the water:
- *                 `FERRY_OPEN_SPEED` in the open (solved, below), 3.2 in the
+ *                 `FERRY_OPEN_SPEED` in the open (solved, below), 7 in the
  *                 canal, 3 under the bridge, braking to a stop at the pontoon
  *   at the landing  the rotation's `LANDING_DWELL`, bow west, starboard side to
  *   BACK          west past the bay, the slow turn at D7/D8, east along the
@@ -57,7 +56,16 @@ import {
   type Leg,
 } from '../trips/course'
 import { FERRY_GATE_X, LANDING_SITE } from '../trips/landingSite'
-import { LANDING_DWELL as ROTATION_DWELL, loopLateral, loopSpeed, ROTATION, slotDeparture, SOUTH_LANE_Z, turnPoints } from '../trips/route'
+import {
+  CANAL_SPEED,
+  LANDING_DWELL as ROTATION_DWELL,
+  loopLateral,
+  loopSpeed,
+  ROTATION,
+  slotDeparture,
+  SOUTH_LANE_Z,
+  turnPoints,
+} from '../trips/route'
 
 export type Vec2 = readonly [number, number]
 
@@ -112,17 +120,14 @@ const FAIRWAY_OFFSET = 10.8
 export const TERMINAL_FAIRWAY: Vec2 = [FERRY_TERMINAL_BERTH.x + FAIRWAY_OFFSET, FERRY_TERMINAL_BERTH.z]
 
 /**
- * The fairway between the terminal and the canal: TWO LANES now there are two
- * boats, since one is running up to the canal while the other comes home.
- * Both go round the east end of the jetty launches' loop (BOAT_LANES[3]) and
- * west of the cruise circuit (BOAT_LANES[4]); the outbound lane is the
- * eastern one all the way to the canal's mouth, so the two never cross: up
- * x 138, then north-west into the canal's north lane at x ~108; home from
- * the south lane round M8 at x ~97, down x 126. They pass port to port, 12 m
- * apart, centre to centre.
+ * The fairway between the terminal and the canal, one lane each way. Both
+ * go round the east end of the jetty launches' loop (BOAT_LANES[3]) and west
+ * of the cruise circuit (BOAT_LANES[4]): out up x 138, then north-west into
+ * the canal's north lane at x ~116; home along the south lane to x ~122,
+ * east of where the yachts turn off it for the jetty (x 112), and down x 126.
  */
-const FAIRWAY_OUT: readonly Vec2[] = [TERMINAL_FAIRWAY, [113, -55], [138, -77], [138, -112], [118, -140]]
-const FAIRWAY_BACK: readonly Vec2[] = [[97, SOUTH_LANE_Z], [119, -128], [126, -112], [126, -78], [124, -46], [106, -33], TERMINAL_FAIRWAY]
+const FAIRWAY_OUT: readonly Vec2[] = [TERMINAL_FAIRWAY, [113, -55], [138, -77], [138, -120], [127, -138]]
+const FAIRWAY_BACK: readonly Vec2[] = [[122, SOUTH_LANE_Z], [127, -128], [126, -112], [126, -78], [124, -46], [106, -33], TERMINAL_FAIRWAY]
 
 /* ---------------------------------------------------------- timetable --- */
 
@@ -134,33 +139,39 @@ export const FERRY_SLOT = 5
 export const CYCLE = ROTATION
 /** Seconds between her calls at either stop: the whole rotation. */
 export const FERRY_HEADWAY = CYCLE
-export const CRAB_OUT = 10
-export const PIVOT = 10
-export const CRAB_IN = 10
+export const CRAB_OUT = 8
+export const PIVOT = 8
+export const CRAB_IN = 8
 /** The least she lies at the terminal each rotation; her open-water speed is solved to give it. */
-export const TERMINAL_MIN_DWELL = 20
+export const TERMINAL_MIN_DWELL = 14
 
-const runOpts = (open: number) => ({ radius: 18, vmax: loopSpeed(open), aLat: loopLateral, accel: 0.3, brake: 0.25, smooth: 1.2 })
+const runOpts = (open: number, canal: number) => ({ radius: 18, vmax: loopSpeed(open, canal), aLat: loopLateral, accel: 0.8, brake: 0.6, smooth: 1.2 })
 
 /** OUT: terminal fairway -> M8 -> M7 -> the north lane -> alongside the landing. */
-const runOut = (open: number) => {
+const runOut = (open: number, canal: number) => {
   const b = FERRY_LANDING_BERTH
-  return runLeg([...FAIRWAY_OUT, [108, b.z], [b.x, b.z]], runOpts(open))
+  return runLeg([...FAIRWAY_OUT, [116, b.z], [b.x, b.z]], runOpts(open, canal))
 }
 
 /** BACK: the landing -> D7, the turn, the south lane -> M8 -> the fairway -> the terminal's. */
-const runBack = (open: number) => {
+const runBack = (open: number, canal: number) => {
   const b = FERRY_LANDING_BERTH
-  return runLeg([[b.x, b.z], ...turnPoints(b.z), ...FAIRWAY_BACK], runOpts(open))
+  return runLeg([[b.x, b.z], ...turnPoints(b.z), ...FAIRWAY_BACK], runOpts(open, canal))
 }
+
+const MAX_OPEN = 9
+
+/** Her canal speed: the loop's. */
+export const FERRY_CANAL_SPEED = CANAL_SPEED
 
 /** The slowest open-water cruise (5..9 m/s) that leaves her `TERMINAL_MIN_DWELL` at the terminal. */
 export const FERRY_OPEN_SPEED = (() => {
-  const fixed = CRAB_OUT + PIVOT + PIVOT + CRAB_IN + ROTATION_DWELL
-  const used = (v: number) => fixed + runOut(v).duration + runBack(v).duration
+  // A pivot takes PIVOT + 1 s (`pivotFor`: its sweep over PIVOT - 2 s, plus the course's 3 s of easing).
+  const fixed = CRAB_OUT + 2 * (PIVOT + 1) + CRAB_IN + ROTATION_DWELL
+  const used = (v: number) => fixed + runOut(v, FERRY_CANAL_SPEED).duration + runBack(v, FERRY_CANAL_SPEED).duration
   let lo = 5
-  let hi = 9
-  if (used(hi) > CYCLE - TERMINAL_MIN_DWELL) throw new Error(`ferry routine cannot fit the ${CYCLE} s rotation`)
+  let hi = MAX_OPEN
+  if (used(hi) > CYCLE - TERMINAL_MIN_DWELL) throw new Error(`ferry routine cannot fit the ${CYCLE} s rotation (${used(hi).toFixed(1)} s: out ${runOut(hi, FERRY_CANAL_SPEED).duration.toFixed(1)}, back ${runBack(hi, FERRY_CANAL_SPEED).duration.toFixed(1)})`)
   if (used(lo) <= CYCLE - TERMINAL_MIN_DWELL) return lo
   for (let i = 0; i < 24; i += 1) {
     const mid = (lo + hi) / 2
@@ -170,8 +181,8 @@ export const FERRY_OPEN_SPEED = (() => {
   return hi
 })()
 
-const RUN_OUT = runOut(FERRY_OPEN_SPEED)
-const RUN_BACK = runBack(FERRY_OPEN_SPEED)
+const RUN_OUT = runOut(FERRY_OPEN_SPEED, FERRY_CANAL_SPEED)
+const RUN_BACK = runBack(FERRY_OPEN_SPEED, FERRY_CANAL_SPEED)
 
 const pivotFor = (at: Vec2, from: number, to: number) => {
   const delta = wrap(to - from)

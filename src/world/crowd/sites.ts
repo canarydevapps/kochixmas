@@ -26,6 +26,7 @@
  * `agent.x`/`agent.z` and the camera are in.
  */
 
+import { inFlashTowerFootprint } from '../flashtower/site'
 import { BRIDGE, JETTY, PARK_NORTH_LIMIT, WALKWAY } from '../marine/composition'
 import { walkwayBenches } from '../marine/walkway'
 import { WALKWAY_WIDTH } from './promenade'
@@ -104,6 +105,8 @@ export function standingSurfaceY(x: number, z: number): number | null {
    */
   if (!onLand(x, z)) return null
   if (inWater(x, z)) return null
+  // The Flash Tower's base, platform and stair (flashtower/site.ts): nobody of the crowd's stands there.
+  if (inFlashTowerFootprint(x, z, 0.6)) return null
   return 0
 }
 

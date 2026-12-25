@@ -43,6 +43,8 @@ const KEYBOARD_ROWS: readonly Row[] = [
   { keys: ['Drag'], what: 'Look around' },
   { keys: ['Scroll'], what: 'Zoom in and out' },
   { keys: ['V'], what: 'Hold to talk' },
+  { keys: ['R'], what: 'Back to centre of this area' },
+  { keys: ['H'], what: 'Back to start point' },
 ]
 
 const TOUCH_ROWS: readonly Row[] = [

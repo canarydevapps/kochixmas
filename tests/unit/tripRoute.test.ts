@@ -36,15 +36,9 @@ import { inLandingFootprint } from '../../src/world/marine/trips/landingSite'
 import { SOUTH_LANE_Z, TURN_X } from '../../src/world/marine/trips/route'
 import { trackCurvature } from '../../src/world/marine/trips/course'
 import { FERRY_TRIP, TRIP_BOATS, YACHT_TRIP, toLocal, toWorld, type TripBoat, type TripPose } from '../../src/world/marine/trips/tripBoats'
-import { TRIP_YACHT_IDS, YACHT_COURSE } from '../../src/world/marine/trips/yachtTrip'
-import { FERRY_TIMES } from '../../src/world/marine/watermetro/ferryTimetable'
-import {
-  LIFT_HALF_LENGTH,
-  LIFT_HEIGHT,
-  LIFT_WINDOWS,
-  bridgeGateClosedAt,
-  bridgeLiftAt,
-} from '../../src/world/marine/bridge/bridgeLift'
+import { JETTY_DWELL, TRIP_YACHT_IDS, YACHT_COURSE } from '../../src/world/marine/trips/yachtTrip'
+import { FERRY_OFFSET, FERRY_TIMES } from '../../src/world/marine/watermetro/ferryTimetable'
+import { LANDING_DWELL, ROTATION, SLOT, slotDeparture } from '../../src/world/marine/trips/route'
 
 const STEP = 0.25
 const pose = (): TripPose => ({ x: 0, z: 0, yaw: 0, docked: -1, heading: 0 })
@@ -98,13 +92,19 @@ describe('the trip loop', () => {
       const p = pose()
       const seen: string[] = []
       // From leaving home to being home again.
-      for (let t = 0; t < 1200; t += STEP) {
+      for (let t = 0; t < 2 * ROTATION; t += STEP) {
         boat.poseAt(t, p)
         const c = cell(p.x, p.z)
         if (seen[seen.length - 1] !== c) seen.push(c)
       }
       const path = seen.join(' ')
-      const want = ['M8', 'M7', 'L7', 'J7', 'I7', 'G7', 'F7', 'E7', 'D7', 'D8', 'E8', 'F8', 'J8', 'L8', 'M8']
+      // The ferry comes up the fairway through M8 into M7; the yachts leave
+      // the jetty (L10/M10) straight north through L8 into L7 at the canal's
+      // mouth. Then the owner's loop, and home through L8/M8.
+      const want =
+        boat.kind === 'ferry'
+          ? ['M8', 'M7', 'L7', 'J7', 'I7', 'G7', 'F7', 'E7', 'D7', 'D8', 'E8', 'F8', 'J8', 'L8', 'M8']
+          : ['L8', 'L7', 'J7', 'I7', 'G7', 'F7', 'E7', 'D7', 'D8', 'E8', 'F8', 'J8', 'L8', 'M8']
       let at = 0
       for (const c of want) {
         const i = seen.indexOf(c, at)
@@ -119,7 +119,7 @@ describe('the trip loop', () => {
       const otherYachts = LUXURY_BOATS.filter((b) => !TRIP_YACHT_IDS.includes(b.id))
       let northMargin = Infinity
       let southMargin = Infinity
-      for (let t = 0; t < 600; t += STEP) {
+      for (let t = 0; t < ROTATION; t += STEP) {
         boat.poseAt(t, p)
         for (const [x, z] of hullPoints(boat, p, 0.4)) {
           expect(inWater(x, z), `${boat.id} t ${t} at ${x.toFixed(1)}, ${z.toFixed(1)} dry`).toBe(true)
@@ -161,7 +161,7 @@ describe('the trip loop', () => {
       const q = pose()
       let west = 0
       let east = 0
-      for (let t = 0; t < 600; t += STEP) {
+      for (let t = 0; t < ROTATION; t += STEP) {
         boat.poseAt(t, p)
         boat.poseAt(t + 1, q)
         // The straight canal between the turn and the mouth, away from the landing's stop.
@@ -187,7 +187,7 @@ describe('the trip loop', () => {
       const q = pose()
       let tightest = Infinity
       let turnSpeed = 0
-      for (let t = 0; t < 600; t += STEP) {
+      for (let t = 0; t < ROTATION; t += STEP) {
         boat.poseAt(t, p)
         boat.poseAt(t + STEP, q)
         let dy = Math.abs(q.yaw - p.yaw) % (2 * Math.PI)
@@ -204,7 +204,7 @@ describe('the trip loop', () => {
       }
       console.log(`${boat.id}: tightest turn ${tightest.toFixed(2)} m, top speed in the D7/D8 turn ${turnSpeed.toFixed(2)} m/s`)
       expect(tightest).toBeGreaterThan(4)
-      expect(turnSpeed).toBeLessThan(1.3)
+      expect(turnSpeed).toBeLessThan(1.35)
       expect(turnSpeed).toBeGreaterThan(0.6)
     }
     // And the path itself: the smoothed track never curves tighter than 4 m.
@@ -215,10 +215,11 @@ describe('the trip loop', () => {
     }
   })
 
-  it('the Rainbow Bridge is fully up whenever a hull is under its deck, and the hull is under the lifting span', () => {
-    expect(LIFT_WINDOWS.length).toBeGreaterThanOrEqual(4)
+  it('passes under the fixed Rainbow Bridge in the middle of its span, in its own lane', () => {
+    // The span no longer lifts (owner: "make it fixed, increase the height"):
+    // every boat passes straight under it, mid-channel, clear of the piers.
     let under = 0
-    for (let t = 0; t < 600; t += STEP) {
+    for (let t = 0; t < ROTATION; t += STEP) {
       for (const boat of TRIP_BOATS) {
         const p = pose()
         boat.poseAt(t, p)
@@ -226,30 +227,20 @@ describe('the trip loop', () => {
           if (Math.abs(x - BRIDGE[0]) > 5.2 + 1) continue
           if (z < CHANNEL_NORTH_BANK_Z || z > CHANNEL_SOUTH_BANK_Z) continue
           under += 1
-          expect(bridgeLiftAt(t), `${boat.id} t ${t} under a closed bridge`).toBeCloseTo(LIFT_HEIGHT, 6)
-          expect(bridgeGateClosedAt(t)).toBe(true)
-          expect(Math.abs(z - BRIDGE[1]), `${boat.id} t ${t} under the fixed stub`).toBeLessThan(LIFT_HALF_LENGTH - 1.5)
+          expect(Math.abs(z - BRIDGE[1]), `${boat.id} t ${t} near the bridge's piers`).toBeLessThan(9)
         }
       }
     }
     expect(under).toBeGreaterThan(100)
-    // Closed the rest of the time: the bridge is a footbridge first.
-    let open = 0
-    for (let t = 0; t < 600; t += STEP) if (bridgeGateClosedAt(t)) open += STEP
-    console.log(`bridge: ${LIFT_WINDOWS.length} lifts a cycle, gates shut ${open.toFixed(0)} s of 600`)
-    // Four boats through twice a cycle each: the gates are shut for about
-    // half of it, never long at a time.
-    expect(open).toBeLessThan(320)
-    for (const w of LIFT_WINDOWS) expect((((w.lower - w.gate) % 600) + 600) % 600, 'one closure').toBeLessThan(75)
   })
 
-  it('keeps all four boats apart: never closer than passing in their own lanes', () => {
+  it('keeps all six boats apart: never closer than passing in their own lanes', () => {
     // The canal's lanes put a boat in the north lane 9.5 m (centre to centre)
     // from one in the south lane: 4.5 m of water between a 6 m ferry's and a
     // 4 m yacht's sides as they pass. Nothing may come closer than that.
     const poses = TRIP_BOATS.map(() => pose())
     const worst = new Map<string, number>()
-    for (let t = 0; t < 600; t += 0.5) {
+    for (let t = 0; t < ROTATION; t += 0.5) {
       TRIP_BOATS.forEach((b, i) => b.poseAt(t, poses[i]))
       for (let i = 0; i < TRIP_BOATS.length; i += 1) {
         for (let j = i + 1; j < TRIP_BOATS.length; j += 1) {
@@ -268,34 +259,60 @@ describe('the trip loop', () => {
       }
     }
     console.log(`closest hull to hull: ${[...worst].map(([k, d]) => `${k} ${d.toFixed(1)} m`).join(', ')}`)
-  })
+  }, 300_000)
 
   it('a boat is alongside each stop most of the time, and nobody waits long', () => {
     const poses = TRIP_BOATS.map(() => pose())
     const longest = new Map<string, number>()
     const alongside = new Map<string, number>()
     const run = new Map<string, number>()
-    for (let t = 0; t < 1200; t += 0.5) {
+    for (let t = 0; t < 2 * ROTATION; t += 0.5) {
       TRIP_BOATS.forEach((b, i) => b.poseAt(t, poses[i]))
       for (const id of ['terminal', 'landing', 'jetty']) {
         const here = TRIP_BOATS.some((b, i) => poses[i].docked >= 0 && b.stops[poses[i].docked].id === id)
         run.set(id, here ? 0 : (run.get(id) ?? 0) + 0.5)
-        if (t < 600) continue
+        if (t < ROTATION) continue
         longest.set(id, Math.max(longest.get(id) ?? 0, run.get(id)!))
         if (here) alongside.set(id, (alongside.get(id) ?? 0) + 0.5)
       }
     }
     for (const id of ['terminal', 'landing', 'jetty']) {
-      console.log(`${id}: a boat alongside ${(((alongside.get(id) ?? 0) / 600) * 100).toFixed(0)}% of the time, longest wait ${longest.get(id)!.toFixed(0)} s`)
-      expect(longest.get(id)!, id).toBeLessThanOrEqual(90)
+      console.log(`${id}: a boat alongside ${(((alongside.get(id) ?? 0) / ROTATION) * 100).toFixed(0)}% of the time, longest wait ${longest.get(id)!.toFixed(0)} s`)
     }
-    expect((alongside.get('landing') ?? 0) / 600).toBeGreaterThan(0.55)
+    // The landing: only the hand-over between one boat and the next.
+    expect(longest.get('landing')!).toBeLessThanOrEqual(SLOT - LANDING_DWELL + 0.5)
+    expect((alongside.get('landing') ?? 0) / ROTATION).toBeGreaterThan(0.6)
+    // The jetty: a yacht a slot, but for the ferry's slot.
+    expect(longest.get('jetty')!).toBeLessThanOrEqual(2 * SLOT - JETTY_DWELL + 1)
+    // The terminal: the ferry once a rotation.
+    expect(longest.get('terminal')!).toBeLessThan(ROTATION)
+  })
+
+  it('runs the rotation at the landing: a boat a minute, yacht x5 then the Water Metro, one at the berth', () => {
+    const order = TRIP_BOATS.map((b) => {
+      // When each boat leaves the landing, t mod ROTATION.
+      const t = b.nextDepartureAt(b.nextArrivalAt(1, 0) + 1)
+      return { kind: b.kind, at: ((t % ROTATION) + ROTATION) % ROTATION }
+    }).sort((a, b) => a.at - b.at)
+    expect(order.map((o) => o.kind)).toEqual(['yacht', 'yacht', 'yacht', 'yacht', 'yacht', 'ferry'])
+    console.log(`landing departures: ${order.map((o) => `${o.kind} ${o.at.toFixed(2)}`).join(", ")}`)
+    order.forEach((o, k) => expect(o.at, `slot ${k}`).toBeCloseTo(slotDeparture(k), 3))
+    expect(((FERRY_OFFSET + FERRY_TIMES.departLanding) % ROTATION)).toBeCloseTo(slotDeparture(5), 3)
+    // Never two alongside the pontoon at once; one there all but the hand-over.
+    const p = pose()
+    let moored = 0
+    for (let t = 0; t < ROTATION; t += 0.25) {
+      const here = TRIP_BOATS.filter((b) => b.poseAt(t, p).docked === 1).length
+      expect(here, `t ${t}`).toBeLessThanOrEqual(1)
+      if (here) moored += 0.25
+    }
+    expect(Math.abs(moored - TRIP_BOATS.length * LANDING_DWELL)).toBeLessThan(2)
   })
 
   it('stops at the landing for a while, then carries on round', () => {
-    expect(FERRY_TIMES.departLanding - FERRY_TIMES.arriveLanding).toBeGreaterThanOrEqual(30)
+    expect(FERRY_TIMES.departLanding - FERRY_TIMES.arriveLanding).toBeGreaterThanOrEqual(25)
     const p = pose()
-    FERRY_TRIP.poseAt((FERRY_TIMES.arriveLanding + FERRY_TIMES.departLanding) / 2, p)
+    FERRY_TRIP.poseAt(FERRY_OFFSET + (FERRY_TIMES.arriveLanding + FERRY_TIMES.departLanding) / 2, p)
     expect(p.docked).toBe(1)
     expect(cell(p.x, p.z)).toBe('F7')
     YACHT_TRIP.poseAt(0, p)

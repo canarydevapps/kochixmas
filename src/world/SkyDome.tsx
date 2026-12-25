@@ -1,6 +1,7 @@
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { BackSide, Color, Mesh, ShaderMaterial, SphereGeometry } from 'three'
+import { SKY_HAZE_TOP } from './grade/atmosphere'
 
 /**
  * A sky that meets the fog.
@@ -32,8 +33,9 @@ const fragmentShader = /* glsl */ `
   uniform vec3 uZenith;
   varying vec3 vDirection;
   void main() {
-    // Fog colour at and below the horizon, easing into the sky by ~20 degrees.
-    float t = smoothstep(-0.02, 0.35, vDirection.y);
+    // Fog colour at and below the horizon, easing into the sky by ~13
+    // degrees (SKY_HAZE_TOP, grade/atmosphere.ts; was ~20).
+    float t = smoothstep(-0.02, ${SKY_HAZE_TOP.toFixed(3)}, vDirection.y);
     gl_FragColor = vec4(mix(uHorizon, uZenith, t), 1.0);
     // Colour-space encode only, NOT tone mapping: built-in materials apply
     // fog after tone mapping, so a fully fogged surface comes out as the raw

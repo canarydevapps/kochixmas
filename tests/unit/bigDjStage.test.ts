@@ -29,7 +29,7 @@ import {
   type Vec2,
 } from '../../src/world/veli/dj/danceZone'
 import { veliToWorld } from '../../src/world/veli/frame'
-import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
+import { OPENING_FACING_GROUND } from '../../src/world/openingView'
 import { KEPT_SITES, LAND_CORE } from '../../src/world/city/extent'
 import { FENCE, insideFence } from '../../src/world/fence/plan'
 import { inWater } from '../../src/world/navigation/festivalSolids'
@@ -300,7 +300,7 @@ describe('the big DJ stage', () => {
 
   it('faces the opening camera: the establishing shot looks straight up the crowd at the DJ booth', () => {
     const booth = rigToVeli(STAGE.boothForward, 0)
-    const cam = fromWorld(OPENING_CAMERA_POSITION[0], OPENING_CAMERA_POSITION[2])
+    const cam = fromWorld(OPENING_FACING_GROUND[0], OPENING_FACING_GROUND[1])
     const toCam: Vec2 = [cam[0] - booth[0], cam[1] - booth[1]]
     const len = Math.hypot(toCam[0], toCam[1])
     const off = (Math.acos(Math.min(1, (toCam[0] * RIG_FORWARD[0] + toCam[1] * RIG_FORWARD[1]) / len)) * 180) / Math.PI

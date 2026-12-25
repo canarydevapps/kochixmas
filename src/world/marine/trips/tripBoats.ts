@@ -2,12 +2,15 @@
  * The boats players can ride, described the same way so one ride system
  * serves them all:
  *
- *   ferry, ferry-2  the two Kochi Water Metro ferries, half a cycle apart:
- *          terminal -> the canal loop and the Pappanji landing. Their
+ *   yacht, yacht-2 .. yacht-5  the five luxury yachts (flybridge, cruiser,
+ *          modern, sport, main): luxury jetty -> the canal loop and the
+ *          Pappanji landing (`./route.ts`, `./yachtTrip`);
+ *   ferry  the Kochi Water Metro ferry: terminal -> the same loop. Its
  *          timetable is the fleet module's (`watermetro/ferryTimetable`); this
  *          file only reads it.
- *   yacht, yacht-2  the 15 m flybridge and the 12.5 m cruiser, half a cycle
- *          apart: luxury jetty -> the same loop (`./route.ts`, `./yachtTrip`).
+ *
+ * They run as one rotation at the landing, a boat leaving it every minute:
+ * yacht, yacht, yacht, yacht, yacht, Water Metro (`./route.ts`).
  *
  * For each: where the boat is at a clock time, where people stand on it (its
  * deck rectangles, boat-local), and at each of its two stops which door they
@@ -32,7 +35,7 @@ import {
 import { FERRY_DOOR_Z, FERRY_DOOR_WIDTH, FERRY_WALK_AREAS } from '../watermetro/ferryModel'
 import { WM_FERRY } from '../watermetro/waterMetroSite'
 import { ferryDeckLift } from '../watermetro/ferryLive'
-import { FLYBRIDGE_DECK, luxuryBoat, TRIP_BOAT_ID, type LuxuryBoatId } from '../yacht/yachtSite'
+import { FLYBRIDGE_DECK, luxuryBoat, TRIP_BOAT_ID, type LuxuryBoat, type LuxuryBoatId } from '../yacht/yachtSite'
 import { LANDING_WATER_Y } from './landingSite'
 import {
   TRIP_YACHTS,
@@ -46,7 +49,7 @@ import {
 
 export type Vec2 = readonly [number, number]
 
-export type TripBoatId = 'ferry' | 'ferry-2' | 'yacht' | 'yacht-2'
+export type TripBoatId = 'ferry' | 'ferry-2' | 'yacht' | 'yacht-2' | 'yacht-3' | 'yacht-4' | 'yacht-5'
 
 /** A walkable rectangle on deck, boat-local, `y` over the waterline. */
 export type DeckArea = { readonly x0: number; readonly x1: number; readonly z0: number; readonly z1: number; readonly y: number }
@@ -287,7 +290,7 @@ function makeFerryTrip(index: number): TripBoat {
   }
 }
 
-/** Both Water Metro ferries, by fleet index. */
+/** The Water Metro ferry (the fleet has one), by fleet index. */
 export const FERRY_TRIPS: readonly TripBoat[] = Array.from({ length: FERRY_COUNT }, (_, i) => makeFerryTrip(i))
 export const FERRY_TRIP: TripBoat = FERRY_TRIPS[0]
 
@@ -347,25 +350,52 @@ export const YACHT_CAMERA: RideCameraProfile = {
 }
 
 /**
- * A trip yacht. The second is the flybridge's design built smaller (the
- * yacht module scales the 'fly' model: length and height by `k`, beam by
- * `kb`), so her sun deck, boarding spot, seat and camera are the flybridge's
- * scaled the same way.
+ * The other designs' open aft decks, in their own design frame (the yacht
+ * module scales the 'fly' and 'modern' models from 15 m and 10 m designs:
+ * length and height by `k`, beam by `kb`), so the deck, the boarding spot,
+ * the seat and the camera scale the same way.
+ *
+ *   main    the 18 m motor yacht: her teak aft deck, abaft the saloon doors
+ *   modern  the 10 m sport design: the cockpit sole behind the helm seats
  */
+const DESIGN_DECK: Record<'main' | 'modern', { length: number; beam: number; rect: readonly [number, number, number, number]; y: number; board: Vec2 }> = {
+  main: { length: 18, beam: 4.4, rect: [-1.6, 1.6, -6.9, -5.6], y: 1.8, board: [1.0, -6.2] },
+  modern: { length: 10, beam: 3.4, rect: [-1.2, 1.2, -1.6, -1.0], y: 1.3, board: [0.8, -1.3] },
+}
+
+type YachtDeck = { areas: readonly DeckArea[]; board: Vec2; seat: { readonly at: Vec2; readonly facing: number }; camera: RideCameraProfile }
+
+function yachtDeck(b: LuxuryBoat): YachtDeck {
+  if (b.design === 'fly') {
+    const k = b.length / FLY.length
+    const kb = b.beam / FLY.beam
+    if (k === 1 && kb === 1) return { areas: YACHT_AREAS, board: YACHT_BOARD as Vec2, seat: YACHT_SEAT, camera: YACHT_CAMERA }
+    return {
+      areas: YACHT_AREAS.map((a) => ({ x0: a.x0 * kb, x1: a.x1 * kb, z0: a.z0 * k, z1: a.z1 * k, y: a.y * k })),
+      board: [YACHT_BOARD[0] * kb, YACHT_BOARD[1] * k],
+      seat: { at: [0, YACHT_SEAT.at[1] * k], facing: 0 },
+      camera: { ...YACHT_CAMERA, pivot: [0, YACHT_CAMERA.pivot[1] * k, YACHT_CAMERA.pivot[2] * k] },
+    }
+  }
+  const d = DESIGN_DECK[b.design === 'main' ? 'main' : 'modern']
+  const k = b.length / d.length
+  const kb = b.beam / d.beam
+  const [x0, x1, z0, z1] = d.rect
+  const area: DeckArea = { x0: x0 * kb, x1: x1 * kb, z0: z0 * k, z1: z1 * k, y: d.y * k }
+  const zMid = (area.z0 + area.z1) / 2
+  return {
+    areas: [area],
+    board: [d.board[0] * kb, d.board[1] * k],
+    seat: { at: [0, zMid], facing: 0 },
+    camera: { ...YACHT_CAMERA, pivot: [0, area.y + 1.15, zMid + 0.4] },
+  }
+}
+
+/** A trip yacht: her deck (`yachtDeck`), her two stops, her timetable (`./yachtTrip`). */
 function makeYachtTrip(yacht: TripYacht): TripBoat {
   const state = makeYachtTripState(yacht)
   const b = yacht.boat
-  const k = b.length / FLY.length
-  const kb = b.beam / FLY.beam
-  const same = k === 1 && kb === 1
-  const areas: readonly DeckArea[] = same
-    ? YACHT_AREAS
-    : YACHT_AREAS.map((a) => ({ x0: a.x0 * kb, x1: a.x1 * kb, z0: a.z0 * k, z1: a.z1 * k, y: a.y * k }))
-  const board: Vec2 = [YACHT_BOARD[0] * kb, YACHT_BOARD[1] * k]
-  const seat = same ? YACHT_SEAT : { at: [0, YACHT_SEAT.at[1] * k] as Vec2, facing: 0 }
-  const camera: RideCameraProfile = same
-    ? YACHT_CAMERA
-    : { ...YACHT_CAMERA, pivot: [0, YACHT_CAMERA.pivot[1] * k, YACHT_CAMERA.pivot[2] * k] }
+  const { areas, board, seat, camera } = yachtDeck(b)
   /** Stepped-off spot: 1 m onto the pier past the fender gap, at her door station (opposite the landing's yacht gate and the jetty head's end). */
   const reach = b.beam / 2 + YACHT_FENDER + 1.0
   // At the jetty her PORT side lies against the head's end (yachtSite: quaySide
@@ -375,7 +405,7 @@ function makeYachtTrip(yacht: TripYacht): TripBoat {
   const stops: readonly [TripStop, TripStop] = [
     {
       id: 'jetty',
-      name: 'the Jetty',
+      name: 'the Luxury jetty',
       door: [jettySide * board[0], board[1]],
       side: jettySide,
       stepOff: stepOffAt(yacht.jettyBerth, jettySide, reach, yacht.doorZ),
@@ -389,7 +419,7 @@ function makeYachtTrip(yacht: TripYacht): TripBoat {
     },
   ]
   return {
-    id: yacht.index === 0 ? 'yacht' : 'yacht-2',
+    id: (yacht.index === 0 ? 'yacht' : `yacht-${yacht.index + 1}`) as TripBoatId,
     kind: 'yacht',
     luxuryId: yacht.id,
     label: 'the yacht',
@@ -414,11 +444,11 @@ function makeYachtTrip(yacht: TripYacht): TripBoat {
   }
 }
 
-/** Both trip yachts, in service order. */
+/** The five trip yachts, in rotation order. */
 export const YACHT_TRIPS: readonly TripBoat[] = TRIP_YACHTS.map(makeYachtTrip)
 export const YACHT_TRIP: TripBoat = YACHT_TRIPS[0]
 
-/** Every rideable boat. The first ferry and the first yacht lead, as before. */
+/** Every rideable boat. The ferry and the first yacht lead, as before. */
 export const TRIP_BOATS: readonly TripBoat[] = [FERRY_TRIP, YACHT_TRIP, ...FERRY_TRIPS.slice(1), ...YACHT_TRIPS.slice(1)]
 
 export function tripBoat(id: TripBoatId): TripBoat {
@@ -453,10 +483,10 @@ export const BOARDING_RADIUS = 3.5
 
 /**
  * The places people board at, each served by one or more boats: the terminal
- * (both ferries), the jetty (both yachts), the Pappanji landing (all four).
+ * (the ferry), the jetty (the five yachts), the Pappanji landing (all six).
  * ONE prompt per place, offering whichever boat is alongside NOW (else the
- * one that will be soonest), so a ferry lying at the landing is never hidden
- * behind "the yacht, next boat in 3:47".
+ * one that will be soonest), then the boat after it:
+ *   "Board the yacht to the Luxury jetty · leaves in 0:42 · next: Water Metro in 1:00"
  */
 export type BoardingPlace = {
   id: string
@@ -488,13 +518,18 @@ export function boardingPlaces(): BoardingPlace[] {
   return places
 }
 
-/** "Water Metro" / "Yacht", for "Yacht to the Jetty · next boat in 0:50". */
+/** "Water Metro" / "Yacht", for "Yacht to the Luxury jetty · next boat in 0:50". */
 function serviceName(boat: TripBoat): string {
   const name = boat.label.replace(/^the /, '')
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
-/** The prompt at a place, and the boat E boards (null: nothing alongside). */
+/**
+ * The prompt at a place, and the boat E boards (null: nothing alongside):
+ *   alongside  "Board the yacht to the Luxury jetty · leaves in 0:42 · next: Water Metro in 1:42"
+ *   between    "Yacht to the Luxury jetty · next boat in 0:12 · then Yacht in 1:12"
+ * (the prompt pill draws its own E key after the text.)
+ */
 export function placePrompt(place: BoardingPlace, now: number, scratch: TripPose): { label: string; boat: TripBoat | null } {
   // Alongside now: the one leaving soonest (all of them would do).
   let best: { boat: TripBoat; stop: number; at: number } | null = null
@@ -503,20 +538,27 @@ export function placePrompt(place: BoardingPlace, now: number, scratch: TripPose
     const at = c.boat.nextDepartureAt(now)
     if (!best || at < best.at) best = { ...c, at }
   }
+  // The next arrivals here (not counting the boat alongside), soonest first.
+  let next: { boat: TripBoat; stop: number; at: number } | null = null
+  let after: { boat: TripBoat; stop: number; at: number } | null = null
+  for (const c of place.calls) {
+    if (best && c.boat === best.boat) continue
+    const at = c.boat.nextArrivalAt(c.stop, now)
+    if (!next || at < next.at) {
+      after = next
+      next = { ...c, at }
+    } else if (!after || at < after.at) after = { ...c, at }
+  }
   if (best) {
     const to = best.boat.stops[1 - best.stop].name
-    return { label: `Board ${best.boat.label} to ${to} · departs in ${formatWait(best.at - now)}`, boat: best.boat }
-  }
-  let next: { boat: TripBoat; stop: number; at: number } | null = null
-  for (const c of place.calls) {
-    const at = c.boat.nextArrivalAt(c.stop, now)
-    if (!next || at < next.at) next = { ...c, at }
+    const then = next ? ` · next: ${serviceName(next.boat)} in ${formatWait(next.at - now)}` : ''
+    return { label: `Board ${best.boat.label} to ${to} · leaves in ${formatWait(best.at - now)}${then}`, boat: best.boat }
   }
   if (!next) return { label: '', boat: null }
   const to = next.boat.stops[1 - next.stop].name
-  return { label: `${serviceName(next.boat)} to ${to} · next boat in ${formatWait(next.at - now)}`, boat: null }
+  const then = after ? ` · then ${serviceName(after.boat)} in ${formatWait(after.at - now)}` : ''
+  return { label: `${serviceName(next.boat)} to ${to} · next boat in ${formatWait(next.at - now)}${then}`, boat: null }
 }
-
 
 /** "1:05". */
 export function formatWait(seconds: number): string {

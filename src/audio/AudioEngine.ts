@@ -531,6 +531,16 @@ export class AudioEngine {
     this.emitters = emitters
   }
 
+  /**
+   * The gain every live loop voice was last set to, by emitter key (before
+   * the bus sliders). Allocates; for the dev console and tests, not per frame.
+   */
+  voiceLevels(): Record<string, number> {
+    const out: Record<string, number> = {}
+    for (const [key, voice] of this.voices) if (!voice.stopping) out[key] = voice.level
+    return out
+  }
+
   /** Line-of-sight probe, installed once the survey geometry has loaded. */
   setOcclusionProbe(probe: OcclusionProbe | null): void {
     this.occlusionProbe = probe

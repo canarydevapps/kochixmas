@@ -133,6 +133,7 @@ import { handleFood } from './food.mjs'
 import { createGroupPhotoLimiter, handleGroupPhoto } from './photospots.mjs'
 import { beachPropBacklog, handleBeachPropMessage } from './beachprops.mjs'
 import { flashBacklog, flashPlayerGone, handleFlashMessage } from './flashtower.mjs'
+import { handleParkMessage, parkBacklog, parkPlayerGone } from './parkplay.mjs'
 
 /** One countdown per photo spot per room, and per player, every 10 s. */
 const groupPhotoLimiter = createGroupPhotoLimiter()
@@ -582,6 +583,8 @@ wss.on('connection', (ws, req, ip) => {
           for (const frame of lanternBacklog(claim.room, now)) send(frame)
           // Flash Tower seats: who rides which (server/flashtower.mjs).
           for (const frame of flashBacklog(claim.room)) send(frame)
+          // Park play slots: who is on which swing (server/parkplay.mjs).
+          for (const frame of parkBacklog(claim.room, now)) send(frame)
           return
         }
         // An unknown or expired key is not an error worth telling anyone about:
@@ -667,6 +670,8 @@ wss.on('connection', (ws, req, ip) => {
       for (const frame of beachPropBacklog(room, now)) send(frame)
       // Flash Tower seats: who rides which, and where. See server/flashtower.mjs.
       for (const frame of flashBacklog(room)) send(frame)
+      // Park play slots: who is on which swing, seesaw or slide. See server/parkplay.mjs.
+      for (const frame of parkBacklog(room, now)) send(frame)
       return
     }
 
@@ -759,6 +764,13 @@ wss.on('connection', (ws, req, ip) => {
       return
     }
 
+    // Park play (swings, seesaws, slides ...): claims and limits in parkplay.mjs.
+    if (message.t === MSG.PARK_PLAY) {
+      if (session === null) return
+      if (!handleParkMessage(session.room, session.player, message, now)) strikes++
+      return
+    }
+
     // Beach toys (balls, ducks, balloons, kites): checks and relay in beachprops.mjs.
     if (message.t === MSG.BEACH_PROPS) {
       if (session === null) return
@@ -805,6 +817,8 @@ wss.on('connection', (ws, req, ip) => {
       // so nothing is left standing on the promenade.
       // Their Flash Tower seat is free at once, not after the resume grace.
       flashPlayerGone(room, player)
+      // And their park swing, seesaw end or slide.
+      parkPlayerGone(room, player)
       detachPlayer(room, player, Date.now())
     }
   }

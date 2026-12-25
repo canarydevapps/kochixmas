@@ -5,17 +5,17 @@
  *     (src/world/interact/registry.ts), e.g. "Get chai and snacks".
  *   - E (or a tap on the pill) opens that stall's small menu. While it is open
  *     the shared prompt is held, Esc or Close shuts it, and walking away does too.
- *   - Picking something is free and puts it in your right hand for 7-9
- *     seconds; a small chip shows what you hold, how long is left, and a
- *     Finish button.
+ *   - Picking something is free and puts it in your right hand for two
+ *     minutes, eaten bite by bite while you walk, run or sit; a small chip
+ *     shows its picture, what it is, the time left, and a ✕ to finish early.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import type { FoodId } from '../../net/protocol'
 import { localPose } from '../../player/localPose'
 import { holdInteractions, registerInteraction } from '../../world/interact/registry'
-import { finishFood, heldFood, secondsLeft, subscribeHeld, takeFood } from '../../world/food/held'
-import { FOOD, capitalised, promptLabel } from '../../world/food/menu'
+import { clockLabel, finishFood, heldFood, secondsLeft, subscribeHeld, takeFood } from '../../world/food/held'
+import { FOOD, HOLD_SECONDS, capitalised, promptLabel } from '../../world/food/menu'
 import { foodSpots, type FoodSpot } from '../../world/food/stallSpots'
 
 /** Metres past the spot's radius before an open menu closes itself. */
@@ -27,26 +27,30 @@ function HeldChip() {
 
   useEffect(() => {
     if (held.item === null) return
-    // Quarter-second ticks: items last only a few seconds, so the count must
-    // step on time rather than up to a second late.
-    const timer = window.setInterval(() => setNow(performance.now()), 250)
+    // Half-second ticks, so the m:ss count steps on time.
+    const timer = window.setInterval(() => setNow(performance.now()), 500)
     return () => window.clearInterval(timer)
   }, [held.item])
 
   if (held.item === null) return null
   const item = FOOD[held.item]
   return (
-    <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-amber-200/40 bg-slate-950/70 py-1.5 pr-1.5 pl-3.5 text-xs text-white shadow-lg backdrop-blur-md">
+    <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-200/40 bg-slate-950/70 py-1 pr-1 pl-2 text-xs text-white shadow-lg backdrop-blur-md">
+      <span aria-hidden="true" className="text-base leading-none">
+        {item.icon}
+      </span>
       <span>
         <span className="font-semibold text-amber-200">{capitalised(item.name)}</span>
-        <span className="ml-1.5 text-stone-300 tabular-nums">{secondsLeft(now)} s</span>
+        <span className="ml-1.5 text-stone-300 tabular-nums">{clockLabel(secondsLeft(now))}</span>
       </span>
       <button
         type="button"
         onClick={finishFood}
-        className="min-h-7 rounded-full border border-white/15 px-2.5 text-[0.7rem] font-medium text-stone-200 transition hover:border-white/35 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white pointer-coarse:min-h-9"
+        aria-label={`Finish your ${item.name}`}
+        title="Finish"
+        className="flex size-7 items-center justify-center rounded-full border border-white/15 text-sm leading-none text-stone-200 transition hover:border-white/35 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white pointer-coarse:size-9"
       >
-        Finish
+        ✕
       </button>
     </div>
   )
@@ -101,12 +105,15 @@ function Menu({ spot, onClose }: { spot: FoodSpot; onClose: () => void }) {
                 onClick={() => take(id)}
                 className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-white/5 px-3 py-1.5 text-left transition hover:bg-white/12 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-200"
               >
-                <span className="flex flex-col leading-tight">
+                <span aria-hidden="true" className="shrink-0 text-lg leading-none">
+                  {item.icon}
+                </span>
+                <span className="flex flex-1 flex-col leading-tight">
                   <span className="text-sm font-medium">{capitalised(item.name)}</span>
                   <span className="text-[0.68rem] text-stone-300">{item.note}</span>
                 </span>
                 <span className="shrink-0 rounded-full bg-amber-300 px-2 py-0.5 text-xs font-semibold text-stone-900 tabular-nums">
-                  {item.seconds} s
+                  {HOLD_SECONDS / 60} min
                 </span>
               </button>
             </li>

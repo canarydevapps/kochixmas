@@ -21,7 +21,7 @@
  * World metres, +x east, +z south (north is -z).
  */
 
-import { OPENING_CAMERA_POSITION } from '../openingView'
+import { OPENING_FACING_GROUND } from '../openingView'
 
 export type GiantWheelStatus = 'planned' | 'building' | 'built'
 
@@ -67,8 +67,8 @@ export const GIANT_WHEEL_PLOT: GiantWheelPlot = {
   // 14 degrees off east-west, rim to the north-east and south-west. It was
   // north-south (planeYaw π/2), face to the bridge landing and the main stage.
   planeYaw: Math.atan2(
-    -(OPENING_CAMERA_POSITION[0] - PLOT_CENTRE[0]),
-    OPENING_CAMERA_POSITION[2] - PLOT_CENTRE[1],
+    -(OPENING_FACING_GROUND[0] - PLOT_CENTRE[0]),
+    OPENING_FACING_GROUND[1] - PLOT_CENTRE[1],
   ),
   length: 36,
   width: 24,

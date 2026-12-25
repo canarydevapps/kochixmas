@@ -10,7 +10,7 @@
  * So each boat leaves its own berth (the yacht her jetty in L/M 9-10, the
  * ferry its terminal further south, up the old fairway), comes north through
  * M8 into M7, turns WEST into the canal's NORTH LANE (row 7, z ~ -163) under
- * the Rainbow Bridge (which lifts for it, `bridge/bridgeLift.ts`), stops at
+ * the Rainbow Bridge (fixed, tall enough to pass under), stops at
  * the Pappanji landing in F7 (`./landingSite.ts`), carries on west past the
  * Pappanji's bay to D7, turns slowly south across the canal into D8, and
  * comes back EAST along the SOUTH LANE (row 8, z -153.3) under the bridge
@@ -59,16 +59,23 @@ import type { Vec2 } from './course'
  * landing; the order repeats Y Y Y Y Y M every `ROTATION` seconds. Every
  * boat runs its whole trip (home -> the canal loop and the landing -> home)
  * in exactly one rotation, so it is always back in its own slot.
+ *
+ * Owner, later the same day: "yacht and boat move triple faster than now".
+ * So the boats run the canal three times faster (`CANAL_SPEED`), and with a
+ * quicker loop the minute became `SLOT` seconds: the hand-over at the landing
+ * (one boat pulling out as the next pulls in behind it) is `SLOT -
+ * LANDING_DWELL`, and a yacht's minute at the jetty is what is left once the
+ * next has room to crab on (`yachtTrip.ts`).
  */
 
 /** Seconds between departures from the landing. */
-export const SLOT = 60
+export const SLOT = 40
 /** Boats in the rotation (five yachts, then the ferry). */
 export const ROTATION_BOATS = 6
 /** One rotation: every boat's whole cycle, seconds. */
 export const ROTATION = SLOT * ROTATION_BOATS
 /** Seconds each boat lies alongside the landing; the rest of its slot is the hand-over. */
-export const LANDING_DWELL = 42
+export const LANDING_DWELL = 28
 /** The landing departure of rotation slot `slot`, t mod ROTATION. */
 export function slotDeparture(slot: number): number {
   return (slot * SLOT) % ROTATION
@@ -80,30 +87,35 @@ export const SOUTH_LANE_Z = -153.3
 export const TURN_X = -92
 /** West of this the boats are in the canal and keep to its speed. */
 export const CANAL_MOUTH_X = 62
-/** The Rainbow Bridge's x, and the reach either side the boats slow for it. */
+/**
+ * South of this (world z) is the jetty basin and the fairway, where a boat
+ * keeps to its own open-water speed; north of it, the canal's mouth and both
+ * lanes, it runs at the canal's speed -- so the yachts cross the lanes
+ * briskly even when they idle across the basin.
+ */
+export const BASIN_Z = -143
+/** The Rainbow Bridge's x (a fixed span now: the boats pass under it at speed). */
 export const BRIDGE_X = 46
-export const BRIDGE_SLOW_REACH = 14
 
 /** Speeds, m/s. */
-export const CANAL_SPEED = 3.2
-export const BRIDGE_SPEED = 3.0
+export const CANAL_SPEED = 7.0
 /** Lateral acceleration in a turn in the canal, m/s^2: the turn at D7/D8 comes out at ~1 m/s. */
 export const TURN_LATERAL = 0.22
 /** ...and out in the open water, where the fairway's wide bends are taken at speed. */
-export const OPEN_LATERAL = 0.45
+export const OPEN_LATERAL = 1.0
 
 /** The lateral acceleration allowed at a point: gentle in the canal, brisker in the open. */
 export function loopLateral(x: number): number {
   return x < CANAL_MOUTH_X ? TURN_LATERAL : OPEN_LATERAL
 }
 
-/** The speed limit at a point, for a boat whose open-water cruise is `open`. */
-export function loopSpeed(open: number): (x: number, z: number) => number {
-  return (x) => {
-    if (Math.abs(x - BRIDGE_X) < BRIDGE_SLOW_REACH) return Math.min(open, BRIDGE_SPEED)
-    if (x < CANAL_MOUTH_X) return Math.min(open, CANAL_SPEED)
-    return open
-  }
+/**
+ * The speed limit at a point, for a boat whose open-water cruise is `open`
+ * and whose canal speed is `canal` (either may be the faster: a yacht idles
+ * across the jetty basin slower than she runs the canal).
+ */
+export function loopSpeed(open: number, canal = CANAL_SPEED): (x: number, z: number) => number {
+  return (x, z) => (x < CANAL_MOUTH_X || z < BASIN_Z ? canal : open)
 }
 
 /** The turn at D7 -> D8, as the two polyline corners a fillet rounds into a semicircle. */

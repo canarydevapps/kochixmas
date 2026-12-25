@@ -261,6 +261,21 @@ describe('ShaderWarmup', () => {
     expect((caster.material as MeshBasicMaterial).isMeshBasicMaterial).toBe(true)
   })
 
+  it('recompiles an object whose material turned double-sided before the first frame', () => {
+    const program = fakeProgram()
+    const warmup = new ShaderWarmup(fakeRenderer([program]))
+    const scene = new Scene()
+    const ground = mesh()
+    scene.add(mesh(), ground)
+    const seen: (Object3D | Object3D[])[] = []
+    const compile = (root: Object3D) => seen.push(root === scene ? scene : visited(root))
+    warmup.prepare(scene, compile, 0)
+    // As the terrain does, in an effect after its first commit.
+    ;(ground.material as MeshBasicMaterial).side = DoubleSide
+    warmup.prepare(scene, compile, 16)
+    expect(seen).toEqual([scene, [ground]])
+  })
+
   it('lets everything through at once where programs cannot report readiness', () => {
     // No `isReady`: the shape of a renderer without the parallel-compile path.
     const renderer = { info: { programs: [{}] }, shadowMap: { type: PCFShadowMap } }

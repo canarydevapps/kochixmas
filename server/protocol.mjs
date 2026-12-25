@@ -145,7 +145,7 @@ export const MSG = {
   /** Sky lantern released, {t:'sl', x, z, s}; relayed with id and age.
    *  Position and seed only, never text. See server/lanterns.mjs. */
   LANTERN: 'sl',
-  /** What a player holds from a food stall, {t:'fd', h}. See FOOD_IDS below. */
+  /** What a player holds from a food stall, {t:'fd', h, a}. See FOOD_IDS below. */
   FOOD: 'fd',
   /** Group photo countdown at a photo spot, {t:'ph', s}; relayed with the
    *  server time and starter id. Index only, never a picture. See
@@ -157,6 +157,8 @@ export const MSG = {
   /** Flash Tower seat claim, release or state {t:'ft', k, i, ...}. See
    *  server/flashtower.mjs. */
   FLASH_TOWER: 'ft',
+  /** Park play slot claim or release {t:'pp', k, i}. See server/parkplay.mjs. */
+  PARK_PLAY: 'pp',
 }
 
 /** Animation/pose hint. A plain object, not an enum, so the client mirror can
@@ -636,11 +638,15 @@ export function readMove(message) {
 // ---------------------------------------------------------------------------
 // FOOD ('fd') — KEEP IN LOCKSTEP with FOOD_IDS in src/net/protocol.ts
 // ---------------------------------------------------------------------------
-//   -> {t:'fd', h:itemId}   I am holding this (taken, free, at a stall)
-//   -> {t:'fd'}             I am holding nothing (finished or dropped)
-//   <- {t:'fd', i:id, h:itemId} / {t:'fd', i:id}   relayed to the room
-// Only an id from the fixed list below travels, never text. Records in
-// welcome/join carry `fd` while the item can still be in hand.
+//   -> {t:'fd', h:itemId, a?:ms}   I am holding this (taken, free, at a stall)
+//                                  and took it `a` ms ago (0 or absent: now)
+//   -> {t:'fd'}                    I am holding nothing (finished or dropped)
+//   <- {t:'fd', i:id, h:itemId, a:ms} / {t:'fd', i:id}   relayed to the room
+// Only an id from the fixed list below and a whole number of milliseconds
+// travel, never text. `a` is an AGE, not a time, so no clocks need agreeing:
+// everyone shrinks the item in step from "taken a ms ago". Records in
+// welcome/join carry `fd` (the item) and `fa` (its age now) while it can still
+// be in hand, so a late joiner sees the ice cream already half eaten.
 
 /** Everything a stall hands out. Ids only; names and models live in the client. */
 export const FOOD_IDS = [
@@ -655,25 +661,43 @@ export const FOOD_IDS = [
   'icecream',
   'kulfi',
   'cottoncandy',
+  // The ice cream stalls (v3, additive: an older client draws these as nothing).
+  'choco-scoop',
+  'softy',
+  'sundae',
+  'mango-kulfi',
+  'falooda',
 ]
 
 const KNOWN_FOOD_IDS = new Set(FOOD_IDS)
 
-/** Nothing is in hand longer than this (the client finishes it in 7-9 s). */
-export const FOOD_HOLD_MS = 12_000
+/** Nothing is in hand longer than this (the client finishes it in 120 s). */
+export const FOOD_HOLD_MS = 125_000
+
+/** How long ago it was taken, ms, off the wire: a whole number in
+ *  0..FOOD_HOLD_MS, and 0 for anything else (absent, junk, negative). */
+export function sanitizeFoodAge(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0
+  return Math.min(FOOD_HOLD_MS, Math.round(value))
+}
 
 /** A food id off the wire, or null for "nothing" / anything unknown. */
 export function sanitizeFood(value) {
   return typeof value === 'string' && KNOWN_FOOD_IDS.has(value) ? value : null
 }
 
-/** The `fd` field of a record: present only while the item can still be held. */
+/** The `fd`/`fa` fields of a record: present only while the item can still be
+ *  held. `fa` is how long ago it was taken, ms. */
 export function foodField(player, now) {
-  return typeof player.food === 'string' && now - (player.foodAt ?? 0) < FOOD_HOLD_MS
-    ? { fd: player.food }
-    : {}
+  if (typeof player.food !== 'string') return {}
+  const age = Math.max(0, now - (player.foodAt ?? 0))
+  return age < FOOD_HOLD_MS ? { fd: player.food, fa: Math.round(age) } : {}
 }
 
-export function encodeFood(playerId, item) {
-  return encode(item === null ? { t: MSG.FOOD, i: playerId } : { t: MSG.FOOD, i: playerId, h: item })
+export function encodeFood(playerId, item, age = 0) {
+  return encode(
+    item === null
+      ? { t: MSG.FOOD, i: playerId }
+      : { t: MSG.FOOD, i: playerId, h: item, a: sanitizeFoodAge(age) },
+  )
 }

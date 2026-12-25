@@ -136,6 +136,11 @@ export function holdInteractions(): () => void {
   }
 }
 
+/** True while any panel holds the interactions (a game, a menu, a ride seat). */
+export function interactionsHeld(): boolean {
+  return blockers > 0
+}
+
 export function activeInteraction(): ActivePrompt | null {
   return active
 }

@@ -66,6 +66,8 @@ export type PlaceholderId =
   | 'step_pontoon'
   | 'step_matting'
   | 'step_bridge'
+  | 'step_water'
+  | 'step_deck'
 
 /**
  * PLACEHOLDER — sea wash. Awaiting a real recording of the surf at Fort Kochi
@@ -341,6 +343,8 @@ const RENDERERS: Record<PlaceholderId, Renderer> = {
   step_pontoon: (sr, v) => renderFootstep(sr, 'pontoon', v),
   step_matting: (sr, v) => renderFootstep(sr, 'matting', v),
   step_bridge: (sr, v) => renderFootstep(sr, 'bridge', v),
+  step_water: (sr, v) => renderFootstep(sr, 'water', v),
+  step_deck: (sr, v) => renderFootstep(sr, 'deck', v),
 }
 
 /** Which placeholders are safe to loop (the beds); the hits are one-shots. */
@@ -361,6 +365,8 @@ export const PLACEHOLDER_LOOPS: Readonly<Record<PlaceholderId, boolean>> = {
   step_pontoon: false,
   step_matting: false,
   step_bridge: false,
+  step_water: false,
+  step_deck: false,
 }
 
 /**

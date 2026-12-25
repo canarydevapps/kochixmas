@@ -34,6 +34,7 @@ import GiantWheelPlot from '../giantwheel/GiantWheelPlot'
 import ColumbusPlot from '../columbus/ColumbusPlot'
 import SantaSleigh from '../santa/SantaSleigh'
 import KochiSign from '../kochisign/KochiSign'
+import FlashTower from '../flashtower/FlashTower'
 import RainTree from '../RainTree'
 import { RAIN_TREE } from '../marine/composition'
 import Stalls from '../shops/Stalls'
@@ -110,6 +111,7 @@ function MapWorld({ daylight }: { daylight: Daylight }) {
       <ColumbusPlot />
       <SantaSleigh night={night} />
       <KochiSign night={night} />
+      <FlashTower night={night} live={false} />
     </>
   )
 }

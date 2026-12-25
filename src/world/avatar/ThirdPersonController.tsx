@@ -1,5 +1,5 @@
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { Raycaster, Vector3 } from 'three'
 import type { InstancedMesh, Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
@@ -32,7 +32,7 @@ import {
   updateAnimator,
 } from './animations'
 import type { AvatarAnimState, AvatarEmote } from './animations'
-import { applyFootIK, createFootIKState } from './body/footIK'
+import { applyFootIK, createFootIKState, resetFootIK } from './body/footIK'
 import type { FootIKContext, SurfaceProbe } from './body/footIK'
 import { pollGamepad, useAvatarInput } from '../../avatar/useAvatarInput'
 import {
@@ -46,6 +46,8 @@ import {
 import type { FollowCameraConfig, FollowCameraInput } from './camera/followCamera'
 import { CHASE_ZOOM_GAIN, carryFollowCamera, createRideView, rideCameraConfig } from './camera/rideView'
 import { lensBodyClearance, nextBodyHidden } from './camera/bodyCut'
+import { cameraOverridesFor, pullBackChase, readCameraProfile, subscribeCameraViewport } from './camera/phoneCamera'
+import { clampZoom, pinchZoom } from './camera/pinchZoom'
 import { buildVeliCameraObstacles } from './camera/festivalObstacles'
 import {
   EMPTY_OBSTACLES,
@@ -69,6 +71,11 @@ import { TREE as PARK_TREE } from '../veli/park/site'
 import { TREE as SITE_TREE } from '../marine/composition'
 import { BEACH_WATER_Y } from '../beach/plan'
 import { beachLensFloor, beachSpeedCap, createBeachFrame, stepBeachBody } from '../beach/swim'
+import { flashBodyPose, flashBodySeat, flashLens } from '../flashtower/nav'
+import { parkBodyPose, parkBodySeated } from '../veli/park/play/nav'
+import { beachRide, requestLeave as leaveBeachRide } from '../beach/swim'
+import { activeRideNav } from '../marine/trips/runtime'
+import { centreTarget, holdDeckPoint, reportResetDone, requestReset, takeResetRequest } from './resetCentre'
 import {
   clamp,
   createSpring,
@@ -376,9 +383,12 @@ export default function ThirdPersonController({
   const input = useAvatarInput()
   const rig = useRef<AvatarRigHandle>(null)
 
+  // Phones get a longer, higher boom (`camera/phoneCamera`); re-read on resize
+  // and rotation. Desktop's profile overrides nothing.
+  const cameraProfile = useSyncExternalStore(subscribeCameraViewport, readCameraProfile, () => 'desktop' as const)
   const cfg = useMemo<ThirdPersonCameraConfig>(
-    () => ({ ...GTA_CAMERA, ...cameraConfig }),
-    [cameraConfig],
+    () => ({ ...GTA_CAMERA, ...cameraOverridesFor(cameraProfile), ...cameraConfig }),
+    [cameraConfig, cameraProfile],
   )
   // The pointer and wheel listeners are bound once, against `gl`. This ref lets
   // them read live tuning values without re-binding on every render.
@@ -405,6 +415,8 @@ export default function ThirdPersonController({
   // allocate nothing themselves.
   const playerMove = useMemo(() => createPlayerMove(), [])
   const groundSample = useMemo(() => createGroundSample(), [])
+  /** For the reset buttons' spawn-height read. */
+  const groundScratch = useMemo(() => createGroundSample(), [])
   /** Written by `beach/swim.stepBeachBody` every frame. */
   const beachFrame = useMemo(() => createBeachFrame(), [])
   /** Written by `nav.carry` when the body rides a moving floor (a boat). */
@@ -593,6 +605,27 @@ export default function ThirdPersonController({
     [position],
   )
 
+  /**
+   * Put the body somewhere else, standing: the imperative `teleport` and the
+   * HUD's reset buttons (`./resetCentre`) both come through here.
+   */
+  const teleportBody = useCallback((x: number, y: number, z: number, facing?: number): void => {
+    position.set(x, y, z)
+    if (facing !== undefined) {
+      snapSpring(heading, facing)
+      rigCamera.orbitYaw = facing
+    }
+    speed.current = 0
+    held.current = 0
+    // Arrive standing, not mid-fall: a teleport is not a drop, and the
+    // velocity the body had at the far end is not its velocity here.
+    resetBodyVertical(vertical, y)
+    lastGroundY.current = y
+    lastStep.current = 0
+    resetFootIK(footIK)
+    rigCamera.needsSnap = true
+  }, [position, heading, rigCamera, vertical, footIK])
+
   useImperativeHandle(
     ref,
     () => ({
@@ -601,21 +634,9 @@ export default function ThirdPersonController({
       getHeading: () => heading.value,
       getSpeed: () => speed.current,
       shake: shakeCamera,
-      teleport: (x: number, y: number, z: number, facing?: number) => {
-        position.set(x, y, z)
-        if (facing !== undefined) {
-          snapSpring(heading, facing)
-          rigCamera.orbitYaw = facing
-        }
-        speed.current = 0
-        held.current = 0
-        // Arrive standing, not mid-fall: a teleport is not a drop, and the
-        // velocity the body had at the far end is not its velocity here.
-        resetBodyVertical(vertical, y)
-        rigCamera.needsSnap = true
-      },
+      teleport: teleportBody,
     }),
-    [position, heading, rigCamera, vertical],
+    [position, heading, vertical, teleportBody],
   )
 
   /* ---------------- field of view ---------------- */
@@ -641,9 +662,38 @@ export default function ThirdPersonController({
     let lastX = 0
     let lastY = 0
 
+    /*
+     * PINCH. Fingers on the canvas (the thumbstick is its own DOM element, so
+     * its touches never arrive here). One finger orbits; the moment a second
+     * lands the gesture is a pinch and the look stops, and it stays a pinch
+     * until every finger is up, so the finger left behind cannot jerk the view
+     * round. The canvas is `touch-action: none` (index.css), so the browser
+     * never takes it for a page zoom.
+     */
+    const touches = new Map<number, { x: number; y: number }>()
+    let pinching = false
+    let pinchStartSpan = 0
+    let pinchStartZoom = 0
+    const touchSpan = () => {
+      const [a, b] = touches.values()
+      return Math.hypot(a.x - b.x, a.y - b.y)
+    }
+
     const onPointerDown = (event: PointerEvent) => {
-      // Only the first finger on the canvas orbits; the thumbstick is its own
-      // DOM element, so its touches never arrive here.
+      if (event.pointerType === 'touch') {
+        if (touches.size >= 2) return
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY })
+        canvas.setPointerCapture(event.pointerId)
+        if (touches.size === 2) {
+          pinching = true
+          activePointer = null
+          pinchStartSpan = touchSpan()
+          pinchStartZoom = zoom.current
+          return
+        }
+        if (pinching) return
+      }
+      // Only the first finger on the canvas orbits.
       if (activePointer !== null) return
       activePointer = event.pointerId
       lastX = event.clientX
@@ -652,6 +702,15 @@ export default function ThirdPersonController({
     }
 
     const onPointerMove = (event: PointerEvent) => {
+      const touch = touches.get(event.pointerId)
+      if (touch) {
+        touch.x = event.clientX
+        touch.y = event.clientY
+        if (pinching && touches.size === 2) {
+          zoom.current = pinchZoom(pinchStartZoom, pinchStartSpan, touchSpan(), cfgRef.current)
+          return
+        }
+      }
       if (event.pointerId !== activePointer) return
       const settings = cfgRef.current
       const dx = event.clientX - lastX
@@ -669,30 +728,35 @@ export default function ThirdPersonController({
     }
 
     const endDrag = (event: PointerEvent) => {
-      if (event.pointerId !== activePointer) return
-      activePointer = null
+      if (touches.delete(event.pointerId) && touches.size === 0) pinching = false
       if (canvas.hasPointerCapture(event.pointerId)) {
         canvas.releasePointerCapture(event.pointerId)
       }
+      if (event.pointerId !== activePointer) return
+      activePointer = null
     }
 
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       const settings = cfgRef.current
-      zoom.current = clamp(
-        zoom.current + Math.sign(event.deltaY) * settings.zoomStep,
-        settings.minDistance - settings.distance,
-        settings.maxDistance - settings.distance,
-      )
+      zoom.current = clampZoom(zoom.current + Math.sign(event.deltaY) * settings.zoomStep, settings)
     }
+
+    // iOS Safari's own pinch-to-zoom gesture events, which `touch-action` alone
+    // does not always stop on older versions.
+    const stopGesture = (event: Event) => event.preventDefault()
 
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointermove', onPointerMove)
     canvas.addEventListener('pointerup', endDrag)
     canvas.addEventListener('pointercancel', endDrag)
     canvas.addEventListener('wheel', onWheel, { passive: false })
+    canvas.addEventListener('gesturestart', stopGesture)
+    canvas.addEventListener('gesturechange', stopGesture)
 
     return () => {
+      canvas.removeEventListener('gesturestart', stopGesture)
+      canvas.removeEventListener('gesturechange', stopGesture)
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointermove', onPointerMove)
       canvas.removeEventListener('pointerup', endDrag)
@@ -766,6 +830,36 @@ export default function ThirdPersonController({
       )
     }
 
+    /* ---------------- the reset buttons (`./resetCentre`) ---------------- */
+
+    const reset = takeResetRequest()
+    // Frozen (a game panel open) or strapped into the Flash Tower: the buttons
+    // are disabled then, and a stray key is simply dropped.
+    if (reset && enabled && flashBodySeat() < 0) {
+      if (beachRide.mode !== 'none') {
+        // In a swim ring or on a lounger: get out first (the beach does that
+        // this frame), and reset on the next one.
+        leaveBeachRide()
+        requestReset(reset)
+      } else if (reset === 'start') {
+        const y = nav ? nav.groundAt(spawn[0], spawn[2], groundScratch).y : spawn[1]
+        teleportBody(spawn[0], y, spawn[2], spawnHeading)
+        reportResetDone({ kind: 'start', area: 'start', name: 'Start point' })
+      } else if (nav) {
+        const rides = activeRideNav()
+        const target = centreTarget(
+          nav,
+          position.x,
+          position.z,
+          rides ? { state: rides.ride, clock: rides.now() } : null,
+        )
+        // Aboard: move the ride's deck point too, so the boat keeps carrying the body.
+        if (target.deck && rides) holdDeckPoint(rides.ride, target.deck.lx, target.deck.lz, target.x, target.z)
+        teleportBody(target.x, target.y, target.z, target.heading)
+        reportResetDone({ kind: 'centre', area: target.area, name: target.name })
+      }
+    }
+
     /* ---------------- the ground underfoot ---------------- */
 
     // A moving floor (a boat being ridden, `marine/trips/ride.ts`) carries the
@@ -832,8 +926,11 @@ export default function ThirdPersonController({
 
     /* ---------------- movement ---------------- */
 
-    const forwardInput = enabled ? input.forward : 0
-    const strafeInput = enabled ? input.strafe : 0
+    // In a Flash Tower seat W/S drive the seat (`flashtower/store.ts`), not the feet.
+    // ...and on a park swing, seesaw or slide the ride moves the figure (`veli/park/play`).
+    const seated = flashBodySeat() >= 0 || parkBodySeated()
+    const forwardInput = enabled && !seated ? input.forward : 0
+    const strafeInput = enabled && !seated ? input.strafe : 0
 
     // Input is camera-relative: the camera looks along (-sin yaw, 0, -cos yaw).
     const camYaw = rigCamera.yaw.value
@@ -1028,6 +1125,8 @@ export default function ThirdPersonController({
       resetBodyVertical(vertical, surfaceY)
     }
     stepBodyVertical(vertical, surfaceY, true, dt)
+    // Strapped into a Flash Tower seat: the body is AT the seat, climbing or falling with it.
+    if (seated) resetBodyVertical(vertical, surfaceY)
     if (vertical.voided) {
       // Fell out of the world. Unreachable by design — the nav never moves a
       // body off standable ground — but a body at -50 m is a lost session, so
@@ -1063,7 +1162,7 @@ export default function ThirdPersonController({
       beach.wire ?? (moving || !emote ? movementStateFor(speed.current, input.running) : emote)
     // Swimming or lying down, the built body (audio, props) stands idle: no
     // footsteps in the water, no jog cycle in a swim ring.
-    const animState: AvatarAnimState = beach.posed ? 'idle' : nextState
+    const animState: AvatarAnimState = beach.posed || seated ? 'idle' : nextState
 
     // The same `speed.current` that moved the body above sets the stride
     // cadence — converted to rig-local metres for short or tall avatars.
@@ -1154,7 +1253,7 @@ export default function ThirdPersonController({
         nextState,
         speed.current,
         dt,
-        beach.posed ? beach.pose : null,
+        beach.posed ? beach.pose : seated ? (flashBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT) ?? parkBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT)) : null,
       )
     }
 
@@ -1213,7 +1312,7 @@ export default function ThirdPersonController({
     let lensSettings: ThirdPersonCameraConfig = settings
     let lensObstacles = obstacleIndex.active
     if (chase) {
-      lensSettings = rideCameraConfig(settings, chase, chaseCfg)
+      lensSettings = pullBackChase(rideCameraConfig(settings, chase, chaseCfg), cameraProfile)
       lensObstacles = EMPTY_OBSTACLES
       cameraInput.x = chase.aimX
       cameraInput.y = chase.aimY
@@ -1325,6 +1424,14 @@ export default function ThirdPersonController({
       if (rigHandle?.group && rigHandle.group.visible === hidden) rigHandle.group.visible = !hidden
     }
 
+    // In a Flash Tower seat: never into the lattice or a neighbour's seat (`flashtower/nav.ts`).
+    if (seated) {
+      const lens = flashLens(rigCamera.x, rigCamera.y, rigCamera.z)
+      if (lens !== null) {
+        rigCamera.x = lens.x
+        rigCamera.z = lens.z
+      }
+    }
     camera.position.set(rigCamera.x, rigCamera.y, rigCamera.z)
     scratchLook.set(rigCamera.lookX, rigCamera.lookY, rigCamera.lookZ)
     camera.lookAt(scratchLook)

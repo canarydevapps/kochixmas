@@ -9,6 +9,7 @@
  */
 
 import { EVENT } from '../../event'
+import { createNoticeFeed } from './feed'
 import { lastScheduledBurn, slipsInBox } from './midnight'
 import { FILTERED_TEXT, PER_OWNER, ROOM_CAP, SLIP_CAP, type Star } from './protocol'
 import { nearestFreeSlot } from './slots'
@@ -121,6 +122,9 @@ export function activityVersion(): number {
 
 const perfNow = () => (typeof performance !== 'undefined' ? performance.now() : 0)
 
+/** Other players' new stars, waiting to be told (feed.ts throttles them). */
+const feed = createNoticeFeed()
+
 /** An opaque random token for "this browser", so a reconnect (new player id)
  *  still counts towards the same three stars. Never shown to anyone. */
 export function ownerToken(): string {
@@ -196,6 +200,10 @@ export function applyHung(star: Star, dropped: readonly string[], yours: boolean
         ? 'Your star is up. Its words were kept off the tree.'
         : 'Your star is up on the tree.',
     )
+  } else {
+    // Everyone else in the room hears about it, one notice at a time.
+    feed.push({ name: star.name, text: star.text, filtered: star.text === FILTERED_TEXT })
+    pumpNotices()
   }
   changed()
 }
@@ -210,8 +218,23 @@ export function applySlipped(at: number, yours: boolean): void {
 }
 
 export function notify(text: string): void {
-  activityState.notice = { text, at: perfNow() }
+  const now = perfNow()
+  activityState.notice = { text, at: now }
+  feed.shown(now)
   changed()
+}
+
+/**
+ * Shows the next "X hung a resolution" notice if one is waiting and the last
+ * notice has had its time. Called when a star arrives and on the overlay's
+ * clock, so a queued one follows by itself.
+ */
+export function pumpNotices(now = perfNow()): boolean {
+  const text = feed.take(now)
+  if (text === null) return false
+  activityState.notice = { text, at: now }
+  changed()
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -295,4 +318,5 @@ export function resetActivityState(): void {
   activityState.moment = null
   activityState.notice = null
   activityState.version = 0
+  feed.reset()
 }

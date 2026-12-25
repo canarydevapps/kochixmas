@@ -7,7 +7,7 @@ import {
   CHANNEL_SOUTH_BANK_Z,
   TREE,
 } from '../../src/world/marine/composition'
-import { SOURCES } from '../../src/audio/sources'
+import { FOOTSTEP_BY_STEP_SURFACE, SOURCES } from '../../src/audio/sources'
 import { burnStateAt, CLIMB_END, ENGULFED_END, COLLAPSE_END } from '../../src/world/pappanji/burn'
 import {
   BANK_AUDIO_REPORT,
@@ -98,8 +98,15 @@ describe('the bank emitters', () => {
     // Not a placeholder: absent. Nothing in this change needs one; recorded
     // here because the next person to look for one should find this line
     // rather than conclude the audio layer is broken.
-    const src = read('src/audio/sources.ts')
-    expect(src).not.toMatch(/splash/i)
+    // Scoped to the sound sources that are not a FOOT: wading in the beach's
+    // shallows is a footstep (`footstep_water`), not water splashing at the
+    // island bank, and may describe itself however it likes.
+    const feet = new Set<string>(Object.values(FOOTSTEP_BY_STEP_SURFACE))
+    const splashes = Object.values(SOURCES)
+      .filter((def) => !feet.has(def.id))
+      .filter((def) => /splash/i.test(`${def.id} ${def.placeholder ?? ''} ${def.url ?? ''} ${def.note}`))
+      .map((def) => def.id)
+    expect(splashes).toEqual([])
   })
 })
 

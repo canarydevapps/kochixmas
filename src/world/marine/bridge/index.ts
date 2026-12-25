@@ -9,9 +9,11 @@
  *   </group>
  *
  * Two leaning white concrete arches meeting at a crown ladder, a cable fan to
- * a wide red-paved deck, and ONE STRAIGHT FLIGHT OF 24 STEPS (0.15 m rise,
- * 0.28 m going, 3.0 m clear) at each end. The deck stands 3.6 m above the
- * walkway. Every real figure and its source is in `REAL_BRIDGE`.
+ * a wide red-paved deck, and at each end a 5.4 m wide stair of 37 steps
+ * (0.175 m rise, 0.27 m going) with a landing halfway. The deck is FIXED
+ * 6.475 m above the walkway, 8.875 m above the canal, so every trip boat
+ * passes under it (`RAINBOW_BRIDGE_CLEARANCE`, 7.9 m to the fascia; there
+ * is no lifting span). Every real figure and its source is in `REAL_BRIDGE`.
  *
  * LOCAL COORDINATES: origin at the bridge centre on the water surface, deck
  * along local +x, up +y. Mounted at the waterline the walkway is world y = 0.
@@ -51,6 +53,13 @@ export {
   DECK_MID_CLEAR_HALF_WIDTH,
   STAIR_RISERS,
   STAIR_RISER,
+  STAIR_LANDING,
+  STAIR_LANDING_AFTER,
+  stairRiserU,
+  stairWallTopAt,
+  TALLEST_BOAT_AIR_DRAFT,
+  BRIDGE_CLEARANCE_MARGIN,
+  RAINBOW_BRIDGE_CLEARANCE,
   STAIR_TREAD,
   STAIR_RISE,
   STAIR_RUN,
@@ -62,6 +71,7 @@ export {
   APPROACH_LENGTH,
   APPROACH_RISE,
   APPROACH_GATE,
+  APPROACH_GATE_ROUND,
   KIOSK,
   BRIDGEHEAD_FOOTPRINT,
   type WorldPlanRect,

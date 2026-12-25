@@ -2,17 +2,18 @@
  * BOATS MOVE ONLY TO PICK UP AND DROP OFF (owner, 2026-12-25: "not need to go
  * there, only the nearest move to pick and drop only").
  *
- * The rideable boats (two Water Metro ferries, two trip yachts) run only the
- * service: berth -> the canal loop and the Pappanji landing in F7 -> berth.
- * Nothing roams the open sea, and the jetty's other yachts stay at their
- * berths and buoys. The route's own checks (lanes, banks, the turn, spacing,
+ * The rideable boats (the Water Metro ferry and all five luxury yachts, one
+ * rotation a boat a minute: `trips/route.ts`) run only the service: berth ->
+ * the canal loop and the Pappanji landing in F7 -> berth. Nothing roams the
+ * open sea. The route's own checks (lanes, banks, the turn, spacing,
  * the bridge) are `tripRoute.test.ts`.
  */
 
 import { describe, expect, it } from 'vitest'
 import { TRIP_BOATS, toWorld, type TripPose } from '../../src/world/marine/trips/tripBoats'
 import { TRIP_YACHT_IDS } from '../../src/world/marine/trips/yachtTrip'
-import { LUXURY_BOATS, luxuryBoatPose } from '../../src/world/marine/yacht/yachtSite'
+import { ROTATION } from '../../src/world/marine/trips/route'
+import { LUXURY_BOATS } from '../../src/world/marine/yacht/yachtSite'
 
 /**
  * The service water: from the turn at D7/D8 (x -100) east to the Water Metro
@@ -30,7 +31,7 @@ describe('the boats only pick up and drop off', () => {
       let maxX = -Infinity
       let minZ = Infinity
       let maxZ = -Infinity
-      for (let t = 0; t < 600; t += 1) {
+      for (let t = 0; t < ROTATION; t += 1) {
         boat.poseAt(t, p)
         for (const [lx, lz] of [
           [-boat.halfBeam, -boat.halfLength],
@@ -57,8 +58,8 @@ describe('the boats only pick up and drop off', () => {
     const p: TripPose = { x: 0, z: 0, yaw: 0, docked: -1, heading: 0 }
     for (const boat of TRIP_BOATS) {
       let calls = 0
-      let was = boat.poseAt(599.5, p).docked
-      for (let t = 600; t < 1200; t += 0.5) {
+      let was = boat.poseAt(ROTATION - 0.5, p).docked
+      for (let t = ROTATION; t < 2 * ROTATION; t += 0.5) {
         boat.poseAt(t, p)
         if (p.docked === 1 && was !== 1) calls += 1
         was = p.docked
@@ -67,25 +68,24 @@ describe('the boats only pick up and drop off', () => {
     }
   })
 
-  it('only the two trip yachts move; the jetty\'s other yachts stay on their lines', () => {
-    expect([...TRIP_YACHT_IDS].sort()).toEqual(['cruiser', 'flybridge'])
-    for (const b of LUXURY_BOATS) {
-      if (TRIP_YACHT_IDS.includes(b.id)) continue
-      expect(luxuryBoatPose(b.id), b.id).toBeUndefined()
-    }
+  it('all five luxury yachts work the rotation, in order, then the ferry', () => {
+    expect([...TRIP_YACHT_IDS].sort()).toEqual(LUXURY_BOATS.map((b) => b.id).sort())
+    expect(TRIP_BOATS.filter((b) => b.kind === 'yacht').map((b) => b.luxuryId)).toEqual([...TRIP_YACHT_IDS])
+    expect(TRIP_BOATS.filter((b) => b.kind === 'ferry')).toHaveLength(1)
   })
 
-  it('never has both trip yachts at the jetty, and never leaves it empty long', () => {
+  it('never has two yachts at the jetty at once, and never leaves it empty long', () => {
     const p: TripPose = { x: 0, z: 0, yaw: 0, docked: -1, heading: 0 }
     const yachts = TRIP_BOATS.filter((b) => b.kind === 'yacht')
     let empty = 0
     let longest = 0
-    for (let t = 0; t < 1200; t += 0.5) {
+    for (let t = 0; t < 2 * ROTATION; t += 0.5) {
       const here = yachts.filter((b) => b.poseAt(t, p).docked === 0).length
       expect(here, `t ${t}`).toBeLessThanOrEqual(1)
       empty = here ? 0 : empty + 0.5
-      if (t >= 600) longest = Math.max(longest, empty)
+      if (t >= ROTATION) longest = Math.max(longest, empty)
     }
-    expect(longest).toBeLessThanOrEqual(81)
+    // A yacht a minute, 30 s alongside; the ferry's slot makes one 90 s gap a rotation.
+    expect(longest).toBeLessThanOrEqual(91)
   })
 })

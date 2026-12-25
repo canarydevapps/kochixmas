@@ -24,6 +24,7 @@ import {
 } from 'three'
 import type { BakeClip } from './bake'
 import { BakePool } from './bakeAsync'
+import { asBakeClip, carryClips, type SourceClip } from './carryClips'
 
 export type Sex = 'm' | 'f'
 
@@ -179,13 +180,21 @@ async function bakeAvatar(
   anims: ArrayBuffer,
 ): Promise<{ anim: DataTexture; clips: Map<string, ClipRows> }> {
   const bones = index.bones.length
-  const metas = index.clips.filter((clip) => clip.sex === meta.sex)
-  const bakeClips: BakeClip[] = metas.map((clip) => ({
+  const sourceMetas = index.clips.filter((clip) => clip.sex === meta.sex)
+  const sources: SourceClip[] = sourceMetas.map((clip) => ({
+    name: clip.name,
     frames: clip.frames,
+    duration: clip.duration,
+    speed: clip.speed,
     leg: clip.leg,
     quat: new Int16Array(anims, clip.quat, clip.frames * bones * 4),
     root: new Float32Array(anims, clip.root, clip.frames * 3),
   }))
+  // Plus the carrying and biting versions of the gaits, the idle and the sit:
+  // the right arm up holding something, or up at the mouth (carryClips.ts).
+  const all = [...sources, ...carryClips(index.parents, index.bones, sources)]
+  const metas = all.map(({ name, frames, duration, speed, leg }) => ({ name, frames, duration, speed, leg }))
+  const bakeClips: BakeClip[] = all.map(asBakeClip)
   const baked = await pool.bake({
     parents: index.parents,
     rest: new Float32Array(bin, meta.layout.rest.offset, meta.layout.rest.length),

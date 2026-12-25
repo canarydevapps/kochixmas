@@ -55,7 +55,7 @@ import {
   DEFAULT_SPAN,
   deckLength,
 } from '../../src/world/marine/bridge/bridgeGeometry'
-import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
+import { OPENING_FACING_GROUND } from '../../src/world/openingView'
 import { BRIDGE, CANAL_RECT, CHANNEL, OPEN_WATER, RAIN_TREE } from '../../src/world/marine/composition'
 import {
   PLAYER_RADIUS,
@@ -201,8 +201,8 @@ describe('CHANGE 1 — the DJ and the party are on Party Side', () => {
     const dz = fwd[1] - origin[1]
     const dx = fwd[0] - origin[0]
     const centre = W(DANCE_ZONE_CENTRE)
-    const cx = OPENING_CAMERA_POSITION[0] - centre[0]
-    const cz = OPENING_CAMERA_POSITION[2] - centre[1]
+    const cx = OPENING_FACING_GROUND[0] - centre[0]
+    const cz = OPENING_FACING_GROUND[1] - centre[1]
     const len = Math.hypot(cx, cz)
     // Forward runs from the floor's centre to the camera, give or take the few
     // degrees' lane tilt toward the landing (danceZone `PLACEMENT`).
@@ -312,8 +312,8 @@ describe('the rig frame', () => {
     expect(boxArea).toBeGreaterThan(polygonArea(RIG_FOOTPRINT_QUAD))
     const centre = W(DANCE_ZONE_CENTRE)
     const towardCamera = Math.atan2(
-      -(OPENING_CAMERA_POSITION[2] - centre[1]),
-      OPENING_CAMERA_POSITION[0] - centre[0],
+      -(OPENING_FACING_GROUND[1] - centre[1]),
+      OPENING_FACING_GROUND[0] - centre[0],
     )
     expect(Math.abs(RIG_YAW - towardCamera)).toBeLessThan((8 * Math.PI) / 180)
     expect(Math.abs(Math.sin(2 * RIG_YAW))).toBeGreaterThan(1e-3)

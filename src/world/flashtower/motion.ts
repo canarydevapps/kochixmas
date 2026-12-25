@@ -21,14 +21,15 @@
  * 8 Hz while moving), and the drawn height is smoothed over that.
  */
 
+import { GRAVITY } from '../avatar/physics/gravity'
 import { LIFT_MAX } from './site'
 
 export { LIFT_MAX }
 
 /* ------------------------------------------------------------- numbers --- */
 
-/** Gravity, m/s^2. The free fall is a real one. */
-export const G = 9.81
+/** Gravity, m/s^2 (the world's one copy, avatar/physics/gravity). The free fall is a real one. */
+export const G = GRAVITY
 /** Braking deceleration, m/s^2 (1.6 g): magnetic brakes on a real drop tower. */
 export const BRAKE = 15.7
 /** A drop brakes to a stop this far above the rest, metres; the cycle then settles. */

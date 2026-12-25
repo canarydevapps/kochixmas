@@ -23,6 +23,7 @@ import { GIANT_WHEEL_LABEL, GIANT_WHEEL_PLOT } from '../giantwheel/plot'
 import { SANTA_DISPLAY, SANTA_LABEL } from '../santa/site'
 import { KOCHI_SIGN, KOCHI_SIGN_LABEL } from '../kochisign/site'
 import { COLUMBUS_LABEL, COLUMBUS_PLOT } from '../columbus/plot'
+import { FLASH_TOWER_LABEL, FOOTPRINT, toWorld as flashTowerToWorld } from '../flashtower/site'
 import { CLUB_SITES, STAGE_WORLD } from '../stage/site'
 import { stallSites } from '../shops/stallLayout'
 import { veliToWorld } from '../veli/frame'
@@ -138,6 +139,8 @@ function build(): MapLabel[] {
   add('giantwheel', GIANT_WHEEL_LABEL, [GIANT_WHEEL_PLOT.x, GIANT_WHEEL_PLOT.z])
   // And the future Columbus ride, on the diagonal grass edge from E12 to F13.
   add('columbus', COLUMBUS_LABEL, [COLUMBUS_PLOT.x, COLUMBUS_PLOT.z])
+  // The Flash Tower drop ride in I14, at its footprint's middle (flashtower/site.ts).
+  add('flashtower', FLASH_TOWER_LABEL, flashTowerToWorld(0, (FOOTPRINT.v0 + FOOTPRINT.v1) / 2))
 
   // Photo spots, and the fences.
   for (const spot of PHOTO_SPOTS) add(`photo-${spot.id}`, `Photo spot: ${spot.name}`, [spot.x, spot.z], 'minor')

@@ -61,6 +61,7 @@ import type { Barrier } from '../../src/world/navigation/walkable'
 import { veliBarriers, veliExtraWays } from '../../src/world/navigation/veliSite'
 import { WALKWAY } from '../../src/world/marine/composition'
 import { STALL_GAME_BOOTHS } from '../../src/world/navigation/festivalSolids'
+import { flashTowerSolids, inFlashTowerFootprint } from '../../src/world/flashtower/site'
 import { bakeGroundField, sampleField } from '../../src/world/detail/groundField'
 import {
   FAR_LANE_PROMENADE_Z,
@@ -281,6 +282,9 @@ describe('the old park area is fully clear and walkable', () => {
       ) {
         return false
       }
+      // Or the Flash Tower drop ride, which stands on this ground in I14 on
+      // purpose (src/world/flashtower/site.ts owns it) and is solid.
+      if (inFlashTowerFootprint(s.x, s.z, 1.0)) return false
       // Or something standing on the promenade whose footprint reaches in.
       const near = nav.solidsNear(s.x, s.z, 1.4)
       return !near.some((solid) => {
@@ -308,7 +312,9 @@ describe('the old park area is fully clear and walkable', () => {
       const v = V(c[0], c[1])
       return isOnMaidan(v[0], v[1])
     })
-    const unowned = inside.filter((s) => s.tag !== 'stall')
+    // The Flash Tower's own solids are owned by flashtower/site.ts.
+    const tower = new Set(flashTowerSolids().map((s) => JSON.stringify(s)))
+    const unowned = inside.filter((s) => s.tag !== 'stall' && !tower.has(JSON.stringify(s)))
     expect(
       unowned.map((s) => {
         const c = solidCentre(s)
@@ -498,7 +504,8 @@ describe('food and ice-cream stalls along the edge', () => {
     expect(runs.filter((r) => r.van !== null).length).toBe(1)
     const trades = new Set(frontage.map((s) => s.kind))
     for (const trade of trades) {
-      expect(['tea', 'snacks', 'corn', 'icecream', 'cottoncandy']).toContain(trade)
+      // Food and ice cream only (kulfi took the chai slot: mostly ice cream).
+      expect(['tea', 'snacks', 'corn', 'icecream', 'cottoncandy', 'kulfi']).toContain(trade)
     }
     expect(trades.has('icecream')).toBe(true)
     expect(frontage.some((s) => s.van)).toBe(true)

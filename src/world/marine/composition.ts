@@ -630,7 +630,7 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
   // (9.75 m) past this end, so the turn sweeps to x = 2.25, 56 m short of the
   // bay mouth and 65 m short of the island.
   //
-  // WEST END PULLED BACK TO x = 135 (2026-12-25), OUT OF THE CANAL. The canal
+  // WEST END PULLED BACK TO x = 145 (2026-12-25), OUT OF THE CANAL. The canal
   // is now the trip boats' loop (`marine/trips/route.ts`): the Water Metro
   // ferry and the trip yacht come up its north lane, stop at the Pappanji
   // landing in F7, turn at D7/D8 and come back down its south lane. They run
@@ -638,11 +638,12 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
   // z -158 +- 9.75) ran across both trip lanes and round the turn at x 2 --
   // in a 26 m canal there is no water for four lanes. So the launches now
   // turn at the canal's mouth, east of where the trip boats come north
-  // through M8 (x <= 103) and the Water Metro's run up into it at x ~108-118:
-  // the turn sweeps to x = 125.25, and the whole
+  // the jetty basin and the canal's mouth (the yachts turn off the south lane
+  // at x 112, the Water Metro runs in and out at x ~116-127): the turn sweeps
+  // to x = 135.25, and the whole
   // racetrack stays more than 12 m clear of either trip boat
   // (`tests/unit/tripRoute.test.ts`).
-  [[135, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
+  [[145, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
   [[260, 380], [300, 230], [346, 60], [386, -110], [430, -270]],
   // Redrawn. The old eastern circuit passed 12.9 m from lane 1 while both run
   // 13 m wide, so their out and return legs physically interleaved and NINE of

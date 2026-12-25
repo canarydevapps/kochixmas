@@ -24,7 +24,8 @@ import { CHANNEL_NORTH_BANK_Z, ISLAND_BAY_SHAPE } from '../../src/world/marine/c
 import { inSwimZone } from '../../src/world/beach/plan'
 import { FENCE_RUNS } from '../../src/world/marine/fishpen/fishPenPlan'
 import { planTetrapods } from '../../src/world/marine/breakwater/breakwaterPlan'
-import { FERRY_LANDING_BERTH, FERRY_TIMES } from '../../src/world/marine/watermetro/ferryTimetable'
+import { FERRY_LANDING_BERTH, FERRY_OFFSET, FERRY_TIMES } from '../../src/world/marine/watermetro/ferryTimetable'
+import { ROTATION } from '../../src/world/marine/trips/route'
 import { WM_FERRY } from '../../src/world/marine/watermetro/waterMetroSite'
 import { fromJettyFrame, jettyHeightAt, KIOSK } from '../../src/world/marine/jetty/jettySite'
 import { TRIP_BOAT_ID, luxuryBoat } from '../../src/world/marine/yacht/yachtSite'
@@ -68,6 +69,7 @@ import {
   YACHT_CYCLE,
   YACHT_DEPART_JETTY,
   YACHT_DEPART_LANDING,
+  YACHT_JETTY_DWELL,
   YACHT_LANDING_BERTH,
   makeYachtTripState,
   yachtTripAt,
@@ -131,22 +133,24 @@ describe('the Pappanji boat landing', () => {
     const places = boardingPlaces()
     expect(places.map((p) => p.id).sort()).toEqual(['jetty', 'landing', 'terminal'])
     const landing = places.find((p) => p.id === 'landing')!
-    expect(landing.calls).toHaveLength(4)
+    expect(landing.calls).toHaveLength(6)
     const scratch = pose()
     let boarded = 0
-    for (let t = 0; t < 600; t += 2) {
+    for (let t = 0; t < ROTATION; t += 2) {
       const { label, boat } = placePrompt(landing, t, scratch)
       const alongside = TRIP_BOATS.filter((b) => b.poseAt(t, scratch).docked === 1)
       if (alongside.length) {
         boarded += 1
         expect(boat, `t ${t}`).toBe(alongside[0])
-        expect(label.startsWith(`Board ${boat!.label} to `), label).toBe(true)
+        // "Board the yacht to the Luxury jetty · leaves in 0:42 · next: Water Metro in 1:02"
+        expect(label, label).toMatch(new RegExp(`^Board ${boat!.label} to the (Luxury jetty|Water Metro terminal) · leaves in 0:[0-4]\\d · next: (Yacht|Water Metro) in [01]:\\d\\d$`))
       } else {
+        // Between boats: the next one is under 20 s off, and the one after it is named too.
         expect(boat).toBeNull()
-        expect(label).toMatch(/· next boat in [01]:\d\d$/)
+        expect(label).toMatch(/· next boat in 0:[01]\d · then (Yacht|Water Metro) in [01]:\d\d$/)
       }
     }
-    expect(boarded / 300).toBeGreaterThan(0.55)
+    expect(boarded / (ROTATION / 2)).toBeGreaterThan(0.65)
   })
 
   it('is walkable from the land down the steps to the pontoon, and fenced', () => {
@@ -228,7 +232,9 @@ describe('the yacht timetable', () => {
   it('fits its cycle: out, a stop at the landing, back home', () => {
     expect(YACHT_ARRIVE_LANDING).toBeGreaterThan(YACHT_DEPART_JETTY + 30)
     expect(YACHT_DEPART_LANDING).toBeGreaterThan(YACHT_ARRIVE_LANDING + 20)
-    expect(YACHT_ARRIVE_JETTY - YACHT_DEPART_JETTY).toBeLessThan(YACHT_CYCLE - 120)
+    expect(YACHT_ARRIVE_JETTY - YACHT_DEPART_JETTY).toBeCloseTo(YACHT_CYCLE - YACHT_JETTY_DWELL, 6)
+    expect(YACHT_JETTY_DWELL).toBeGreaterThanOrEqual(15)
+    expect(YACHT_CYCLE).toBe(ROTATION)
     expect(YACHT_COURSE.duration).toBeGreaterThan(100)
   })
 
@@ -236,9 +242,9 @@ describe('the yacht timetable', () => {
     const a = makeYachtTripState()
     const b = makeYachtTripState()
     const epoch = 1_798_761_600 // 2027-01-01, a real-sized clock
-    for (let t = 0; t < 600; t += 3.7) {
+    for (let t = 0; t < YACHT_CYCLE; t += 3.7) {
       yachtTripAt(epoch + t, a)
-      yachtTripAt(epoch + t + 600 * 7, b)
+      yachtTripAt(epoch + t + YACHT_CYCLE * 7, b)
       expect(a.x).toBeCloseTo(b.x, 4)
       expect(a.z).toBeCloseTo(b.z, 4)
       expect(a.phase).toBe(b.phase)
@@ -259,7 +265,7 @@ describe('the yacht timetable', () => {
     for (const boat of TRIP_BOATS) {
       const a = pose()
       const b = pose()
-      for (let t = 0; t < 600; t += 0.1) {
+      for (let t = 0; t < ROTATION; t += 0.1) {
         boat.poseAt(t, a)
         boat.poseAt(t + 0.1, b)
         expect(Math.hypot(b.x - a.x, b.z - a.z), `${boat.id} t ${t}`).toBeLessThan(0.8)
@@ -365,17 +371,17 @@ function ride(boat: TripBoat, from: number, to: number, start: number) {
 
 describe('riding', () => {
   it('Water Metro: board at the terminal, ride, get off at the Pappanji landing', () => {
-    const end = ride(FERRY_TRIP, 0, 1, FERRY_TIMES.arriveTerminal + 10)
+    const end = ride(FERRY_TRIP, 0, 1, FERRY_OFFSET + FERRY_TIMES.arriveTerminal + 5)
     expect(landingHeightAt(end.x, end.z)).toBeCloseTo(LANDING_PONTOON_Y, 5)
   })
 
   it('Water Metro: and on round the loop from the landing to the terminal', () => {
-    const end = ride(FERRY_TRIP, 1, 0, FERRY_TIMES.arriveLanding + 5)
+    const end = ride(FERRY_TRIP, 1, 0, FERRY_OFFSET + FERRY_TIMES.arriveLanding + 5)
     expect(end.y).toBeLessThan(0)
   })
 
   it('yacht: board at the jetty, ride, get off at the Pappanji landing', () => {
-    const end = ride(YACHT_TRIP, 0, 1, YACHT_DEPART_JETTY - 60)
+    const end = ride(YACHT_TRIP, 0, 1, YACHT_DEPART_JETTY - 15)
     expect(landingHeightAt(end.x, end.z)).toBeCloseTo(LANDING_PONTOON_Y, 5)
   })
 
@@ -385,17 +391,17 @@ describe('riding', () => {
   })
 
   it('the E prompt boards a boat alongside and refuses one under way', () => {
-    let clock = FERRY_TIMES.arriveTerminal + 30
+    let clock = FERRY_OFFSET + FERRY_TIMES.arriveTerminal + 5
     const rn = createRideNav(nav, () => clock)
     const carried = { x: 0, z: 0 }
     const [sx, sz] = FERRY_TRIP.stops[0].stepOff
     expect(rn.board(FERRY_TRIP)).toBe(true)
     expect(rn.carry(sx, sz, carried)).toBe(true)
     expect(rn.ride.boat).toBe(FERRY_TRIP)
-    clock = 600 + FERRY_TIMES.arriveLanding - 20 // under way
+    clock = FERRY_OFFSET + ROTATION + FERRY_TIMES.arriveLanding - 20 // under way
     rn.carry(carried.x, carried.z, carried)
     expect(rn.getOff()).toBe(false)
-    clock = 600 + (FERRY_TIMES.arriveLanding + FERRY_TIMES.departLanding) / 2 // alongside at the landing
+    clock = FERRY_OFFSET + ROTATION + (FERRY_TIMES.arriveLanding + FERRY_TIMES.departLanding) / 2 // alongside at the landing
     rn.carry(carried.x, carried.z, carried)
     expect(rn.getOff()).toBe(true)
     rn.carry(carried.x, carried.z, carried)

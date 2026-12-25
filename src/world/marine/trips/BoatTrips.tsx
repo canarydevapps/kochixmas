@@ -67,7 +67,8 @@ export default function BoatTrips({ night, live = true }: BoatTripsProps) {
       yacht.poseAt(now, yachtPose)
       if (yachtPose.docked === 0 && id === TRIP_BOAT_ID) {
         // Alongside at the jetty: the flybridge's own berth, bobbing on her lines.
-        // (The cruiser is always posed: her old buoy is the sport yacht's rest now.)
+        // (The other four are always posed: they all work the rotation from
+        // this one berth, so their own old berths stand empty.)
         setLuxuryBoatPose(id, null)
       } else {
         const h = handed[i]

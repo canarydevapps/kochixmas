@@ -1,7 +1,8 @@
 /**
  * The resolution stars on the rain tree: every star in one InstancedMesh, every
- * string in one LineSegments, and at most two floating labels (one reused DOM
+ * string in one LineSegments, and at most three floating labels (one reused DOM
  * element each) for the stars nearest the player that they are looking at.
+ * Every star's words are also on the Resolution board beside the tree.
  *
  * Drawn here, not by the tree: the tree module is owned elsewhere. Positions
  * come from `slots.ts`, measured against the tree.
@@ -48,9 +49,12 @@ const GLOW_LIT_DAY = 0.7
 const LIGHT_RAMP = 1.6
 
 /** How near (horizontal metres) a star must be for its label. */
-const LABEL_RANGE = 7.5
-/** How squarely the camera must face it (cosine). */
-const LABEL_FACING = 0.55
+const LABEL_RANGE = 12
+/** How squarely the camera must face it (cosine): about 70 degrees off the
+ *  view axis still counts, so a star at the edge of the screen is read too. */
+const LABEL_FACING = 0.34
+/** Labels at once. */
+const LABEL_MAX = 3
 const FOCUS_EVERY = 0.125
 
 function buildStarGeometry(): ExtrudeGeometry {
@@ -259,7 +263,7 @@ export default function ResolutionStars({ night, inWorld }: { night: number; inW
       best.push({ star, d })
     }
     best.sort((a, b) => a.d - b.d)
-    best = best.slice(0, 2)
+    best = best.slice(0, LABEL_MAX)
     const key = best.map((b) => b.star.id).join('|')
     if (key !== memo.focusKey) {
       memo.focusKey = key
@@ -296,9 +300,9 @@ export default function ResolutionStars({ night, inWorld }: { night: number; inW
           zIndexRange={[12, 11]}
           style={{ pointerEvents: 'none' }}
         >
-          <div className="w-max max-w-[13rem] rounded-xl border border-amber-200/30 bg-slate-950/75 px-3 py-1.5 text-center text-white shadow-lg backdrop-blur-md">
-            <p className="text-[0.78rem] leading-snug break-words">“{f.text}”</p>
-            <p className="mt-0.5 text-[0.62rem] text-amber-200/80">— {f.name}</p>
+          <div className="w-max max-w-[16rem] rounded-xl border border-amber-200/50 bg-slate-950/88 px-3.5 py-2 text-center text-white shadow-[0_4px_18px_rgba(0,0,0,0.6)]">
+            <p className="text-[0.95rem] leading-snug font-medium break-words">“{f.text}”</p>
+            <p className="mt-0.5 text-[0.78rem] font-semibold text-amber-200">— {f.name}</p>
           </div>
         </Html>
       ))}

@@ -1,15 +1,31 @@
 /**
  * The Rainbow Hanging Bridge (Mazhavil Paalam), Marine Drive, Kochi.
  *
- * Checks the researched stair, the circular deck plan, the walking surface end
- * to end, the solids that must stop a walker (arch legs, railings, kiosk) and
- * the clear boat opening under the deck.
+ * Checks the stair, the circular deck plan, the walking surface end to end,
+ * the solids that must stop a walker (arch legs, railings, kiosk) and the
+ * clear boat opening under the FIXED deck: the tallest trip boat, measured
+ * off its model, passes under with `BRIDGE_CLEARANCE_MARGIN` to spare, and
+ * there is no lifting span any more.
  */
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import type { BufferGeometry } from 'three'
 
 import {
   BOAT_OPENING,
   BANK_Y,
+  APPROACH_GATE,
+  BRIDGE_CLEARANCE_MARGIN,
+  RAINBOW_BRIDGE_CLEARANCE,
+  STAIR_LANDING,
+  STAIR_LANDING_AFTER,
+  TALLEST_BOAT_AIR_DRAFT,
+  buildGlowGeometry,
+  buildLedGeometry,
+  buildSignGeometry,
+  buildSteelGeometry,
+  stairRiserU,
   DECK_MID_CLEAR_HALF_WIDTH,
   DECK_WORLD_Y,
   DEFAULT_DECK_HEIGHT,
@@ -52,6 +68,12 @@ import {
 import { bankRailSolids } from '../../src/world/marine/bankrail/bankRailPlan'
 import { inJettyFootprint } from '../../src/world/marine/jetty/jettySite'
 import { inWaterMetroFootprint } from '../../src/world/marine/watermetro/waterMetroSite'
+import * as bridgeModule from '../../src/world/marine/bridge'
+import * as bridgeGeometryModule from '../../src/world/marine/bridge/bridgeGeometry'
+import { FLYBRIDGE_DECK, LUXURY_BOATS } from '../../src/world/marine/yacht/yachtSite'
+import { boatBudget } from '../../src/world/marine/yacht/yachtGeometry'
+import { ferryGeometries } from '../../src/world/marine/watermetro/ferryModel'
+import { CHANNEL_AIR_DRAFT } from '../../src/world/marine/boats/craft'
 import type { Solid } from '../../src/world/navigation/festivalSolids'
 
 const dims = resolveDims()
@@ -84,21 +106,45 @@ function blockedAt(x: number, z: number, radius: number, tags?: string[]): boole
   return solids.some((s) => (!tags || tags.includes(s.tag)) && distanceTo(s, x, z) < radius)
 }
 
-describe('the researched stair', () => {
-  it('keeps the real riser and going, and says what the real flight had', () => {
+describe('the stair to the raised deck', () => {
+  it('says what the real flight had, and keeps comfortable steps', () => {
     expect(REAL_BRIDGE.risersPerFlight).toBe(24)
-    expect(STAIR_RISER).toBeCloseTo(0.15, 9)
-    expect(STAIR_TREAD).toBeCloseTo(0.28, 9)
+    expect(STAIR_RISER).toBeCloseTo(0.175, 9)
+    expect(STAIR_TREAD).toBeCloseTo(0.27, 9)
+    // 0.15-0.18 m risers, a stride (2R + G) of 0.60-0.65 m.
+    expect(STAIR_RISER).toBeGreaterThanOrEqual(0.15)
+    expect(STAIR_RISER).toBeLessThanOrEqual(0.18)
+    expect(2 * STAIR_RISER + STAIR_TREAD).toBeGreaterThanOrEqual(0.6)
+    expect(2 * STAIR_RISER + STAIR_TREAD).toBeLessThanOrEqual(0.65)
   })
 
-  it('climbs 30 risers of 0.15 m to a deck 4.5 m above the promenade', () => {
-    expect(STAIR_RISERS).toBe(30)
-    expect(STAIR_RISE).toBeCloseTo(4.5, 9)
-    expect(DECK_WORLD_Y).toBeCloseTo(4.5, 9)
-    expect(STAIR_RUN).toBeCloseTo(29 * 0.28, 9)
+  it('climbs 37 risers of 0.175 m to a deck 6.475 m above the promenade', () => {
+    expect(STAIR_RISERS).toBe(37)
+    expect(STAIR_RISE).toBeCloseTo(6.475, 9)
+    expect(DECK_WORLD_Y).toBeCloseTo(6.475, 9)
+    expect(DEFAULT_DECK_HEIGHT).toBeCloseTo(8.875, 9)
+    expect(STAIR_RUN).toBeCloseTo(35 * 0.27 + STAIR_LANDING, 9)
   })
 
-  it('has exactly STAIR_RISERS distinct risers, each 0.15 m', () => {
+  it('breaks the climb with a landing into two flights of at most 19 risers', () => {
+    expect(STAIR_LANDING_AFTER).toBe(18)
+    expect(STAIR_RISERS - STAIR_LANDING_AFTER).toBeLessThanOrEqual(19)
+    expect(STAIR_LANDING).toBeGreaterThanOrEqual(1.2)
+    const a = stairRiserU(STAIR_LANDING_AFTER)
+    const b = stairRiserU(STAIR_LANDING_AFTER + 1)
+    expect(b - a).toBeCloseTo(STAIR_LANDING, 9)
+    // Level all the way across.
+    const h = stairHeightAt(a + 0.01)
+    for (let u = a + 0.01; u < b - 0.01; u += 0.05) expect(stairHeightAt(u)).toBeCloseTo(h, 9)
+    expect(h).toBeCloseTo(STAIR_RISE - STAIR_LANDING_AFTER * STAIR_RISER, 9)
+  })
+
+  it('fits the whole climb in the same 12 m approach, leaving a forecourt', () => {
+    expect(APPROACH_LENGTH).toBe(12)
+    expect(APPROACH_LENGTH - STAIR_RUN).toBeGreaterThan(1)
+  })
+
+  it('has exactly STAIR_RISERS distinct risers, each one riser high', () => {
     const heights: number[] = []
     for (let u = 0; u <= STAIR_RUN + 0.5; u += 0.01) heights.push(stairHeightAt(u))
     let risers = 0
@@ -207,24 +253,102 @@ describe('what stops a walker', () => {
   })
 })
 
+/** Every vertex of `g` in bridge-local frame. */
+function* vertices(g: BufferGeometry): Generator<[number, number, number]> {
+  const p = g.getAttribute('position')
+  for (let i = 0; i < p.count; i++) yield [p.getX(i), p.getY(i), p.getZ(i)]
+}
+
+describe('the fixed, raised bridge: every boat goes under', () => {
+  it('knows its tallest boat: the 18 m main yacht, measured off her model', () => {
+    const yachts = LUXURY_BOATS.map((b) => ({ id: b.id, published: b.airDraft, measured: boatBudget(b.id).maxY }))
+    const ferry = ferryGeometries()
+    let ferryTop = -Infinity
+    for (const g of Object.values(ferry)) {
+      for (const [, y] of vertices(g)) ferryTop = Math.max(ferryTop, y)
+      g.dispose()
+    }
+    // A rider standing on the flybridge's sun deck, to the top of the head.
+    const rider = FLYBRIDGE_DECK.sunDeck.y + 1.9
+    const heights = [
+      ...yachts.map((y) => Math.max(y.published, y.measured)),
+      ferryTop,
+      rider,
+      CHANNEL_AIR_DRAFT,
+    ]
+    const tallest = Math.max(...heights)
+    expect(tallest).toBeCloseTo(TALLEST_BOAT_AIR_DRAFT, 9)
+    const main = yachts.find((y) => y.id === 'main')!
+    expect(Math.max(main.published, main.measured)).toBe(tallest)
+    expect(main.measured).toBeGreaterThan(7)
+    expect(ferryTop).toBeGreaterThan(6)
+  })
+
+  it('needs the tallest boat plus 0.6 m: 7.9 m of clear height', () => {
+    expect(BRIDGE_CLEARANCE_MARGIN).toBeCloseTo(0.6, 9)
+    expect(RAINBOW_BRIDGE_CLEARANCE).toBeCloseTo(TALLEST_BOAT_AIR_DRAFT + 0.6, 9)
+    expect(RAINBOW_BRIDGE_CLEARANCE).toBeCloseTo(7.9, 9)
+    expect(navigationClearance()).toBeGreaterThanOrEqual(RAINBOW_BRIDGE_CLEARANCE)
+    expect(BOAT_OPENING.clearHeight).toBeGreaterThanOrEqual(RAINBOW_BRIDGE_CLEARANCE)
+  })
+
+  it('draws nothing lower than the clearance anywhere over the channel', () => {
+    // The channel is bank to bank, local |x| < span / 2 (the bank seats start
+    // at the water's edge). Every drawn vertex there -- slab, fascia, LEDs,
+    // signs, lamps, rails, cables, arches -- must be above the clearance.
+    const geometries = [
+      buildConcreteGeometry(dims),
+      buildSteelGeometry(dims),
+      buildLedGeometry(dims),
+      buildSignGeometry(dims),
+      buildGlowGeometry(dims),
+    ]
+    let lowest = Infinity
+    let seen = 0
+    for (const g of geometries) {
+      for (const [x, y] of vertices(g)) {
+        if (Math.abs(x) >= DEFAULT_SPAN / 2 - 1e-6) continue
+        seen += 1
+        lowest = Math.min(lowest, y)
+      }
+      g.dispose()
+    }
+    expect(seen).toBeGreaterThan(1000)
+    // Local y is measured from the water surface.
+    expect(lowest).toBeGreaterThanOrEqual(RAINBOW_BRIDGE_CLEARANCE)
+    expect(lowest).toBeCloseTo(DEFAULT_DECK_HEIGHT - 0.9, 6)
+  })
+
+  it('has no lifting span: no lift module, no lift or gate exports', () => {
+    expect(existsSync(resolve(process.cwd(), 'src/world/marine/bridge/bridgeLift.ts'))).toBe(false)
+    for (const mod of [bridgeModule, bridgeGeometryModule]) {
+      const names = Object.keys(mod)
+      expect(names.filter((n) => /lift/i.test(n))).toEqual([])
+      for (const gone of ['gatePlacements', 'buildGateArmGeometry', 'GATE_OFFSET', 'DEFAULT_LIFT_CUT']) {
+        expect(names).not.toContain(gone)
+      }
+    }
+  })
+})
+
 describe('the boat opening under the deck', () => {
-  it('spans the channel bank to bank with at least 4 m of air', () => {
+  it('spans the channel bank to bank with the full clearance', () => {
     expect(BOAT_OPENING.waterY).toBeCloseTo(-SEA_WALL_DROP, 9)
     expect(BOAT_OPENING.zMin).toBe(CHANNEL_NORTH_BANK_Z)
     expect(BOAT_OPENING.zMax).toBe(CHANNEL_SOUTH_BANK_Z)
     expect(BOAT_OPENING.width).toBeGreaterThan(20)
     expect(BOAT_OPENING.clearHeight).toBeCloseTo(navigationClearance(DEFAULT_DECK_HEIGHT), 9)
-    expect(BOAT_OPENING.clearHeight).toBeGreaterThanOrEqual(4)
+    expect(BOAT_OPENING.clearHeight).toBeGreaterThanOrEqual(RAINBOW_BRIDGE_CLEARANCE)
     expect(BOAT_OPENING.soffitY - BOAT_OPENING.waterY).toBeCloseTo(BOAT_OPENING.clearHeight, 9)
   })
 
-  it('lets a 3.5 m tall, 3 m wide boat box pass under the whole deck', () => {
-    const boatHeight = 3.5
-    const boatHalfWidth = 1.5
+  it('lets the tallest boat, 4.4 m wide, pass under the whole deck with the margin', () => {
+    const boatHeight = TALLEST_BOAT_AIR_DRAFT + BRIDGE_CLEARANCE_MARGIN
+    const boatHalfWidth = 2.2
     // The deck runs across the channel (world z); a boat runs along it (world x).
     // Every z the boat's beam can occupy in the channel must have air.
     for (let zc = BOAT_OPENING.zMin + boatHalfWidth; zc <= BOAT_OPENING.zMax - boatHalfWidth; zc += 0.5) {
-      expect(BOAT_OPENING.waterY + boatHeight).toBeLessThan(BOAT_OPENING.soffitY)
+      expect(BOAT_OPENING.waterY + boatHeight).toBeLessThanOrEqual(BOAT_OPENING.soffitY)
       // Nothing walkable or solid stands in the water under the deck: the
       // walking surface over the channel is the deck itself, far overhead.
       for (const dz of [-boatHalfWidth, 0, boatHalfWidth]) {
@@ -266,8 +390,9 @@ describe('the wider flights (owner: "step side make more wider")', () => {
     for (const end of [1, -1] as const) {
       // Mid-tread on every tread (a sample on a nosing is a coin toss in floats).
       for (let k = 1; k < STAIR_RISERS; k++) {
-        const u = (k - 0.5) * STAIR_TREAD
+        const u = (stairRiserU(k) + stairRiserU(k + 1)) / 2
         const want = stairHeightAt(u)
+        expect(want).toBeCloseTo(STAIR_RISE - k * STAIR_RISER, 9)
         for (let c = -STAIR_CLEAR_HALF_WIDTH + 0.02; c <= STAIR_CLEAR_HALF_WIDTH - 0.02; c += 0.2) {
           expect(bridgeHeightAt(...toWorld(along(end, u), c))).toBeCloseTo(want, 6)
         }
@@ -304,7 +429,7 @@ describe('the wider flights (owner: "step side make more wider")', () => {
 
   it('rails both new edges of both flights, and nothing walkable lies outside the walls', () => {
     for (const end of [1, -1] as const) {
-      for (const u of [0.5, 2, 4, 6, 7.8]) {
+      for (const u of [0.5, 2, 4, 5.2, 6, 7.8, 10.4]) {
         for (const side of [1, -1] as const) {
           // The rail line is the wall's centreline: solid right at the clear edge.
           expect(blockedAt(...toWorld(along(end, u), side * (STAIR_CLEAR_HALF_WIDTH + STAIR_WALL / 2)), 0.05, ['railing'])).toBe(true)
@@ -359,6 +484,23 @@ describe('the wider flights (owner: "step side make more wider")', () => {
     const k = toWorld(KIOSK.x1, KIOSK.z1)
     expect(k[0]).toBeGreaterThanOrEqual(south.whole.minX - 1e-9)
     expect(k[1]).toBeLessThanOrEqual(south.whole.maxZ + 1e-9)
+  })
+
+  it('keeps each side entry onto the forecourt at least 3 m wide, open and level (owner: open entries)', () => {
+    expect(APPROACH_GATE.far - APPROACH_GATE.near).toBeGreaterThanOrEqual(3)
+    expect(APPROACH_GATE.near).toBeGreaterThanOrEqual(STAIR_RUN)
+    for (const end of [1, -1] as const) {
+      // From the wall's end cap (plus a body radius) round the corner onto the promenade.
+      for (let u = APPROACH_GATE.near + 0.12; u <= APPROACH_GATE.far; u += 0.25) {
+        // Across the forecourt and 1.8 m out onto the apron either side.
+        for (let c = -(STAIR_CLEAR_HALF_WIDTH + 1.8); c <= STAIR_CLEAR_HALF_WIDTH + 1.8 + 1e-9; c += 0.3) {
+          const [x, z] = toWorld(along(end, u), c)
+          expect(blockedAt(x, z, 0.3), `blocked at u ${u.toFixed(2)} across ${c.toFixed(2)}`).toBe(false)
+          const h = bridgeHeightAt(x, z)
+          expect(h === null || Math.abs(h) < 0.01).toBe(true)
+        }
+      }
+    }
   })
 
   it('stays clear of the canal bank railing, the luxury jetty and the Water Metro landing', () => {

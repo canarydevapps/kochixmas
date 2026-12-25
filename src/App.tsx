@@ -31,6 +31,9 @@ import { markWorldReady } from './world/loading/progress'
 import { SocialOverlay } from './world/social'
 import { BoatPassPrompt } from './world/marine/jetty'
 import InteractPrompt from './world/interact/InteractPrompt'
+import FlashTowerHud from './components/flashtower/FlashTowerHud'
+import ParkPlayHud from './components/park/ParkPlayHud'
+import ResetButtons from './components/ResetButtons'
 import FoodStalls from './components/food/FoodStalls'
 import DanceGameOverlay from './components/dancegame/DanceGameOverlay'
 import FriendsCorner from './components/friends/FriendsCorner'
@@ -394,6 +397,13 @@ export default function App() {
       <BoatPassPrompt inWorld={inWorld} />
       {/* The one shared "press E" for every activity: src/world/interact. */}
       <InteractPrompt inWorld={inWorld} />
+      {/* Riding the Flash Tower: height, auto/manual, up, down, drop, get off. src/world/flashtower. */}
+      <FlashTowerHud inWorld={inWorld} />
+      <ParkPlayHud inWorld={inWorld} />
+      {/* Unstuck: centre of this area (R) and back to start (H). src/world/avatar/resetCentre. */}
+      <HideInPhotoMode>
+        <ResetButtons inWorld={inWorld} />
+      </HideInPhotoMode>
       {/* Food at the stalls: menu, and what you are holding. */}
       <FoodStalls inWorld={inWorld} />
       {/* Dance game at the Veli DJ: rhythm panel, dance-off invites, toasts. */}

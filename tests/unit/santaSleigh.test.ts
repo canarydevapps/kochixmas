@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
+import { OPENING_FACING_GROUND } from '../../src/world/openingView'
 import {
   REINDEER,
   SANTA_DISPLAY,
@@ -74,7 +74,7 @@ describe('Santa sleigh display', () => {
 
   it('faces the opening camera within 2 degrees', () => {
     const front = [Math.sin(SANTA_DISPLAY.yaw), Math.cos(SANTA_DISPLAY.yaw)]
-    const toCam = [OPENING_CAMERA_POSITION[0] - SANTA_DISPLAY.x, OPENING_CAMERA_POSITION[2] - SANTA_DISPLAY.z]
+    const toCam = [OPENING_FACING_GROUND[0] - SANTA_DISPLAY.x, OPENING_FACING_GROUND[1] - SANTA_DISPLAY.z]
     const len = Math.hypot(toCam[0], toCam[1])
     const angle = Math.acos(Math.min(1, (front[0] * toCam[0] + front[1] * toCam[1]) / len))
     expect((angle * 180) / Math.PI).toBeLessThan(2)

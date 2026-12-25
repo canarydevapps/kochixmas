@@ -70,7 +70,7 @@
 import { APPROACH_LENGTH, DEFAULT_SPAN, deckLength } from '../../marine/bridge/bridgeGeometry'
 import { LIGHTHOUSE_PLOT } from '../../lighthouse/plot'
 import { BRIDGE, OPEN_WATER, TREE as TREE_WORLD } from '../../marine/composition'
-import { OPENING_CAMERA_POSITION } from '../../openingView'
+import { OPENING_FACING_GROUND } from '../../openingView'
 
 export type Vec2 = readonly [number, number]
 
@@ -322,7 +322,7 @@ const LIGHTHOUSE_MARGIN = 2
 /**
  * The opening camera's ground point, in the Veli frame. The stage faces it.
  */
-const OPENING_CAMERA_VELI: Vec2 = fromWorld(OPENING_CAMERA_POSITION[0], OPENING_CAMERA_POSITION[2])
+const OPENING_CAMERA_VELI: Vec2 = fromWorld(OPENING_FACING_GROUND[0], OPENING_FACING_GROUND[1])
 
 /** Distance from a point to an axis-aligned box in the rig's own frame. */
 function boxGap(f: number, l: number, f0: number, f1: number, halfL: number): number {

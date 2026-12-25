@@ -60,6 +60,12 @@ export type RideView = {
   toX: number
   toZ: number
   turn: number
+  /**
+   * The floor's climb (+) or fall (-) since last frame, metres: a Flash Tower
+   * seat (`flashtower/nav.ts`). The rig is lifted with it, rigidly, like the
+   * boat's motion above. 0 for anything that stays level.
+   */
+  lift: number
   /** Still water under the boat, world y: the lens's floor in a chase view. */
   floorY: number
   /** Chase framing, or null for the ordinary follow camera (still carried with the boat). */
@@ -91,6 +97,7 @@ export function createRideView(): RideView {
     toX: 0,
     toZ: 0,
     turn: 0,
+    lift: 0,
     floorY: 0,
     chase: null,
     chaseStore,
@@ -120,6 +127,7 @@ const p = { x: 0, z: 0 }
  * boat's own motion is not the camera's to lag behind.
  */
 export function carryFollowCamera(state: FollowCameraState, view: RideView): void {
+  if (view.lift !== 0) liftFollowCamera(state, view.lift)
   const moved = view.toX !== view.fromX || view.toZ !== view.fromZ
   if (!moved && view.turn === 0) return
 
@@ -156,6 +164,21 @@ export function carryFollowCamera(state: FollowCameraState, view: RideView): voi
     state.prevOrbitYaw += view.turn
     state.prevHeading += view.turn
   }
+}
+
+/**
+ * Lift the whole rig by `dy` metres, rigidly: every height channel (spring,
+ * output, target, and the feet height the climb feed-forward reads) moves
+ * together, so a seat climbing at 4 m/s or falling at 20 is not something the
+ * vertical spring chases.
+ */
+export function liftFollowCamera(state: FollowCameraState, dy: number): void {
+  state.posY.value += dy
+  state.look.y.value += dy
+  state.y += dy
+  state.lookY += dy
+  state.wantY += dy
+  state.prevY += dy
 }
 
 /**

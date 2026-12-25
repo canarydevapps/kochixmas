@@ -469,14 +469,16 @@ export const LANE_WEAR = 0.93
  * that nothing in the stall kit's module graph has to come back through here.
  * It is a subset of `StallKind`, which the stall kit checks structurally.
  */
-export type MaidanTrade = 'tea' | 'snacks' | 'corn' | 'icecream' | 'cottoncandy'
+export type MaidanTrade = 'tea' | 'snacks' | 'corn' | 'icecream' | 'cottoncandy' | 'kulfi'
 
 /** Cycled, never sampled: a random pick clumps two chaya stalls side by side. */
 const FRONTAGE_TRADES: readonly MaidanTrade[] = [
   'snacks',
   'icecream',
   'corn',
-  'tea',
+  // Was chai; kulfi and falooda now (the owner wants mostly ice cream). Chai
+  // is still poured under the tree and in the lane.
+  'kulfi',
   'cottoncandy',
 ]
 

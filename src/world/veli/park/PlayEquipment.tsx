@@ -30,6 +30,16 @@ import {
   createPartList,
 } from './site'
 import { buildFort, pipe, toWorld } from './structures'
+import { serverNow } from '../../../net/serverClock'
+import {
+  pieceSeed,
+  riderRockerTilt,
+  riderSeesawTilt,
+  riderSpin,
+  riderSwingAngle,
+} from './play/rideMotion'
+import { slotIndex } from './play/slots'
+import { pieceRidden, slotStart } from './play/store'
 
 /**
  * The play kit on the east side of the rain tree: the fort, swings, slides,
@@ -60,6 +70,8 @@ type SwingInstance = {
   pivot: Vec3
   yaw: number
   seed: number
+  /** Its play slot (`play/slots.ts`): a visitor riding it drives it. */
+  slot: number
 }
 
 type SwingBatch = {
@@ -73,6 +85,9 @@ type PivotInstance = {
   pivot: Vec3
   yaw: number
   seed: number
+  /** The piece, and (spring riders) the play slot, a visitor riding it drives it. */
+  pieceId: string
+  slot: number
 }
 
 /* ------------------------------------------------------------------ *
@@ -276,6 +291,7 @@ function buildSwingFrame(
       pivot: toWorld(piece, -halfSpan + bay * spacing, barHeight - 0.06, 0),
       yaw: piece.yaw,
       seed: rng() * 997,
+      slot: slotIndex(piece.id, bay),
     })
   }
 }
@@ -509,6 +525,8 @@ function buildRockerBases(
       pivot: toWorld(piece, lx, 0.52, 0),
       yaw: piece.yaw,
       seed: rng() * 997,
+      pieceId: piece.id,
+      slot: slotIndex(piece.id, bay),
     })
   }
 }
@@ -548,6 +566,45 @@ type PlayEquipmentProps = {
   activity: number
   /** 0 = day, 1 = night. Only sets how much the lamps wash the paintwork. */
   night: number
+}
+
+/** Seconds to ease a moving part between its idle play and a visitor's ride. */
+const RIDE_BLEND_S = 0.6
+
+/**
+ * When a visitor gets on (or off) a swing, plank, deck or spring rider, its
+ * motion switches from the park's own idle play to the ride's. This eases the
+ * switch over `RIDE_BLEND_S` so nothing snaps. Plain arrays keyed by a fixed
+ * number per instance; no allocation per frame.
+ */
+class RideBlend {
+  private readonly ridden: (boolean | undefined)[] = []
+  private readonly from: number[] = []
+  private readonly at: number[] = []
+  private readonly last: number[] = []
+
+  value(key: number, ridden: boolean, target: number, time: number, wrap = false): number {
+    if (this.ridden[key] === undefined) {
+      this.ridden[key] = ridden
+      this.at[key] = -Infinity
+      this.last[key] = target
+      this.from[key] = target
+    } else if (this.ridden[key] !== ridden) {
+      this.ridden[key] = ridden
+      this.from[key] = this.last[key]
+      this.at[key] = time
+    }
+    const u = (time - this.at[key]) / RIDE_BLEND_S
+    let v = target
+    if (u < 1) {
+      let d = target - this.from[key]
+      if (wrap) d = Math.atan2(Math.sin(d), Math.cos(d))
+      const e = Math.max(0, u)
+      v = this.from[key] + d * e * e * (3 - 2 * e)
+    }
+    this.last[key] = v
+    return v
+  }
 }
 
 /** Beyond this the moving parts are a pixel wide; stop paying for them. */
@@ -618,6 +675,8 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
             pivot: [piece.x, 0.44, piece.z],
             yaw: piece.yaw,
             seed: rng() * 997,
+            pieceId: piece.id,
+            slot: -1,
           })
           break
         case 'seesaw':
@@ -626,6 +685,8 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
             pivot: toWorld(piece, 0, 0.62, 0),
             yaw: piece.yaw,
             seed: rng() * 997,
+            pieceId: piece.id,
+            slot: -1,
           })
           break
         case 'rockers':
@@ -686,6 +747,8 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
    * cut-off skip frames without ever skipping that first write.
    */
   const posed = useRef(false)
+  /** Eases each moving part between its own idle play and a visitor's ride. */
+  const blend = useMemo(() => new RideBlend(), [])
 
   useFrame((state) => {
     // LOD: the park is 1.5 km from the Parade Ground. Don't animate a speck.
@@ -697,14 +760,24 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
     posed.current = true
 
     const time = state.clock.elapsedTime
+    // A visitor's ride runs on the shared clock, so every client draws it alike.
+    const now = serverNow()
 
     build.swingBatches.forEach((batch, batchIndex) => {
       const mesh = swingRefs.current[batchIndex]
       if (!mesh) return
       for (let i = 0; i < batch.instances.length; i++) {
         const swing = batch.instances[i]
-        const vigour = rideVigour(swing.seed, activity)
-        const angle = swingAngle(time, swing.seed, batch.rope, vigour)
+        const start = slotStart(swing.slot, now)
+        const ridden = !Number.isNaN(start)
+        const angle = blend.value(
+          batchIndex * 64 + i,
+          ridden,
+          ridden
+            ? riderSwingAngle((now - start) / 1000, batch.rope, batch.key.endsWith('tot'))
+            : swingAngle(time, swing.seed, batch.rope, rideVigour(swing.seed, activity)),
+          time,
+        )
         dummy.position.set(...swing.pivot)
         euler.set(angle, swing.yaw, 0, 'YXZ')
         dummy.quaternion.setFromEuler(euler)
@@ -719,8 +792,15 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
     if (seesawMesh) {
       for (let i = 0; i < build.seesaws.length; i++) {
         const seesaw = build.seesaws[i]
-        const vigour = rideVigour(seesaw.seed, activity)
-        const tilt = seesawAngle(time, seesaw.seed, vigour)
+        const ridden = pieceRidden(seesaw.pieceId, now)
+        const tilt = blend.value(
+          1000 + i,
+          ridden,
+          ridden
+            ? riderSeesawTilt(now, pieceSeed(seesaw.pieceId))
+            : seesawAngle(time, seesaw.seed, rideVigour(seesaw.seed, activity)),
+          time,
+        )
         dummy.position.set(...seesaw.pivot)
         // 'YZX': yaw first, then tilt about the plank's own long axis.
         euler.set(0, seesaw.yaw, tilt, 'YZX')
@@ -736,7 +816,16 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
     if (roundaboutMesh) {
       for (let i = 0; i < build.roundabouts.length; i++) {
         const ride = build.roundabouts[i]
-        const spin = roundaboutAngle(time, ride.seed, Math.max(0.25, activity))
+        const ridden = pieceRidden(ride.pieceId, now)
+        const spin = blend.value(
+          2000 + i,
+          ridden,
+          ridden
+            ? riderSpin(now, pieceSeed(ride.pieceId))
+            : roundaboutAngle(time, ride.seed, Math.max(0.25, activity)),
+          time,
+          true,
+        )
         dummy.position.set(...ride.pivot)
         euler.set(0, spin, 0, 'YXZ')
         dummy.quaternion.setFromEuler(euler)
@@ -754,8 +843,14 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
       for (let i = 0; i < build.rockers.length; i++) {
         if (needsTint) rockerMesh.setColorAt(i, build.rockerTints[i])
         const rocker = build.rockers[i]
-        const vigour = rideVigour(rocker.seed, activity)
-        const tilt = rockerAngle(time, rocker.seed, vigour)
+        const start = slotStart(rocker.slot, now)
+        const ridden = !Number.isNaN(start)
+        const tilt = blend.value(
+          3000 + i,
+          ridden,
+          ridden ? riderRockerTilt((now - start) / 1000) : rockerAngle(time, rocker.seed, rideVigour(rocker.seed, activity)),
+          time,
+        )
         dummy.position.set(...rocker.pivot)
         euler.set(0, rocker.yaw, tilt, 'YZX')
         dummy.quaternion.setFromEuler(euler)

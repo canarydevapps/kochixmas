@@ -5,7 +5,11 @@
  *   Rain tree  anywhere under most of the crown: "Hang your resolution".
  *              A paper star with your words goes up on the branch nearest
  *              you, for everyone in the room. Three each; a fourth replaces
- *              your oldest.
+ *              your oldest. Type your own words or pick an example. Every
+ *              player in the room gets a short notice ("Anu hung a
+ *              resolution: …", throttled, see feed.ts), the Resolution board
+ *              beside the tree shows the latest, and "Read all" lists them.
+ *   Board      near the Resolution board: "Read all resolutions".
  *   Wish box   on the south bank facing the Pappanji: "Leave something from
  *              2026 behind". Private: only "a slip was dropped" is sent; your
  *              words stay on this device and are shown back to you, fading
@@ -19,21 +23,22 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 
 import { localPose } from '../../player/localPose'
 import { dropSlip, hangResolution } from '../../world/activities/actions'
+import { RESOLUTION_EXAMPLES } from '../../world/activities/examples'
+import { NOTICE_MS } from '../../world/activities/feed'
 import { MOMENT_MS } from '../../world/activities/midnight'
-import { TREE_SPOT, WISH_BOX } from '../../world/activities/sites'
+import { RESOLUTION_BOARD, TREE_SPOT, WISH_BOX } from '../../world/activities/sites'
 import {
   activityState,
   activityVersion,
+  pumpNotices,
   subscribeActivities,
 } from '../../world/activities/store'
 import { registerInteraction } from '../../world/interact/registry'
 import LetItGoMoment from './LetItGoMoment'
+import ResolutionList from './ResolutionList'
 import WritePanel from './WritePanel'
 
-type Open = 'resolution' | 'wish' | null
-
-/** How long a notice stays up, ms. */
-const NOTICE_MS = 3800
+type Open = 'resolution' | 'wish' | 'list' | null
 /** Players further than this from the box see the burn without the moment,
  *  unless they dropped a slip themselves. */
 const MOMENT_RANGE = 90
@@ -65,9 +70,20 @@ export default function ActivitiesOverlay({ inWorld, name }: { inWorld: boolean;
       label: 'Leave something from 2026 behind',
       onUse: () => setOpen('wish'),
     })
+    const offBoard = registerInteraction({
+      id: 'resolution-board',
+      x: RESOLUTION_BOARD.x,
+      z: RESOLUTION_BOARD.z,
+      radius: RESOLUTION_BOARD.radius,
+      // Inside the tree's spot; wins while you stand at the board.
+      priority: 1,
+      label: 'Read all resolutions',
+      onUse: () => setOpen('list'),
+    })
     return () => {
       offTree()
       offBox()
+      offBoard()
     }
   }, [inWorld])
 
@@ -78,7 +94,11 @@ export default function ActivitiesOverlay({ inWorld, name }: { inWorld: boolean;
   // newer than the last tick counts as live (its age reads negative).
   useEffect(() => {
     if (!inWorld) return
-    const timer = window.setInterval(() => setNow(performance.now()), 400)
+    const timer = window.setInterval(() => {
+      // A queued "X hung a resolution" goes up once the last notice is done.
+      pumpNotices()
+      setNow(performance.now())
+    }, 400)
     return () => window.clearInterval(timer)
   }, [inWorld])
   const notice = activityState.notice
@@ -97,15 +117,33 @@ export default function ActivitiesOverlay({ inWorld, name }: { inWorld: boolean;
       {shownOpen === 'resolution' && (
         <WritePanel
           title="Your resolution for 2027"
-          hint="It goes up on the tree as a paper star, near where you stand. At midnight every star lights up."
+          hint="Everyone in the festival sees it: it hangs on the tree as a paper star, shows on the Resolution board, and lights up at midnight."
           placeholder="This year I will…"
           action="Hang it"
-          footnote="Everyone here can read it."
+          footnote="Public: shown with your name."
+          inputLabel="Type your own"
+          examples={RESOLUTION_EXAMPLES}
+          aside={
+            <button
+              type="button"
+              className="shrink-0 rounded-md px-1.5 py-0.5 text-[0.68rem] font-semibold text-amber-200/90 underline-offset-2 hover:bg-white/10 hover:underline"
+              onClick={() => setOpen('list')}
+            >
+              Read all ({activityState.stars.length})
+            </button>
+          }
           onClose={() => setOpen(null)}
           onSubmit={(text) => {
             const result = hangResolution(text, name, localPose.x, localPose.z)
             if (result !== 'wait') setOpen(null)
           }}
+        />
+      )}
+      {shownOpen === 'list' && (
+        <ResolutionList
+          stars={activityState.stars}
+          onHang={() => setOpen('resolution')}
+          onClose={() => setOpen(null)}
         />
       )}
       {shownOpen === 'wish' && (
@@ -125,11 +163,15 @@ export default function ActivitiesOverlay({ inWorld, name }: { inWorld: boolean;
       {noticeLive && notice && (
         <div
           className={`pointer-events-none absolute inset-x-0 z-30 flex justify-center px-4 ${
-            shownOpen === null ? 'bottom-40 sm:bottom-44' : 'bottom-[19rem] sm:bottom-[20rem]'
+            shownOpen === null
+              ? 'bottom-40 sm:bottom-44'
+              : shownOpen === 'wish'
+                ? 'bottom-[19rem] sm:bottom-[20rem]'
+                : 'top-20'
           }`}
         >
           <p
-            className="rounded-full border border-amber-200/30 bg-slate-950/75 px-4 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur-md"
+            className="max-w-full rounded-full border border-amber-200/30 bg-slate-950/75 px-4 py-1.5 text-center text-xs text-amber-100 shadow-lg backdrop-blur-md sm:text-[0.8rem]"
             role="status"
           >
             {notice.text}

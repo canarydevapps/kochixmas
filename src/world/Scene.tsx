@@ -16,6 +16,7 @@ import Crowd from './Crowd'
 import NightGrade from './grade'
 import StagedMount from './loading/StagedMount'
 import StaticShadows from './grade/StaticShadows'
+import { fogForHour } from './grade/atmosphere'
 // For its side effect, and before anything can compile a shader: see the file.
 import './grade/lightCulling'
 import { BRIDGE_NAV, getPlayerNav, safeSpawn } from './navigation'
@@ -32,6 +33,9 @@ import GiantWheelPlot from './giantwheel/GiantWheelPlot'
 import ColumbusPlot from './columbus/ColumbusPlot'
 import SantaSleigh from './santa/SantaSleigh'
 import KochiSign from './kochisign/KochiSign'
+import FlashTower from './flashtower/FlashTower'
+import { withFlashGround, withFlashTower } from './flashtower/nav'
+import { withParkPlay } from './veli/park/play/nav'
 import { Boats } from './marine/boats'
 import JettyPier, { inJettyFootprint } from './marine/jetty'
 import WaterMetroTerminal, { inWaterMetroFootprint } from './marine/watermetro'
@@ -135,6 +139,10 @@ import { OPENING_CAMERA_POSITION, OPENING_CAMERA_TARGET } from './openingView'
  *  uses the same shape and has the same rule. Passing it inline cost ~970 ms
  *  per countdown tick on an Intel UHD laptop (1.7 FPS), measured. */
 const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
+/** Other players' feet: on a trip boat, the landing, the Flash Tower's platform, or in one of its seats. */
+const REMOTE_GROUND = withFlashGround(remoteGroundHeight)
+/** The social layer's ground: 0 everywhere, but a Flash Tower rider's tags ride up with the seat. */
+const SOCIAL_GROUND = withFlashGround(() => 0)
 
 /*
  * Scene re-renders once a second, because the countdown lives in App. These
@@ -396,6 +404,8 @@ function Scene({
   onFirstFrame,
 }: SceneProps) {
   const night = daylight.nightFactor
+  // Fog near/far for this look: grade/atmosphere.ts.
+  const fogRange = fogForHour(daylight.hour)
 
   /**
    * ONE beat clock for the whole festival. The DJ rig owns it and the dance
@@ -413,7 +423,9 @@ function Scene({
   // Only once the player is in: built in the lobby's first commit it held up
   // the shader compile behind it (loading/StagedMount.tsx). Parts that need the
   // solids during the build (star hunt, greetings) still build them there.
-  const nav = useMemo(() => (inWorld ? withBoatRides(getPlayerNav()) : null), [inWorld])
+  // And ride the Flash Tower's seats (`flashtower/nav.ts`).
+  // Park play (swings, seesaws, slides ...): `veli/park/play/nav.ts`.
+  const nav = useMemo(() => (inWorld ? withParkPlay(withFlashTower(withBoatRides(getPlayerNav()))) : null), [inWorld])
 
   /*
    * Hand the PA the SAME beat clock the rig's lights run on. Without this the
@@ -450,20 +462,14 @@ function Scene({
       {/* Blends the fogged horizon into the sky; removes the hard band. */}
       <SkyDome horizon={daylight.fogColor} zenith={daylight.skyColor} />
       {/*
-        MEASURED against the opening camera, not guessed. Pulling the fog in to
-        70/260 to match the smaller world looked right as arithmetic and was
-        badly wrong on screen: from the lobby rig the rain tree sits 133 m out
-        and the bridge 190 m, so they came back 33% and 63% fogged and the
-        whole right-hand half of the establishing shot washed to white. In
-        daylight the fog colour IS the pale sky, so distance fog does not read
-        as atmosphere there -- it reads as a blank frame.
-
-        At 140/380 the tree and the jetty are clear and the bridge carries 21%
-        of haze, which is depth rather than erasure. The terrain's far corner
-        is 362 m out and goes 92% under, which is the one job the far plane has to
-        keep doing: it hides the hard line where the terrain square ends.
+        Per look, from `grade/atmosphere.ts` -- the one place the fog numbers
+        live, with the measurements behind them. In daylight the fog colour IS
+        the pale sky, so distance fog does not read as atmosphere there -- it
+        reads as a blank frame; the whole festival now sits inside `near` and
+        the haze starts out over the open sea. Linear on purpose: a FogExp2
+        would change every shader's program key (grade/shaderWarmup.ts).
       */}
-      <fog attach="fog" args={[daylight.fogColor, 140, 380]} />
+      <fog attach="fog" args={[daylight.fogColor, fogRange.near, fogRange.far]} />
 
       {/* Light levels stay readable at every hour; only the colour shifts. */}
       <ambientLight intensity={daylight.ambientIntensity} color={daylight.hemiSkyColor} />
@@ -610,7 +616,7 @@ function Scene({
         */}
         <LiveStage night={night} />
 
-        <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={remoteGroundHeight} />
+        <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={REMOTE_GROUND} />
 
         {/*
           Emotes, name tags, the shared midnight count and the lantern release.
@@ -629,7 +635,7 @@ function Scene({
           selfId={room.selfId}
           getSelf={() => localPose}
           sample={room.sample}
-          groundHeight={() => 0}
+          groundHeight={SOCIAL_GROUND}
           blockedIds={blockedIds}
           phase={phase}
           getSecondsToMidnight={() => (EVENT.target.getTime() - serverNow()) / 1000}
@@ -833,6 +839,8 @@ function Scene({
       <SantaSleigh night={night} />
       {/* The I ❤ KOCHI letters on the Rainbow Bridge's Tree Side plaza. World metres. See kochisign/site.ts. */}
       <KochiSign night={night} />
+      {/* The Flash Tower drop ride in I14, eight seats in a row: src/world/flashtower. */}
+      <FlashTower night={night} />
 
       {/*
         THE SECOND JETTY IS GONE. `marine/boatjetty`, the small landing that

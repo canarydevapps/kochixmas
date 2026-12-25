@@ -1,5 +1,6 @@
 import {
   SPRINT_SPEED,
+  cadenceFor,
   createGaitRig,
   updateGaitRig,
   type FootPlant,
@@ -8,7 +9,7 @@ import {
 import { BASE_HEIGHT } from '../world/avatar/body/skeleton'
 import type { AudioEngine } from './AudioEngine'
 import { FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS } from './footstepSynth'
-import { FOOTSTEP_BY_SURFACE, type Surface } from './sources'
+import { FOOTSTEP_BY_STEP_SURFACE, type StepSurface } from './sources'
 import { clamp } from './spatial'
 
 /**
@@ -135,6 +136,40 @@ import { clamp } from './spatial'
 export const FOOTSTEP_LOOKAHEAD = 1 / 30
 
 /**
+ * Up to this many seconds of random timing taken off each step's delay. Real
+ * footfalls wander by a few ms either side of the beat; a step exactly on the
+ * gait's grid every time is half of what makes synthetic feet sound mechanical.
+ * Never more than the lookahead, so a step is never asked for in the past.
+ */
+export const FOOTSTEP_HUMAN_TIMING = 0.004
+
+/**
+ * Gain for a step of `impact` (0..1, the gait's own reading: speed / 5.4 m/s).
+ *
+ * 0.36 at a standstill to 0.86 at a sprint, eased (^0.8). That is about 4 dB
+ * between the player's walk and jog and about 2 dB more to a sprint: running is
+ * a LITTLE louder, not a different instrument. The old law was 0.34 -> 1.16
+ * (11 dB) and hit its ceiling at 5.4 m/s, so every pace above a jog — which is
+ * most of the player's arcade range — was played at full weight.
+ */
+export function footstepGainFor(impact: number): number {
+  return 0.36 + 0.5 * Math.pow(clamp(impact, 0, 1), 0.8)
+}
+
+/** Steps per second above which each step is trimmed so the total does not keep climbing. */
+export const CADENCE_TRIM_FROM = 3.4
+
+/**
+ * Constant POWER above `CADENCE_TRIM_FROM` steps a second: each step scaled by
+ * sqrt(from / cadence). At the 13.5 m/s sprint the gait runs about five steps a
+ * second; without this, five full-weight transients a second is a machine-gun.
+ */
+export function cadenceTrim(speed: number): number {
+  const cadence = cadenceFor(Number.isFinite(speed) ? speed : 0)
+  return cadence > CADENCE_TRIM_FROM ? Math.sqrt(CADENCE_TRIM_FROM / cadence) : 1
+}
+
+/**
  * Impact velocity, m/s, below which an arrival is just a footstep.
  *
  * A running stride's own flight phase ends at around 1.0 - 1.4 m/s, so the
@@ -155,12 +190,12 @@ export const LANDING_FULL_VELOCITY = 8
 
 /**
  * Gain at exactly `LANDING_MIN_VELOCITY`, where the landing takes over from the
- * footstep. Chosen to MATCH a brisk walking step (the footstep law gives about
- * 0.34 + 0.82 * 0.45 = 0.71 at a walk) so the hand-over is not a step in
- * loudness: hopping off a kerb must not be louder than running, and must not be
- * quieter than walking.
+ * footstep. Chosen to MATCH a brisk walking step (`footstepGainFor(0.45)` is
+ * 0.36 + 0.5 * 0.45^0.8 = 0.62) so the hand-over is not a step in loudness:
+ * hopping off a kerb must not be louder than running, and must not be quieter
+ * than walking.
  */
-export const LANDING_GAIN_AT_THRESHOLD = 0.71
+export const LANDING_GAIN_AT_THRESHOLD = 0.64
 
 /**
  * Exponent on VELOCITY — and it is velocity on purpose, not energy.
@@ -185,13 +220,12 @@ export const LANDING_GAIN_AT_THRESHOLD = 0.71
  * already` measures that and pins it.
  *
  * WHY 0.7 AND NOT A FLAT 1.0, which is the honest amplitude law: the ceiling.
- * Holding the hand-over at 0.71, the largest exponent that still keeps the
- * 2.40 m fall off LANDING_GAIN_MAX is ln(1.9 / 0.71) / ln(6.86 / 1.8) = 0.735;
+ * Holding the hand-over at 0.64, the largest exponent that still keeps the
+ * 2.40 m fall off LANDING_GAIN_MAX is ln(1.9 / 0.64) / ln(6.86 / 1.8) = 0.81;
  * above that the biggest fall in the world clamps and stops being
  * distinguishable from the 1.55 m one, which is the single comparison a landing
- * sound exists to make. 0.7 sits just under that bound (it leaves the two falls
- * 1.3 dB apart against a theoretical best of 1.4) and is a number a person can
- * read. At a flat 1.0 the clamp arrives at 4.8 m/s and both falls are clamped.
+ * sound exists to make. 0.7 sits under that bound (it leaves the two falls
+ * 1.3 dB apart) and is a number a person can read. At a flat 1.0 the clamp arrives at 4.8 m/s and both falls are clamped.
  *
  * No reference speed is duplicated from the physics layer here: this curve is
  * referenced to its own hand-over point, which is an audio threshold, not a
@@ -209,8 +243,8 @@ export const LANDING_GAIN_EXP = 0.7
  * limiter takes the DJ set, the crowd and the sea down with it for a quarter of
  * a second. Which is audibly worse than a landing that is 8 dB up instead of 16.
  *
- * 1.9 against the 0.71 hand-over is +8.5 dB, and against the loudest sprint
- * footstep (1.16) is +4.3 dB. The remaining weight is bought with duration and
+ * 1.9 against the 0.64 hand-over is +9.4 dB, and against the loudest sprint
+ * footstep (0.86) is +6.9 dB. The remaining weight is bought with duration and
  * pitch (`rate` down to 0.70, which is 39 % longer and 6 semitones lower) and
  * with the second voice, neither of which costs headroom.
  */
@@ -234,7 +268,7 @@ export const LANDING_STEP_MUTE = 0.18
  * three the jetty and the bridge are made of; the ground does not ring, and
  * rubber matting positively refuses to.
  */
-const RINGING_SURFACES: ReadonlySet<Surface> = new Set<Surface>(['wood', 'pontoon', 'bridge'])
+const RINGING_SURFACES: ReadonlySet<StepSurface> = new Set<StepSurface>(['wood', 'pontoon', 'deck', 'bridge'])
 
 export interface FootPose {
   readonly x: number
@@ -274,7 +308,7 @@ export interface LandingEvent {
 export type FootstepSink = Pick<AudioEngine, 'playOneShot'>
 
 /** What is underfoot at a world point. `site.surfaceAt` is the one in use. */
-export type SurfaceProbe = (x: number, z: number) => Surface
+export type SurfaceProbe = (x: number, z: number) => StepSurface
 
 export interface FootstepStats {
   /** Total plants since the page loaded. */
@@ -296,7 +330,7 @@ export interface FootstepStats {
   /** Cycle phase of the stand-alone rig, or of the last plant consumed. */
   readonly phase: number
   readonly stride: number
-  readonly lastSurface: Surface
+  readonly lastSurface: StepSurface
   /** Which foot last landed. */
   readonly lastFoot: 'left' | 'right'
   /** Which rendering last sounded. Never twice in a row — that is the point. */
@@ -362,7 +396,7 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
   let airborne = false
   /** Seconds of gait plants still being swallowed after a landing. */
   let stepMute = 0
-  let lastSurface: Surface = 'grass'
+  let lastSurface: StepSurface = 'grass'
   let lastFoot: 'left' | 'right' = 'left'
   let lastPhase = rig.phase
   /**
@@ -425,13 +459,16 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
       1,
     )
 
-    // A stroll puts a fraction of the body weight through the heel; a sprint
-    // puts all of it and then some. 0.34 -> 1.16 is about 11 dB, which is
-    // roughly the real range between walking and running past a microphone.
-    // The left foot is a touch lighter than the right, as almost everybody's
-    // is, and the per-step jitter keeps two steps from matching exactly.
+    // Harder when faster, but only a LITTLE: see `footstepGainFor`. The left
+    // foot is a touch lighter than the right, as almost everybody's is, the
+    // per-step jitter (about +-1 dB) keeps two steps from matching, and the
+    // cadence trim keeps the arcade sprint's five steps a second from adding
+    // up to a machine-gun.
     const gain =
-      (0.34 + 0.82 * impact) * (right ? 1 : 0.97) * (0.95 + Math.random() * 0.1)
+      footstepGainFor(impact) *
+      cadenceTrim(Math.abs(event.speed || world.speed)) *
+      (right ? 1 : 0.97) *
+      (0.89 + Math.random() * 0.22)
 
     /*
      * SHARPER WHEN FAST, and the sole angle is why rather than the speed.
@@ -451,15 +488,20 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
     const variant = pickVariant(impact)
     lastVariant = variant
 
-    const ok = engine.playOneShot(FOOTSTEP_BY_SURFACE[surface], {
+    const ok = engine.playOneShot(FOOTSTEP_BY_STEP_SURFACE[surface], {
       x,
       z,
       gain,
       rate,
       variant,
       // Sub-frame correction: see FOOTSTEP_LOOKAHEAD. `age` is how long BEFORE the end
-      // of the frame the foot landed, so a late plant waits less.
-      delay: Math.max(0, FOOTSTEP_LOOKAHEAD - (event.age > 0 ? event.age : 0)),
+      // of the frame the foot landed, so a late plant waits less. Then a few
+      // ms of HUMAN timing on top — uncorrelated with the frame, unlike the
+      // jitter the correction removes — because nobody walks on a grid.
+      delay: Math.max(
+        0,
+        FOOTSTEP_LOOKAHEAD - (event.age > 0 ? event.age : 0) - Math.random() * FOOTSTEP_HUMAN_TIMING,
+      ),
       // Your own feet are not a distant sound source: they are placed, but
       // only just. ±0.1 is audible on headphones and invisible on a phone.
       pan: side * 0.1,
@@ -520,7 +562,7 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
 
     let voices = 0
     if (
-      engine.playOneShot(FOOTSTEP_BY_SURFACE[surface], {
+      engine.playOneShot(FOOTSTEP_BY_STEP_SURFACE[surface], {
         x,
         z,
         gain,
@@ -550,7 +592,7 @@ export function createFootsteps(engine: FootstepSink): Footsteps {
       lastVariant = second
       const side = Math.random() < 0.5 ? -1 : 1
       if (
-        engine.playOneShot(FOOTSTEP_BY_SURFACE[surface], {
+        engine.playOneShot(FOOTSTEP_BY_STEP_SURFACE[surface], {
           x,
           z,
           gain: gain * (0.42 + 0.18 * hard),

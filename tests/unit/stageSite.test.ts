@@ -21,7 +21,7 @@ import { FENCE } from '../../src/world/fence/plan'
 import { BRIDGE, CHANNEL_NORTH_BANK_Z, ISLAND_BAY, ISLAND_CENTRE, TREE } from '../../src/world/marine/composition'
 import { APPROACH_LENGTH, DEFAULT_SPAN, deckLength } from '../../src/world/marine/bridge/bridgeGeometry'
 import { EFFIGY_STANCE } from '../../src/world/marine/island/islandSite'
-import { OPENING_CAMERA_POSITION } from '../../src/world/openingView'
+import { OPENING_FACING_GROUND } from '../../src/world/openingView'
 import {
   CLUB_SITES,
   PAPPANJI_SITE,
@@ -167,7 +167,7 @@ describe('the main stage is on dry land', () => {
     // the island. Asserted as where the deck LOOKS.
     expect(EFFIGY_STANCE).toEqual(ISLAND_CENTRE)
     const [fx, fz] = stageSiteToWorld(1, 0)
-    const ahead = Math.atan2(OPENING_CAMERA_POSITION[0] - stageWorld[0], OPENING_CAMERA_POSITION[2] - stageWorld[1])
+    const ahead = Math.atan2(OPENING_FACING_GROUND[0] - stageWorld[0], OPENING_FACING_GROUND[1] - stageWorld[1])
     expect(Math.atan2(fx - stageWorld[0], fz - stageWorld[1])).toBeCloseTo(ahead, 9)
     expect(STAGE_SITE_YAW).toBeCloseTo(ahead, 9)
     // About 20 degrees east of south: no longer the old due-south line.

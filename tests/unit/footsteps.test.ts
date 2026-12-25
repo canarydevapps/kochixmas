@@ -12,6 +12,8 @@ import {
 } from '../../src/world/avatar/body/gait'
 import type { FootPose, FootstepSink } from '../../src/audio/footsteps'
 import {
+  CADENCE_TRIM_FROM,
+  FOOTSTEP_HUMAN_TIMING,
   FOOTSTEP_LOOKAHEAD,
   LANDING_DOUBLE_VELOCITY,
   LANDING_FULL_VELOCITY,
@@ -20,7 +22,9 @@ import {
   LANDING_GAIN_MAX,
   LANDING_MIN_VELOCITY,
   LANDING_STEP_MUTE,
+  cadenceTrim,
   createFootsteps,
+  footstepGainFor,
 } from '../../src/audio/footsteps'
 import { FOOTSTEP_SCUFF_FIRST, FOOTSTEP_VARIANTS } from '../../src/audio/footstepSynth'
 import { FOOTSTEP_BY_SURFACE, type Surface } from '../../src/audio/sources'
@@ -536,7 +540,7 @@ describe('no two consecutive footsteps are the same sound', () => {
     }
   })
 
-  it('cancels the sub-frame jitter: sound time minus plant time is a constant', () => {
+  it('cancels the sub-frame jitter: sound time minus plant time is constant to within the human wobble', () => {
     /*
      * The de-jitter, asserted directly rather than inferred. `age` is how long
      * BEFORE the end of the frame contact happened, so a plant that landed late
@@ -547,6 +551,10 @@ describe('no two consecutive footsteps are the same sound', () => {
      * Without this a step is between 0 and one whole frame late depending on
      * where in the frame the foot happened to land, and a cadence whose error
      * wanders over a 17 ms range is what a limp sounds like.
+     *
+     * On top of the correction there is a deliberate few-ms HUMAN wobble
+     * (`FOOTSTEP_HUMAN_TIMING`): random, uncorrelated with the frame, and
+     * bounded — so delay + age is the lookahead minus at most that.
      */
     const { sink, shots } = recorder()
     const feet = createFootsteps(sink)
@@ -559,8 +567,14 @@ describe('no two consecutive footsteps are the same sound', () => {
       )
     }
     expect(shots).toHaveLength(ages.length)
+    expect(FOOTSTEP_HUMAN_TIMING).toBeGreaterThan(0)
+    expect(FOOTSTEP_HUMAN_TIMING).toBeLessThanOrEqual(0.006)
     shots.forEach((shot, i) => {
-      expect((shot.delay ?? 0) + ages[i]!).toBeCloseTo(FOOTSTEP_LOOKAHEAD, 9)
+      const latency = (shot.delay ?? 0) + ages[i]!
+      // The last age equals the lookahead, so its delay clamps at zero.
+      if (ages[i]! >= FOOTSTEP_LOOKAHEAD) return
+      expect(latency).toBeLessThanOrEqual(FOOTSTEP_LOOKAHEAD + 1e-12)
+      expect(latency).toBeGreaterThanOrEqual(FOOTSTEP_LOOKAHEAD - FOOTSTEP_HUMAN_TIMING - 1e-12)
     })
   })
 
@@ -665,7 +679,23 @@ const DECK_TO_PONTOON_FALL = 1.55
 
 /** The gain the footstep law gives for a plant of hardness `impact`, without
  *  the per-step jitter or the left/right trim. The curve this hands over from. */
-const footstepGain = (impact: number) => 0.34 + 0.82 * impact
+const footstepGain = footstepGainFor
+
+describe('a fast cadence does not machine-gun', () => {
+  it('trims each step above the cadence threshold to constant power, and only there', () => {
+    expect(cadenceFor(WALK_SPEED)).toBeLessThanOrEqual(CADENCE_TRIM_FROM)
+    expect(cadenceTrim(WALK_SPEED)).toBe(1)
+    expect(cadenceTrim(Number.NaN)).toBe(1)
+    // The player's 13.5 m/s arcade sprint is well over it.
+    const FAST = 13.5
+    const cadence = cadenceFor(FAST)
+    expect(cadence).toBeGreaterThan(CADENCE_TRIM_FROM)
+    expect(cadenceTrim(FAST)).toBeCloseTo(Math.sqrt(CADENCE_TRIM_FROM / cadence), 12)
+    // Constant power: trim^2 x cadence holds at the threshold's value.
+    expect(cadenceTrim(FAST) ** 2 * cadence).toBeCloseTo(CADENCE_TRIM_FROM, 9)
+    expect(cadenceTrim(FAST)).toBeLessThan(1)
+  })
+})
 
 describe('a landing is not a footstep', () => {
   it('a fall off the 2.40 m jetty head sounds nothing like a walking step', () => {
@@ -795,7 +825,7 @@ describe('a landing is not a footstep', () => {
     /*
      * And the counterfactual, as a number rather than an opinion: a squared law
      * normalised to hand over at LANDING_MIN_VELOCITY puts BOTH falls — and
-     * anything over a 0.44 m drop — hard against the ceiling, where they are
+     * anything over about a half-metre drop — hard against the ceiling, where they are
      * all the same sound.
      */
     const squared = (v: number) =>
@@ -811,7 +841,7 @@ describe('a landing is not a footstep', () => {
     )
     expect(squared(pontoon)).toBe(LANDING_GAIN_MAX)
     expect(squared(head)).toBe(LANDING_GAIN_MAX)
-    expect(squared(fallVelocity(0.45))).toBe(LANDING_GAIN_MAX)
+    expect(squared(fallVelocity(0.5))).toBe(LANDING_GAIN_MAX)
     // The published law keeps them apart, and keeps both off the ceiling.
     expect(gainFor(head)).toBeLessThan(LANDING_GAIN_MAX)
     expect(20 * Math.log10(gainFor(head) / gainFor(pontoon))).toBeGreaterThan(1)

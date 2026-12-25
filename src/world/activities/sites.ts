@@ -37,6 +37,39 @@ export const WISH_BOX = {
 /** Where the burning slips fly to: into the fire at the figure's knees. */
 export const EFFIGY_TARGET = { x: ISLAND_CENTRE[0], z: ISLAND_CENTRE[1] } as const
 
+/**
+ * THE RESOLUTION BOARD, a two-sided sign showing the latest resolutions.
+ *
+ * On the open lawn north-east of the trunk, 17.5 m out at (+15, -9): inside the
+ * ring of stalls' gap on the side people arrive from (the bridge is ~124 m
+ * east), 11.7 m from the nearest stall, 8 m from the tree photo spot's frame
+ * posts (and behind its camera, which looks west), 12 m from the Santa sleigh
+ * display, and well clear of the canal bank. Measured against festivalSolids
+ * when it was placed; tests/unit/resolutionBoard.test.ts keeps it clear.
+ *
+ * It stands square to the trunk: its front (local +z) faces away from the tree,
+ * towards arrivals; its back faces the tree. Both sides carry the same text.
+ */
+const BOARD_X = TREE[0] + 15
+const BOARD_Z = TREE[1] - 9
+
+export const RESOLUTION_BOARD = {
+  x: BOARD_X,
+  z: BOARD_Z,
+  /** Front (local +z) points straight away from the trunk. */
+  yaw: Math.atan2(BOARD_X - TREE[0], BOARD_Z - TREE[1]),
+  /** The panel, metres. */
+  width: 3.6,
+  height: 2.7,
+  depth: 0.12,
+  /** Height of the panel's bottom edge. */
+  bottom: 0.95,
+  /** Post size, metres; the posts stand just outside the panel's ends. */
+  post: 0.14,
+  /** Where "Read all resolutions" shows: standing back far enough to read. */
+  radius: 6,
+} as const
+
 export type ActivitySolid = {
   kind: 'box'
   tag: 'stall'
@@ -64,6 +97,17 @@ export function activitySolids(): ActivitySolid[] {
       hv: WISH_BOX.halfDepth + 0.05,
       cu: Math.cos(WISH_BOX.yaw),
       su: -Math.sin(WISH_BOX.yaw),
+    },
+    {
+      // The board and its two posts as one thin wall.
+      kind: 'box',
+      tag: 'stall',
+      x: RESOLUTION_BOARD.x,
+      z: RESOLUTION_BOARD.z,
+      hu: RESOLUTION_BOARD.width / 2 + RESOLUTION_BOARD.post + 0.1,
+      hv: RESOLUTION_BOARD.post / 2 + 0.15,
+      cu: Math.cos(RESOLUTION_BOARD.yaw),
+      su: -Math.sin(RESOLUTION_BOARD.yaw),
     },
   ]
 }

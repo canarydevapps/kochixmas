@@ -91,6 +91,8 @@ const GOODS_COLORS: Record<StallKind, readonly string[]> = {
   tea: ['#d9d2c4', '#8a6a44', '#b5342a'],
   snacks: ['#e8b23c', '#d2541f', '#f2e4c0', '#8c3b1f'],
   icecream: ['#f6f1e3', '#f4a6c0', '#8a5a3a'],
+  softy: ['#fbf4e4', '#7a4a2c', '#f2a7bd'],
+  kulfi: ['#eadcab', '#f6b64a', '#ef9fb4'],
   balloons: ['#ff3d5f', '#ffd23c', '#2fa8d6', '#36c26b', '#b45bd6'],
   toys: ['#ff2f5f', '#2fd6ff', '#ffd23c', '#7a3dff'],
   'santa-caps': ['#c7211f', '#f4f1e6'],
@@ -212,6 +214,10 @@ const BOARDS: readonly (SignRequest & { kinds: readonly StallKind[] })[] = [
   { line1: 'കളിപ്പാട്ടം', line2: 'LIGHT TOYS', board: '#2d2a6b', ink: '#9ff0ff', kinds: ['toys'] },
   { line1: 'പഞ്ഞി മിഠായി', line2: 'COTTON CANDY', board: '#e0a0bc', ink: '#5a1f36', kinds: ['cottoncandy'] },
   { line1: 'ക്രിസ്മസ് തൊപ്പി', line2: 'SANTA CAPS', board: '#9a1f1b', ink: '#f8f4e8', kinds: ['santa-caps'] },
+  // The two newer ice cream trades, each with its own board so you can tell
+  // from across the lane which counter has the softy and which the kulfi.
+  { line1: 'സോഫ്റ്റി', line2: 'SOFTY  ·  SUNDAE', board: '#1f6fa8', ink: '#fff6e0', kinds: ['softy'] },
+  { line1: 'കുൽഫി & ഫലൂദ', line2: 'KULFI  ·  FALOODA', board: '#f2b02a', ink: '#5a1f12', kinds: ['kulfi'] },
   { line1: 'ഹാപ്പി ന്യൂ ഇയർ', line2: `HAPPY NEW YEAR  ${EVENT.year}`, board: '#1b1f3a', ink: '#ffd98a', kinds: [] },
 ]
 
@@ -448,6 +454,9 @@ export function buildStalls(sites: readonly StallSite[], seed = 3112): StallBuil
     buildTradeKit(site, panel, pole, addLight, at, rng)
 
     /* ---- push cart, only where there is open ground beside the pitch ------ */
+    // Only the original ice cream trade parks a cart: softy and kulfi stalls
+    // took over pitches that never had one, and a new cart would stand in a
+    // walking lane (maidan.test.ts).
     if (site.cartSide !== 0 && (site.kind === 'icecream' || site.kind === 'cottoncandy')) {
       // Parked clear of the neighbouring frame: half a pitch out plus a metre.
       const along = site.cartSide * (RUN_PITCH / 2 + 0.95)
@@ -808,7 +817,7 @@ function buildTradeKit(
       panel(workAlong + 0.12, 1.22, workOut - 0.26, [0.82, 0.04, 0.5], -1.15, '#dfe3e6')
       // Tubs showing in the open chest.
       for (let t = 0; t < 3; t++) {
-        panel(workAlong - 0.12 + t * 0.24, 1.0, workOut + 0.08, [0.2, 0.05, 0.22], 0, GOODS_COLORS.icecream[t % 3])
+        panel(workAlong - 0.12 + t * 0.24, 1.0, workOut + 0.08, [0.2, 0.05, 0.22], 0, GOODS_COLORS[site.kind][t % 3] ?? GOODS_COLORS.icecream[t % 3])
       }
       pole(0.78, 0.96, workOut, 0.78, 1.26, workOut, 0.07, '#d8b57a', 8)
       break
@@ -945,6 +954,8 @@ const GLOW_TINT: Record<StallKind, readonly [number, number, number]> = {
   snacks: [1.0, 0.64, 0.32],
   corn: [1.0, 0.52, 0.24],
   icecream: [1.0, 0.78, 0.56],
+  softy: [0.92, 0.84, 0.86],
+  kulfi: [1.0, 0.8, 0.5],
   balloons: [1.0, 0.7, 0.46],
   toys: [0.72, 0.8, 1.0],
   'santa-caps': [1.0, 0.66, 0.42],

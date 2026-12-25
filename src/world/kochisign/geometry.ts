@@ -144,9 +144,9 @@ function shapeI(g: PlacedGlyph): Shape {
  *
  * Units: lobe radii; `heartOutline` scales the result into the glyph's box.
  */
-const LOBE_X = 0.62
+const LOBE_X = 0.72
 const TIP_Y = -1.9
-const CLEFT_R = 0.26
+const CLEFT_R = 0.22
 const TIP_R = 0.2
 /** Arc sampling, radians per point. */
 const ARC_STEP = (5 * Math.PI) / 180

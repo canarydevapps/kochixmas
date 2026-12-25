@@ -429,6 +429,53 @@ export function stepFlashTower(nowMs: number, dt: number): void {
   }
 }
 
+/*
+ * ONE STEP A FRAME, AND THE SAME ONE FOR THE BODY AND THE SEAT. The player's
+ * nav steps the tower from `carry` (the first thing the controller does each
+ * frame) and the tower's own frame steps it only when nobody else has lately
+ * (the map, the lobby). Each step hands the tower's meshes the new heights at
+ * once (`setFlashApplier`), so a rider is never drawn a frame off their seat
+ * however the two frame callbacks happen to be ordered.
+ */
+let lastPerf = -1
+let applier: ((dt: number) => void) | null = null
+
+/** Step the seats to `nowMs` (the shared clock) at real time `perfMs`. */
+export function frameFlashTower(nowMs: number, perfMs: number): void {
+  const dt = lastPerf < 0 ? 0 : Math.min(0.1, Math.max(0, (perfMs - lastPerf) / 1000))
+  lastPerf = perfMs
+  stepFlashTower(nowMs, dt)
+  applier?.(dt)
+}
+
+/** Has a step run within `ms` of `perfMs`? */
+export function flashSteppedWithin(perfMs: number, ms: number): boolean {
+  return lastPerf >= 0 && perfMs - lastPerf < ms
+}
+
+/** The tower's meshes take each step's heights here. Returns an unbind. */
+export function setFlashApplier(fn: (dt: number) => void): () => void {
+  applier = fn
+  return () => {
+    if (applier === fn) applier = null
+  }
+}
+
+const live = createLiftSample()
+
+/**
+ * Seat `i`'s lift at `nowMs`, evaluated afresh (not the last step's): for
+ * another player's figure, drawn by a frame callback that may run before or
+ * after the step. Yours and the empty seats read the step.
+ */
+export function liveLift(i: number, nowMs: number): number {
+  const s = seats[i]
+  if (s === undefined) return 0
+  if (s.holder !== null && s.holder !== SELF) return Math.max(0, seatAt(s.rec, nowMs, live).l + s.err)
+  if (s.npc) return npcSample(i, nowMs, live).l
+  return s.l
+}
+
 /* ------------------------------------------------------------- inbound --- */
 
 /** An inbound 'ft' frame. Never throws. */

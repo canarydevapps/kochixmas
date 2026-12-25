@@ -51,8 +51,10 @@ import { SEA_WALL_DROP } from '../walkway/paving'
  *
  * Every real figure, with where it came from, is in `REAL_BRIDGE`. The model
  * departs from the real thing on purpose in three places: the flights are
- * wider (5.4 m clear, not 3.0 — `STAIR_CLEAR_WIDTH`) and taller (30 risers,
- * not 24 — `STAIR_RISERS`), and the DECK LENGTH:
+ * wider (5.4 m clear, not 3.0 — `STAIR_CLEAR_WIDTH`) and much taller (37
+ * risers of 0.175 m with a landing, not 24 of 0.15 — `STAIR_RISERS`), so the
+ * deck stands FIXED high enough for the tallest trip boat to pass under
+ * (`RAINBOW_BRIDGE_CLEARANCE`; there is no lifting span), and the DECK LENGTH:
  * the real deck is about 20 m over a canal mouth about 13 m wide; this world's
  * canal is 26 m wide (a composition decision, see `composition.CHANNEL`), so
  * the deck spans 31.2 m and the arches, which spring from the stair feet, are
@@ -70,8 +72,8 @@ import { SEA_WALL_DROP } from '../walkway/paving'
  * The walkway is `BANK_Y` = SEA_WALL_DROP above the water, the deck
  * `STAIR_RISE` above the walkway.
  *
- * Draw calls: one concrete mesh, one steel mesh, one sign mesh, and at night
- * one LED mesh, one glow mesh and one pool quad.
+ * Draw calls: one concrete mesh, one steel mesh, one sign mesh, one glow
+ * mesh, and at night one LED mesh and one pool quad. Nothing moves.
  */
 
 // ---------------------------------------------------------------------------
@@ -165,25 +167,88 @@ export function deckLength(span: number = DEFAULT_SPAN): number {
 /** The walkway, local y: one sea wall above the water. */
 export const BANK_Y = SEA_WALL_DROP
 
+/** Structural slab under the paving, and the deeper edge beam / fascia. */
+export const DECK_THICKNESS = 0.35
+export const FASCIA_DEPTH = 0.9
+
+/** Paint and tolerance between a hull and the lowest concrete. */
+export const SOFFIT_MARGIN = 0.02
+
+/**
+ * THE TALLEST BOAT THAT PASSES UNDER, water to her highest point, metres.
+ *
+ * Owner (2026-12-25): "don't make the bridge auto up when a yacht or boat
+ * comes, it should go under ... increase the height of the rainbow bridge,
+ * fixed". So the bridge no longer lifts; it is simply high enough for
+ * everything the trip loop (`marine/trips`) sends up the canal under it.
+ * Measured off the models (`yachtGeometry.boatBudget`, `ferryModel`) and the
+ * boats' own published air drafts (`yachtSite.LUXURY_BOATS[].airDraft`):
+ *
+ *   main yacht (18 m)   7.18 m measured to her mast light, airDraft 7.3  <- tallest
+ *   flybridge (15 m)    6.46 measured (radar arch mast), airDraft 6.5;
+ *                       a rider standing on her sun deck: 3.6 + 1.9 = 5.5
+ *   Water Metro ferry   6.12 measured (mast light), structure 5.95
+ *   cruiser (fly, 12.5) 5.38 measured, airDraft 5.5
+ *   modern / sport      4.48 / 3.32 measured
+ *   canal craft         1.92 (`boats/craft.CHANNEL_AIR_DRAFT`)
+ *
+ * The larger of the measured and the published figure, so a little heave
+ * is already inside it. Typed rather than imported: the yacht site sits on
+ * the jetty, which is laid off this bridge's approach, so importing it here
+ * would be a cycle. `tests/unit/rainbowBridge.test.ts` measures the fleet
+ * against this number, so a taller boat fails loudly.
+ */
+export const TALLEST_BOAT_AIR_DRAFT = 7.3
+/** Air between the tallest boat's top and the lowest concrete over the channel. */
+export const BRIDGE_CLEARANCE_MARGIN = 0.6
+/**
+ * REQUIRED CLEAR HEIGHT under the Rainbow Bridge, metres above the water
+ * surface: the tallest boat plus the margin, 7.9 m. The deck is built at
+ * least this high (`navigationClearance()` >= this) across the whole channel.
+ */
+export const RAINBOW_BRIDGE_CLEARANCE = TALLEST_BOAT_AIR_DRAFT + BRIDGE_CLEARANCE_MARGIN
+
 /**
  * Steps in each flight, and their rise and going.
  *
- * DELIBERATE DEPARTURE: the real flight has 24 risers (3.6 m). The world's
- * flight has 30 risers of the SAME researched 0.15 m rise and 0.28 m going,
- * so the deck stands 4.5 m above the promenade and 6.9 m above the canal,
- * leaving a 6 m clear boat opening under the fascia (see `BOAT_OPENING`).
- * The extra 0.9 m was asked for so a future boat route can pass under.
+ * DELIBERATE DEPARTURE: the real flight has 24 risers of 0.15 m (3.6 m). The
+ * world's deck has to clear `RAINBOW_BRIDGE_CLEARANCE` (7.9 m of water to
+ * fascia), so it stands 8.875 m above the canal, 6.475 m above the
+ * promenade: 37 RISERS OF 0.175 m on a 0.27 m going (2R + G = 0.62 m, the
+ * comfortable stride), split by a level LANDING after the 18th riser into
+ * flights of 18 and 19. Steeper and shorter-going than the real steps so the
+ * whole climb still fits the same 12 m approach (`APPROACH_LENGTH`) and the
+ * bridgeheads do not grow. Every riser is under the body's 0.20 m step-down
+ * limit (`avatar/physics/gravity`).
+ *
+ * The riser count is DERIVED: the fewest 0.175 m risers that put the fascia
+ * bottom at or above the clearance.
  */
-export const STAIR_RISERS = 30
-export const STAIR_RISER = REAL_BRIDGE.riser
-export const STAIR_TREAD = REAL_BRIDGE.tread
-/** Walkway to deck: 30 x 0.15 = 4.5 m. */
+export const STAIR_RISER = 0.175
+export const STAIR_TREAD = 0.27
+export const STAIR_RISERS = Math.ceil(
+  (RAINBOW_BRIDGE_CLEARANCE + FASCIA_DEPTH + SOFFIT_MARGIN - BANK_Y) / STAIR_RISER - 1e-9,
+)
+/** Walkway to deck: 37 x 0.175 = 6.475 m. */
 export const STAIR_RISE = STAIR_RISERS * STAIR_RISER
+/** The mid-flight landing follows this riser (the top flight has this many risers). */
+export const STAIR_LANDING_AFTER = Math.floor(STAIR_RISERS / 2)
+/** Length of the level landing, along the flight. */
+export const STAIR_LANDING = 1.2
 /**
- * Horizontal length of a flight, top nosing to bottom nosing: 29 treads, the
- * 30th riser landing on the walkway. 8.12 m.
+ * Local u (metres out from the deck end) of the k-th riser's face, k = 1 at
+ * the deck nosing, `STAIR_RISERS` at the foot. Treads of `STAIR_TREAD`, except
+ * the one after riser `STAIR_LANDING_AFTER`, which is the landing.
  */
-export const STAIR_RUN = (STAIR_RISERS - 1) * STAIR_TREAD
+export function stairRiserU(k: number): number {
+  const extra = k > STAIR_LANDING_AFTER ? STAIR_LANDING - STAIR_TREAD : 0
+  return (k - 1) * STAIR_TREAD + extra
+}
+/**
+ * Horizontal length of a flight, top nosing to bottom nosing: 35 treads and
+ * the landing, the 37th riser landing on the walkway. 10.65 m.
+ */
+export const STAIR_RUN = stairRiserU(STAIR_RISERS)
 /**
  * Clear width between the stair walls — and of the forecourt and the walking
  * corridor. 5.4 m.
@@ -222,10 +287,6 @@ export const WALKWAY_EDGE_CLEARANCE = 0.2
 /** Out-to-out width of the deck at its widest. */
 export const DEFAULT_DECK_WIDTH = 2 * (DECK_MID_CLEAR_HALF_WIDTH + WALKWAY_EDGE_CLEARANCE)
 
-/** Structural slab under the paving, and the deeper edge beam / fascia. */
-export const DECK_THICKNESS = 0.35
-export const FASCIA_DEPTH = 0.9
-
 /** Handrail top above the surface it guards. */
 export const RAILING_HEIGHT = REAL_BRIDGE.railHeight
 
@@ -233,9 +294,10 @@ export const RAILING_HEIGHT = REAL_BRIDGE.railHeight
 export const DEFAULT_SEED = 798506492
 
 /**
- * Each approach, measured from the deck end: the flight (8.12 m) and then a
- * level paved forecourt to the promenade. 12 m, as before, so the composition,
- * the park and the jetty that are laid off the approach feet do not move.
+ * Each approach, measured from the deck end: the flight with its landing
+ * (10.65 m) and then a level paved forecourt (1.35 m) to the promenade. 12 m,
+ * as before the deck was raised, so the composition, the park, the jetty and
+ * the I ❤ KOCHI plaza that are laid off the approach feet do not move.
  */
 export const APPROACH_LENGTH = 12
 
@@ -256,14 +318,31 @@ export function walkLength(span: number = DEFAULT_SPAN): number {
 }
 
 /**
- * Where the approach is OPEN at the sides, metres past the deck end: the
- * level forecourt between the foot of the flight and the promenade. The stair
- * walls stop at the foot; nothing is railed past it. Published for
- * `marine/overlook`, which cuts its solid railing from the same two numbers.
+ * How far the side opening carries on AROUND THE CORNER past the approach
+ * foot, onto the promenade, metres. The aprons beside the approach end at the
+ * approach foot and the promenade beyond is open paving, so the opening does
+ * not stop at the forecourt's corner.
+ */
+export const APPROACH_GATE_ROUND = 2.2
+
+/**
+ * Where the approach is OPEN at the sides, metres past the deck end: from
+ * the foot of the flight (its wall's end cap) across the level forecourt and
+ * round the corner onto the promenade. The stair walls stop at the foot;
+ * nothing is railed past it. Published for `marine/overlook`, which cuts its
+ * solid railing from the same two numbers.
+ *
+ * WIDE ON PURPOSE (owner: easy, open entries). Raising the deck for the boats
+ * made the flights 10.65 m long, leaving a 1.35 m forecourt inside the same
+ * 12 m approach. Rather than grow the bridgeheads (which would move the
+ * approach feet, the I ❤ KOCHI plaza and everything laid off them), the
+ * opening WRAPS THE CORNER: 1.05 m along the forecourt's side plus
+ * `APPROACH_GATE_ROUND` onto the promenade, 3.25 m each side, on top of the
+ * forecourt's own 5.4 m open end. `tests/unit/rainbowBridge.test.ts` walks it.
  */
 export const APPROACH_GATE = {
   near: STAIR_RUN + 0.3,
-  far: APPROACH_LENGTH,
+  far: APPROACH_LENGTH + APPROACH_GATE_ROUND,
 } as const
 
 /** The WORLD y of the walking surface on the deck, given the waterline mount. */
@@ -313,13 +392,11 @@ export const DEFAULT_DECK_SURFACE_Y = deckSurfaceY()
 export const DEFAULT_WALKABLE_WIDTH = walkableWidth()
 export const DEFAULT_DECK_LENGTH = deckLength()
 
-/** Paint and tolerance between a hull and the lowest concrete. */
-export const SOFFIT_MARGIN = 0.02
-
 /**
  * Water to the lowest thing over the channel — the fascia's bottom edge.
- * 5.98 m: the stairs put the deck 4.5 m above the promenade (6.9 m above the
- * water) and the deepest concrete under it is the 0.9 m fascia.
+ * 7.955 m: the stairs put the deck 6.475 m above the promenade (8.875 m above
+ * the water) and the deepest concrete under it is the 0.9 m fascia. At least
+ * `RAINBOW_BRIDGE_CLEARANCE` by construction (`STAIR_RISERS`).
  */
 export function navigationClearance(deckHeight: number = DEFAULT_DECK_HEIGHT): number {
   return deckHeight - FASCIA_DEPTH - SOFFIT_MARGIN
@@ -327,7 +404,7 @@ export function navigationClearance(deckHeight: number = DEFAULT_DECK_HEIGHT): n
 export const DEFAULT_NAVIGATION_CLEARANCE = navigationClearance()
 
 /**
- * THE BOAT OPENING under the deck, for a future boat route. Nothing stands in
+ * THE BOAT OPENING under the deck, for the trip loop. Nothing stands in
  * the water: the deck is carried by the two bank seats and the arches, whose
  * feet are on the promenade beyond the stairs. The opening is the channel's
  * full bank-to-bank width, water surface to fascia bottom.
@@ -392,15 +469,49 @@ export function deckOuterHalfWidthAt(x: number, span: number = DEFAULT_SPAN): nu
 /**
  * Height of a stair tread ABOVE THE WALKWAY, `u` metres out from the deck end.
  *
- * Exact steps, not a ramp: tread k (1..23) spans u in [(k-1) g, k g) at
- * 3.6 - 0.15 k, and past the 23rd tread the 24th riser drops to the walkway.
- * Every riser is 0.15 m, under the body's 0.20 m step-down limit, so a walker
- * goes down without leaving the ground and up by stepping.
+ * Exact steps, not a ramp: tread k (1..36) spans u in [stairRiserU(k),
+ * stairRiserU(k + 1)) at 6.475 - 0.175 k -- every tread 0.27 m except the
+ * 18th, the 1.2 m landing -- and past the 36th tread the 37th riser drops to
+ * the walkway. Every riser is 0.175 m, under the body's 0.20 m step-down
+ * limit, so a walker goes down without leaving the ground and up by stepping.
  */
 export function stairHeightAt(u: number): number {
   if (u <= 0) return STAIR_RISE
-  const k = Math.min(STAIR_RISERS, Math.floor(u / STAIR_TREAD) + 1)
+  const landingEnd = stairRiserU(STAIR_LANDING_AFTER + 1)
+  const k =
+    u < landingEnd
+      ? Math.min(STAIR_LANDING_AFTER, Math.floor(u / STAIR_TREAD) + 1)
+      : Math.min(STAIR_RISERS, STAIR_LANDING_AFTER + 1 + Math.floor((u - landingEnd) / STAIR_TREAD))
   return STAIR_RISE - k * STAIR_RISER
+}
+
+/**
+ * Top of the stair side wall ABOVE THE WALKWAY at u metres out from the deck
+ * end: 0.12 m over the deck at the head, riding about 0.15 m over the nosing
+ * line down each flight and level-ish across the landing, `STAIR_WALL_FOOT`
+ * at the foot. Piecewise linear through `stairWallProfile()`.
+ */
+export function stairWallProfile(rise: number = STAIR_RISE): [number, number][] {
+  const r = rise / STAIR_RISERS
+  const n = STAIR_LANDING_AFTER
+  return [
+    [0, rise + 0.12],
+    [stairRiserU(n), rise - (n - 1) * r + 0.15],
+    [stairRiserU(n + 1), rise - n * r + 0.15],
+    [STAIR_RUN, STAIR_WALL_FOOT],
+  ]
+}
+
+export function stairWallTopAt(u: number, rise: number = STAIR_RISE): number {
+  const p = stairWallProfile(rise)
+  if (u <= p[0][0]) return p[0][1]
+  for (let i = 1; i < p.length; i++) {
+    if (u <= p[i][0]) {
+      const f = (u - p[i - 1][0]) / (p[i][0] - p[i - 1][0])
+      return p[i - 1][1] + (p[i][1] - p[i - 1][1]) * f
+    }
+  }
+  return p[p.length - 1][1]
 }
 
 /**
@@ -424,9 +535,9 @@ export function bridgeSurfaceY(dims: BridgeDims, x: number, z = 0): number | nul
   return BANK_Y + (stairHeightAt(u) * rise) / STAIR_RISE
 }
 
-/** Local |x| of the k-th riser's face (k = 1 at the top, 24 at the bottom). */
+/** Local |x| of the k-th riser's face (k = 1 at the top, `STAIR_RISERS` at the bottom). */
 export function riserX(k: number, span: number = DEFAULT_SPAN): number {
-  return deckLength(span) / 2 + (k - 1) * STAIR_TREAD
+  return deckLength(span) / 2 + stairRiserU(k)
 }
 
 // ---------------------------------------------------------------------------
@@ -985,47 +1096,6 @@ function deckStations(span: number): number[] {
   return Array.from({ length: n + 1 }, (_, i) => -halfDeck + (2 * halfDeck * i) / n)
 }
 
-/**
- * THE LIFTING SPAN (`bridgeLift.ts`). The middle of the deck, local |x| <=
- * `cut`, rises straight up between the arches while a trip boat goes through.
- * Every builder below takes a `part`:
- *
- *   'all'    the whole bridge as one piece, exactly as before (tests, tools)
- *   'fixed'  everything that never moves: arches, stairs, the two deck stubs
- *            over the banks, the kiosk, the gate posts
- *   'lift'   only the span: its slab, paving, fascia, posts, rails, lamps and
- *            the GCDA lettering, with end caps at the two joints
- *   'cables' (steel only) the cables from the crown hubs down to the span's
- *            posts, which the component stretches as the span rises
- *
- * `fixed` + `lift` (+ `cables`) together draw what `all` draws, plus the two
- * joint caps, which sit inside the slab while the span is down.
- */
-export type BridgePart = 'all' | 'fixed' | 'lift' | 'cables'
-
-/** Default half-length of the lifting span, local x. Must equal `bridgeLift.LIFT_HALF_LENGTH`. */
-export const DEFAULT_LIFT_CUT = 10
-
-/** Does a piece centred at local x belong in `part`? */
-function inPart(part: BridgePart, x: number, cut: number): boolean {
-  if (part === 'all') return true
-  const lifted = Math.abs(x) < cut
-  return part === 'lift' ? lifted : part === 'fixed' ? !lifted : false
-}
-
-/** The deck stations as segments, split exactly at the two joints (+-cut). `i` is the station index. */
-function deckSegments(span: number, cut: number): { i: number; xa: number; xb: number }[] {
-  const xs = deckStations(span)
-  const out: { i: number; xa: number; xb: number }[] = []
-  for (let i = 0; i < xs.length - 1; i++) {
-    const pieces = [xs[i]]
-    for (const c of [-cut, cut]) if (c > xs[i] + 1e-9 && c < xs[i + 1] - 1e-9) pieces.push(c)
-    pieces.push(xs[i + 1])
-    for (let k = 0; k < pieces.length - 1; k++) out.push({ i, xa: pieces[k], xb: pieces[k + 1] })
-  }
-  return out
-}
-
 /** A cheap deterministic hash in [0, 1). */
 function hash2(i: number, j: number): number {
   const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453
@@ -1038,11 +1108,7 @@ function hash2(i: number, j: number): number {
  * walls, the forecourts, the two arches and their footings, the crown ladder,
  * the swan-neck rail posts and the kiosk.
  */
-export function buildConcreteGeometry(
-  dims: BridgeDims,
-  part: BridgePart = 'all',
-  cut: number = DEFAULT_LIFT_CUT,
-): BufferGeometry {
+export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
   const painter = createPainter()
   const soup = new Soup()
   const P = REFERENCE_PAINT
@@ -1051,12 +1117,13 @@ export function buildConcreteGeometry(
   const top = deckSurfaceY(dims.deckHeight)
   const rise = dims.deckHeight - BANK_Y
   const riser = rise / STAIR_RISERS
-  const fixedParts = part === 'all' || part === 'fixed'
 
   /* --- deck: paving, soffit, fascia ------------------------------------ */
   const ACROSS = 18
-  for (const { i, xa, xb } of deckSegments(span, cut)) {
-    if (!inPart(part, (xa + xb) / 2, cut)) continue
+  const xs = deckStations(span)
+  for (let i = 0; i < xs.length - 1; i++) {
+    const xa = xs[i]
+    const xb = xs[i + 1]
     const wa = deckOuterHalfWidthAt(xa, span)
     const wb = deckOuterHalfWidthAt(xb, span)
     for (let j = 0; j < ACROSS; j++) {
@@ -1094,42 +1161,6 @@ export function buildConcreteGeometry(
     }
   }
 
-  /* --- the two joints: end caps where the span parts from the stubs ----- */
-  // Drawn on both sides of each joint (span and stub) so a lifted span shows a
-  // finished slab edge, not a hollow box. Down, they sit inside the slab and
-  // beams, face to face, and nothing outside can see them.
-  if (part === 'fixed' || part === 'lift') {
-    const under = top - DECK_THICKNESS
-    const yb = top - FASCIA_DEPTH
-    for (const c of [-cut, cut]) {
-      const w = deckOuterHalfWidthAt(c, span)
-      soup.quad([c, under, -w], [c, under, w], [c, top, w], [c, top, -w], P.soffit)
-      for (const side of [1, -1] as const) {
-        const zo = side * w
-        const zi = side * (w - 0.25)
-        soup.quad([c, yb, zi], [c, yb, zo], [c, top + 0.12, zo], [c, top + 0.12, zi], P.concrete)
-      }
-    }
-  }
-
-  /* --- the gate posts: one at each joint, on the stub ------------------- */
-  // A barrier post just outside each end of the span (the boom it carries is
-  // `buildGateArmGeometry`, drawn by the component). North end on the +z
-  // side, south end on the -z side, so each boom swings across from the right.
-  if (fixedParts) {
-    for (const g of gatePlacements(dims, cut)) {
-      soupBox(soup, [g.x - 0.13, top, g.z - 0.13], [g.x + 0.13, g.pivotY + 0.12, g.z + 0.13], P.kioskRed)
-      soupBox(soup, [g.x - 0.15, g.pivotY + 0.12, g.z - 0.15], [g.x + 0.15, g.pivotY + 0.2, g.z + 0.15], P.concrete, false)
-    }
-  }
-
-  if (!fixedParts) {
-    /* --- swan-neck posts on the span -------------------------------------- */
-    addDeckPosts(painter, span, top, part, cut)
-    painter.add(soup.build(), P.concrete)
-    return painter.build()
-  }
-
   /* --- bank seats: the abutments under the deck ends ------------------- */
   for (const end of [1, -1] as const) {
     const x0 = end * (span / 2)
@@ -1145,9 +1176,10 @@ export function buildConcreteGeometry(
   /* --- the two flights ------------------------------------------------- */
   for (const end of [1, -1] as const) {
     // Steps: each a solid block from the walkway to its tread, granite.
+    // Tread k runs from riser k to riser k + 1; the 18th is the landing.
     for (let k = 1; k < STAIR_RISERS; k++) {
-      const xa = end * (halfDeck + (k - 1) * STAIR_TREAD)
-      const xb = end * (halfDeck + k * STAIR_TREAD)
+      const xa = end * (halfDeck + stairRiserU(k))
+      const xb = end * (halfDeck + stairRiserU(k + 1))
       const y = BANK_Y + rise - k * riser
       const lo = Math.min(xa, xb)
       const hi = Math.max(xa, xb)
@@ -1164,29 +1196,35 @@ export function buildConcreteGeometry(
         P.nosing,
       )
     }
-    // The bottom riser's face is the 23rd block's end; nothing else needed.
+    // The bottom riser's face is the last block's end; nothing else needed.
 
-    // Side walls: a sloped upstand riding 0.15 m over the nosing line, from
-    // the walkway to the deck, each side.
+    // Side walls: an upstand riding about 0.15 m over the nosing line, from
+    // the walkway to the deck, each side, following the landing: three sloped
+    // panels (top flight, landing, bottom flight).
     const foot = end * (halfDeck + STAIR_RUN)
-    const head = end * halfDeck
+    const profile = stairWallProfile(rise)
     for (const side of [1, -1] as const) {
       const zi = side * STAIR_CLEAR_HALF_WIDTH
       const zo = side * STAIR_OUTER_HALF_WIDTH
-      const yFoot = BANK_Y + STAIR_WALL_FOOT
-      const yHead = top + 0.12
-      for (const z of [zi, zo]) {
-        soup.quad([foot, BANK_Y, z], [head, BANK_Y, z], [head, yHead, z], [foot, yFoot, z], P.concrete)
+      for (let i = 0; i + 1 < profile.length; i++) {
+        const xa = end * (halfDeck + profile[i][0])
+        const xb = end * (halfDeck + profile[i + 1][0])
+        const ya = BANK_Y + profile[i][1]
+        const yb = BANK_Y + profile[i + 1][1]
+        for (const z of [zi, zo]) {
+          soup.quad([xb, BANK_Y, z], [xa, BANK_Y, z], [xa, ya, z], [xb, yb, z], P.concrete)
+        }
+        soup.quad([xb, yb, zi], [xb, yb, zo], [xa, ya, zo], [xa, ya, zi], P.concrete)
       }
-      soup.quad([foot, yFoot, zi], [foot, yFoot, zo], [head, yHead, zo], [head, yHead, zi], P.concrete)
+      const yFoot = BANK_Y + STAIR_WALL_FOOT
       soup.quad([foot, BANK_Y, zi], [foot, BANK_Y, zo], [foot, yFoot, zo], [foot, yFoot, zi], P.concrete)
     }
 
     // Level forecourt from the foot of the flight to the promenade.
     const f0 = end * (halfDeck + STAIR_RUN)
     const f1 = end * (halfDeck + APPROACH_LENGTH)
-    const n = 14
-    // Slabs about 0.6 m across, whatever the flight's width.
+    // Slabs about 0.6 m each way, whatever the forecourt's length and width.
+    const n = Math.max(2, Math.round(Math.abs(f1 - f0) / 0.6))
     const across = Math.max(5, Math.round((2 * STAIR_CLEAR_HALF_WIDTH) / 0.6))
     for (let i = 0; i < n; i++) {
       const xa = f0 + ((f1 - f0) * i) / n
@@ -1245,7 +1283,7 @@ export function buildConcreteGeometry(
   for (const x of LADDER_TIES_X) beam(x, 0.25, 0.3)
 
   /* --- swan-neck posts along the deck edge ------------------------------ */
-  addDeckPosts(painter, span, top, part, cut)
+  addDeckPosts(painter, span, top)
 
   /* --- the kiosk -------------------------------------------------------- */
   {
@@ -1270,10 +1308,9 @@ export function buildConcreteGeometry(
   return painter.build()
 }
 
-/** The white swan-neck posts of `part` along the deck edge. */
-function addDeckPosts(painter: Painter, span: number, top: number, part: BridgePart, cut: number): void {
+/** The white swan-neck posts along the deck edge. */
+function addDeckPosts(painter: Painter, span: number, top: number): void {
   for (const [x, side] of postStations(span)) {
-    if (!inPart(part, x, cut)) continue
     const z = side * deckRailZ(x, span)
     const y0 = top + 0.12
     // A white concrete fin: rises, then curls outward over the water.
@@ -1293,49 +1330,6 @@ function addDeckPosts(painter: Painter, span: number, top: number, part: BridgeP
       REFERENCE_PAINT.concrete,
     )
   }
-}
-
-/** Where each gate stands: post (x, z), boom pivot height, which way the boom points (local z sign), boom length. */
-export type GatePlacement = { x: number; z: number; pivotY: number; dir: 1 | -1; length: number }
-
-/** How far outside each joint the gates stand, local x. Navigation's gate band ends here. */
-export const GATE_OFFSET = 0.35
-
-/**
- * The two gates, local coordinates: one on each stub, `GATE_OFFSET` outside
- * the joint. The post stands just inside the rail line; the boom, lowered,
- * reaches across to just short of the far rail.
- */
-export function gatePlacements(dims: BridgeDims = resolveDims(), cut: number = DEFAULT_LIFT_CUT): GatePlacement[] {
-  const top = deckSurfaceY(dims.deckHeight)
-  return ([1, -1] as const).map((end) => {
-    const x = end * (cut + GATE_OFFSET)
-    const clear = deckClearHalfWidthAt(x, dims.span)
-    const side = end
-    return {
-      x,
-      z: side * (clear - 0.2),
-      pivotY: top + 0.95,
-      dir: (-side) as 1 | -1,
-      length: 2 * clear - 0.45,
-    }
-  })
-}
-
-/**
- * One boom, in its own frame: pivot at the origin, lying along -z, red and
- * white bands. The component instances it twice and swings it up about x.
- */
-export function buildGateArmGeometry(length: number): BufferGeometry {
-  const soup = new Soup()
-  const band = 0.5
-  for (let s = 0, k = 0; s < length; s += band, k++) {
-    const e = Math.min(length, s + band)
-    soupBox(soup, [-0.05, -0.05, -e], [0.05, 0.05, -s], k % 2 === 0 ? '#d4202a' : '#f4f1ea', false)
-  }
-  // The counterweight behind the pivot.
-  soupBox(soup, [-0.09, -0.09, 0], [0.09, 0.09, 0.45], '#3a3d40', false)
-  return soup.build()
 }
 
 /**
@@ -1370,11 +1364,7 @@ export function postStations(span: number = DEFAULT_SPAN): [number, 1 | -1][] {
  * Everything steel: the deck's tube rails, the stair handrails and their
  * posts, the cable fans and the two brown crown grilles. One draw call.
  */
-export function buildSteelGeometry(
-  dims: BridgeDims,
-  part: BridgePart = 'all',
-  cut: number = DEFAULT_LIFT_CUT,
-): BufferGeometry {
+export function buildSteelGeometry(dims: BridgeDims): BufferGeometry {
   const painter = createPainter()
   const P = REFERENCE_PAINT
   const span = dims.span
@@ -1382,12 +1372,9 @@ export function buildSteelGeometry(
   const top = deckSurfaceY(dims.deckHeight)
 
   /* --- deck rails: three tubes along the swan-neck posts ---------------- */
-  // 'all' draws each tube end to end, as it always was; the split parts cut
-  // it at the two joints (span: the middle run; fixed: the two stub runs).
   const x0 = -halfDeck + 0.1
   const x1 = halfDeck - 0.1
-  const runs: [number, number][] =
-    part === 'all' ? [[x0, x1]] : part === 'lift' ? [[-cut, cut]] : part === 'fixed' ? [[x0, -cut], [cut, x1]] : []
+  const runs: [number, number][] = [[x0, x1]]
   for (const side of [1, -1] as const) {
     for (const [h, r] of [
       [RAILING_HEIGHT, 0.03],
@@ -1408,41 +1395,32 @@ export function buildSteelGeometry(
     }
   }
 
-  if (part === 'lift') return painter.build()
-  if (part === 'cables') {
-    for (const side of [1, -1] as const) {
-      const hub = cableHub(dims, side)
-      for (const x of cableAnchorXs(span)) {
-        if (Math.abs(x) >= cut) continue
-        painter.add(strut(hub, cableAnchor(dims, x, side), 0.014, 3), P.steel)
-      }
-    }
-    return painter.build()
-  }
-
   /* --- stair handrails ------------------------------------------------- */
   for (const end of [1, -1] as const) {
     for (const side of [1, -1] as const) {
       const z = side * (STAIR_CLEAR_HALF_WIDTH + STAIR_WALL / 2)
       const foot = end * (halfDeck + STAIR_RUN)
-      const head = end * halfDeck
-      const wallTop = (x: number) => {
-        const u = Math.abs(x) - halfDeck
-        const foot = BANK_Y + STAIR_WALL_FOOT
-        return foot + ((top + 0.12 - foot) * (STAIR_RUN - u)) / STAIR_RUN
-      }
+      const rise = top - BANK_Y
+      const wallTop = (x: number) => BANK_Y + stairWallTopAt(Math.abs(x) - halfDeck, rise)
+      // The rails follow the wall: down the top flight, across the landing,
+      // down the bottom flight.
+      const bends = stairWallProfile(rise).map(([u]) => end * (halfDeck + u))
       for (const [h, r] of [
         [0.95, 0.03],
         [0.62, 0.018],
         [0.3, 0.018],
       ] as const) {
-        const a = new Vector3(foot, wallTop(foot) + h, z)
-        const b = new Vector3(head, wallTop(head) + h, z)
-        painter.add(strut(a, b, r, 6), P.steel)
+        const pts = bends.map((x) => new Vector3(x, wallTop(x) + h, z))
+        painter.add(sweepTube(pts, pts.map(() => r), 6, true), P.steel)
       }
-      const posts = 6
-      for (let i = 0; i <= posts; i++) {
-        const x = foot + ((head - foot) * i) / posts
+      // Posts about every 1.5 m along each panel, and one at every bend.
+      const postXs: number[] = []
+      for (let i = 0; i + 1 < bends.length; i++) {
+        const n = Math.max(1, Math.round(Math.abs(bends[i + 1] - bends[i]) / 1.5))
+        for (let j = 0; j < n; j++) postXs.push(bends[i] + ((bends[i + 1] - bends[i]) * j) / n)
+      }
+      postXs.push(foot)
+      for (const x of postXs) {
         const y = wallTop(x)
         painter.add(strut(new Vector3(x, y, z), new Vector3(x, y + 0.95, z), 0.022, 5), P.steel)
       }
@@ -1456,8 +1434,6 @@ export function buildSteelGeometry(
   for (const side of [1, -1] as const) {
     const hub = cableHub(dims, side)
     for (const x of cableAnchorXs(span)) {
-      // The span's own cables are the 'cables' part (stretched as it rises).
-      if (part === 'fixed' && Math.abs(x) < cut) continue
       painter.add(strut(hub, cableAnchor(dims, x, side), 0.014, 3), P.steel)
     }
     // The hub itself: a steel collar.
@@ -1514,11 +1490,7 @@ export function buildSteelGeometry(
  * and `aStrip` (which strip), for a colour-chasing shader. Not vertex
  * coloured: the colour is computed every frame on the GPU.
  */
-export function buildLedGeometry(
-  dims: BridgeDims,
-  part: BridgePart = 'all',
-  cut: number = DEFAULT_LIFT_CUT,
-): BufferGeometry {
+export function buildLedGeometry(dims: BridgeDims): BufferGeometry {
   const positions: number[] = []
   const runs: number[] = []
   const strips: number[] = []
@@ -1548,7 +1520,6 @@ export function buildLedGeometry(
   // arch reads as traced from any side.
   const stations = archStations(96)
   for (const side of [1, -1] as const) {
-    if (part !== 'all' && part !== 'fixed') break
     const n = archPlaneNormal(dims, side)
     const centres = stations.map((t) => archPoint(dims, t, side))
     // tangent x normal is continuous along the arch; pick the sign once, at
@@ -1572,9 +1543,8 @@ export function buildLedGeometry(
     }
   }
 
-  // Under the fascia, both sides.
-  // `aRun` is the station's place along the whole fascia, so the span's
-  // strip and the stubs' strips are one continuous colour run when down.
+  // Under the fascia, both sides. `aRun` is the station's place along the
+  // whole fascia.
   const span = dims.span
   const halfDeck = deckLength(span) / 2
   const top = deckSurfaceY(dims.deckHeight)
@@ -1582,8 +1552,10 @@ export function buildLedGeometry(
   const up = new Vector3(0, 0.05, 0)
   for (const side of [1, -1] as const) {
     const strip = side > 0 ? 2 : 3
-    for (const { xa, xb } of deckSegments(span, cut)) {
-      if (!inPart(part, (xa + xb) / 2, cut)) continue
+    const xs = deckStations(span)
+    for (let i = 0; i < xs.length - 1; i++) {
+      const xa = xs[i]
+      const xb = xs[i + 1]
       const pa = new Vector3(xa, y, side * (deckOuterHalfWidthAt(xa, span) + 0.012))
       const pb = new Vector3(xb, y, side * (deckOuterHalfWidthAt(xb, span) + 0.012))
       const ra = (xa + halfDeck) / (2 * halfDeck)
@@ -1609,19 +1581,14 @@ export function buildLedGeometry(
  * Lamp lenses: the crown floodlights, a warm lamp on every fourth rail post,
  * the kiosk's lit window. Vertex coloured, drawn unlit.
  */
-export function buildGlowGeometry(
-  dims: BridgeDims,
-  part: BridgePart = 'all',
-  cut: number = DEFAULT_LIFT_CUT,
-): BufferGeometry {
+export function buildGlowGeometry(dims: BridgeDims): BufferGeometry {
   const painter = createPainter()
   const span = dims.span
   const top = deckSurfaceY(dims.deckHeight)
-  const fixedParts = part === 'all' || part === 'fixed'
-  for (const [xa, xb] of fixedParts ? [
+  for (const [xa, xb] of [
     [LADDER_RUNGS_X[0], LADDER_RUNGS_X[1]],
     [LADDER_RUNGS_X[1], LADDER_RUNGS_X[2]],
-  ] as const : []) {
+  ] as const) {
     const xm = (xa + xb) / 2
     const y = BANK_Y + archHeightAt(archStationAt(xm, span), dims.archRise)
     for (const z of [-0.45, 0.45]) {
@@ -1634,7 +1601,6 @@ export function buildGlowGeometry(
       const p = posts[k]
       if (!p) continue
       const [x, side] = p
-      if (!inPart(part, x, cut)) continue
       painter.add(
         new BoxGeometry(0.1, 0.06, 0.06),
         LIGHT_WARM,
@@ -1642,7 +1608,6 @@ export function buildGlowGeometry(
       )
     }
   }
-  if (!fixedParts) return painter.build()
   const { x0, x1, z0, z1 } = KIOSK
   painter.add(
     new BoxGeometry(Math.abs(x1 - x0) - 0.9, 0.85, 0.02),
@@ -1663,11 +1628,7 @@ export const SIGN_HALF_LENGTH = 7.4
 /** Share of the atlas width the kiosk board uses (it is 7:1, the fascia 28:1). */
 export const KIOSK_SIGN_U = 0.26
 
-export function buildSignGeometry(
-  dims: BridgeDims,
-  part: BridgePart = 'all',
-  cut: number = DEFAULT_LIFT_CUT,
-): BufferGeometry {
+export function buildSignGeometry(dims: BridgeDims): BufferGeometry {
   const positions: number[] = []
   const uvs: number[] = []
   const normals: number[] = []
@@ -1683,7 +1644,6 @@ export function buildSignGeometry(
       // Seen from outside on +z the text runs toward +x; on -z, toward -x.
       const xa = side * (-SIGN_HALF_LENGTH + 2 * SIGN_HALF_LENGTH * fa)
       const xb = side * (-SIGN_HALF_LENGTH + 2 * SIGN_HALF_LENGTH * fb)
-      if (!inPart(part, (xa + xb) / 2, cut)) continue
       const za = side * (deckOuterHalfWidthAt(xa, span) + 0.01)
       const zb = side * (deckOuterHalfWidthAt(xb, span) + 0.01)
       const quad: [number, number, number, number, number][] = [
@@ -1702,7 +1662,7 @@ export function buildSignGeometry(
     }
   }
   // Kiosk board on its walkway face (-z), reading toward +x from outside.
-  if (part === 'all' || part === 'fixed') {
+  {
     const { x0, x1, z0, z1, height } = KIOSK
     const zf = Math.min(z0, z1) - 0.27
     const lo = Math.min(x0, x1) - 0.2

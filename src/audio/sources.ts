@@ -72,6 +72,8 @@ export type SourceId =
   | 'footstep_pontoon'
   | 'footstep_matting'
   | 'footstep_bridge'
+  | 'footstep_water'
+  | 'footstep_deck'
   | 'firework_crack'
   | 'firework_boom'
 
@@ -113,6 +115,26 @@ export const FOOTSTEP_BY_SURFACE: Readonly<Record<Surface, SourceId>> = {
   pontoon: 'footstep_pontoon',
   matting: 'footstep_matting',
   bridge: 'footstep_bridge',
+}
+
+/**
+ * What a FOOT can sound like, which is a little more than what the ground is
+ * made of. `Surface` is the movement vocabulary — walking speed, slope cost and
+ * the terrain coefficients are keyed off it — and two things only matter to the
+ * ear, so they live here and not there:
+ *
+ *   water    wading in the beach's shallows: water round the shin, not a step on sand
+ *   deck     walking about a boat you are riding: timber on a hull, not the
+ *            grass or sand the map says is under the water there
+ *
+ * `site.footstepSurfaceAt` is the probe that can name them.
+ */
+export type StepSurface = Surface | 'water' | 'deck'
+
+export const FOOTSTEP_BY_STEP_SURFACE: Readonly<Record<StepSurface, SourceId>> = {
+  ...FOOTSTEP_BY_SURFACE,
+  water: 'footstep_water',
+  deck: 'footstep_deck',
 }
 
 export interface SourceDef {
@@ -166,7 +188,7 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'ambience',
     gain: 0.34,
     global: true,
-    note: 'SYNTHESISED. The air of the place, under everything. Its level is trimmed by zone (see zones.ts): quiet under the canopy where the leaves take over, up on the bridge where you are out over open water.',
+    note: 'SYNTHESISED. The air of the place, under everything. Its level is trimmed by zone (see zones.ts): quiet under the canopy where the leaves take over, up on the bridge where you are out over open water. Since 2026-12-25 the whole bed sits 10 dB lower and lifts by up to 4 dB only near the sea (shore.windTrim), so in the middle of the ground it is a faint background.',
   },
 
   // ---- Positioned sources --------------------------------------------------
@@ -191,23 +213,35 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     id: 'sea_waves',
     url: null,
     placeholder: 'sea_wash',
-    near: 12,
-    far: 110,
+    /*
+     * PROXIMITY, NOT A BED (2026-12-25, "ocean sound some reduce, in the
+     * centre and all; when go nearer, increase"). ONE voice, stood on the
+     * nearest point of the sea's waterline and moved as you walk (shore.ts),
+     * so this row IS the curve of level against metres from the edge: full
+     * inside 8 m, -6 dB per doubling after that, silent by 60 m -- which is
+     * short of the rain tree (59 m) and the middle of the ground (77 m). It
+     * used to be a dozen voices reaching 110 m that summed to a wash under
+     * everything; at the sea wall this is ~6 dB under what they summed to.
+     */
+    near: 8,
+    far: 60,
     loop: true,
     bus: 'ambience',
-    gain: 0.55,
-    note: 'PLACEHOLDER (sea_wash). The open backwater, which has fetch enough to wash rather than lap. Emitted every 18 m along the real water edge, never as one point source.',
+    gain: 0.44,
+    note: 'PLACEHOLDER (sea_wash). The sea and the open backwater. One voice on the nearest point of the waterline (shore.ts), so it is loud on the sea wall and the beach, pans from the water side, and fades out inland. Out on the water it stands on the listener.',
   },
   water_lap: {
     id: 'water_lap',
     url: null,
     placeholder: 'water_lap',
-    near: 7,
-    far: 62,
+    // Near the water's edge only: one voice on the nearest canal bank
+    // (shore.ts), full inside 4 m, faint by 25 m, gone by 40 m.
+    near: 4,
+    far: 40,
     loop: true,
     bus: 'ambience',
-    gain: 0.6,
-    note: 'SYNTHESISED. The 26 m channel under the bridge: enclosed water that slaps a bank rather than breaking. Emitted along the channel edge every 18 m.',
+    gain: 0.45,
+    note: 'SYNTHESISED. The 26 m channel under the bridge: enclosed water that slaps a bank rather than breaking. One voice on the nearest point of the canal bank (shore.ts), so it is heard at the edge and not across the ground.',
   },
   flag_flutter: {
     id: 'flag_flutter',
@@ -552,7 +586,7 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'sfx',
     gain: 0.62,
     maxVoices: 6,
-    note: 'SYNTHESISED. The jetty planks, suspended over water: a struck object with pitch.',
+    note: 'SYNTHESISED. The jetty planks, suspended over water: a hollow, damped knock (filtered noise, no pitched ring).',
   },
   footstep_pontoon: {
     id: 'footstep_pontoon',
@@ -590,7 +624,31 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bus: 'sfx',
     gain: 0.7,
     maxVoices: 6,
-    note: 'SYNTHESISED. The arch bridge deck — a hollow box over the channel, which answers every step. Carries further than any other footstep because the deck radiates it.',
+    note: 'SYNTHESISED. The arch bridge deck and its stairs — a firm tap with a deep, dull hollow under it. Carries further than any other footstep because the deck radiates it.',
+  },
+  footstep_water: {
+    id: 'footstep_water',
+    url: null,
+    placeholder: 'step_water',
+    near: 1.5,
+    far: 16,
+    loop: false,
+    bus: 'sfx',
+    gain: 0.5,
+    maxVoices: 6,
+    note: "SYNTHESISED. Wading in the beach's shallows: a plunge, a spray and a slosh, all shaped noise.",
+  },
+  footstep_deck: {
+    id: 'footstep_deck',
+    url: null,
+    placeholder: 'step_deck',
+    near: 1.5,
+    far: 18,
+    loop: false,
+    bus: 'sfx',
+    gain: 0.58,
+    maxVoices: 6,
+    note: 'SYNTHESISED. Walking about a boat being ridden: timber laid on a hull, a damped knock.',
   },
   firework_crack: {
     id: 'firework_crack',

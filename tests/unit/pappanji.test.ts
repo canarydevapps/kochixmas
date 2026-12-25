@@ -37,7 +37,7 @@ import {
   LEGACY_EFFIGY_HEIGHT,
 } from '../../src/world/pappanji/burn'
 import { BRIDGE, RAIN_TREE } from '../../src/world/marine/composition'
-import { OPENING_CAMERA_POSITION, OPENING_CAMERA_TARGET } from '../../src/world/openingView'
+import { OPENING_CAMERA_POSITION, OPENING_CAMERA_TARGET, OPENING_FACING_GROUND } from '../../src/world/openingView'
 import { CANOPY_RADIUS, CANOPY_RIM_Y, TREE_HEIGHT } from '../../src/world/raintree/crown'
 import { DECK_WORLD_Y, RAILING_HEIGHT } from '../../src/world/marine/bridge/bridgeGeometry'
 import {
@@ -145,11 +145,12 @@ describe('it towers over the bridge railings', () => {
   const hatTopY = mountY + EFFIGY_HEIGHT
 
   it('clears the railing by thirty metres', () => {
-    // Deck 4.5 m above the promenade (30 risers) plus the 1.05 m handrail.
-    expect(railTopY).toBeCloseTo(5.55, 2)
-    // 26.1 m since the bridge deck was raised 0.9 m for a boat opening (it was
-    // ~27 over the researched 3.6 m deck and 28+ over the old flush one).
-    expect(hatTopY - railTopY).toBeGreaterThan(25)
+    // Deck 6.475 m above the promenade (37 risers, raised and fixed so the
+    // trip boats pass under) plus the 1.05 m handrail.
+    expect(railTopY).toBeCloseTo(7.525, 2)
+    // 24.1 m since the deck was raised for the boats (26.1 over the 4.5 m
+    // deck, ~27 over the researched 3.6 m one, 28+ over the old flush one).
+    expect(hatTopY - railTopY).toBeGreaterThan(24)
   })
 
   it('clears it by more than twice what the old figure did', () => {
@@ -507,9 +508,9 @@ describe('he faces the opening camera', () => {
     // model faces -z at yaw 0, so rotate that forward vector and check it.
     const forward = new Vector3(0, 0, -1).applyAxisAngle(new Vector3(0, 1, 0), PAPPANJI_FACING)
     const toCamera = new Vector3(
-      OPENING_CAMERA_POSITION[0] - PAPPANJI_ISLAND_MOUNT[0],
+      OPENING_FACING_GROUND[0] - PAPPANJI_ISLAND_MOUNT[0],
       0,
-      OPENING_CAMERA_POSITION[2] - PAPPANJI_ISLAND_MOUNT[2],
+      OPENING_FACING_GROUND[1] - PAPPANJI_ISLAND_MOUNT[2],
     ).normalize()
     const off = Math.acos(Math.min(1, forward.dot(toCamera)))
     // Within the soil turn of the camera line, and no further: 0.42 rad toward

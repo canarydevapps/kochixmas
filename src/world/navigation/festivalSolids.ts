@@ -57,7 +57,6 @@ import {
   railPolylines,
   resolveDims,
 } from '../marine/bridge/bridgeGeometry'
-import { LIFT_HALF_LENGTH, bridgeGateClosedNow, bridgeLiftNow } from '../marine/bridge/bridgeLift'
 import {
   overlookDeckHeightAt,
   overlookPavedRuns,
@@ -135,6 +134,7 @@ import { activitySolids } from '../activities/sites'
 import { photoSpotSolids } from '../photospots/sites'
 import { santaDisplaySolids } from '../santa/site'
 import { kochiSignSolids } from '../kochisign/site'
+import { flashTowerSolids } from '../flashtower/site'
 import { LANTERN_STAND } from '../lanterns/config'
 import { FENCE_REACH, fenceSolids } from '../fence/plan'
 import { backdropTownSolids } from '../city/backdropTownPlan'
@@ -361,15 +361,16 @@ export const PLAY_BOUNDS = {
 /* -------------------------------------------------------------- bridge --- */
 
 /**
- * The Rainbow Bridge, as navigation sees it: ONE STRAIGHT FLIGHT OF 24 STEPS
- * up from the promenade at each end, a wide lens-shaped deck 3.6 m above the
- * walkway over the canal, and a level paved forecourt between the foot of
+ * The Rainbow Bridge, as navigation sees it: a STAIR OF 37 STEPS WITH A
+ * LANDING HALFWAY up from the promenade at each end, a wide lens-shaped deck
+ * 6.475 m above the walkway over the canal (fixed, high enough for every
+ * trip boat to pass under: `RAINBOW_BRIDGE_CLEARANCE`), and a level paved forecourt between the foot of
  * each flight and the promenade. See `marine/bridge/bridgeGeometry` for the
  * real bridge's measurements and where each came from.
  *
  * THE DECK IS NO LONGER FLUSH. It used to be pinned level with the promenade;
- * the real bridge is climbed, and so is this one. `deckY` is 3.6 m, every
- * riser 0.15 m (under the body's 0.20 m step-down limit, so walking down the
+ * the real bridge is climbed, and so is this one. `deckY` is 6.475 m, every
+ * riser 0.175 m (under the body's 0.20 m step-down limit, so walking down the
  * flight never leaves the ground), and the walking surface is published as
  * exact treads by `bridgeHeightAt` below, not as a ramp.
  *
@@ -388,14 +389,15 @@ export const BRIDGE_NAV = {
   /** Deck centre in world metres — `composition.BRIDGE`, on the walkway path. */
   x: BRIDGE[0],
   z: BRIDGE[1],
-  /** Walking surface on the deck, WORLD y: 3.6 m, 24 risers of 0.15. */
+  /** Walking surface on the deck, WORLD y: 6.475 m, 37 risers of 0.175. */
   deckY: DECK_WORLD_Y,
   /** Half the clear width of the flights (and of the corridor), along world x. */
   halfWidth: STAIR_CLEAR_HALF_WIDTH,
   /** Half the deck plate's length, along world z. Span plus both bank seats. */
   halfLength: deckLength(DEFAULT_SPAN) / 2,
   /**
-   * Each approach, from the deck end: the 6.44 m flight, then the level
+   * Each approach, from the deck end: the 10.65 m stair (two flights and a
+   * landing), then the level
    * forecourt, 12 m in all — the figure `composition.ts` reserves when it
    * stops paving the promenade.
    */
@@ -422,12 +424,9 @@ function bridgeToWorld(lx: number, lz: number): Vec2 {
 
 const BRIDGE_DIMS = resolveDims()
 
-/** Depth of the gate band past each end of the lifting span, metres: to just past the boom posts. */
-export const GATE_BAND = 0.45
-
 /**
  * Walking height on the bridge, WORLD y, or `null` where the bridge is not
- * underfoot: the deck (4.5), the 29 treads of each flight, and 0 on the level
+ * underfoot: the deck (6.475), the 36 treads of each stair (one the landing), and 0 on the level
  * forecourts. Lateral limits are the rail lines, so a rail stands on the
  * surface it guards and the camera's table plants it at the right height.
  *
@@ -452,18 +451,7 @@ export function bridgeHeightAt(x: number, z: number): number | null {
     // platform), but its contract is still asked, so it can add some back.
     return overlookDeckHeightAt(BRIDGE_NAV, x, z)
   }
-  /*
-   * THE LIFTING SPAN (`marine/bridge/bridgeLift.ts`). The middle of the deck
-   * rises while a trip boat passes under: on it, the floor is wherever the
-   * span is. While its gates are closed, a thin band on each stub just
-   * outside the span answers null, so it is a wall: walkers are held back on
-   * the stubs, and anybody caught on the span rides it and walks off once it
-   * is down. With no clock installed (node, the tests) the span is down and
-   * the gates open, so this is the plain deck.
-   */
-  const reach = Math.abs(along)
-  if (reach <= LIFT_HALF_LENGTH) return local - BANK_Y + bridgeLiftNow()
-  if (reach <= LIFT_HALF_LENGTH + GATE_BAND && bridgeGateClosedNow()) return null
+  // The deck is FIXED (no lifting span): high enough for every trip boat.
   return local - BANK_Y
 }
 
@@ -534,7 +522,22 @@ function bridgeSolids(out: Solid[]): void {
     for (let i = 0; i + 1 < kept.length; i += 1) {
       const a = bridgeToWorld(kept[i][0], kept[i][1])
       const b = bridgeToWorld(kept[i + 1][0], kept[i + 1][1])
-      pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.1)
+      /*
+       * THE STAIR WALLS are published WHOLE, deck end to foot, not chopped to
+       * MAX_RUN. The flight's side wall is solid concrete from the walkway up
+       * to its handrail, and the camera's table (`avatar/camera/worldObstacles`)
+       * bands a run from the LOWEST floor along it to the highest plus the
+       * rail: one run per flight therefore reaches from the promenade (0 at
+       * the foot) to over the deck rail -- the whole wall. Chopped, the upper
+       * half's band started at the landing (3.3 m) and a lens swung in from
+       * the promenade beside the 6.5 m stair passed UNDER it, through the
+       * stair, and was then lifted by the floor clamp into the handrail. The
+       * run is straight and axis-aligned, so its broadphase box stays tight.
+       */
+      const stairWall =
+        Math.min(Math.abs(kept[i][0]), Math.abs(kept[i + 1][0])) >= BRIDGE_NAV.halfLength - 1e-6
+      if (stairWall) out.push({ kind: 'capsule', tag: 'railing', ax: a[0], az: a[1], bx: b[0], bz: b[1], r: 0.1 })
+      else pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.1)
     }
   }
   // The four arch legs where they come down to the walkway, and their footings.
@@ -920,20 +923,25 @@ function equipmentSolids(out: Solid[], piece: EquipmentPiece): void {
       pieceBox(out, 'equipment', piece, -piece.size - 0.3, -0.35, piece.size + 0.3, 0.35)
       break
     case 'roundabout': {
+      // The spinning deck is 2.2 m in radius (PlayEquipment buildRoundaboutUnit),
+      // 0.44 m up: a body must not stand in it. `size / 2` was 1.25 m, which
+      // let a walker stand a metre inside the deck's rim.
       const world = veliToWorld(piece.x, piece.z)
-      out.push({ kind: 'circle', tag: 'equipment', x: world[0], z: world[1], r: piece.size / 2 + 0.1 })
+      out.push({ kind: 'circle', tag: 'equipment', x: world[0], z: world[1], r: 2.25 })
       break
     }
     case 'climber':
       pieceBox(out, 'equipment', piece, -piece.size * 0.9, -piece.size * 0.7, piece.size * 0.9, piece.size * 0.7)
       break
     case 'rockers': {
-      // One little cut-out horse per bay, 1.3 m apart along the local x axis.
+      // One little cut-out horse per bay, 2.5 m apart along the local x axis
+      // (PlayEquipment buildRockerBases; it was 1.3 here, so the outer
+      // horses stood outside their own colliders).
       const cos = Math.cos(piece.yaw)
       const sin = Math.sin(piece.yaw)
-      const half = ((piece.bays - 1) * 1.3) / 2
+      const half = ((piece.bays - 1) * 2.5) / 2
       for (let i = 0; i < piece.bays; i += 1) {
-        const lx = -half + i * 1.3
+        const lx = -half + i * 2.5
         const world = veliToWorld(piece.x + lx * cos, piece.z - lx * sin)
         out.push({ kind: 'circle', tag: 'equipment', x: world[0], z: world[1], r: 0.55 })
       }
@@ -1437,6 +1445,10 @@ export function buildFestivalSolids(): Solid[] {
   /* --- the I ❤ KOCHI sign on the bridge's Tree Side plaza (src/world/kochisign) - */
   // One box round the KOCHI row; the top row stands on it.
   for (const solid of kochiSignSolids()) out.push(solid)
+
+  /* --- the Flash Tower drop ride in I14 (src/world/flashtower) -------- */
+  // Its lattice, the gate rail in front of the seats, the platform's railings and the stair's sides.
+  for (const solid of flashTowerSolids()) out.push(solid)
 
   /* --- the backdrop town west of Tree Side's fence (city/backdropTownPlan) - */
   for (const solid of backdropTownSolids()) out.push(solid)
