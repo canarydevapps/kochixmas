@@ -6,6 +6,7 @@ import { appearanceOf, type AvatarPreset } from '../player/avatarPresets'
 import AvatarRig from '../world/avatar/AvatarRig'
 import { rowAt, type Avatar } from '../world/people/assets'
 import { PeopleCrowd } from '../world/people/PeopleCrowd'
+import { portraitFor } from '../world/people/portraitCache'
 import { cloneAtlas, excerptAvatar } from '../world/people/portraits'
 import { usePeople, usePortraits, useWorldDrawn } from '../world/people/usePeople'
 
@@ -183,8 +184,21 @@ export function PersonPortrait({
   className?: string
 }) {
   const portraits = usePortraits()
-  const url = portraits === null || portraits === 'failed' ? undefined : portraits.get(preset.person)
-  if (url === undefined) return <AvatarSwatch preset={preset} className={className} />
+  const url = portraitFor(portraits, preset.id)
+  if (url === undefined) {
+    // No picture COMING (no WebGL2, figures failed): the code-built stand-in,
+    // which is what this visitor is drawn as in the world in that case.
+    if (portraits === 'failed') return <AvatarSwatch preset={preset} className={className} />
+    // Still being drawn (first visit only: later visits show the kept picture
+    // on the first paint). A neutral shimmer, never a made-up face that reads
+    // as somebody else.
+    return (
+      <span
+        aria-hidden="true"
+        className={`relative block shrink-0 overflow-hidden rounded-full border border-white/20 bg-white/10 motion-safe:animate-pulse ${className}`}
+      />
+    )
+  }
 
   return (
     <span

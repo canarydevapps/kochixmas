@@ -10,7 +10,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { loadPeople, type People } from './assets'
-import { afterWorldFrame, loadPortraits, type Portraits } from './portraits'
+import { afterWorldFrame, keptPortraits, loadPortraits, type Portraits } from './portraits'
 
 /** Still loading, loaded, or not coming. */
 export type Loaded<T> = T | null | 'failed'
@@ -20,8 +20,9 @@ export type Loaded<T> = T | null | 'failed'
  * first subscriber, not at import: nothing here costs anything on a page that
  * never shows a person.
  */
-function resource<T>(load: () => Promise<T>) {
-  let value: Loaded<T> = null
+function resource<T>(load: () => Promise<T>, initial: () => T | null = () => null) {
+  let value: Loaded<T> | undefined
+  const read = (): Loaded<T> => (value ??= initial())
   let started = false
   const listeners = new Set<() => void>()
   const settle = (next: Loaded<T>) => {
@@ -33,18 +34,28 @@ function resource<T>(load: () => Promise<T>) {
       listeners.add(listener)
       if (!started) {
         started = true
-        load().then(settle, () => settle('failed'))
+        // A failure keeps what `initial` already had, rather than throwing a
+        // face that is on screen away.
+        load().then(settle, () => settle(read() ?? 'failed'))
       }
       return () => {
         listeners.delete(listener)
       }
     },
-    read: (): Loaded<T> => value,
+    read,
   }
 }
 
 const people = resource<People>(loadPeople)
-const portraits = resource<Portraits>(loadPortraits)
+/*
+ * Seeded with the pictures kept from an earlier visit (portraitCache.ts), so a
+ * returning visitor's own face is on the welcome card on the first paint, not
+ * after the world's first frame. Empty kept set -> null, i.e. "still loading".
+ */
+const portraits = resource<Portraits>(loadPortraits, () => {
+  const kept = keptPortraits()
+  return kept.size > 0 ? kept : null
+})
 const worldFrame = resource<true>(() => afterWorldFrame().then(() => true as const))
 
 /** The loaded figures; null while loading; 'failed' if they will not arrive. */

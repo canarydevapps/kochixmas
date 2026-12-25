@@ -14,6 +14,7 @@ import { useKochiHour } from '../hooks/useDaylight'
 import type { SpatialAudioApi } from '../audio/useSpatialAudio'
 import Crowd from './Crowd'
 import NightGrade from './grade'
+import StagedMount from './loading/StagedMount'
 import StaticShadows from './grade/StaticShadows'
 // For its side effect, and before anything can compile a shader: see the file.
 import './grade/lightCulling'
@@ -22,13 +23,22 @@ import { Backwaters } from './marine/water'
 import { Island } from './marine/island'
 import Walkway from './marine/walkway'
 import RainbowBridge from './marine/bridge'
+import ThoppumpadyBridge from './bridges/thoppumpady'
 import BridgeOverlook from './marine/overlook'
 import BoundaryFence from './fence/BoundaryFence'
 import LighthousePlot from './lighthouse/LighthousePlot'
+import Beach from './beach'
 import GiantWheelPlot from './giantwheel/GiantWheelPlot'
+import ColumbusPlot from './columbus/ColumbusPlot'
+import SantaSleigh from './santa/SantaSleigh'
+import KochiSign from './kochisign/KochiSign'
 import { Boats } from './marine/boats'
 import JettyPier, { inJettyFootprint } from './marine/jetty'
 import WaterMetroTerminal, { inWaterMetroFootprint } from './marine/watermetro'
+import Breakwater from './marine/breakwater'
+import FishPen from './marine/fishpen'
+import BankRail from './marine/bankrail'
+import BoatTrips, { remoteGroundHeight, withBoatRides } from './marine/trips'
 import { waterHeightAt } from './marine/water'
 import {
   TREE, RAIN_TREE, WALKWAY, BRIDGE, CHANNEL, OPEN_WATER, BOAT_LANES, LANE_HALF_WIDTH, CRUISE_LANE,
@@ -60,6 +70,8 @@ import StarLanterns from './festive/StarLanterns'
 import { Stage, ledMessageAt, programmeAt } from './stage'
 import { VeliDj, useDjBeatClock } from './veli/dj'
 import VeliPark from './veli/park'
+import { STAGE, rigToVeli } from './veli/dj/danceZone'
+import { veliToWorld } from './veli/frame'
 import type { AvatarAnimState } from './avatar/animations'
 import type { AvatarAppearance } from './avatar/AvatarRig'
 import type { Daylight } from './daylight'
@@ -216,10 +228,38 @@ const WIRE_STATE: Record<AvatarAnimState, PlayerState> = {
  * ground the collision solver agrees you can stand on, rather than trusting a
  * hand-picked pair of numbers to stay clear as the layout moves.
  */
-const SPAWN: [number, number, number] = (() => {
+/*
+ * Worked out on first use, not at import: `safeSpawn` builds the whole
+ * collision world, MEASURED at 0.5-1.9 s, and at import time that ran before
+ * the lobby could paint anything. Now it is built while the world mounts.
+ */
+let spawnPoint: [number, number, number] | null = null
+const spawn = (): [number, number, number] => (spawnPoint ??= (() => {
+  // `?spawn=dj` (or `?spawn=dj-back`): start at the big stage's barrier, or
+  // behind its video wall, to check the show and the PA without a long walk.
+  const wanted = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('spawn')
+  if (wanted === 'dj' || wanted === 'dj-back') {
+    const [vx, vz] = wanted === 'dj' ? rigToVeli(STAGE.barrierForward + 4, 0) : rigToVeli(STAGE.deckBack - 14, 0)
+    const [x, z] = safeSpawn(...veliToWorld(vx, vz))
+    return [x, 0, z]
+  }
+  // `?spawn=x,z[,headingDeg]` (dev only): stand at an exact world spot, for
+  // checking one bank or corner without the walk.
+  const at = import.meta.env.DEV && wanted ? wanted.split(',').map(Number) : null
+  if (at && at.length >= 2 && at.every(Number.isFinite)) {
+    const [x, z] = safeSpawn(at[0], at[1])
+    return [x, 0, z]
+  }
   // The TRUNK, not the frame anchor: the tree moved west and the spawn with it.
   const [x, z] = safeSpawn(RAIN_TREE[0], RAIN_TREE[1] + 44)
   return [x, 0, z]
+})())
+
+/** `?spawn=x,z,headingDeg`'s heading, radians; 0 (north) otherwise. */
+const SPAWN_HEADING: number = (() => {
+  if (typeof window === 'undefined' || !import.meta.env.DEV) return 0
+  const at = (new URLSearchParams(window.location.search).get('spawn') ?? '').split(',').map(Number)
+  return at.length >= 3 && Number.isFinite(at[2]) ? (at[2] * Math.PI) / 180 : 0
 })()
 
 /** Puts the camera back where the orbit view expects it after a walkabout. */
@@ -329,6 +369,19 @@ function LiveSocialLayer(props: Omit<ComponentProps<typeof SocialLayer>, 'second
  * Memoised: App re-renders every second for the HUD countdown, and every prop
  * here is kept stable across that tick (see App), so the world skips it.
  */
+/*
+ * Mounted in the FIRST commit; everything else follows a part per frame while
+ * the driver compiles what is already in (loading/StagedMount.tsx). The frame
+ * owner and the camera rig, plus EVERY component that carries a light: three
+ * keys lit shaders on the light count, so a light mounted later would throw
+ * away the programs compiled before it. Adding a light to another component?
+ * Add that component here (a dev build warns when one is missing).
+ */
+const UPFRONT: readonly unknown[] = [
+  AudioListenerRig, NightGrade, StaticShadows, ThirdPersonController,
+  RainTree, LivePappanji, LiveStage, VeliDj, IslandLightsMemo, RainbowBridge, Fireworks,
+]
+
 export default memo(Scene)
 
 function Scene({
@@ -356,7 +409,11 @@ function Scene({
    * The solid world. ~150 ms to build, once, lazily -- so it is created here
    * during world load rather than being paid for inside the first frame.
    */
-  const nav = useMemo(() => getPlayerNav(), [])
+  // Wrapped so the player can ride the trip boats (`marine/trips/ride.ts`).
+  // Only once the player is in: built in the lobby's first commit it held up
+  // the shader compile behind it (loading/StagedMount.tsx). Parts that need the
+  // solids during the build (star hunt, greetings) still build them there.
+  const nav = useMemo(() => (inWorld ? withBoatRides(getPlayerNav()) : null), [inWorld])
 
   /*
    * Hand the PA the SAME beat clock the rig's lights run on. Without this the
@@ -386,7 +443,7 @@ function Scene({
   ]
 
   return (
-    <>
+    <StagedMount upfront={UPFRONT}>
       <AudioListenerRig audio={audio} />
 
       <color attach="background" args={[daylight.skyColor]} />
@@ -553,7 +610,7 @@ function Scene({
         */}
         <LiveStage night={night} />
 
-        <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={() => 0} />
+        <RemotePlayers room={room} blockedIds={blockedIds} groundHeight={remoteGroundHeight} />
 
         {/*
           Emotes, name tags, the shared midnight count and the lantern release.
@@ -712,6 +769,14 @@ function Scene({
         transform; see marine/watermetro/waterMetroSite.ts.
       */}
       <WaterMetroTerminal night={night} waterHeightAt={waterHeightAt} />
+      {/* Concrete tetrapods along the sea wall: one InstancedMesh, one draw call. */}
+      <Breakwater />
+      {/* The beach's boat landing, the yacht trip and the Board / Get off prompts. Two draw calls. */}
+      <BoatTrips night={night} />
+      {/* Fish pen round the Pappanji's island: fence, net and swimming fish. 4 draw calls. */}
+      <FishPen night={night} />
+      {/* The canal railing and its fingerposts: 2 draw calls. See marine/bankrail. */}
+      <BankRail night={night} />
       {/* Food held in people's right hands, at the scene root (world metres). */}
       <HeldFood night={night} />
       {/*
@@ -733,6 +798,8 @@ function Scene({
       <group position={[BRIDGE[0], -2.4, BRIDGE[1]]} rotation={[0, Math.PI / 2, 0]}>
         <RainbowBridge night={night} />
       </group>
+      {/* Thoppumpady Bridge, map pins B9-B7 across the canal: world metres, mounts itself. */}
+      <ThoppumpadyBridge night={night} />
 
       {/*
         The bridgeheads: aprons, benches facing the water, viewing bays at the
@@ -756,8 +823,16 @@ function Scene({
       <BoundaryFence night={night} />
       {/* Reserved ground for a future lighthouse: a survey ring only. See lighthouse/plot.ts. */}
       <LighthousePlot />
+      {/* The beach and roped swim zone on Party Side's east shore. World metres. See beach/plan.ts. */}
+      <Beach night={night} />
       {/* Reserved ground for a future giant wheel: survey lines only. See giantwheel/plot.ts. */}
       <GiantWheelPlot />
+      {/* Reserved ground for a future Columbus (swinging boat) ride: survey paint only. See columbus/plot.ts. */}
+      <ColumbusPlot />
+      {/* The Santa sleigh display on Tree Side, turned to the opening view. World metres. See santa/site.ts. */}
+      <SantaSleigh night={night} />
+      {/* The I ❤ KOCHI letters on the Rainbow Bridge's Tree Side plaza. World metres. See kochisign/site.ts. */}
+      <KochiSign night={night} />
 
       {/*
         THE SECOND JETTY IS GONE. `marine/boatjetty`, the small landing that
@@ -796,7 +871,7 @@ function Scene({
       {inWorld ? (
         <ThirdPersonController
           appearance={appearance}
-          spawn={SPAWN}
+          spawn={spawn()}
           /*
            * The solid world: walls, railings, the shoreline, the fort, canopy
            * posts, lamps, benches, stalls and the bridge deck. It replaces the
@@ -804,13 +879,13 @@ function Scene({
            * the no-penetration guarantee. NOTE: position.y is no longer always
            * 0 -- it reaches 2.4 m on the bridge.
            */
-          nav={nav}
+          nav={nav!}
           /*
            * Avatar forward is (-sin h, 0, -cos h), so heading 0 faces -z, which
            * is north. We spawn south of the tree, so 0 looks straight at it.
            * Math.PI would turn your back on the one thing you came to see.
            */
-          spawnHeading={0}
+          spawnHeading={SPAWN_HEADING}
           /*
            * Sand drags, paving does not. The audio engine already classifies
            * every point against the survey, so walking speed and footstep sound
@@ -849,6 +924,6 @@ function Scene({
           />
         </>
       )}
-    </>
+    </StagedMount>
   )
 }

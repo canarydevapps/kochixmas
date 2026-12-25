@@ -18,19 +18,16 @@
 
 import { useSyncExternalStore } from 'react'
 
-import { earnTokens } from '../tokens/wallet'
 import { socialBus } from '../social/bus'
 import { holdInteractions } from '../interact/registry'
 import { localPose } from '../../player/localPose'
 import { barsForRound, DUEL_BARS, generateChart, randomSeed, type Chart } from './chart'
 import {
   accuracy,
-  DUEL_WIN_BONUS,
   GOOD_MS,
   readBest,
   Round,
   saveBest,
-  tokensForScore,
 } from './scoring'
 import {
   DANCE_INVITE_TTL_MS,
@@ -53,7 +50,6 @@ export type RoundResults = {
   good: number
   miss: number
   accuracy: number
-  tokens: number
   best: number
   newBest: boolean
   duel: {
@@ -95,7 +91,6 @@ export type DanceDeps = {
   online: () => boolean
   send: (frame: DanceClientFrame) => boolean
   emote: (emote: 'dance' | 'cheer') => void
-  earn: (tokens: number) => void
   /** World position of a remote player, or null if unknown. */
   positionOf: (id: string) => { x: number; z: number } | null
   hold: () => () => void
@@ -108,7 +103,6 @@ const defaultDeps: DanceDeps = {
   online: () => false,
   send: sendDance,
   emote: (emote) => socialBus.requestEmote(emote),
-  earn: earnTokens,
   positionOf: () => null,
   hold: holdInteractions,
 }
@@ -410,8 +404,6 @@ function finishRound(now: number): void {
   if (round === null) return
   finishedAt = now
   const s = round.score
-  const tokens = tokensForScore(s.score)
-  if (tokens > 0) deps.earn(tokens)
   const newBest = saveBest(s.score)
   const best = Math.max(readBest(), s.score)
   const duelRunning = snapshot.mode === 'duel' && live.duelId !== null
@@ -422,7 +414,6 @@ function finishRound(now: number): void {
     good: s.good,
     miss: s.miss,
     accuracy: accuracy(s),
-    tokens,
     best,
     newBest,
     duel: duelRunning
@@ -607,10 +598,7 @@ function onResult(event: Extract<DanceServerEvent, { k: 'rs' }>, self: string | 
   const forfeit = outcome === 'win' && stillDancing
 
   if (stillDancing) finishRound(now)
-  if (outcome === 'win') {
-    deps.earn(DUEL_WIN_BONUS)
-    deps.emote('cheer')
-  }
+  if (outcome === 'win') deps.emote('cheer')
   live.duelId = null
   const base = snapshot.results
   const results: RoundResults = {
@@ -620,7 +608,6 @@ function onResult(event: Extract<DanceServerEvent, { k: 'rs' }>, self: string | 
     good: base?.good ?? 0,
     miss: base?.miss ?? 0,
     accuracy: base?.accuracy ?? 0,
-    tokens: (base?.tokens ?? 0) + (outcome === 'win' ? DUEL_WIN_BONUS : 0),
     best: base?.best ?? snapshot.best,
     newBest: base?.newBest ?? false,
     duel: { opponentName, opponentScore: theirScore, outcome, forfeit },

@@ -2,6 +2,7 @@ import { EVENT } from '../event'
 import type { Countdown as CountdownValue } from '../hooks/useCountdown'
 import { ControlsHelpButton, ControlsHelpCard, useControlsHelp } from './ControlsHelp'
 import Countdown, { CountdownStrip } from './Countdown'
+import WorldLoading from './WorldLoading'
 
 /**
  * The read-only chrome: the wordmark, the clock, and the controls card. Nothing
@@ -152,6 +153,10 @@ export default function Hud({ value, inWorld, canRender3D, coarsePointer }: HudP
         <div className="hidden [@media(max-height:560px)]:block">
           <CountdownStrip value={value} />
         </div>
+
+        {/* Not a countdown: how far the world has loaded, in % and steps.
+            Smaller than the clock, labelled in words, gone once it is up. */}
+        <WorldLoading show={canRender3D} />
       </div>
     </div>
   )

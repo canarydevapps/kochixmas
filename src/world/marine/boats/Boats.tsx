@@ -119,6 +119,7 @@ import {
   registerReflectors,
   releaseReflectors,
   surfaceHeightAt,
+  seaSwellAt,
   waterDatum,
 } from '../water/datum'
 import { allBerths } from './berth'
@@ -510,9 +511,11 @@ export default function Boats({
   const surfaceAt = useMemo<WaterHeight>(() => {
     if (!waterHeightAt) return surfaceHeightAt
     if (level !== undefined) {
-      return (x, z, t) => level + waterHeightAt(x, z, t)
+      return (x, z, t) => level + waterHeightAt(x, z, t) + seaSwellAt(x, z, t)
     }
-    return (x, z, t) => waterDatum().level + waterHeightAt(x, z, t)
+    // + the open-water sea swell, which the bare lagoon model does not know
+    // about but the water mesh draws: without it hulls sink into the crests.
+    return (x, z, t) => waterDatum().level + waterHeightAt(x, z, t) + seaSwellAt(x, z, t)
   }, [waterHeightAt, level])
 
   /* --- the fleet, built once the obstructions have landed ---------------- */

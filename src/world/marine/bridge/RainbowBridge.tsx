@@ -5,12 +5,18 @@ import {
   CanvasTexture,
   Color,
   DoubleSide,
+  Euler,
+  Matrix4,
+  Quaternion,
   SRGBColorSpace,
   Vector3,
   type Group,
+  type InstancedMesh,
   type Mesh,
   type ShaderMaterial,
 } from 'three'
+import { serverNow } from '../../../net/serverClock'
+import { LIFT_HALF_LENGTH, bridgeGateClosedNow, bridgeLiftNow, setBridgeLiftClock } from './bridgeLift'
 import { MAX_WAVE_HEIGHT } from '../water'
 import {
   publishObstruction,
@@ -33,6 +39,10 @@ import {
   SIGN_TEXT,
   bridgeReflectors,
   buildConcreteGeometry,
+  buildGateArmGeometry,
+  cableAnchor,
+  cableHub,
+  gatePlacements,
   buildGlowGeometry,
   buildLedGeometry,
   buildSignGeometry,
@@ -52,9 +62,13 @@ import {
  * Mount the group at the waterline; the walkway is then world y = 0 and the
  * deck world y = 3.6.
  *
- * COST: four draw calls by day (concrete, steel, signs, glow lenses), six at
- * night (+ LED strips, water pool), and one point light that is always mounted
- * (adding a light at dusk would recompile every lit material in the scene).
+ * COST: ten draw calls by day -- the fixed concrete, steel, signs and glow
+ * lenses; the LIFTING SPAN's own concrete, steel rails, signs and lenses; the
+ * span's cables; the two gate booms (instanced) -- and thirteen at night
+ * (+ fixed LED strips, the span's LED strips, the water pool). One point light
+ * that is always mounted (adding a light at dusk would recompile every lit
+ * material in the scene). The span moves by a group transform only: no
+ * uniforms change, nothing recompiles.
  */
 
 export type RainbowBridgeProps = {
@@ -169,6 +183,17 @@ function makeSignAtlas(): CanvasTexture | null {
   return texture
 }
 
+/** The world clock, seconds: what the lifting span runs on. */
+const worldClock = () => serverNow() / 1000
+/** How many mounted bridges hold the lift clock installed. */
+let installs = 0
+const gateEuler = new Euler()
+const gateQuat = new Quaternion()
+const gateMatrix = new Matrix4()
+const gateLocal = new Matrix4()
+const gatePos = new Vector3()
+const gateScale = new Vector3(1, 1, 1)
+
 export default function RainbowBridge({
   night,
   span = DEFAULT_SPAN,
@@ -183,13 +208,28 @@ export default function RainbowBridge({
 
   const built = useMemo(() => {
     const dims = resolveDims({ span, archRise, deckHeight, deckWidth })
+    const cut = LIFT_HALF_LENGTH
+    const gates = gatePlacements(dims, cut)
     return {
       dims,
-      concrete: buildConcreteGeometry(dims),
-      steel: buildSteelGeometry(dims),
-      leds: buildLedGeometry(dims),
-      glow: buildGlowGeometry(dims),
-      signs: buildSignGeometry(dims),
+      // What never moves.
+      concrete: buildConcreteGeometry(dims, 'fixed', cut),
+      steel: buildSteelGeometry(dims, 'fixed', cut),
+      leds: buildLedGeometry(dims, 'fixed', cut),
+      glow: buildGlowGeometry(dims, 'fixed', cut),
+      signs: buildSignGeometry(dims, 'fixed', cut),
+      // The lifting span, and the cables that hang it.
+      liftConcrete: buildConcreteGeometry(dims, 'lift', cut),
+      liftSteel: buildSteelGeometry(dims, 'lift', cut),
+      liftLeds: buildLedGeometry(dims, 'lift', cut),
+      liftGlow: buildGlowGeometry(dims, 'lift', cut),
+      liftSigns: buildSignGeometry(dims, 'lift', cut),
+      cables: buildSteelGeometry(dims, 'cables', cut),
+      /** Both hubs hang at one height; every anchor post top at another. */
+      hubY: cableHub(dims, 1).y,
+      anchorY: cableAnchor(dims, 0, 1).y,
+      gates,
+      gateArm: buildGateArmGeometry(gates[0].length),
       pool: waterPoolSize(dims),
       ledUniforms: { uTime: { value: 0 }, uNight: { value: 0 } },
       poolUniforms: {
@@ -204,13 +244,16 @@ export default function RainbowBridge({
   const atlas = useMemo(() => makeSignAtlas(), [])
 
   useEffect(() => {
-    const { concrete, steel, leds, glow, signs } = built
+    const geometries = [
+      built.concrete, built.steel, built.leds, built.glow, built.signs,
+      built.liftConcrete, built.liftSteel, built.liftLeds, built.liftGlow, built.liftSigns,
+      built.cables, built.gateArm,
+    ]
+    // A rebuilt bridge has fresh meshes: place its span and booms again.
+    gateAngle.current = NaN
+    shown.current = NaN
     return () => {
-      concrete.dispose()
-      steel.dispose()
-      leds.dispose()
-      glow.dispose()
-      signs.dispose()
+      for (const g of geometries) g.dispose()
     }
   }, [built])
   useEffect(() => () => atlas?.dispose(), [atlas])
@@ -223,6 +266,13 @@ export default function RainbowBridge({
   )
   const placed = useRef({ x: NaN, y: NaN, z: NaN })
   const scratch = useMemo(() => new Vector3(), [])
+  /** Which reflectors ride the lifting span: the deck fascia's lamps over the cut (not the arches'). */
+  const onSpan = useMemo(() => {
+    const deckLamp = navigationClearance(built.dims.deckHeight) + 1.5
+    return localReflectors.map((r) => Math.abs(r.x) < LIFT_HALF_LENGTH && r.y < deckLamp)
+  }, [localReflectors, built])
+  /** Where the reflectors and the obstruction were last placed for: the span's lift, metres. */
+  const placedLift = useRef(NaN)
 
   useEffect(() => {
     registerReflectors('bridge', reflectors)
@@ -231,28 +281,51 @@ export default function RainbowBridge({
 
   useEffect(() => () => releaseObstruction('bridge'), [])
 
-  useFrame((state) => {
+  // The lifting span runs on the world clock, so every client sees the same
+  // lift. Reference-counted: the world and the aerial map may both mount one.
+  useEffect(() => {
+    installs += 1
+    setBridgeLiftClock(worldClock)
+    return () => {
+      installs -= 1
+      if (installs === 0) setBridgeLiftClock(null)
+    }
+  }, [])
+
+  const liftGroup = useRef<Group>(null)
+  const cableGroup = useRef<Group>(null)
+  const gateMesh = useRef<InstancedMesh>(null)
+  const gateAngle = useRef(NaN)
+  const shown = useRef(NaN)
+
+  useFrame((state, delta) => {
     const elapsed = state.clock.elapsedTime
     const group = root.current
     if (group) {
       group.updateWorldMatrix(true, false)
       const matrix = group.matrixWorld
+      const lifted = bridgeLiftNow()
       const moved =
         matrix.elements[12] !== placed.current.x ||
         matrix.elements[13] !== placed.current.y ||
-        matrix.elements[14] !== placed.current.z
+        matrix.elements[14] !== placed.current.z ||
+        lifted !== placedLift.current
       if (moved) {
         placed.current = { x: matrix.elements[12], y: matrix.elements[13], z: matrix.elements[14] }
+        placedLift.current = lifted
         for (let i = 0; i < reflectors.length; i++) {
           const local = localReflectors[i]
-          scratch.set(local.x, local.y, local.z).applyMatrix4(matrix)
+          // The fascia lamps on the lifting span go up with it, so their
+          // reflections in the canal do too.
+          scratch.set(local.x, local.y + (onSpan[i] ? lifted : 0), local.z).applyMatrix4(matrix)
           reflectors[i].x = scratch.x
           reflectors[i].y = scratch.y
           reflectors[i].z = scratch.z
         }
         // The lowest concrete over the channel, in world metres, so the boats
-        // check their air draft against where the bridge really is.
-        scratch.set(0, navigationClearance(built.dims.deckHeight), 0).applyMatrix4(matrix)
+        // check their air draft against where the bridge really is: the
+        // lifting span's soffit, as high as it is lifted right now.
+        scratch.set(0, navigationClearance(built.dims.deckHeight) + lifted, 0).applyMatrix4(matrix)
         publishObstruction('bridge', {
           soffitY: scratch.y,
           x: scratch.x,
@@ -265,6 +338,42 @@ export default function RainbowBridge({
         quad.position.y = waterDatum().level + MAX_WAVE_HEIGHT + 0.08 - group.matrixWorld.elements[13]
       }
     }
+    /* --- the lifting span, its cables and the gates ---------------------- */
+    const lift = bridgeLiftNow()
+    if (lift !== shown.current) {
+      shown.current = lift
+      if (liftGroup.current) liftGroup.current.position.y = lift
+      const cables = cableGroup.current
+      if (cables) {
+        // Stretch about the hubs: tops stay on the crown, feet ride the span.
+        const drop = built.hubY - built.anchorY
+        const k = (drop - lift) / drop
+        cables.scale.y = k
+        cables.position.y = built.hubY * (1 - k)
+      }
+    }
+    const target = bridgeGateClosedNow() ? 0 : Math.PI / 2
+    const gate = gateMesh.current
+    if (gate && gateAngle.current !== target) {
+      const prev = gateAngle.current
+      const step = Math.min(0.05, delta) * 1.4
+      const next = Number.isNaN(prev)
+        ? target
+        : Math.abs(target - prev) <= step
+          ? target
+          : prev + Math.sign(target - prev) * step
+      gateAngle.current = next
+      built.gates.forEach((g, i) => {
+        gateEuler.set(0, g.dir > 0 ? Math.PI : 0, 0)
+        gateQuat.setFromEuler(gateEuler)
+        gateMatrix.compose(gatePos.set(g.x, g.pivotY, g.z), gateQuat, gateScale)
+        gateLocal.makeRotationX(next)
+        gateMatrix.multiply(gateLocal)
+        gate.setMatrixAt(i, gateMatrix)
+      })
+      gate.instanceMatrix.needsUpdate = true
+    }
+
     if (ledMaterial.current) {
       ledMaterial.current.uniforms.uTime.value = elapsed
       ledMaterial.current.uniforms.uNight.value = night
@@ -326,6 +435,78 @@ export default function RainbowBridge({
       <mesh geometry={built.glow}>
         <meshBasicMaterial vertexColors color={lensLevel} toneMapped={false} />
       </mesh>
+
+      {/* THE LIFTING SPAN (`bridgeLift.ts`): the middle 20 m of deck, which
+          rises straight up between the arches while a trip boat passes. Same
+          materials as the fixed parts; it moves by its group's y alone. */}
+      <group ref={liftGroup}>
+        <mesh geometry={built.liftConcrete} castShadow receiveShadow>
+          <meshStandardMaterial
+            vertexColors
+            roughness={0.88}
+            metalness={0}
+            side={DoubleSide}
+            emissive="#b9b4d6"
+            emissiveIntensity={0.16 * night}
+          />
+        </mesh>
+        <mesh geometry={built.liftSteel} castShadow>
+          <meshStandardMaterial
+            vertexColors
+            roughness={0.35}
+            metalness={0.55}
+            side={DoubleSide}
+            emissive="#8f96a8"
+            emissiveIntensity={0.22 * night}
+          />
+        </mesh>
+        {atlas && (
+          <mesh geometry={built.liftSigns}>
+            <meshStandardMaterial
+              map={atlas}
+              roughness={0.8}
+              polygonOffset
+              polygonOffsetFactor={-2}
+              emissive="#ffffff"
+              emissiveMap={atlas}
+              emissiveIntensity={0.25 * night}
+            />
+          </mesh>
+        )}
+        <mesh geometry={built.liftGlow}>
+          <meshBasicMaterial vertexColors color={lensLevel} toneMapped={false} />
+        </mesh>
+        {lit && (
+          <mesh geometry={built.liftLeds}>
+            <shaderMaterial
+              vertexShader={ledVertexShader}
+              fragmentShader={ledFragmentShader}
+              uniforms={built.ledUniforms}
+              side={DoubleSide}
+            />
+          </mesh>
+        )}
+      </group>
+
+      {/* The span's cables, stretched about the crown hubs as it rises. */}
+      <group ref={cableGroup}>
+        <mesh geometry={built.cables} castShadow>
+          <meshStandardMaterial
+            vertexColors
+            roughness={0.35}
+            metalness={0.55}
+            side={DoubleSide}
+            emissive="#8f96a8"
+            emissiveIntensity={0.22 * night}
+          />
+        </mesh>
+      </group>
+
+      {/* The two gate booms, one at each end of the span: down while the
+          span is closed to walkers, upright otherwise. One draw call. */}
+      <instancedMesh ref={gateMesh} args={[built.gateArm, undefined, 2]} frustumCulled={false} castShadow>
+        <meshStandardMaterial vertexColors roughness={0.6} metalness={0.1} />
+      </instancedMesh>
 
       {lit && (
         <>

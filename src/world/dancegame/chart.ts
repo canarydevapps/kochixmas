@@ -31,11 +31,13 @@ export type Chart = {
 
 export const BEATS_PER_BAR = 4
 
-/** A solo round aims for this many seconds, whatever the tempo. */
-export const SOLO_TARGET_SECONDS = 36
-/** Dance-offs are fixed in bars so both players get the identical chart. */
-export const DUEL_BARS = 16
-export const MIN_BARS = 8
+/** A solo round aims for this many seconds, whatever the tempo: short and
+ *  snappy, then play again. */
+export const SOLO_TARGET_SECONDS = 10
+/** Dance-offs are fixed in bars so both players get the identical chart:
+ *  five bars is 9-12.5 s at 96-132 BPM. */
+export const DUEL_BARS = 5
+export const MIN_BARS = 4
 export const MAX_BARS = 24
 
 /** mulberry32: small, fast, and identical on every JS engine. */
@@ -50,7 +52,7 @@ export function createChartRng(seed: number): () => number {
   }
 }
 
-/** Bars for a solo round at this tempo: about 36 s, i.e. 30-45 s at 96-132 BPM. */
+/** Bars for a solo round at this tempo: about 10 s, i.e. 8-12 s at 96-132 BPM. */
 export function barsForRound(bpm: number, seconds = SOLO_TARGET_SECONDS): number {
   const safeBpm = Number.isFinite(bpm) && bpm > 1 ? bpm : 120
   const bars = Math.round((seconds * safeBpm) / 60 / BEATS_PER_BAR)

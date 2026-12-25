@@ -1,9 +1,9 @@
 /**
- * The lantern stand's panel: write a wish (optional), pay, let go.
+ * The lantern stand's panel: write a wish (optional), let go. Free.
  *
  * Opened from the shared "press E" pill (src/world/interact) at the stand on
  * the walkway. While it is open the pill hides and E does nothing, so typing a
- * wish with an "e" in it cannot buy a second lantern. It closes on Esc, on
+ * wish with an "e" in it cannot light a second lantern. It closes on Esc, on
  * "Not now", on letting go, or on walking away from the stand.
  *
  * The wish is shown back once, as the lantern rises, and then only to the
@@ -18,7 +18,7 @@ import { useCoarsePointer } from '../../hooks/useCoarsePointer'
 import { usePhotoActive } from '../../hooks/usePhotoActive'
 import { localPose } from '../../player/localPose'
 import { holdInteractions, registerInteraction } from '../../world/interact/registry'
-import { EARN_HINT, LANTERN_COST, LANTERN_STAND, WISH_MAX_CHARS } from '../../world/lanterns/config'
+import { LANTERN_STAND, WISH_MAX_CHARS } from '../../world/lanterns/config'
 import {
   checkLantern,
   cleanWish,
@@ -29,7 +29,6 @@ import {
   releaseLantern,
   subscribeLanterns,
 } from '../../world/lanterns/store'
-import { subscribeWallet, walletState } from '../../world/tokens/wallet'
 
 /** How long the "your lantern is rising" line stays up, ms. */
 const CAPTION_MS = 8000
@@ -101,7 +100,6 @@ function LanternDialog({ onReleased }: { onReleased: (wish: string) => void }) {
   const input = useRef<HTMLInputElement>(null)
   const [wish, setWish] = useState('')
   const [now, setNow] = useState(() => Date.now())
-  const wallet = useSyncExternalStore(subscribeWallet, walletState, walletState)
 
   // The pill hides and E is ignored while this is open.
   useEffect(() => holdInteractions(), [])
@@ -153,11 +151,10 @@ function LanternDialog({ onReleased }: { onReleased: (wish: string) => void }) {
   }
 
   let status: string
-  if (check.ok) status = `You have ${wallet.balance} tokens.`
+  if (check.ok) status = 'Lanterns are free.'
   else if (check.reason === 'cooldown')
     status = `Your last lantern is still climbing. You can light another in ${check.waitS} s.`
-  else if (check.reason === 'full') status = 'The sky is full of lanterns right now. Try again in a minute.'
-  else status = `A lantern costs ${LANTERN_COST} tokens and you have ${wallet.balance}. ${EARN_HINT}`
+  else status = 'The sky is full of lanterns right now. Try again in a minute.'
 
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-24 z-30 flex justify-center px-4 sm:bottom-28">
@@ -212,7 +209,7 @@ function LanternDialog({ onReleased }: { onReleased: (wish: string) => void }) {
             disabled={!check.ok}
             className="min-h-10 rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-stone-900 shadow-lg transition hover:bg-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95 disabled:cursor-not-allowed disabled:bg-stone-600 disabled:text-stone-300 disabled:active:scale-100"
           >
-            Light and let go · {LANTERN_COST} tokens
+            Light and let go
           </button>
         </div>
       </form>

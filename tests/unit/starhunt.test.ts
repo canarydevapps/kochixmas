@@ -10,7 +10,7 @@
  *   - every star is inside the boundary fence, well clear of it;
  *   - the twelve are spread across the site, both banks of the canal;
  *   - the pickup radius, the nearest-star search and the rough compass;
- *   - progress saves per player, reloads, and pays tokens once only.
+ *   - progress saves per player, reloads, and counts each star once only.
  */
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { PLAYER_RADIUS, buildPlayerNav, createGroundSample, safeSpawn } from '../../src/world/navigation/playerNav'
@@ -19,10 +19,8 @@ import { PLAY_BOUNDS, inWater } from '../../src/world/navigation/festivalSolids'
 import { CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z, RAIN_TREE } from '../../src/world/marine/composition'
 import { FENCE_LANDS, fencedLandAt } from '../../src/world/fence/plan'
 import {
-  FINDER_BONUS_TOKENS,
   PICKUP_RADIUS,
   STAR_SPOTS,
-  STAR_TOKENS,
   STAR_TOTAL,
 } from '../../src/world/starhunt/spots'
 import { distanceWord, nearestUnfound, roughBearing, starInReach } from '../../src/world/starhunt/rules'
@@ -201,19 +199,16 @@ class MemoryStorage {
 describe('star store', () => {
   const memory = new MemoryStorage()
   let store: typeof import('../../src/world/starhunt/store')
-  let wallet: typeof import('../../src/world/tokens/wallet')
 
   beforeAll(async () => {
     ;(globalThis as { localStorage?: unknown }).localStorage = memory
     store = await import('../../src/world/starhunt/store')
-    wallet = await import('../../src/world/tokens/wallet')
   })
 
   beforeEach(() => {
     memory.clear()
     store.setStarPlayer(null)
     store.resetStarHunt()
-    wallet.resetWallet()
   })
 
   it('collects nothing without a player', () => {
@@ -223,7 +218,7 @@ describe('star store', () => {
   it('saves under a versioned key, per player, and reloads', () => {
     store.setStarPlayer('Anu')
     const event = store.collectStar(STAR_SPOTS[2].id)
-    expect(event).toMatchObject({ count: 1, total: 12, tokens: STAR_TOKENS, finder: false })
+    expect(event).toMatchObject({ count: 1, total: 12, finder: false })
     expect(memory.getItem(store.STARHUNT_KEY)).toContain('"v":1')
     expect(store.STARHUNT_KEY).toMatch(/\.v\d+$/)
 
@@ -238,22 +233,20 @@ describe('star store', () => {
     expect(store.starFoundFlags()[2]).toBe(1)
   })
 
-  it('pays each star once, and the Star Finder bonus once', () => {
+  it('counts each star once, and the Star Finder badge once', () => {
     store.setStarPlayer('Anu')
-    const before = wallet.walletState().earned
     const events = STAR_SPOTS.map((s) => store.collectStar(s.id))
     expect(events.every((e) => e !== null)).toBe(true)
     expect(events[3]?.count).toBe(4)
-    expect(events[11]).toMatchObject({ count: 12, finder: true, tokens: STAR_TOKENS + FINDER_BONUS_TOKENS })
+    expect(events[11]).toMatchObject({ count: 12, finder: true })
+    expect(events.filter((e) => e?.finder)).toHaveLength(1)
     expect(store.starHasBadge()).toBe(true)
-    const paid = wallet.walletState().earned - before
-    expect(paid).toBe(12 * STAR_TOKENS + FINDER_BONUS_TOKENS)
 
     // Again, and after a reload: nothing more.
     for (const s of STAR_SPOTS) expect(store.collectStar(s.id)).toBeNull()
     store.reloadStarHunt()
     for (const s of STAR_SPOTS) expect(store.collectStar(s.id)).toBeNull()
-    expect(wallet.walletState().earned - before).toBe(paid)
+    expect(store.starFoundCount()).toBe(12)
   })
 
   it('reads a corrupt or hand-edited save as safely as it can', () => {

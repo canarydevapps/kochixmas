@@ -65,6 +65,10 @@ export const MSG = {
   FOOD: 'fd',
   /** Group photo countdown; routed raw in useRoom, see src/world/photospots/wire.ts. */
   GROUP_PHOTO: 'ph',
+  /** Beach toy event; routed raw in useRoom, see src/world/beach/props/wire.ts. */
+  BEACH_PROPS: 'bp',
+  /** Flash Tower seats; routed raw in useRoom, see src/world/flashtower/wire.ts. */
+  FLASH_TOWER: 'ft',
 } as const
 
 /** A const object rather than an enum: the project's tsconfig sets
@@ -498,7 +502,7 @@ export function decodeServerMessage(data: string): ServerMessage | null {
 
 // ---------------------------------------------------------------------------
 // Food ('fd'). KEEP IN LOCKSTEP with the FOOD block in server/protocol.mjs.
-// Only an id from FOOD_IDS travels. Names, prices and models:
+// Only an id from FOOD_IDS travels. Names, durations and models:
 // src/world/food/menu.ts.
 // ---------------------------------------------------------------------------
 

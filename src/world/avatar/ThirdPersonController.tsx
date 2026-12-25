@@ -5,8 +5,10 @@ import { Raycaster, Vector3 } from 'three'
 import type { InstancedMesh, Intersection, Mesh, Object3D, PerspectiveCamera } from 'three'
 import AvatarRig, { AVATAR_BASE_HEIGHT, avatarScaleFor } from './AvatarRig'
 import {
+  PLAYER_SPEED,
+  PLAYER_TOP_SPEED,
+  PLAYER_WADE_SPEED,
   SPEED_RAMP,
-  SPRINT_SPEED,
   alongGrade,
   holdGain,
   speedForHold,
@@ -25,8 +27,6 @@ import { RealPlayer, resolvePlayerAvatar } from '../people/realPlayer'
 import type { BodyVertical } from './physics'
 import type { AvatarAppearance, AvatarRigHandle } from './AvatarRig'
 import {
-  JOG_SPEED,
-  WALK_SPEED,
   createAnimator,
   movementStateFor,
   updateAnimator,
@@ -41,8 +41,11 @@ import {
   createFollowCamera,
   orbitFollowCamera,
   updateFollowCamera,
+  guardLook,
 } from './camera/followCamera'
 import type { FollowCameraConfig, FollowCameraInput } from './camera/followCamera'
+import { CHASE_ZOOM_GAIN, carryFollowCamera, createRideView, rideCameraConfig } from './camera/rideView'
+import { lensBodyClearance, nextBodyHidden } from './camera/bodyCut'
 import { buildVeliCameraObstacles } from './camera/festivalObstacles'
 import {
   EMPTY_OBSTACLES,
@@ -64,6 +67,8 @@ import {
 } from '../navigation'
 import { TREE as PARK_TREE } from '../veli/park/site'
 import { TREE as SITE_TREE } from '../marine/composition'
+import { BEACH_WATER_Y } from '../beach/plan'
+import { beachLensFloor, beachSpeedCap, createBeachFrame, stepBeachBody } from '../beach/swim'
 import {
   clamp,
   createSpring,
@@ -143,7 +148,7 @@ const COLLIDER_REFRESH = 1.0
  * often that window is rebuilt. The boom is only a few metres long, so there is
  * no point distance-testing the DJ rig while you are in the park — but rebuild
  * it often enough that nothing can be walked up to between refreshes. At the
- * 5.4 m/s sprint, 0.25 s covers 1.35 m, well inside the 14 m window.
+ * 7.5 m/s sprint, 0.25 s covers 1.9 m, well inside the 14 m window.
  */
 const OBSTACLE_WINDOW = 14
 const OBSTACLE_REFRESH = 0.25
@@ -318,7 +323,8 @@ function collectColliders(root: Object3D, exclude: Object3D | null, out: Object3
  * import it. Re-exported so existing importers are unaffected.
  */
 export { SPEED_RAMP, SPRINT_SPEED, speedForHold } from './speed'
-// Re-exporting does not bind these locally; this file uses all three itself.
+// Re-exporting does not bind these locally. The PLAYER's speeds are
+// `PLAYER_SPEED` in ./speed — faster than the gait's reference SPRINT_SPEED.
 
 /**
  * The Veli cluster (tree, park, DJ rig) is authored in the Fort Kochi survey
@@ -347,8 +353,8 @@ export default function ThirdPersonController({
   appearance,
   spawn = [0, 0, 0],
   spawnHeading = 0,
-  walkSpeed = WALK_SPEED,
-  jogSpeed = JOG_SPEED,
+  walkSpeed = PLAYER_SPEED.walk,
+  jogSpeed = PLAYER_SPEED.jog,
   surfaceSpeedAt,
   groundHeightAt,
   bounds,
@@ -399,6 +405,10 @@ export default function ThirdPersonController({
   // allocate nothing themselves.
   const playerMove = useMemo(() => createPlayerMove(), [])
   const groundSample = useMemo(() => createGroundSample(), [])
+  /** Written by `beach/swim.stepBeachBody` every frame. */
+  const beachFrame = useMemo(() => createBeachFrame(), [])
+  /** Written by `nav.carry` when the body rides a moving floor (a boat). */
+  const carried = useMemo(() => ({ x: 0, z: 0 }), [])
   /**
    * The body's vertical state: height, velocity, grounded, and the one-frame
    * impact a landing publishes. See `./physics/gravity`. Before this existed
@@ -523,6 +533,8 @@ export default function ThirdPersonController({
     return createObstacleIndex(source)
   }, [cameraObstacles])
   const obstacleAge = useRef(Infinity)
+  /** Whether the body is currently cut because the lens is inside it. */
+  const bodyHidden = useRef(false)
 
   /**
    * Ground height anywhere, for keeping the LENS off the floor.
@@ -556,7 +568,7 @@ export default function ThirdPersonController({
       groundY: spawn[1],
       heading: spawnHeading,
       speed: 0,
-      topSpeed: SPRINT_SPEED,
+      topSpeed: PLAYER_TOP_SPEED,
       zoom: 0,
       time: 0,
     }),
@@ -568,6 +580,12 @@ export default function ThirdPersonController({
   // allocating one per frame is 3,600 objects a minute for the GC to walk.
   const scratchLook = useMemo(() => new Vector3(), [])
   const scratchDir = useMemo(() => new Vector3(), [])
+
+  /** The moving floor's word to the camera this frame (a boat being ridden): `camera/rideView`. */
+  const rideView = useMemo(() => createRideView(), [])
+  /** The rig settings while a boat's chase view is on, refilled each frame (no allocation). */
+  const chaseCfg = useMemo<ThirdPersonCameraConfig>(() => ({ ...cfg }), [cfg])
+  const wasChasing = useRef(false)
 
   const report = useMemo<AvatarMoveReport>(
     () => ({ position, heading: spawnHeading, speed: 0, state: 'idle', running: false }),
@@ -723,7 +741,12 @@ export default function ThirdPersonController({
 
   useFrame((state, rawDelta) => {
     // Clamp: a GC hitch or a backgrounded tab must not teleport the avatar.
-    const dt = Math.min(rawDelta, 0.05)
+    // 0.1 s, not 0.05: at 0.05 any frame rate under 20 fps silently slowed the
+    // player in proportion (15 fps = 75 % speed, 10 fps = 50 %) — in this heavy
+    // world that read as "moving is very slow". Movement is safe at 0.1 s:
+    // `nav.move` substeps by DISTANCE (<= 0.22 m), and the springs, the speed
+    // limiter and gravity are all exact or dt-scaled.
+    const dt = Math.min(rawDelta, 0.1)
     const time = state.clock.elapsedTime
     frameTime.current = time
     // useFrame re-reads its callback each render, so `cfg` here is always live.
@@ -744,6 +767,34 @@ export default function ThirdPersonController({
     }
 
     /* ---------------- the ground underfoot ---------------- */
+
+    // A moving floor (a boat being ridden, `marine/trips/ride.ts`) carries the
+    // body first, standing or walking, so everything below sees where it is now.
+    if (nav?.carry && nav.carry(position.x, position.z, carried)) {
+      position.x = carried.x
+      position.z = carried.z
+    }
+    // ...and the lens and the facing with it: the camera rides the boat instead
+    // of trailing a metre astern, and the view does not swing round as the
+    // boat comes about. A boat may also ask for a chase view (`rideView.chase`).
+    const riding = nav?.rideView ? nav.rideView(rideView) : false
+    if (riding) {
+      if (rideView.aboard) {
+        carryFollowCamera(rigCamera, rideView)
+        heading.value += rideView.turn
+      }
+      if ((rideView.boarded || rideView.left) && Number.isFinite(rideView.faceHeading)) {
+        snapSpring(heading, rideView.faceHeading)
+      }
+      if (rideView.boarded && rideView.chase) {
+        // Swing round behind the boat, looking at her bow and where she is going.
+        rigCamera.orbitYaw = rigCamera.yaw.value + shortestAngle(rigCamera.yaw.value, rideView.homeYaw)
+      } else if (rideView.left && Number.isFinite(rideView.faceHeading)) {
+        // Ashore: behind the body, which faces up the pier.
+        rigCamera.orbitYaw = rigCamera.yaw.value + shortestAngle(rigCamera.yaw.value, rideView.faceHeading)
+      }
+    }
+    const chase = riding && rideView.aboard ? rideView.chase : null
 
     /*
      * Sampled BEFORE the body moves, so it describes the ground the feet are
@@ -804,7 +855,7 @@ export default function ThirdPersonController({
       // The body comes round on its own spring. Quicker standing still — a
       // pivot on the spot is almost instant in real life — and slower at a
       // sprint, where you lean into a turn instead of pivoting.
-      const fast = clamp(speed.current / SPRINT_SPEED, 0, 1)
+      const fast = clamp(speed.current / PLAYER_TOP_SPEED, 0, 1)
       const turnSmoothing =
         AVATAR_MOTION.turnSmoothing +
         (AVATAR_MOTION.sprintTurnSmoothing - AVATAR_MOTION.turnSmoothing) * fast
@@ -824,7 +875,11 @@ export default function ThirdPersonController({
       const surface = surfaceSpeedAt ? surfaceSpeedAt(position.x, position.z) : 1
       held.current +=
         dt * (input.running ? SPEED_RAMP.runMultiplier : 1) * holdGain(grade.current, surface)
-      const base = speedForHold(held.current, walkSpeed, jogSpeed, SPRINT_SPEED)
+      // Holding a direction cruises; the run key (Shift / pad A / stick at its
+      // edge) raises the ceiling to a sprint. Let go of it and the limiter
+      // brakes you back to the cruise.
+      const top = input.running ? PLAYER_SPEED.sprint : PLAYER_SPEED.cruise
+      const base = speedForHold(held.current, walkSpeed, jogSpeed, top)
       // Ease off while swinging round a hard turn, so the body does not slide
       // crabwise through the corner.
       const alignment = Math.sqrt(
@@ -832,7 +887,9 @@ export default function ThirdPersonController({
       )
       // A hard turn costs momentum, as it does on your feet. Without this you
       // can sprint round a right angle, which reads as a vehicle, not a person.
-      held.current *= 0.4 + 0.6 * alignment
+      // Per 1/60 s, raised to dt*60, so the cost of a turn is the same at
+      // 30 fps as at 144 (it used to be charged once per FRAME).
+      held.current *= Math.pow(0.4 + 0.6 * alignment, dt * 60)
 
       /*
        * The whole terrain tax, ONCE: Tobler's curve for the grade times the
@@ -841,6 +898,24 @@ export default function ThirdPersonController({
        * here would now be a second guard on a number that is already guarded.
        */
       targetSpeed = base * inputMagnitude * terrainPace(grade.current, surface) * alignment
+      /*
+       * WATER STAYS SLOW. Feet on a floor below still water (the beach's
+       * shallows) are wading, and wading is capped at an absolute pace however
+       * fast the dry-land speeds get — blended in over the first 0.3 m of
+       * depth so stepping in is a drag, not a wall. A cap, so it composes with
+       * any swim mode's own slowdown rather than fighting it.
+       */
+      if (nav) {
+        const depth = BEACH_WATER_Y - groundSample.y
+        if (depth > 0) {
+          const wet = clamp(depth / 0.3, 0, 1)
+          const cap = targetSpeed + (PLAYER_WADE_SPEED * inputMagnitude - targetSpeed) * wet
+          targetSpeed = Math.min(targetSpeed, cap)
+        }
+      }
+      // The beach's own ceilings (`beach/swim.ts`): swimming, paddling a swim
+      // ring, wading waist-deep, lying on a lounger (0). Infinity elsewhere.
+      targetSpeed = Math.min(targetSpeed, beachSpeedCap(position.x, position.z) * inputMagnitude)
     } else {
       // Bleed the turn spring's velocity when the stick is released, or the
       // body keeps rotating after you have let go.
@@ -867,6 +942,8 @@ export default function ThirdPersonController({
     // by `./physics/gravity` — the surface is where the ground is, not where
     // the body is, and the two are only the same number while it is standing
     // on it. Assigning one to the other was the whole bug.
+    const beachFromX = position.x
+    const beachFromZ = position.z
     let surfaceY = standingY
     if (nav) {
       if (speed.current > 0) {
@@ -960,11 +1037,33 @@ export default function ThirdPersonController({
     }
     position.y = vertical.y
 
+    /*
+     * THE BEACH: swimming, lying back in a swim ring, lying on a sun lounger
+     * (`beach/swim.ts`). It may move the body (into a ring, adrift, onto a
+     * lounger), turn it, override the pose code the room hears, and hand the
+     * real figure a whole-body pose. Nothing at all away from the beach.
+     */
+    const beach = stepBeachBody(
+      position.x, position.z, beachFromX, beachFromZ, heading.value, speed.current,
+      appearance?.height ?? AVATAR_BASE_HEIGHT, dt, time, beachFrame,
+    )
+    if (beach.teleport) {
+      position.x = beach.x
+      position.z = beach.z
+    }
+    if (beach.heading !== heading.value) snapSpring(heading, beach.heading)
+    if (beach.frame) {
+      rigCamera.orbitYaw = rigCamera.yaw.value + shortestAngle(rigCamera.yaw.value, beach.heading)
+    }
+
     /* ---------------- pose ---------------- */
 
     const moving = speed.current > AVATAR_MOTION.movingThreshold
     const nextState: AvatarAnimState =
-      moving || !emote ? movementStateFor(speed.current, input.running) : emote
+      beach.wire ?? (moving || !emote ? movementStateFor(speed.current, input.running) : emote)
+    // Swimming or lying down, the built body (audio, props) stands idle: no
+    // footsteps in the water, no jog cycle in a swim ring.
+    const animState: AvatarAnimState = beach.posed ? 'idle' : nextState
 
     // The same `speed.current` that moved the body above sets the stride
     // cadence — converted to rig-local metres for short or tall avatars.
@@ -997,7 +1096,7 @@ export default function ThirdPersonController({
     animator.gait.grade = grade.current
 
     const pose = updateAnimator(
-      animator, nextState, speed.current / rigScale, dt, time, undefined, heading.value,
+      animator, animState, beach.posed ? 0 : speed.current / rigScale, dt, time, undefined, heading.value,
       position.x, position.z,
     )
 
@@ -1055,6 +1154,7 @@ export default function ThirdPersonController({
         nextState,
         speed.current,
         dt,
+        beach.posed ? beach.pose : null,
       )
     }
 
@@ -1078,10 +1178,11 @@ export default function ThirdPersonController({
      * and lift it with the fall. The physics layer publishes the surface it
      * sampled, so take it from there.
      */
-    cameraInput.groundY = vertical.groundY
+    // In the beach's water the lens stays over the swell, not over the sea bed.
+    cameraInput.groundY = Math.max(vertical.groundY, beachLensFloor(position.x, position.z))
     cameraInput.heading = heading.value
     cameraInput.speed = speed.current
-    cameraInput.topSpeed = SPRINT_SPEED
+    cameraInput.topSpeed = PLAYER_TOP_SPEED
     cameraInput.zoom = zoom.current
     cameraInput.time = time
     cameraInput.groundAt = lensGround
@@ -1103,7 +1204,34 @@ export default function ThirdPersonController({
      */
     if (vertical.landed) landFollowCamera(rigCamera, settings, vertical.impactSpeed)
 
-    updateFollowCamera(rigCamera, settings, cameraInput, dt, obstacleIndex.active)
+    /*
+     * RIDING WITH A CHASE VIEW: the lens orbits the boat's pivot instead of the
+     * body, on the boat's boom and pitch, and the boat's own hull, cabin and
+     * roof are never occluders (nor is the scenery: from 8 to 30 m up and back
+     * over open water, pulling the lens in would only put it inside the cabin).
+     */
+    let lensSettings: ThirdPersonCameraConfig = settings
+    let lensObstacles = obstacleIndex.active
+    if (chase) {
+      lensSettings = rideCameraConfig(settings, chase, chaseCfg)
+      lensObstacles = EMPTY_OBSTACLES
+      cameraInput.x = chase.aimX
+      cameraInput.y = chase.aimY
+      cameraInput.z = chase.aimZ
+      cameraInput.groundY = rideView.floorY
+      cameraInput.speed = 0
+      cameraInput.zoom = zoom.current * CHASE_ZOOM_GAIN
+    }
+    if ((chase !== null) !== wasChasing.current) {
+      wasChasing.current = chase !== null
+      // The framing's own resting pitch, eased to by the rig's pitch spring.
+      rigCamera.orbitPitch = chase ? chase.pitch : settings.pitch
+      // The aim moves from the body to the boat (or back): not a climb to feed forward.
+      rigCamera.prevY = cameraInput.y
+      rigCamera.prevSpeed = cameraInput.speed
+    }
+
+    updateFollowCamera(rigCamera, lensSettings, cameraInput, dt, lensObstacles)
 
     /*
      * Scene meshes, as a SECOND opinion on top of the analytic table: stalls,
@@ -1111,7 +1239,7 @@ export default function ThirdPersonController({
      * them. It is a single ray rather than a sphere cast, so it is backed off
      * by the same radius the analytic cast uses.
      */
-    if (cameraCollision) {
+    if (cameraCollision && !chase) {
       colliderAge.current += dt
       if (collideWith) {
         colliders.current = collideWith
@@ -1141,8 +1269,16 @@ export default function ThirdPersonController({
           raycaster.intersectObjects(colliders.current, false, hits)
           const first = hits[0]
           if (first) {
+            /*
+             * Never PAST the surface the ray found. This was floored at the
+             * 1 m `collisionMinDistance`, which for a hit closer than 1.28 m
+             * put the lens on the far side of the very mesh that stopped it.
+             * Close in, it stops 10 cm short; the body cut below handles a
+             * lens that ends up in the player's own head.
+             */
             const allowed = Math.max(
-              settings.collisionMinDistance,
+              0,
+              Math.min(settings.collisionMinDistance, first.distance - 0.1),
               first.distance - settings.collisionRadius,
             )
             if (allowed < span) {
@@ -1156,10 +1292,37 @@ export default function ThirdPersonController({
               rigCamera.posY.value = rigCamera.y
               rigCamera.posZ.value = rigCamera.z
               if (rigCamera.boom > allowed) rigCamera.boom = allowed
+              guardLook(rigCamera)
             }
           }
         }
       }
+    }
+
+    /*
+     * THE LENS IN THE PLAYER'S OWN HEAD. Backed into a wall the lens can only
+     * come in, and the last of "in" is the body: seen from inside, that is a
+     * black screen. Stop drawing the body while the lens is in it (with
+     * hysteresis, so it cannot flicker), exactly as a shooter does.
+     */
+    {
+      const clearance = chase
+        ? Number.POSITIVE_INFINITY
+        : lensBodyClearance(
+            rigCamera.x,
+            rigCamera.y,
+            rigCamera.z,
+            position.x,
+            position.y,
+            position.z,
+            appearance?.height ?? AVATAR_BASE_HEIGHT,
+          )
+      const hidden = nextBodyHidden(bodyHidden.current, clearance)
+      bodyHidden.current = hidden
+      // Enforced every frame (two boolean compares), so a body swapped in
+      // while hidden cannot arrive visible inside the lens.
+      if (realPlayer && realPlayer.group.visible === hidden) realPlayer.group.visible = !hidden
+      if (rigHandle?.group && rigHandle.group.visible === hidden) rigHandle.group.visible = !hidden
     }
 
     camera.position.set(rigCamera.x, rigCamera.y, rigCamera.z)

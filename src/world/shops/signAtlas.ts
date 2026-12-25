@@ -182,11 +182,13 @@ const signVertexShader = /* glsl */ `
   attribute vec4 aUvRect;
   attribute float aGlow;
 
-  varying vec2 vUv;
+  varying vec2 vLocal;
+  varying vec4 vRect;
   varying float vGlow;
 
   void main() {
-    vUv = uv * aUvRect.zw + aUvRect.xy;
+    vLocal = uv;
+    vRect = aUvRect;
     vGlow = aGlow;
     gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
   }
@@ -197,11 +199,17 @@ const signFragmentShader = /* glsl */ `
   uniform float uNight;
   uniform float uTime;
 
-  varying vec2 vUv;
+  varying vec2 vLocal;
+  varying vec4 vRect;
   varying float vGlow;
 
   void main() {
-    vec4 board = texture2D(uMap, vUv);
+    // A board is painted on BOTH faces, the right way round on each: seen from
+    // behind (the back of a stall, a shop board from up the street) the quad's
+    // u runs right-to-left, so flip it there or the lettering reads mirrored.
+    // Same quad, same draw call; only the texel lookup changes.
+    vec2 local = gl_FrontFacing ? vLocal : vec2(1.0 - vLocal.x, vLocal.y);
+    vec4 board = texture2D(uMap, local * vRect.zw + vRect.xy);
 
     // By day the sun reads the board; at night a tube light over it does, and
     // half the tubes in Fort Kochi hum and flicker.

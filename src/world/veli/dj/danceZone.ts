@@ -209,7 +209,7 @@ export const FLOOR = {
  *
  *   - a 36 x 15 m deck, `deckTop` high, forward `deckBack`..`deckFront`;
  *   - the old rig -- towers, header, wings, fixtures, the LED wall, the lights
- *     -- drawn at `scale` inside it, so the wall is 26.4 x 14.4 m;
+ *     -- drawn at `scale` inside it, so the wall is 34 x 17.8 m;
  *   - the DJ booth (the old platform and console, life size) on the deck at
  *     `boothForward`, so the DJ stands centre-front;
  *   - a 27 m truss roof on four legs, two 18 m PA towers outside them, two sub
@@ -235,25 +235,29 @@ export const STAGE = {
   /** Centre of the life-size DJ booth riser on the deck. */
   boothForward: 2.4,
   /** Roof grid centre height, its four legs and its half span. */
-  roofTop: 27,
+  // BIGGER WALL: raised 2.6 m and widened so the 44 m wall hangs under it.
+  roofTop: 29.6,
   roofLegForward: [-7.5, 5] as const,
-  roofHalfSpan: 19.2,
+  roofHalfSpan: 22,
   /** Front edge of the membrane over the back half of the roof. */
   roofSkinFront: 1.0,
   paForward: 2.5,
-  paLateral: 21.8,
+  paLateral: 20.4,
   paHeight: 18,
   subForward: 7.0,
   subLateral: 11,
   barrierForward: 9.4,
   barrierHalfWidth: 20,
   /** Side screens either side of the main wall. */
+  // BIGGER SCREEN: the main wall is 34 x 17.8 m now (was 26.4 x 14.4), so the
+  // side screens grew by the same ~1.2x and moved outboard of the wing
+  // ladders, each on its own ground truss tower (megaStage.addSideScreenTowers).
   sideScreenForward: -2.2,
-  sideScreenLateral: 17.4,
-  sideScreenCentreY: 14.2,
-  sideScreenWidth: 4.6,
-  sideScreenHeight: 8.4,
-  sideScreenToe: 0.18,
+  sideScreenLateral: 21.2,
+  sideScreenCentreY: 15.0,
+  sideScreenWidth: 5.5,
+  sideScreenHeight: 10.1,
+  sideScreenToe: 0.22,
 } as const
 
 /* ---------------------------------------------------------- the anchor --- */
@@ -491,8 +495,9 @@ export const RIG_OFFSET_FROM_TREE: Vec2 = [
  * the clearance question has gone away rather than been answered. The figure
  * stays because `avatar/camera/festivalObstacles` raises the camera over it.
  */
-export const RIG_MAX_HEIGHT = 27.6
-// BIG STAGE: the membrane on top of the 27 m roof grid (`STAGE.roofTop` plus
+export const RIG_MAX_HEIGHT = 30.8
+// BIGGER WALL: the kingpost over the raised tower heads (15.35 m x 2 = 30.7 m)
+// now tops the 29.6 m roof. Before: the membrane on top of the 27 m roof grid (`STAGE.roofTop` plus
 // half the 0.6 m truss and the skin). The old figure, 12.85, was the kingpost
 // over a tower head; at `STAGE.scale` that is 25.7 and under the roof.
 

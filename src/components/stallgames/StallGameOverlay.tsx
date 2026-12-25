@@ -1,6 +1,7 @@
 /**
  * The stall games' screen: walk up to a booth, press E, play a quick round in
- * a small canvas over the world, collect your prize.
+ * a small canvas over the world, collect your prize. Free, and as often as you
+ * like.
  *
  * WHY AN OVERLAY AND NOT A CAMERA MOVE. The third-person controller has no
  * exported way to hand its camera over or to pause movement, and those files
@@ -19,9 +20,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { resetAvatarInput } from '../../avatar/useAvatarInput'
 import { holdInteractions, registerInteraction } from '../../world/interact/registry'
-import { subscribeWallet, walletState } from '../../world/tokens/wallet'
-import { BOOTHS, GAME_COST, PLAY_RADIUS, type StallGameId } from '../../world/stallgames/config'
-import { awardRound, bestScore, canAfford, payForRound, prizeFor, recordScore, MAX_SCORE } from '../../world/stallgames/prizes'
+import { BOOTHS, PLAY_RADIUS, type StallGameId } from '../../world/stallgames/config'
+import { bestScore, prizeFor, recordScore, MAX_SCORE } from '../../world/stallgames/prizes'
 import { RINGS_PER_ROUND } from '../../world/stallgames/ringToss'
 import { SHOTS_PER_ROUND } from '../../world/stallgames/balloonShoot'
 import { playJingle } from '../../world/stallgames/sounds'
@@ -32,8 +32,8 @@ import type { GameHandle } from './gameTypes'
 
 const TITLE: Record<StallGameId, string> = { ringtoss: 'Ring toss', balloons: 'Balloon shoot' }
 const LABEL: Record<StallGameId, string> = {
-  ringtoss: `Play ring toss (${GAME_COST} tokens)`,
-  balloons: `Play balloon shoot (${GAME_COST} tokens)`,
+  ringtoss: 'Play ring toss',
+  balloons: 'Play balloon shoot',
 }
 const HOW: Record<StallGameId, string> = {
   ringtoss: 'Aim with the mouse or a finger. Hold to build power, let go to throw. Back bottles score more.',
@@ -42,21 +42,18 @@ const HOW: Record<StallGameId, string> = {
 const LEFT_WORD: Record<StallGameId, string> = { ringtoss: 'Rings', balloons: 'Shots' }
 const TOAST_MS = 4200
 
-type Result = { score: number; tokens: number; line: string; emoji: string; best: number; newBest: boolean }
-type Phase = { kind: 'playing'; round: number } | { kind: 'result'; result: Result } | { kind: 'broke' }
+type Result = { score: number; line: string; emoji: string; best: number; newBest: boolean }
+type Phase = { kind: 'playing'; round: number } | { kind: 'result'; result: Result }
 
-const wallet = () => walletState().balance
-
-/** Start a round: pay, or report that the player cannot. */
+/** Start a round. Free, every time. */
 function begin(game: StallGameId): Phase {
   setOpenStallGame(game)
-  return payForRound() ? { kind: 'playing', round: Date.now() } : { kind: 'broke' }
+  return { kind: 'playing', round: Date.now() }
 }
 
 export default function StallGameOverlay({ inWorld }: { inWorld: boolean }) {
   const open = useSyncExternalStore(subscribeStallGame, openStallGame, openStallGame)
-  const balance = useSyncExternalStore(subscribeWallet, wallet, wallet)
-  const [phase, setPhase] = useState<Phase>({ kind: 'broke' })
+  const [phase, setPhase] = useState<Phase>(() => ({ kind: 'playing', round: 0 }))
   const [hud, setHud] = useState({ score: 0, left: 0, clock: 0 })
   const [said, setSaid] = useState('')
   const [toast, setToast] = useState<string | null>(null)
@@ -97,21 +94,17 @@ export default function StallGameOverlay({ inWorld }: { inWorld: boolean }) {
   }, [])
 
   const finish = useCallback((game: StallGameId, score: number): Result => {
-    const tokens = awardRound(game, score)
     const newBest = recordScore(game, score)
     const prize = prizeFor(game, score)
-    if (tokens > 0) playJingle()
-    return { score, tokens, line: prize.line, emoji: prize.emoji, best: bestScore(game), newBest }
+    if (score > 0) playJingle()
+    return { score, line: prize.line, emoji: prize.emoji, best: bestScore(game), newBest }
   }, [])
 
   const quit = useCallback(() => {
     if (open && phase.kind === 'playing') {
-      // Quitting mid-round still pays for what you scored.
+      // Quitting mid-round still hands over a prize for what you scored.
       const result = finish(open, handle.current?.score() ?? 0)
-      setToast(`${result.emoji} ${result.line}${result.tokens > 0 ? ` +${result.tokens} tokens` : ''}`)
-    } else if (open && phase.kind === 'result') {
-      const r = phase.result
-      if (r.tokens > 0) setToast(`${r.emoji} ${r.line} +${r.tokens} tokens`)
+      if (result.score > 0) setToast(`${result.emoji} ${result.line}`)
     }
     close()
   }, [open, phase, finish, close])
@@ -219,11 +212,10 @@ export default function StallGameOverlay({ inWorld }: { inWorld: boolean }) {
               <span>{hud.clock}s</span>
             </p>
           )}
-          <span className="ml-auto text-xs text-stone-400 tabular-nums">{balance} tokens</span>
           <button
             type="button"
             onClick={quit}
-            className="rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-stone-200 transition hover:border-white/35 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            className="ml-auto rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-stone-200 transition hover:border-white/35 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
             {phase.kind === 'playing' ? 'Quit' : 'Close'}
             <span className="ml-1.5 text-[0.65rem] text-stone-400">Esc</span>
@@ -260,8 +252,7 @@ export default function StallGameOverlay({ inWorld }: { inWorld: boolean }) {
             </p>
             <p className="text-lg font-semibold text-amber-100">{phase.result.line}</p>
             <p className="text-sm text-stone-300 tabular-nums">
-              You scored {phase.result.score} of {MAX_SCORE[open]}
-              {phase.result.tokens > 0 ? `, and won ${phase.result.tokens} tokens.` : '.'}
+              You scored {phase.result.score} of {MAX_SCORE[open]}.
             </p>
             <p className="text-xs text-stone-400 tabular-nums">
               {phase.result.newBest ? 'A new best score!' : `Your best: ${best}`}
@@ -274,36 +265,15 @@ export default function StallGameOverlay({ inWorld }: { inWorld: boolean }) {
                   setHud({ score: 0, left: open === 'ringtoss' ? RINGS_PER_ROUND : SHOTS_PER_ROUND, clock: 0 })
                   setPhase(begin(open))
                 }}
-                disabled={!canAfford(balance)}
               />
               <button
                 type="button"
-                data-autofocus={canAfford(balance) ? undefined : true}
                 onClick={quit}
                 className="rounded-full border border-white/15 px-4 py-2 text-sm font-medium text-stone-200 transition hover:border-white/35 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               >
                 Done
               </button>
             </div>
-            {!canAfford(balance) && <p className="text-xs text-stone-400">Not enough tokens for another round.</p>}
-          </div>
-        )}
-
-        {phase.kind === 'broke' && (
-          <div className="flex flex-col items-center gap-2 py-6 text-center">
-            <p className="text-lg font-semibold text-amber-100">Not enough tokens</p>
-            <p className="text-sm text-stone-300 tabular-nums">
-              A round costs {GAME_COST} tokens. You have {balance}.
-            </p>
-            <p className="text-xs text-stone-400">Earn tokens by collecting passport stamps and finding stars.</p>
-            <button
-              type="button"
-              data-autofocus
-              onClick={quit}
-              className="mt-2 rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-stone-900 shadow-lg transition hover:bg-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            >
-              OK
-            </button>
           </div>
         )}
 
@@ -316,26 +286,15 @@ export default function StallGameOverlay({ inWorld }: { inWorld: boolean }) {
   )
 }
 
-function PlayButton({
-  game,
-  onPlay,
-  disabled,
-  autofocus,
-}: {
-  game: StallGameId
-  onPlay: () => void
-  disabled: boolean
-  autofocus?: boolean
-}) {
+function PlayButton({ game, onPlay, autofocus }: { game: StallGameId; onPlay: () => void; autofocus?: boolean }) {
   return (
     <button
       type="button"
-      data-autofocus={autofocus && !disabled ? true : undefined}
+      data-autofocus={autofocus ? true : undefined}
       onClick={onPlay}
-      disabled={disabled}
-      className="rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-stone-900 shadow-lg transition hover:bg-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+      className="rounded-full bg-amber-300 px-5 py-2 text-sm font-semibold text-stone-900 shadow-lg transition hover:bg-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95"
     >
-      Play again ({GAME_COST} tokens)
+      Play again
       <span className="sr-only"> of {TITLE[game]}</span>
     </button>
   )

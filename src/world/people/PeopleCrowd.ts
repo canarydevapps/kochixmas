@@ -209,28 +209,35 @@ export class PeopleCrowd {
     tintR = 1,
     tintG = 1,
     tintB = 1,
+    /** Forward lean about the feet, radians (a sprint). 0 stands upright. */
+    lean = 0,
   ): boolean {
     const slot = this.slots[avatarIndex]
     if (slot.count >= this.capacity) return false
     const i = slot.count++
 
-    // Compose translate * rotateY * scale by hand: no temporaries per person.
+    // Compose translate * rotateY * rotateX(lean) * scale by hand: no
+    // temporaries per person. The figure faces local +z, so a positive lean
+    // about local x tips the head toward the facing direction, pivoting on the
+    // feet (the origin).
     const s = scale * CM
-    const cos = Math.cos(yaw) * s
-    const sin = Math.sin(yaw) * s
+    const cy = Math.cos(yaw)
+    const sy = Math.sin(yaw)
+    const cl = lean === 0 ? 1 : Math.cos(lean)
+    const sl = lean === 0 ? 0 : Math.sin(lean)
     const m = slot.mesh.instanceMatrix.array as Float32Array
     const o = i * 16
-    m[o] = cos
+    m[o] = cy * s
     m[o + 1] = 0
-    m[o + 2] = -sin
+    m[o + 2] = -sy * s
     m[o + 3] = 0
-    m[o + 4] = 0
-    m[o + 5] = s
-    m[o + 6] = 0
+    m[o + 4] = sy * sl * s
+    m[o + 5] = cl * s
+    m[o + 6] = cy * sl * s
     m[o + 7] = 0
-    m[o + 8] = sin
-    m[o + 9] = 0
-    m[o + 10] = cos
+    m[o + 8] = sy * cl * s
+    m[o + 9] = -sl * s
+    m[o + 10] = cy * cl * s
     m[o + 11] = 0
     m[o + 12] = x
     m[o + 13] = y

@@ -131,6 +131,8 @@ import { activities } from './activities.mjs'
 import { handleLanternMessage, lanternBacklog } from './lanterns.mjs'
 import { handleFood } from './food.mjs'
 import { createGroupPhotoLimiter, handleGroupPhoto } from './photospots.mjs'
+import { beachPropBacklog, handleBeachPropMessage } from './beachprops.mjs'
+import { flashBacklog, flashPlayerGone, handleFlashMessage } from './flashtower.mjs'
 
 /** One countdown per photo spot per room, and per player, every 10 s. */
 const groupPhotoLimiter = createGroupPhotoLimiter()
@@ -578,6 +580,8 @@ wss.on('connection', (ws, req, ip) => {
           activities.sendState(claim.room, send)
           // Sky lanterns still in the air (server/lanterns.mjs).
           for (const frame of lanternBacklog(claim.room, now)) send(frame)
+          // Flash Tower seats: who rides which (server/flashtower.mjs).
+          for (const frame of flashBacklog(claim.room)) send(frame)
           return
         }
         // An unknown or expired key is not an error worth telling anyone about:
@@ -658,6 +662,11 @@ wss.on('connection', (ws, req, ip) => {
       activities.sendState(room, send)
       // Sky lanterns still in the air, so a late arrival sees them mid-climb.
       for (const frame of lanternBacklog(room, now)) send(frame)
+      // Beach toys: each one's last event, so the ball kicked a minute ago is
+      // where it stopped. See server/beachprops.mjs.
+      for (const frame of beachPropBacklog(room, now)) send(frame)
+      // Flash Tower seats: who rides which, and where. See server/flashtower.mjs.
+      for (const frame of flashBacklog(room)) send(frame)
       return
     }
 
@@ -743,6 +752,20 @@ wss.on('connection', (ws, req, ip) => {
       return
     }
 
+    // Flash Tower seats: claims, state relay and limits in flashtower.mjs.
+    if (message.t === MSG.FLASH_TOWER) {
+      if (session === null) return
+      if (!handleFlashMessage(session.room, session.player, message, now)) strikes++
+      return
+    }
+
+    // Beach toys (balls, ducks, balloons, kites): checks and relay in beachprops.mjs.
+    if (message.t === MSG.BEACH_PROPS) {
+      if (session === null) return
+      if (!handleBeachPropMessage(session.room, session.player, message, now)) strikes++
+      return
+    }
+
     // Group photo countdowns: checks, cooldowns and relay in photospots.mjs.
     // A refusal is two friends pressing at once, not abuse, so no strike.
     if (message.t === MSG.GROUP_PHOTO) {
@@ -780,6 +803,8 @@ wss.on('connection', (ws, req, ip) => {
       // The record is held, not deleted: name, avatar, position, id and the
       // room slot all stay put for RESUME_GRACE_MS. Everyone else sees a leave,
       // so nothing is left standing on the promenade.
+      // Their Flash Tower seat is free at once, not after the resume grace.
+      flashPlayerGone(room, player)
       detachPlayer(room, player, Date.now())
     }
   }

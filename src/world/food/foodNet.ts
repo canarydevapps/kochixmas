@@ -17,9 +17,9 @@ import { encodeFood, type FoodId, type ServerMessage } from '../../net/protocol'
 const OPEN = 1
 /**
  * Somebody else's item is forgotten this long after it was announced, in case
- * the "finished" frame is lost. A little over the 40 s an item is held.
+ * the "finished" frame is lost. A little over the 9 s the longest item is held.
  */
-export const REMOTE_FOOD_MS = 50_000
+export const REMOTE_FOOD_MS = 12_000
 
 type Sender = { readonly readyState: number; send(text: string): void }
 

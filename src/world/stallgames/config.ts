@@ -1,5 +1,6 @@
 /**
- * STALL GAMES: where the two game booths stand, and what a round costs.
+ * STALL GAMES: where the two game booths stand, and how long a round lasts.
+ * Rounds are free.
  *
  * Pure data, no three.js and no DOM, so the placement can be checked in Node
  * (tests/unit/stallgames.test.ts) against the same stall layout, lanes and
@@ -24,12 +25,8 @@ import { FRONTAGE_YAW, frontageLineAt, maidanStallRuns } from '../veli/maidan/si
 
 export type StallGameId = 'ringtoss' | 'balloons'
 
-/** Tokens one round costs, for either game. */
-export const GAME_COST = 5
-/** The most tokens one round can pay out. */
-export const MAX_PRIZE_TOKENS = 15
-/** A round never lasts longer than this, seconds. */
-export const ROUND_SECONDS = 28
+/** A round never lasts longer than this, seconds: quick, then play again. */
+export const ROUND_SECONDS = 10
 
 /** Booth frame size, metres: along the counter, and front to back. */
 export const BOOTH_WIDTH = 3.0

@@ -108,6 +108,8 @@ import {
   standingSurfaceY,
 } from './sites'
 import { relaxSpacing } from './spacing'
+import { LIFT_HALF_LENGTH, bridgeGateClosedNow, bridgeLiftNow } from '../marine/bridge/bridgeLift'
+import { GATE_BAND } from '../navigation/festivalSolids'
 import { FENCE } from '../fence/plan'
 import { worldToVeli } from '../veli/frame'
 
@@ -3433,6 +3435,26 @@ function deckExtent(
  * again on the jetty, where two walkers met head-on on the same centreline. A
  * stopped group cannot give way, so whoever is still moving has to.
  */
+/**
+ * THE LIFTING SPAN'S GATES (`marine/bridge/bridgeLift.ts`). While they are
+ * closed, a group walking toward the span stops with its leader a step short
+ * of the boom and queues there (the car-following rule above queues whoever
+ * is behind). A group already on the span walks off while it is still down,
+ * and if it is caught there once it starts to move, stands and rides it.
+ * Walking away from the span is never held.
+ */
+function holdAtBridgeGate(group: Group, pace: number, front: number): number {
+  if (!bridgeGateClosedNow()) return pace
+  const mid = BRIDGE_WALK.length / 2
+  const off = group.laneT - mid
+  if (Math.abs(off) <= LIFT_HALF_LENGTH) return bridgeLiftNow() > 0.005 ? 0 : pace
+  // Positive: on the far stub, walking away.
+  if (off * group.laneDir > 0) return pace
+  const toStop = Math.abs(off) - (LIFT_HALF_LENGTH + GATE_BAND + 0.4) - front
+  const allowed = toStop * 1.1
+  return allowed < pace ? Math.max(0, allowed) : pace
+}
+
 function stepDeckLane(world: CrowdWorld, group: Group, dt: number): void {
   const bridge = group.zone === 'bridge'
   const from = bridge ? 1.6 : JETTY_WALK.from
@@ -3521,6 +3543,8 @@ function stepDeckLane(world: CrowdWorld, group: Group, dt: number): void {
     const allowed = (ahead - gap) * 1.1
     if (allowed < pace) pace = allowed > 0 ? allowed : 0
   }
+
+  if (bridge) pace = holdAtBridgeGate(group, pace, front)
 
   group.laneT += group.laneDir * pace * dt
   let reversed = false

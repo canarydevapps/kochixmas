@@ -18,13 +18,22 @@ import { Backwaters, waterHeightAt } from '../marine/water'
 import { Island } from '../marine/island'
 import Walkway from '../marine/walkway'
 import RainbowBridge from '../marine/bridge'
+import ThoppumpadyBridge from '../bridges/thoppumpady'
 import BridgeOverlook from '../marine/overlook'
 import JettyPier, { inJettyFootprint } from '../marine/jetty'
 import WaterMetroTerminal, { inWaterMetroFootprint } from '../marine/watermetro'
+import Breakwater from '../marine/breakwater'
+import FishPen from '../marine/fishpen'
+import BankRail from '../marine/bankrail'
 import { BRIDGE_NAV } from '../navigation'
 import BoundaryFence from '../fence/BoundaryFence'
 import LighthousePlot from '../lighthouse/LighthousePlot'
+import Beach from '../beach'
+import BoatTrips from '../marine/trips'
 import GiantWheelPlot from '../giantwheel/GiantWheelPlot'
+import ColumbusPlot from '../columbus/ColumbusPlot'
+import SantaSleigh from '../santa/SantaSleigh'
+import KochiSign from '../kochisign/KochiSign'
 import RainTree from '../RainTree'
 import { RAIN_TREE } from '../marine/composition'
 import Stalls from '../shops/Stalls'
@@ -84,14 +93,23 @@ function MapWorld({ daylight }: { daylight: Daylight }) {
       <Walkway night={night} path={WALKWAY} waterSide="right" railGap={railGap} />
       <JettyPier night={night} />
       <WaterMetroTerminal night={night} waterHeightAt={waterHeightAt} />
+      <Breakwater />
+      <FishPen night={night} />
+      <BankRail night={night} />
       <group position={[BRIDGE[0], -2.4, BRIDGE[1]]} rotation={[0, Math.PI / 2, 0]}>
         <RainbowBridge night={night} />
       </group>
+      <ThoppumpadyBridge night={night} />
       <BridgeOverlook night={night} bridge={BRIDGE_NAV} />
       <PhotoSpots night={night} />
       <BoundaryFence night={night} />
       <LighthousePlot />
+      <Beach night={night} animate={false} />
+      <BoatTrips night={night} live={false} />
       <GiantWheelPlot />
+      <ColumbusPlot />
+      <SantaSleigh night={night} />
+      <KochiSign night={night} />
     </>
   )
 }

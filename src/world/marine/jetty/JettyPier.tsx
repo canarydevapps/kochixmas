@@ -52,11 +52,14 @@ import { publishBerths, releaseBerths } from '../boats/berth'
 import { registerReflectors, releaseReflectors } from '../water/datum'
 import type { Reflector } from '../water/reflections'
 import { jettyFleetBerths } from './fleetBerths'
+import { readableFromBehind } from '../../shops/bothSides'
 import LuxuryYacht from '../yacht/LuxuryYacht'
 import { box, merge, triangleCount, tube, type Part } from './jettyGeometry'
 import {
   APRON_HALF_WIDTH,
   DECK_Y,
+  GANGWAY_FOOT_T,
+  GANGWAY_S0,
   GANGWAY_WIDTH,
   GATE_SIGN_BOARDS,
   GATE_SIGN_LINES,
@@ -68,6 +71,9 @@ import {
   JETTY_RAILS,
   JETTY_ZONES,
   KIOSK,
+  PONTOON_S0,
+  PONTOON_S1,
+  PONTOON_WIDTH,
   PONTOON_Y,
   QUEUE_RAIL,
   RAIL_HEIGHT,
@@ -645,6 +651,8 @@ export default function JettyPier({ night }: JettyPierProps) {
             <meshStandardMaterial
               map={board ?? null}
               side={DoubleSide}
+              // Seen from the far side the lettering would read mirrored.
+              onBeforeCompile={readableFromBehind}
               transparent={false}
               roughness={0.7}
               toneMapped={false}
@@ -678,7 +686,7 @@ export function pontoonDeckTop(): { top: number; span: number } {
   for (let i = 0; i < position.count; i += 1) {
     if (normal.getY(i) < 0.99) continue
     const [s, t] = toJettyFrame(position.getX(i), position.getZ(i))
-    if (s < 17.5 || s > 46.5 || t < -17.2 || t > -13.8) continue
+    if (s < PONTOON_S0 - 0.5 || s > PONTOON_S1 + 0.5 || t < GANGWAY_FOOT_T - PONTOON_WIDTH - 0.2 || t > GANGWAY_FOOT_T + 0.2) continue
     const y = position.getY(i)
     if (y > PONTOON_Y + 0.05) continue
     if (y > top + 1e-4) {
@@ -760,12 +768,12 @@ export function jettyPierBudget(): {
   const gangwayY = { head: -Infinity, foot: -Infinity }
   {
     const slab = merge(
-      gangwaySlabParts(30 + GANGWAY_WIDTH / 2, (-14 - APRON_HALF_WIDTH) / 2, GANGWAY_WIDTH, 8),
+      gangwaySlabParts(GANGWAY_S0 + GANGWAY_WIDTH / 2, (GANGWAY_FOOT_T - APRON_HALF_WIDTH) / 2, GANGWAY_WIDTH, 8),
     )
     const position = slab.getAttribute('position')
     for (let i = 0; i < position.count; i += 1) {
       const frame = toJettyFrame(position.getX(i), position.getZ(i))
-      const end = frame[1] > (-14 - APRON_HALF_WIDTH) / 2 ? 'head' : 'foot'
+      const end = frame[1] > (GANGWAY_FOOT_T - APRON_HALF_WIDTH) / 2 ? 'head' : 'foot'
       gangwayY[end] = Math.max(gangwayY[end], position.getY(i))
     }
     slab.dispose()

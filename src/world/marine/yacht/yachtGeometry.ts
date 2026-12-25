@@ -1,354 +1,999 @@
 /**
- * The luxury motor yacht's geometry: a 22 m, three-deck boat built from
- * primitives and lofted hull strips, merged into TWO vertex-coloured meshes.
+ * The luxury boats' geometry: three original stylised yacht DESIGNS (built
+ * from lofted hull strips and flat-shaded blocks), repainted and scaled per
+ * boat, all merged into THREE skinned meshes shared by every boat.
  *
- *   body   glossy white hull, navy boot stripe, dark bottom, teak aft deck and
- *          flybridge sole, white superstructure, chrome rails, radar arch and
- *          dome, the dark raked windscreens, fenders and mooring lines.
- *   glass  the tinted window bands (saloon, hull cabin slits) and two warm deck
- *          strips. One material whose emissive rises with `night`, so by day
- *          they are dark tinted glass and after dark they are lit from inside.
+ *   body    hulls, decks, teak, cushions, superstructure, arches, rails,
+ *           screens and dark trim, fenders and lines. Vertex colours.
+ *   glass   the cabin windows: saloon glazing and the hull windows. Dark tinted
+ *           by day; its material's emissive rises with `night`, so after dark
+ *           they read as lit from inside.
+ *   lights  accent strips -- cyan underwater-style glow at the waterline and a
+ *           pool astern, warm deck courtesy strips, navigation lights.
+ *           Additive, so with its material colour at 0 by day it vanishes and
+ *           at night it glows.
  *
- * Local axes are the fleet's: +z bow, +x port, y = 0 the waterline.
+ * Every vertex carries the index of its boat as a skin index with weight 1, so
+ * one bone per boat moves that boat alone (her fenders and lines ride a child
+ * bone of their own, n + i, which the renderer scales to nothing while she is
+ * away from her berth): independent bobs, one draw call
+ * per material. Geometry is in each boat's LOCAL metres (+z bow, +x port,
+ * y = 0 the waterline); the bone carries her to the berth.
  */
 
 import {
+  BufferAttribute,
   BufferGeometry,
   Color,
   CylinderGeometry,
+  Float32BufferAttribute,
   Matrix4,
   Quaternion,
+  TorusGeometry,
+  Uint16BufferAttribute,
   Vector3,
 } from 'three'
-import { blob, box, merge, surface, taper, triangleCount, tube, type Part } from '../boats/boatModel'
-import { YACHT, YACHT_CENTRE, YACHT_BERTH, YACHT_WATERLINE_Y } from './yachtSite'
-import { JETTY_BOLLARDS, toJettyFrame } from '../jetty/jettySite'
-
-const PAINT = {
-  hull: '#f5f7f9',
-  boot: '#0f2b63',
-  bottom: '#172033',
-  deck: '#eceff2',
-  teak: '#a8703f',
-  teakDark: '#8a5a32',
-  white: '#f7f8fa',
-  chrome: '#d6dde4',
-  glassDark: '#16202b',
-  arch: '#eef1f4',
-  radar: '#2a2f36',
-  fender: '#fbfbfb',
-  line: '#e8e1cf',
-  glass: '#1d2a38',
-  strip: '#f2dfb8',
-} as const
-
-const HALF = YACHT.length / 2
-
-/* ----------------------------------------------------------- the hull --- */
-
-/** Half-beam at the sheer, u = z / HALF in [-1 stern, 1 bow]. */
-export function halfBeam(u: number): number {
-  const max = YACHT.beam / 2
-  if (u <= -0.2) return max - 0.25 * ((-0.2 - u) / 0.8) ** 2
-  const k = Math.min(1, (u + 0.2) / 1.2)
-  return max * Math.max(0, 1 - k ** 2.4) ** 0.6
-}
-
-/** Sheer (main deck edge) height above the waterline. */
-export function sheerAt(u: number): number {
-  return 1.55 + 0.8 * Math.max(0, (u + 0.1) / 1.1) ** 2
-}
-
-/** Keel height (negative: below the waterline). */
-export function keelAt(u: number): number {
-  const deep = -YACHT.draught
-  if (u > 0.4) return deep + 1.65 * ((u - 0.4) / 0.6) ** 1.6
-  if (u < -0.6) return deep + 0.45 * ((-0.6 - u) / 0.4)
-  return deep
-}
-
-const CHINE_Y = 0.1
-
-/** Half-width of the hull at height y on station u. */
-export function halfWidthAt(u: number, y: number): number {
-  const beam = halfBeam(u)
-  const sheer = sheerAt(u)
-  const keel = keelAt(u)
-  const chineY = Math.max(CHINE_Y, keel + 0.05)
-  const chine = beam * 0.9
-  if (y >= chineY) return chine + (beam - chine) * Math.min(1, (y - chineY) / Math.max(0.01, sheer - chineY))
-  const k = Math.max(0, Math.min(1, (y - keel) / (chineY - keel)))
-  return chine * k ** 0.7
-}
-
-const STATIONS = 19
-
-function band(
-  side: 1 | -1,
-  color: string,
-  yLow: (u: number) => number,
-  yHigh: (u: number) => number,
-  samples: number,
-): Part {
-  const rings: [number, number, number][][] = []
-  for (let i = 0; i < STATIONS; i++) {
-    const u = -1 + (2 * i) / (STATIONS - 1)
-    const z = u * HALF
-    const lo = yLow(u)
-    const hi = Math.max(lo, yHigh(u))
-    const ring: [number, number, number][] = []
-    for (let j = 0; j < samples; j++) {
-      // Top to bottom: with rings running stern to bow this winds outward for
-      // starboard as drawn and needs the flip on port (see `surface`).
-      const y = hi + ((lo - hi) * j) / (samples - 1)
-      ring.push([side * halfWidthAt(u, y), y, z])
-    }
-    rings.push(ring)
-  }
-  return surface(rings, color, side > 0)
-}
-
-function hullParts(): Part[] {
-  const parts: Part[] = []
-  const bootTop = 0.42
-  for (const side of [1, -1] as const) {
-    parts.push(band(side, PAINT.bottom, keelAt, () => 0, 5))
-    parts.push(band(side, PAINT.boot, (u) => Math.max(0, keelAt(u)), () => bootTop, 2))
-    parts.push(band(side, PAINT.hull, (u) => Math.max(bootTop, keelAt(u)), sheerAt, 4))
-  }
-  // Main deck: port sheer to starboard sheer, normal up.
-  const deck: [number, number, number][][] = []
-  for (let i = 0; i < STATIONS; i++) {
-    const u = -1 + (2 * i) / (STATIONS - 1)
-    const b = halfBeam(u)
-    const y = sheerAt(u)
-    deck.push([
-      [b, y, u * HALF],
-      [-b, y, u * HALF],
-    ])
-  }
-  parts.push(surface(deck, PAINT.deck))
-  // Transom, with the boot stripe carried round it, and the swim platform.
-  const tb = halfBeam(-1)
-  const keelAft = keelAt(-1)
-  parts.push(box(tb * 2 - 0.1, 1.55 - 0.42, 0.12, PAINT.hull, 0, (1.55 + 0.42) / 2, -HALF + 0.05))
-  parts.push(box(tb * 2 - 0.2, 0.42, 0.12, PAINT.boot, 0, 0.21, -HALF + 0.05))
-  parts.push(box(tb * 1.4, -keelAft, 0.12, PAINT.bottom, 0, keelAft / 2, -HALF + 0.05))
-  parts.push(box(tb * 2 - 0.3, 0.14, 1.1, PAINT.teak, 0, 0.34, -HALF - 0.5))
-  // Rub rail: chrome along each sheer.
-  for (const side of [1, -1] as const) {
-    for (let i = 0; i < STATIONS - 1; i++) {
-      const u0 = -1 + (2 * i) / (STATIONS - 1)
-      const u1 = -1 + (2 * (i + 1)) / (STATIONS - 1)
-      parts.push(
-        rod(
-          [side * (halfBeam(u0) + 0.02), sheerAt(u0) - 0.06, u0 * HALF],
-          [side * (halfBeam(u1) + 0.02), sheerAt(u1) - 0.06, u1 * HALF],
-          0.045,
-          PAINT.chrome,
-          4,
-        ),
-      )
-    }
-  }
-  return parts
-}
-
-/* ------------------------------------------------------------ helpers --- */
+import { blob, box, merge, place, surface, triangleCount, tube, type Part } from '../boats/boatModel'
+import { BUOY_AHEAD, LUXURY_BOATS, worldToBoat, type LuxuryBoat, type LuxuryBoatId, type LuxuryDesign, type LuxuryPaint } from './yachtSite'
 
 type V3 = readonly [number, number, number]
 
+/* ============================================================ helpers === */
+
 const UP = new Vector3(0, 1, 0)
 
-/** A cylinder from a to b. */
-function rod(a: V3, b: V3, radius: number, color: string, segments = 6): Part {
+/** An open-ended cylinder from a to b. */
+function rod(a: V3, b: V3, radius: number, color: string, segments = 5): Part {
   const from = new Vector3(...a)
   const dir = new Vector3(...b).sub(from)
   const length = Math.max(1e-4, dir.length())
-  const geometry = new CylinderGeometry(radius, radius, length, segments, 1)
+  const geometry = new CylinderGeometry(radius, radius, length, segments, 1, true)
   const q = new Quaternion().setFromUnitVectors(UP, dir.normalize())
-  const m = new Matrix4().compose(
-    from.clone().addScaledVector(dir, length / 2),
-    q,
-    new Vector3(1, 1, 1),
-  )
-  geometry.applyMatrix4(m)
+  geometry.applyMatrix4(new Matrix4().compose(from.clone().addScaledVector(dir, length / 2), q, new Vector3(1, 1, 1)))
   return { geometry, color: new Color(color) }
+}
+
+/** Triangles from a flat position list, flat-shaded. */
+function fromTriangles(position: number[], color: string): Part {
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new Float32BufferAttribute(position, 3))
+  geometry.computeVertexNormals()
+  return { geometry, color: new Color(color) }
+}
+
+function sub(a: V3, b: V3): V3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+function cross(a: V3, b: V3): V3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+function dot(a: V3, b: V3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+function mean(points: readonly V3[]): V3 {
+  const n = points.length
+  return [
+    points.reduce((s, p) => s + p[0], 0) / n,
+    points.reduce((s, p) => s + p[1], 0) / n,
+    points.reduce((s, p) => s + p[2], 0) / n,
+  ]
+}
+
+/** Push quad a b c d as two triangles, wound so the face looks along `out`. */
+function pushQuad(into: number[], a: V3, b: V3, c: V3, d: V3, out: V3): void {
+  const facing = dot(cross(sub(b, a), sub(c, a)), out) + dot(cross(sub(c, a), sub(d, a)), out)
+  if (facing >= 0) into.push(...a, ...b, ...c, ...a, ...c, ...d)
+  else into.push(...a, ...c, ...b, ...a, ...d, ...c)
+}
+
+/** A single flat quad facing `out`. */
+function quad(a: V3, b: V3, c: V3, d: V3, color: string, out: V3): Part {
+  const p: number[] = []
+  pushQuad(p, a, b, c, d, out)
+  return fromTriangles(p, color)
+}
+
+/** A hexahedron from 8 corners: bottom ring 0-3, top ring 4-7 in the same order. */
+function hexa(c: readonly V3[], color: string): Part {
+  const centre = mean(c)
+  const faces = [
+    [0, 3, 2, 1],
+    [4, 5, 6, 7],
+    [0, 1, 5, 4],
+    [1, 2, 6, 5],
+    [2, 3, 7, 6],
+    [3, 0, 4, 7],
+  ]
+  const p: number[] = []
+  for (const f of faces) {
+    const q = f.map((i) => c[i])
+    pushQuad(p, q[0], q[1], q[2], q[3], sub(mean(q), centre))
+  }
+  return fromTriangles(p, color)
+}
+
+/**
+ * A block symmetric about x = `x`: half-widths at back/front of bottom/top, and
+ * the z of its back and front at bottom and top, so walls can rake and taper.
+ */
+type BlockSpec = {
+  y0: number
+  y1: number
+  wb: number
+  wbF?: number
+  wt: number
+  wtF?: number
+  zb0: number
+  zf0: number
+  zb1: number
+  zf1: number
+  x?: number
+}
+
+function blockCorners(s: BlockSpec): V3[] {
+  const x = s.x ?? 0
+  const wbF = s.wbF ?? s.wb
+  const wtF = s.wtF ?? s.wt
+  return [
+    [x - s.wb, s.y0, s.zb0],
+    [x + s.wb, s.y0, s.zb0],
+    [x + wbF, s.y0, s.zf0],
+    [x - wbF, s.y0, s.zf0],
+    [x - s.wt, s.y1, s.zb1],
+    [x + s.wt, s.y1, s.zb1],
+    [x + wtF, s.y1, s.zf1],
+    [x - wtF, s.y1, s.zf1],
+  ]
+}
+
+function block(s: BlockSpec, color: string): Part {
+  return hexa(blockCorners(s), color)
+}
+
+type Face = 'port' | 'stbd' | 'front' | 'back'
+
+/** The four corners of a block face as p00, p10, p11, p01 (v along, h up). */
+function faceCorners(s: BlockSpec, face: Face): [V3, V3, V3, V3] {
+  const c = blockCorners(s)
+  switch (face) {
+    case 'port':
+      return [c[1], c[2], c[6], c[5]]
+    case 'stbd':
+      return [c[0], c[3], c[7], c[4]]
+    case 'front':
+      return [c[3], c[2], c[6], c[7]]
+    case 'back':
+      return [c[0], c[1], c[5], c[4]]
+  }
+}
+
+function bilinear(q: [V3, V3, V3, V3], v: number, h: number): V3 {
+  const lo = [0, 1, 2].map((k) => q[0][k] + (q[1][k] - q[0][k]) * v)
+  const hi = [0, 1, 2].map((k) => q[3][k] + (q[2][k] - q[3][k]) * v)
+  return [lo[0] + (hi[0] - lo[0]) * h, lo[1] + (hi[1] - lo[1]) * h, lo[2] + (hi[2] - lo[2]) * h]
+}
+
+/**
+ * A panel lying on a block face, `proud` metres off it: four (v, h) corners in
+ * the face's own 0..1 coordinates (v back-to-front or stbd-to-port, h up).
+ */
+function panel(s: BlockSpec, face: Face, uv: readonly (readonly [number, number])[], color: string, proud = 0.015): Part {
+  const q = faceCorners(s, face)
+  const centre = mean(blockCorners(s))
+  let n = cross(sub(q[1], q[0]), sub(q[3], q[0]))
+  if (dot(n, sub(bilinear(q, 0.5, 0.5), centre)) < 0) n = [-n[0], -n[1], -n[2]]
+  const len = Math.hypot(n[0], n[1], n[2]) || 1
+  const off: V3 = [(n[0] / len) * proud, (n[1] / len) * proud, (n[2] / len) * proud]
+  const pts = uv.map(([v, h]) => {
+    const p = bilinear(q, v, h)
+    return [p[0] + off[0], p[1] + off[1], p[2] + off[2]] as V3
+  })
+  return quad(pts[0], pts[1], pts[2], pts[3], color, off)
+}
+
+/** A rectangular panel on a face: v0..v1 along, h0..h1 up. */
+function rectPanel(s: BlockSpec, face: Face, v0: number, v1: number, h0: number, h1: number, color: string, proud = 0.015): Part {
+  return panel(s, face, [[v0, h0], [v1, h0], [v1, h1], [v0, h1]], color, proud)
+}
+
+/** The same panel on both side faces. */
+function sidePanels(s: BlockSpec, uv: readonly (readonly [number, number])[], color: string, proud = 0.015): Part[] {
+  return [panel(s, 'port', uv, color, proud), panel(s, 'stbd', uv, color, proud)]
 }
 
 /** A run of rail: rods between consecutive points plus stanchions down to `base`. */
 function rail(points: readonly V3[], base: (p: V3) => number, color: string, every = 2): Part[] {
   const parts: Part[] = []
-  for (let i = 0; i < points.length - 1; i++) parts.push(rod(points[i], points[i + 1], 0.03, color, 5))
+  for (let i = 0; i < points.length - 1; i++) parts.push(rod(points[i], points[i + 1], 0.025, color, 4))
   for (let i = 0; i < points.length; i += every) {
     const p = points[i]
-    parts.push(rod([p[0], base(p), p[2]], p, 0.022, color, 4))
+    parts.push(rod([p[0], base(p), p[2]], p, 0.02, color, 3))
   }
   return parts
 }
 
-/* ---------------------------------------------------- the superstructure --- */
-
-const MAIN_DECK = 1.6
-const SALOON_TOP = 3.55
-const UPPER_DECK = SALOON_TOP + 0.14
-const HARDTOP_Y = 5.62
-
-function superstructureParts(): Part[] {
-  const parts: Part[] = []
-  // Teak aft cockpit, a touch above the aft sheer.
-  parts.push(box(halfBeam(-0.9) * 2 - 0.45, 0.1, 5.4, PAINT.teak, 0, MAIN_DECK, -HALF + 2.85))
-  // Cockpit bulwark caps and the aft settee.
-  parts.push(box(3.2, 0.45, 0.7, PAINT.white, 0, MAIN_DECK + 0.27, -HALF + 1.4))
-  parts.push(box(3.0, 0.12, 0.6, PAINT.teakDark, 0, MAIN_DECK + 0.55, -HALF + 1.4))
-
-  // Main saloon: a raked block, slightly narrower at the roof.
-  const saloonLen = 10.5
-  const saloonZ = -0.6
-  parts.push(
-    taper(4.3, SALOON_TOP - MAIN_DECK, saloonLen, 0.92, PAINT.white, 0, (MAIN_DECK + SALOON_TOP) / 2, saloonZ),
-  )
-  // Low coach roof over the forward cabins, and the raked windscreen.
-  parts.push(taper(3.4, 0.55, 4.2, 0.7, PAINT.white, 0, sheerAt(0.6) + 0.2, 6.6))
-  const wsLen = Math.hypot(1.4, 1.25)
-  parts.push(box(4.0, wsLen, 0.08, PAINT.glassDark, 0, 2.925, 4.75, -Math.atan2(1.4, 1.25)))
-
-  // Upper deck: one slab from the windscreen back over the cockpit (overhang).
-  const upperZ0 = -HALF + 1.4
-  const upperZ1 = 4.3
-  parts.push(box(4.6, 0.14, upperZ1 - upperZ0, PAINT.white, 0, SALOON_TOP + 0.07, (upperZ0 + upperZ1) / 2))
-  // Teak flybridge sole aft, where the loungers are.
-  parts.push(box(4.1, 0.03, 5.2, PAINT.teak, 0, UPPER_DECK + 0.015, upperZ0 + 2.8))
-  // Sun pads and a dining table on the flybridge.
-  parts.push(box(3.2, 0.22, 1.6, PAINT.white, 0, UPPER_DECK + 0.14, upperZ0 + 1.2))
-  parts.push(box(1.0, 0.06, 1.6, PAINT.teakDark, 0, UPPER_DECK + 0.7, upperZ0 + 3.6))
-  parts.push(tube(0.06, 0.7, PAINT.chrome, 0, UPPER_DECK + 0.35, upperZ0 + 3.6))
-  // Overhang posts at the cockpit's aft corners.
-  for (const x of [-2.05, 2.05]) parts.push(tube(0.06, SALOON_TOP - MAIN_DECK, PAINT.chrome, x, (MAIN_DECK + SALOON_TOP) / 2, upperZ0 + 0.3))
-
-  // Helm console and its low windscreen.
-  parts.push(taper(1.9, 0.95, 1.5, 0.75, PAINT.white, 0, UPPER_DECK + 0.47, 1.4))
-  parts.push(box(3.9, 0.42, 0.06, PAINT.glassDark, 0, UPPER_DECK + 0.32, 2.95, -0.55))
-  parts.push(box(1.5, 0.05, 0.6, PAINT.glassDark, 0, UPPER_DECK + 0.97, 1.3, -0.35))
-
-  // Radar arch: two raked legs, a crossbar, and the hardtop on it.
-  const legFoot = -2.6
-  const legHead = -1.5
-  for (const x of [-1, 1]) {
-    parts.push(rod([x * 2.0, UPPER_DECK, legFoot], [x * 1.65, HARDTOP_Y, legHead], 0.11, PAINT.arch, 6))
-    parts.push(rod([x * 1.75, UPPER_DECK, 2.2], [x * 1.65, HARDTOP_Y, 1.6], 0.035, PAINT.chrome, 5))
+/** Flip a part's triangles so its summed normal looks along `out`. */
+function orientPart(part: Part, out: V3): Part {
+  const pos = part.geometry.getAttribute('position') as BufferAttribute
+  let sum = 0
+  for (let i = 0; i < pos.count; i += 3) {
+    const a: V3 = [pos.getX(i), pos.getY(i), pos.getZ(i)]
+    const b: V3 = [pos.getX(i + 1), pos.getY(i + 1), pos.getZ(i + 1)]
+    const c: V3 = [pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2)]
+    sum += dot(cross(sub(b, a), sub(c, a)), out)
   }
-  parts.push(rod([-1.65, HARDTOP_Y - 0.05, legHead], [1.65, HARDTOP_Y - 0.05, legHead], 0.1, PAINT.arch, 6))
-  parts.push(box(3.8, 0.12, 4.0, PAINT.white, 0, HARDTOP_Y + 0.06, 0))
-  // Radar dome, open-array scanner and two whips.
-  parts.push(blob(0.42, PAINT.white, 0, HARDTOP_Y + 0.36, -0.9, 1, 0.55, 1, 10, 6))
-  parts.push(box(1.9, 0.08, 0.16, PAINT.radar, 0, HARDTOP_Y + 0.72, 0.4))
-  parts.push(tube(0.05, 0.5, PAINT.radar, 0, HARDTOP_Y + 0.4, 0.4))
-  for (const x of [-1.3, 1.3]) parts.push(tube(0.02, 1.2, PAINT.chrome, x, HARDTOP_Y + 0.66, -1.4))
+  if (sum >= 0) return part
+  for (let i = 0; i < pos.count; i += 3) {
+    const x = pos.getX(i + 1)
+    const y = pos.getY(i + 1)
+    const z = pos.getZ(i + 1)
+    pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2))
+    pos.setXYZ(i + 2, x, y, z)
+  }
+  part.geometry.computeVertexNormals()
+  return part
+}
 
-  /* --- chrome rails ------------------------------------------------- */
-  // Bow pulpit and side rails along the foredeck, sheer + 0.75.
-  for (const side of [1, -1] as const) {
-    const pts: V3[] = []
-    for (let i = 0; i <= 8; i++) {
-      const u = 0.42 + (0.5 * i) / 8
-      pts.push([side * Math.max(0.12, halfBeam(u) - 0.18), sheerAt(u) + 0.75, u * HALF])
+/* =============================================================== hull === */
+
+type HullSpec = {
+  length: number
+  beam: number
+  draught: number
+  /** Sheer height above the waterline at the transom and at the stem. */
+  sheerAft: number
+  sheerFwd: number
+  /** Half-beam at the transom, as a fraction of the widest. */
+  transom: number
+  /** Keel height at the stem (positive: the forefoot is above the water). */
+  forefoot: number
+  /** Hard chine height above the waterline. */
+  chine: number
+  /** How sharp the bow is in plan: smaller is finer. */
+  entry?: number
+}
+
+/** A hard-chine planing hull: plan, profile and section as functions of u = z / half. */
+export class Hull {
+  readonly half: number
+  readonly spec: HullSpec
+  constructor(spec: HullSpec) {
+    this.spec = spec
+    this.half = spec.length / 2
+  }
+
+  /** Half-beam at the sheer, u in [-1 stern, 1 bow]. */
+  halfBeam(u: number): number {
+    const max = this.spec.beam / 2
+    if (u <= -0.15) return max * (1 - (1 - this.spec.transom) * ((-0.15 - u) / 0.85) ** 2)
+    const k = Math.min(1, (u + 0.15) / 1.15)
+    return max * Math.max(0, 1 - k ** (this.spec.entry ?? 2.2)) ** 0.55
+  }
+
+  sheerAt(u: number): number {
+    const { sheerAft, sheerFwd } = this.spec
+    return sheerAft + (sheerFwd - sheerAft) * Math.max(0, (u + 0.2) / 1.2) ** 1.8
+  }
+
+  keelAt(u: number): number {
+    const deep = -this.spec.draught
+    if (u > 0.35) return deep + (this.spec.forefoot - deep) * ((u - 0.35) / 0.65) ** 1.6
+    if (u < -0.55) return deep + 0.55 * this.spec.draught * ((-0.55 - u) / 0.45)
+    return deep
+  }
+
+  /** Half-width of the hull at height y on station u. */
+  halfWidthAt(u: number, y: number): number {
+    const beam = this.halfBeam(u)
+    const sheer = this.sheerAt(u)
+    const keel = this.keelAt(u)
+    const chineY = Math.max(this.spec.chine, keel + 0.05)
+    const chine = beam * 0.92
+    if (y >= chineY) return chine + (beam - chine) * Math.min(1, (y - chineY) / Math.max(0.01, sheer - chineY))
+    const k = Math.max(0, Math.min(1, (y - keel) / (chineY - keel)))
+    return chine * k ** 0.65
+  }
+
+  z(u: number): number {
+    return u * this.half
+  }
+}
+
+const STATIONS = 17
+
+/** One strip of hull side between two height functions, over u0..u1. */
+function hullBand(
+  hull: Hull,
+  side: 1 | -1,
+  color: string,
+  yLow: (u: number) => number,
+  yHigh: (u: number) => number,
+  samples: number,
+  u0 = -1,
+  u1 = 1,
+  proud = 0,
+  stations = STATIONS,
+): Part {
+  const rings: [number, number, number][][] = []
+  for (let i = 0; i < stations; i++) {
+    const u = u0 + ((u1 - u0) * i) / (stations - 1)
+    const lo = yLow(u)
+    const hi = Math.max(lo, yHigh(u))
+    const ring: [number, number, number][] = []
+    for (let j = 0; j < samples; j++) {
+      const y = hi + ((lo - hi) * j) / (samples - 1)
+      ring.push([side * (hull.halfWidthAt(u, y) + proud), y, hull.z(u)])
     }
-    parts.push(...rail(pts, (p) => sheerAt(p[2] / HALF), PAINT.chrome, 2))
-    // Flybridge side rail, aft of the helm.
-    const fly: V3[] = []
-    for (let i = 0; i <= 6; i++) fly.push([side * 2.2, UPPER_DECK + 0.85, upperZ0 + 0.2 + (7.6 * i) / 6])
-    parts.push(...rail(fly, () => UPPER_DECK, PAINT.chrome, 2))
+    rings.push(ring)
   }
-  parts.push(rod([-2.2, UPPER_DECK + 0.85, upperZ0 + 0.2], [2.2, UPPER_DECK + 0.85, upperZ0 + 0.2], 0.03, PAINT.chrome, 5))
-  // Bow tip joins the two sides; anchor at the stem.
-  const tip = 0.92
-  parts.push(box(0.35, 0.25, 0.5, PAINT.radar, 0, sheerAt(tip) - 0.2, tip * HALF + 0.3))
+  return orientPart(surface(rings, color), [side, 0, 0])
+}
 
-  /* --- fenders and mooring lines on the quay (starboard, -x) side -------- */
-  for (const z of [-6, -1, 4]) {
-    const u = z / HALF
-    parts.push(tube(0.17, 0.75, PAINT.fender, -(halfWidthAt(u, 0.9) + 0.2), 0.9, z, 0, 0, 0, 8))
+type HullPaint = {
+  bottom: string
+  boot: string
+  topsides: string
+  /** Optional band of a second colour under the sheer, `upperFrom` deep. */
+  upper?: string
+  upperFrom?: number
+  deck: string
+  bootTop: number
+}
+
+/** Hull sides in colour bands, the deck, and a transom carrying the same bands. */
+function hullParts(hull: Hull, paint: HullPaint): Part[] {
+  const parts: Part[] = []
+  const bootTop = paint.bootTop
+  const drop = paint.upperFrom ?? 0.4
+  const upperY = (u: number) => (paint.upper ? hull.sheerAt(u) - drop : hull.sheerAt(u))
+  for (const side of [1, -1] as const) {
+    parts.push(hullBand(hull, side, paint.bottom, (u) => hull.keelAt(u), () => 0, 4))
+    parts.push(hullBand(hull, side, paint.boot, (u) => Math.max(0, hull.keelAt(u)), () => bootTop, 2))
+    parts.push(hullBand(hull, side, paint.topsides, (u) => Math.max(bootTop, hull.keelAt(u)), upperY, 3))
+    if (paint.upper) parts.push(hullBand(hull, side, paint.upper, upperY, (u) => hull.sheerAt(u), 2))
   }
-  for (const line of mooringLines()) parts.push(rod(line[0], line[1], 0.025, PAINT.line, 4))
+  // Deck at the sheer, port to starboard, normal up.
+  const deck: [number, number, number][][] = []
+  for (let i = 0; i < STATIONS; i++) {
+    const u = -1 + (2 * i) / (STATIONS - 1)
+    const b = hull.halfBeam(u)
+    deck.push([
+      [b, hull.sheerAt(u), hull.z(u)],
+      [-b, hull.sheerAt(u), hull.z(u)],
+    ])
+  }
+  parts.push(orientPart(surface(deck, paint.deck), [0, 1, 0]))
+  // Transom: flat bands across the stern section.
+  const z = hull.z(-1) - 0.005
+  const tBand = (lo: number, hi: number, color: string) => {
+    const ring = (side: 1 | -1) => {
+      const r: [number, number, number][] = []
+      for (let j = 0; j < 3; j++) {
+        const y = hi + ((lo - hi) * j) / 2
+        r.push([side * hull.halfWidthAt(-1, y), y, z])
+      }
+      return r
+    }
+    parts.push(orientPart(surface([ring(1), ring(-1)], color), [0, 0, -1]))
+  }
+  const sheer = hull.sheerAt(-1)
+  tBand(hull.keelAt(-1), 0, paint.bottom)
+  tBand(0, bootTop, paint.boot)
+  if (paint.upper) {
+    tBand(bootTop, sheer - drop, paint.topsides)
+    tBand(sheer - drop, sheer, paint.upper)
+  } else tBand(bootTop, sheer, paint.topsides)
   return parts
+}
+
+/** A strip on both topsides, proud of the hull, over u0..u1 between two heights. */
+function hullStrip(hull: Hull, color: string, u0: number, u1: number, lo: (u: number) => number, hi: (u: number) => number, stations = 7): Part[] {
+  return ([1, -1] as const).map((side) => hullBand(hull, side, color, lo, hi, 2, u0, u1, 0.018, stations))
 }
 
 /**
- * Bow and stern lines from the yacht's quay-side cleats to the head's nearest
- * bollards, in LOCAL coordinates. The bollards are the jetty's own published
- * positions, converted into the hull's frame, so the lines end on them.
+ * An elongated hull window with rounded ends: centred at height `y(u)`,
+ * `height` tall amidships, closing to a third of that at its tips.
  */
-export function mooringLines(): [V3, V3][] {
-  const [sc, tc] = toJettyFrame(YACHT_CENTRE[0], YACHT_CENTRE[1])
-  const sideSign = YACHT_BERTH.waterSide[1] < 0 ? 1 : -1
-  const local = (x: number, y: number, z: number): V3 => {
-    const [s, t] = toJettyFrame(x, z)
-    // Local +z is +s along the head; local +x (port) is the water side, +t here.
-    return [(t - tc) * sideSign, y - YACHT_WATERLINE_Y, s - sc]
-  }
-  const head = JETTY_BOLLARDS.filter((b) => b.y === 0)
-  if (head.length < 2) return []
-  const sorted = [...head].sort((a, b) => toJettyFrame(a.x, a.z)[0] - toJettyFrame(b.x, b.z)[0])
-  const aft = local(sorted[0].x, sorted[0].y + 0.5, sorted[0].z)
-  const fore = local(sorted[sorted.length - 1].x, sorted[sorted.length - 1].y + 0.5, sorted[sorted.length - 1].z)
-  const sternCleat: V3 = [-(halfBeam(-0.8) - 0.25), sheerAt(-0.8) + 0.35, -0.8 * HALF]
-  const bowCleat: V3 = [-(halfBeam(0.72) - 0.2), sheerAt(0.72) + 0.35, 0.72 * HALF]
-  return [
-    [sternCleat, aft],
-    [bowCleat, fore],
-  ]
+function ovalWindow(hull: Hull, color: string, u0: number, u1: number, y: (u: number) => number, height: number): Part[] {
+  const mid = (u0 + u1) / 2
+  const span = (u1 - u0) / 2
+  const shape = (u: number) => 0.35 + 0.65 * Math.sqrt(Math.max(0, 1 - ((u - mid) / span) ** 2))
+  return hullStrip(hull, color, u0, u1, (u) => y(u) - (height / 2) * shape(u), (u) => y(u) + (height / 2) * shape(u), 9)
 }
 
-/* --------------------------------------------------------- the glass --- */
-
-function glassParts(): Part[] {
+/** Fenders on the quay side, and bow and stern lines to the quay points. */
+function mooring(hull: Hull, b: LuxuryBoat, fenderZ: readonly number[]): Part[] {
   const parts: Part[] = []
-  // Saloon window band, both sides, proud of the raked walls.
-  const saloonY = 2.72
-  const wall = 4.3 * (1 - 0.08 * ((saloonY - MAIN_DECK) / (SALOON_TOP - MAIN_DECK)))
-  parts.push(box(wall + 0.06, 0.78, 8.6, PAINT.glass, 0, saloonY, -0.9))
-  // Aft saloon doors into the cockpit.
-  parts.push(box(3.0, 1.45, 0.06, PAINT.glass, 0, MAIN_DECK + 0.85, -0.6 - 10.5 * 0.96 / 2 - 0.02))
-  // Hull cabin slits: three long windows a side.
-  for (const side of [1, -1] as const) {
-    for (const z of [-3.6, -1.2, 1.2]) {
-      const u = z / HALF
-      const x = side * (halfWidthAt(u, 1.0) + 0.012)
-      parts.push(box(0.04, 0.26, 1.7, PAINT.glass, x, 1.0, z))
-    }
+  const side = b.quaySide
+  for (const z of fenderZ) {
+    const u = z / hull.half
+    const y = Math.min(hull.sheerAt(u) - 0.45, 0.95)
+    parts.push(tube(0.16, 0.7, PAINT.fender, side * (hull.halfWidthAt(u, y) + 0.18), y, z, 0, 0, 0, 7))
   }
-  // Warm deck strips: the cockpit ceiling under the overhang, and the transom step.
-  parts.push(box(3.6, 0.02, 4.6, PAINT.strip, 0, SALOON_TOP - 0.01, -HALF + 3.2))
-  parts.push(box(halfBeam(-1) * 2 - 0.6, 0.05, 0.03, PAINT.strip, 0, 1.05, -HALF - 0.02))
+  b.lines.forEach((quay, i) => {
+    const u = i === 0 ? -0.78 : 0.7
+    const cleat: V3 = [side * (hull.halfBeam(u) - 0.18), hull.sheerAt(u) + 0.08, hull.z(u)]
+    const local = worldToBoat(b, quay[0], quay[1], quay[2])
+    parts.push(rod(cleat, [local[0], local[1], local[2]], 0.022, PAINT.line, 3))
+    parts.push(box(0.22, 0.06, 0.08, PAINT.chrome, cleat[0], cleat[1] - 0.02, cleat[2]))
+  })
   return parts
 }
 
-/* --------------------------------------------------------- the build --- */
+/* ============================================================ palette === */
 
-export type YachtGeometry = { body: BufferGeometry; glass: BufferGeometry }
+const PAINT = {
+  white: '#f4f6f7',
+  offWhite: '#e6e9eb',
+  greyHull: '#c3c9ce',
+  greyLight: '#dadee1',
+  graphite: '#3b424a',
+  charcoal: '#22282f',
+  bottom: '#1a2129',
+  navy: '#1b2c47',
+  rubLine: '#2a3038',
+  teak: '#b07a47',
+  teakDark: '#8c5d34',
+  cream: '#eadfc8',
+  creamShade: '#d8ccb3',
+  chrome: '#cfd6dc',
+  screen: '#10151b',
+  canvas: '#dcdcd6',
+  lifebuoy: '#ff6a1a',
+  fender: '#f6f6f4',
+  line: '#e6dcc5',
+  glass: '#1a2632',
+  glassBlue: '#1c2d3d',
+  underwater: '#35d4ff',
+  courtesy: '#ffd8a0',
+  navRed: '#ff3a2e',
+  navGreen: '#3cff6e',
+  mast: '#ffffff',
+} as const
 
-export function buildYachtGeometry(): YachtGeometry {
+/** `moor` is the fenders and lines: their own bone, so they can be hidden when a boat casts off. */
+type BoatParts = { body: Part[]; glass: Part[]; lights: Part[]; moor: Part[] }
+
+/** The size a design is modelled at; a boat of another size is scaled from it. */
+type Dims = { length: number; beam: number; draught: number }
+
+/** What a design builder returns, in DESIGN metres: parts, its hull, fender stations. */
+type DesignParts = { body: Part[]; glass: Part[]; lights: Part[]; hull: HullSpec; fenderZ: readonly number[] }
+
+/** Cyan glow strip low on the transom and the aft quarters, plus a pool on the water astern. */
+function underwaterLights(hull: Hull, lights: Part[], poolLength: number): void {
+  const z = hull.z(-1) - 0.03
+  const w = hull.halfWidthAt(-1, 0.16) - 0.15
+  lights.push(quad([-w, 0.1, z], [w, 0.1, z], [w, 0.2, z], [-w, 0.2, z], PAINT.underwater, [0, 0, -1]))
+  for (const side of [1, -1] as const) lights.push(hullBand(hull, side, PAINT.underwater, () => 0.1, () => 0.17, 2, -0.98, -0.45, 0.02, 5))
+  // A soft pool on the water astern: bright at the transom, black (so, being
+  // additive, invisible) at its far edge.
+  const pool = new BufferGeometry()
+  const y = 0.03
+  const wp = w + 0.5
+  const zf = z - poolLength
+  pool.setAttribute('position', new Float32BufferAttribute([-w, y, z, w, y, z, wp, y, zf, -w, y, z, wp, y, zf, -wp, y, zf], 3))
+  const c0 = new Color(PAINT.underwater).multiplyScalar(0.55)
+  pool.setAttribute('color', new Float32BufferAttribute([c0.r, c0.g, c0.b, c0.r, c0.g, c0.b, 0, 0, 0, c0.r, c0.g, c0.b, 0, 0, 0, 0, 0, 0], 3))
+  pool.computeVertexNormals()
+  lights.push(orientPart({ geometry: pool, color: c0 }, [0, 1, 0]))
+}
+
+/** Port red / starboard green sidelights and a white masthead light. */
+function navLights(lights: Part[], sideZ: number, sideY: number, sideX: number, mast: V3): void {
+  lights.push(box(0.05, 0.08, 0.16, PAINT.navRed, sideX + 0.03, sideY, sideZ))
+  lights.push(box(0.05, 0.08, 0.16, PAINT.navGreen, -sideX - 0.03, sideY, sideZ))
+  lights.push(blob(0.06, PAINT.mast, mast[0], mast[1], mast[2], 1, 1, 1, 6, 4))
+}
+
+/** A bow rail along both sides of the foredeck, `height` over the sheer. */
+function bowRail(hull: Hull, u0: number, u1: number, height: number): Part[] {
+  const parts: Part[] = []
+  for (const side of [1, -1] as const) {
+    const pts: V3[] = []
+    for (let i = 0; i <= 6; i++) {
+      const u = u0 + ((u1 - u0) * i) / 6
+      pts.push([side * Math.max(0.08, hull.halfBeam(u) - 0.14), hull.sheerAt(u) + height, hull.z(u)])
+    }
+    parts.push(...rail(pts, (p) => hull.sheerAt(p[2] / hull.half), PAINT.chrome, 2))
+  }
+  return parts
+}
+
+/* ========================================================= the main 18 === */
+
+/**
+ * The owner's "exactly this, in white" (photo 46): an all-white modern
+ * flybridge yacht. Sharp raked bow, three long dark oval hull windows over a
+ * thin dark rub line, a white superstructure wrapped in a dark window band
+ * with a raked screen, cream sunpads on the foredeck behind a rail, a raised
+ * flybridge whose white hardtop stands on slim posts, a radar arch aft with two
+ * white domes and a mast, and an orange lifebuoy on the fly's aft rail.
+ */
+function mainYacht(d: Dims, _paint: LuxuryPaint): DesignParts {
+  const hull = new Hull({
+    length: d.length,
+    beam: d.beam,
+    draught: d.draught,
+    sheerAft: 1.75,
+    sheerFwd: 2.55,
+    transom: 0.94,
+    forefoot: 0.65,
+    chine: 0.15,
+    entry: 1.8,
+  })
+  const H = hull.half
+  const body: Part[] = []
+  const glass: Part[] = []
+  const lights: Part[] = []
+
+  body.push(
+    ...hullParts(hull, {
+      bottom: PAINT.navy,
+      boot: PAINT.white,
+      topsides: PAINT.white,
+      deck: PAINT.offWhite,
+      bootTop: 0.25,
+    }),
+  )
+  // Thin dark rub line low along the topsides, rising with the sheer.
+  body.push(...hullStrip(hull, PAINT.rubLine, -1, 0.9, (u) => 0.5 + 0.35 * Math.max(0, u), (u) => 0.56 + 0.35 * Math.max(0, u), 13))
+  // Three long dark hull windows, stepping up towards the bow.
+  const winY = (u: number) => 1.12 + 0.28 * Math.max(0, u + 0.3)
+  glass.push(...ovalWindow(hull, PAINT.glass, -0.62, -0.26, winY, 0.34))
+  glass.push(...ovalWindow(hull, PAINT.glass, -0.18, 0.18, winY, 0.34))
+  glass.push(...ovalWindow(hull, PAINT.glass, 0.3, 0.52, winY, 0.28))
+
+  /* --- the stern: swim platform, cockpit, aft settee ------------------- */
+  const tw = hull.halfBeam(-1)
+  const deckAft = hull.sheerAt(-1)
+  body.push(box(tw * 2 - 0.1, 0.12, 1.4, PAINT.teak, 0, 0.4, -H - 0.7))
+  for (const side of [1, -1] as const) {
+    for (let k = 0; k < 3; k++) body.push(box(0.6, 0.08, 0.3, PAINT.teak, side * (tw - 0.4), 0.66 + k * 0.38, -H - 0.14))
+  }
+  body.push(box(tw * 2 - 0.3, 0.05, 3.6, PAINT.teak, 0, deckAft + 0.025, -H + 1.8))
+  body.push(box(2.8, 0.42, 0.6, PAINT.cream, 0, deckAft + 0.23, -H + 0.6))
+  body.push(box(2.8, 0.5, 0.14, PAINT.creamShade, 0, deckAft + 0.55, -H + 0.34))
+  body.push(box(1.0, 0.05, 0.8, PAINT.teakDark, 0, deckAft + 0.7, -H + 1.6))
+  body.push(tube(0.05, 0.68, PAINT.chrome, 0, deckAft + 0.36, -H + 1.6))
+  for (const side of [1, -1] as const) body.push(box(0.12, 0.8, 3.6, PAINT.white, side * (tw - 0.1), deckAft + 0.4, -H + 1.8))
+
+  /* --- the saloon, wrapped in a dark window band ----------------------- */
+  const y0 = hull.sheerAt(-0.4)
+  const saloon: BlockSpec = { y0, y1: 3.55, wb: 1.85, wt: 1.7, wbF: 1.7, wtF: 1.35, zb0: -H + 3.6, zf0: 4.2, zb1: -H + 3.6, zf1: 2.2 }
+  body.push(block(saloon, PAINT.white))
+  // Side band, deepest amidships and sweeping down into the raked front.
+  glass.push(...sidePanels(saloon, [[0.04, 0.38], [0.97, 0.3], [0.99, 0.86], [0.04, 0.86]], PAINT.glass))
+  glass.push(rectPanel(saloon, 'back', 0.12, 0.88, 0.04, 0.9, PAINT.glassBlue))
+  // The raked screen wraps the front.
+  body.push(rectPanel(saloon, 'front', 0.03, 0.97, 0.3, 0.94, PAINT.screen))
+  // Walk-round side decks: a chrome rail along each, from cockpit to bow.
+  for (const side of [1, -1] as const) {
+    const pts: V3[] = []
+    for (let i = 0; i <= 6; i++) {
+      const u = -0.62 + (0.95 * i) / 6
+      pts.push([side * (hull.halfBeam(u) - 0.12), hull.sheerAt(u) + 0.75, hull.z(u)])
+    }
+    body.push(...rail(pts, (p) => hull.sheerAt(p[2] / H), PAINT.chrome, 2))
+  }
+
+  /* --- foredeck: cream sunpads behind the bow rail --------------------- */
+  const foreY = hull.sheerAt(0.45)
+  const fore: BlockSpec = { y0: hull.sheerAt(0.25), y1: foreY + 0.28, wb: 1.5, wt: 1.4, wbF: 0.95, wtF: 0.8, zb0: 3.8, zf0: 6.8, zb1: 3.8, zf1: 6.5 }
+  body.push(block(fore, PAINT.white))
+  body.push(box(2.5, 0.18, 2.2, PAINT.cream, 0, fore.y1 + 0.09, 5.0))
+  body.push(block({ y0: fore.y1, y1: fore.y1 + 0.45, wb: 1.25, wt: 1.25, zb0: 3.85, zf0: 4.2, zb1: 3.85, zf1: 4.0 }, PAINT.creamShade))
+  body.push(box(1.6, 0.16, 1.3, PAINT.cream, 0, fore.y1 + 0.08, 6.9))
+  body.push(...bowRail(hull, 0.4, 0.96, 0.7))
+  body.push(box(0.3, 0.2, 0.5, PAINT.chrome, 0, hull.sheerAt(0.96) - 0.1, H * 0.96))
+
+  /* --- the flybridge ---------------------------------------------------- */
+  const FLY = 3.55
+  // Fly deck slab, reaching aft over the cockpit as its roof.
+  body.push(block({ y0: FLY, y1: FLY + 0.16, wb: 1.95, wt: 1.95, wbF: 1.5, wtF: 1.45, zb0: -H + 1.2, zf0: 2.4, zb1: -H + 1.2, zf1: 2.2 }, PAINT.white))
+  // White bulwark round the fly's forward half, a low dark screen on its nose.
+  const cowl: BlockSpec = { y0: FLY + 0.16, y1: FLY + 0.85, wb: 1.9, wt: 1.82, wbF: 1.45, wtF: 1.2, zb0: -2.2, zf0: 2.2, zb1: -2.2, zf1: 1.2 }
+  body.push(block(cowl, PAINT.white))
+  body.push(rectPanel(cowl, 'front', 0.1, 0.9, 0.6, 0.98, PAINT.screen))
+  body.push(box(1.0, 0.45, 0.7, PAINT.offWhite, 0.6, FLY + 1.08, -0.5))
+  body.push(box(1.8, 0.38, 0.6, PAINT.cream, -0.2, FLY + 1.04, -1.6))
+  // Aft fly: teak sole, cream L-settee, table.
+  body.push(box(3.5, 0.03, 4.8, PAINT.teak, 0, FLY + 0.175, -H + 3.7))
+  body.push(box(3.3, 0.4, 0.6, PAINT.cream, 0, FLY + 0.36, -H + 1.6))
+  body.push(box(0.6, 0.4, 2.4, PAINT.cream, -1.45, FLY + 0.36, -H + 3.0))
+  body.push(box(1.0, 0.05, 0.9, PAINT.teakDark, 0, FLY + 0.7, -H + 3.0))
+  // Aft and side rails, the orange lifebuoy on the aft rail.
+  const RAIL = FLY + 1.0
+  for (const side of [1, -1] as const) body.push(rod([side * 1.9, RAIL, -H + 1.25], [side * 1.9, RAIL, -2.2], 0.025, PAINT.chrome, 4))
+  body.push(rod([-1.9, RAIL, -H + 1.25], [1.9, RAIL, -H + 1.25], 0.025, PAINT.chrome, 4))
+  for (const x of [-1.9, -0.6, 0.6, 1.9]) body.push(rod([x, FLY + 0.16, -H + 1.25], [x, RAIL, -H + 1.25], 0.02, PAINT.chrome, 3))
+  for (const side of [1, -1] as const) body.push(rod([side * 1.9, FLY + 0.16, -H + 4.2], [side * 1.9, RAIL, -H + 4.2], 0.02, PAINT.chrome, 3))
+  body.push(place(new TorusGeometry(0.32, 0.075, 4, 10), PAINT.lifebuoy, 1.15, FLY + 0.6, -H + 1.17))
+  // Hardtop: a white roof on slim posts over the helm and the settee.
+  const TOP = FLY + 2.25
+  body.push(block({ y0: TOP, y1: TOP + 0.12, wb: 1.78, wt: 1.74, wbF: 1.6, wtF: 1.55, zb0: -H + 2.3, zf0: 0.6, zb1: -H + 2.4, zf1: 0.4 }, PAINT.white))
+  for (const side of [1, -1] as const) {
+    body.push(rod([side * 1.82, FLY + 0.85, 0.4], [side * 1.6, TOP, 0.2], 0.035, PAINT.white, 4))
+    body.push(rod([side * 1.85, FLY + 0.85, -1.9], [side * 1.68, TOP, -2.0], 0.035, PAINT.white, 4))
+  }
+  // Radar arch at the hardtop's aft end: two white domes and a mast.
+  const ARCH = TOP + 0.12
+  body.push(block({ y0: ARCH, y1: ARCH + 0.35, wb: 1.1, wt: 0.85, zb0: -H + 2.6, zf0: -H + 3.8, zb1: -H + 2.8, zf1: -H + 3.5 }, PAINT.white))
+  for (const x of [-0.55, 0.55]) {
+    body.push(tube(0.07, 0.2, PAINT.white, x, ARCH + 0.45, -H + 3.15))
+    body.push(blob(0.3, PAINT.white, x, ARCH + 0.65, -H + 3.15, 1, 0.75, 1, 8, 5))
+  }
+  body.push(rod([0, ARCH + 0.35, -H + 3.0], [0, ARCH + 1.15, -H + 3.1], 0.04, PAINT.white, 4))
+  body.push(box(0.9, 0.04, 0.04, PAINT.white, 0, ARCH + 1.0, -H + 3.08))
+  for (const x of [-0.9, 0.9]) body.push(tube(0.016, 0.8, PAINT.chrome, x, ARCH + 0.8, -H + 2.9))
+
+  /* --- night accents ---------------------------------------------------- */
+  underwaterLights(hull, lights, 3.2)
+  lights.push(box(3.6, 0.03, 0.05, PAINT.courtesy, 0, FLY - 0.02, -H + 1.25))
+  lights.push(box(2.8, 0.02, 2.8, PAINT.courtesy, 0, TOP - 0.012, -H + 4.6))
+  lights.push(box(tw * 2 - 0.3, 0.03, 0.04, PAINT.courtesy, 0, 0.33, -H - 1.4))
+  for (const side of [1, -1] as const) lights.push(box(0.03, 0.04, 3.2, PAINT.courtesy, side * (tw - 0.17), deckAft + 0.6, -H + 1.8))
+  navLights(lights, 2.0, FLY + 0.9, 1.75, [0, ARCH + 1.2, -H + 3.1])
+
+  return { body, glass, lights, hull: hull.spec, fenderZ: [-5.2, -0.5, 4.2] }
+}
+
+/* ===================================================== the flybridge 15 === */
+
+/**
+ * After the owner's first photo (38): a white flybridge motor yacht -- long
+ * white hull, a dark window band along it, saloon glazing, and a raised
+ * flybridge under a bimini top on stainless poles.
+ */
+function flybridgeYacht(d: Dims, paint: LuxuryPaint): DesignParts {
+  const hull = new Hull({
+    length: d.length,
+    beam: d.beam,
+    draught: d.draught,
+    sheerAft: 1.5,
+    sheerFwd: 2.2,
+    transom: 0.9,
+    forefoot: 0.4,
+    chine: 0.12,
+  })
+  const H = hull.half
+  const body: Part[] = []
+  const glass: Part[] = []
+  const lights: Part[] = []
+
+  body.push(
+    ...hullParts(
+      hull,
+      paint === 'navy'
+        ? { bottom: PAINT.bottom, boot: PAINT.white, topsides: PAINT.navy, upper: PAINT.white, upperFrom: 0.38, deck: PAINT.offWhite, bootTop: 0.2 }
+        : { bottom: PAINT.navy, boot: PAINT.chrome, topsides: PAINT.white, deck: PAINT.offWhite, bootTop: 0.2 },
+    ),
+  )
+  // The long dark hull band, tapering up towards the bow.
+  glass.push(...hullStrip(hull, PAINT.glass, -0.5, 0.5, (u) => 0.92 + 0.18 * (u + 0.5), (u) => 1.2 + 0.32 * (u + 0.5)))
+
+  const tw = hull.halfBeam(-1)
+  const deckAft = hull.sheerAt(-1)
+  body.push(box(tw * 2 - 0.2, 0.1, 1.2, PAINT.teak, 0, 0.36, -H - 0.6))
+  body.push(box(tw * 2 - 0.3, 0.05, 3.6, PAINT.teak, 0, deckAft + 0.025, -H + 1.8))
+  body.push(box(2.8, 0.4, 0.55, PAINT.cream, 0, deckAft + 0.22, -H + 0.5))
+  body.push(box(2.8, 0.45, 0.14, PAINT.creamShade, 0, deckAft + 0.52, -H + 0.25))
+  for (const side of [1, -1] as const) body.push(box(0.12, 0.75, 3.6, PAINT.white, side * (tw - 0.1), deckAft + 0.37, -H + 1.8))
+
+  const y0 = hull.sheerAt(-0.4)
+  const saloon: BlockSpec = { y0, y1: 3.45, wb: 1.85, wt: 1.72, wbF: 1.75, wtF: 1.5, zb0: -H + 3.6, zf0: 3.0, zb1: -H + 3.6, zf1: 1.7 }
+  body.push(block(saloon, PAINT.white))
+  glass.push(...sidePanels(saloon, [[0.04, 0.35], [0.9, 0.35], [0.97, 0.86], [0.04, 0.86]], PAINT.glass))
+  body.push(rectPanel(saloon, 'front', 0.06, 0.94, 0.35, 0.92, PAINT.screen))
+  glass.push(rectPanel(saloon, 'back', 0.15, 0.85, 0.04, 0.88, PAINT.glassBlue))
+
+  const fore: BlockSpec = {
+    y0: hull.sheerAt(0.3),
+    y1: hull.sheerAt(0.3) + 0.35,
+    wb: 1.45,
+    wt: 1.3,
+    wbF: 0.9,
+    wtF: 0.75,
+    zb0: 2.8,
+    zf0: 5.2,
+    zb1: 2.8,
+    zf1: 4.9,
+  }
+  body.push(block(fore, PAINT.white))
+  body.push(box(1.9, 0.14, 1.6, PAINT.cream, 0, fore.y1 + 0.07, 3.7))
+  body.push(...bowRail(hull, 0.3, 0.92, 0.65))
+  body.push(box(0.26, 0.18, 0.45, PAINT.chrome, 0, hull.sheerAt(0.95) - 0.1, H * 0.95))
+
+  // Flybridge: deck slab over the saloon reaching back over the cockpit, a
+  // white console with a small black screen, a helm seat and a companion bench
+  // under a short bimini, and aft of them an OPEN SUN DECK under the sky with a
+  // settee across its aft rail. Trip riders ride up here (`yachtSite`
+  // `FLYBRIDGE_DECK.sunDeck`): the deck between the settee and the bench is
+  // kept clear of furniture, and the bimini stops short of it so the sky -- and
+  // a follow camera behind the rider -- is never under canvas.
+  // 1.9 m of headroom over the cockpit sole (1.55) below.
+  const FLY = 3.45
+  body.push(block({ y0: FLY, y1: FLY + 0.15, wb: 1.9, wt: 1.9, wbF: 1.6, wtF: 1.55, zb0: -H + 1.4, zf0: 1.9, zb1: -H + 1.4, zf1: 1.6 }, PAINT.white))
+  const cowl: BlockSpec = { y0: FLY + 0.15, y1: FLY + 0.75, wb: 1.75, wt: 1.6, wbF: 1.5, wtF: 1.2, zb0: -0.6, zf0: 1.6, zb1: -0.4, zf1: 0.6 }
+  body.push(block(cowl, PAINT.white))
+  body.push(rectPanel(cowl, 'front', 0.1, 0.9, 0.55, 0.98, PAINT.screen))
+  body.push(box(0.9, 0.5, 0.7, PAINT.offWhite, 0.55, FLY + 0.4, -1.0))
+  // Companion bench behind the helm, narrow enough to walk past either end.
+  body.push(box(1.2, 0.36, 0.6, PAINT.cream, -0.2, FLY + 0.33, -2.0))
+  // Aft settee across the rail, facing forward over the sun deck.
+  body.push(box(3.0, 0.4, 0.6, PAINT.cream, 0, FLY + 0.35, -H + 2.3))
+  body.push(box(3.0, 0.32, 0.12, PAINT.creamShade, 0, FLY + 0.71, -H + 2.0))
+  for (const side of [1, -1] as const) {
+    body.push(box(0.08, 0.45, 5.8, PAINT.white, side * 1.86, FLY + 0.37, -H + 4.3))
+    body.push(rod([side * 1.86, FLY + 0.95, -H + 1.45], [side * 1.86, FLY + 0.95, -H + 7.2], 0.025, PAINT.chrome, 4))
+  }
+  body.push(rod([-1.86, FLY + 0.95, -H + 1.45], [1.86, FLY + 0.95, -H + 1.45], 0.025, PAINT.chrome, 4))
+  // Bimini over the helm and bench only: canvas on four raked stainless poles,
+  // a small radar mast ahead.
+  const BIM = FLY + 2.05
+  body.push(block({ y0: BIM, y1: BIM + 0.08, wb: 1.7, wt: 1.68, zb0: -2.7, zf0: 0.3, zb1: -2.6, zf1: 0.2 }, PAINT.canvas))
+  for (const side of [1, -1] as const) {
+    body.push(rod([side * 1.8, FLY + 0.15, -3.2], [side * 1.7, BIM, -2.6], 0.03, PAINT.chrome, 4))
+    body.push(rod([side * 1.65, FLY + 0.75, 0.2], [side * 1.6, BIM, 0.0], 0.03, PAINT.chrome, 4))
+  }
+  body.push(rod([0, FLY + 0.75, 0.3], [0, BIM + 0.5, 0.1], 0.05, PAINT.white, 5))
+  body.push(blob(0.22, PAINT.white, 0, BIM + 0.58, 0.1, 1, 0.5, 1, 8, 4))
+
+  underwaterLights(hull, lights, 2.6)
+  lights.push(box(3.4, 0.03, 0.05, PAINT.courtesy, 0, FLY - 0.02, -H + 1.45))
+  lights.push(box(3.0, 0.02, 2.6, PAINT.courtesy, 0, BIM - 0.012, -1.2))
+  lights.push(box(tw * 2 - 0.3, 0.03, 0.04, PAINT.courtesy, 0, 0.29, -H - 1.2))
+  navLights(lights, 1.9, FLY + 0.8, 1.6, [0, BIM + 0.9, 0.1])
+
+  return { body, glass, lights, hull: hull.spec, fenderZ: [-4.5, 0, 3.6] }
+}
+
+/* ========================================================= the sport 10 === */
+
+/**
+ * After the owner's second photo (39), at 10 m: an angular light-grey hull
+ * with dark window strips, black glazing on a low deckhouse, a teak swim
+ * platform and aft deck, cream pads and a dark hardtop arch.
+ */
+function sportYacht(d: Dims, paint: LuxuryPaint): DesignParts {
+  const hull = new Hull({
+    length: d.length,
+    beam: d.beam,
+    draught: d.draught,
+    sheerAft: 1.25,
+    sheerFwd: 1.7,
+    transom: 0.95,
+    forefoot: 0.35,
+    chine: 0.1,
+  })
+  const H = hull.half
+  const body: Part[] = []
+  const glass: Part[] = []
+  const lights: Part[] = []
+
+  body.push(
+    ...hullParts(
+      hull,
+      paint === 'navy'
+        ? { bottom: PAINT.bottom, boot: PAINT.white, topsides: PAINT.navy, upper: PAINT.white, upperFrom: 0.22, deck: PAINT.offWhite, bootTop: 0.2 }
+        : { bottom: PAINT.bottom, boot: PAINT.graphite, topsides: PAINT.greyHull, upper: PAINT.greyLight, upperFrom: 0.22, deck: PAINT.offWhite, bootTop: 0.2 },
+    ),
+  )
+  // Angular hull window strips: a long low one and a rising wedge forward.
+  glass.push(...hullStrip(hull, PAINT.glass, -0.45, 0.05, () => 0.62, (u) => 0.8 + 0.1 * (u + 0.45)))
+  glass.push(...hullStrip(hull, PAINT.glass, 0.12, 0.42, (u) => 0.74 + 0.4 * (u - 0.12), (u) => 0.92 + 0.6 * (u - 0.12)))
+
+  const tw = hull.halfBeam(-1)
+  const deckAft = hull.sheerAt(-1)
+  body.push(box(tw * 2 - 0.1, 0.1, 1.2, PAINT.teak, 0, 0.34, -H - 0.6))
+  body.push(box(tw * 2 - 0.3, 0.05, 4.4, PAINT.teak, 0, deckAft + 0.025, -H + 2.2))
+  // Sunpad aft, U-lounge ahead of it, helm seats under the hardtop.
+  body.push(box(2.5, 0.24, 1.3, PAINT.cream, 0, deckAft + 0.17, -H + 0.75))
+  body.push(box(2.5, 0.36, 0.5, PAINT.cream, 0, deckAft + 0.2, -H + 1.75))
+  body.push(box(2.5, 0.4, 0.12, PAINT.creamShade, 0, deckAft + 0.55, -H + 1.95))
+  for (const side of [1, -1] as const) {
+    body.push(box(0.5, 0.36, 1.3, PAINT.cream, side * 1.1, deckAft + 0.2, -H + 2.65))
+    body.push(box(0.12, 0.5, 4.4, PAINT.greyLight, side * (tw - 0.08), deckAft + 0.25, -H + 2.2))
+  }
+  body.push(box(0.8, 0.05, 0.7, PAINT.teakDark, 0, deckAft + 0.6, -H + 2.65))
+  for (const x of [-0.55, 0.55]) body.push(box(0.6, 0.45, 0.6, PAINT.cream, x, deckAft + 0.3, -0.5))
+
+  // Angular deckhouse with big black glazing and a raked black screen.
+  const y0 = hull.sheerAt(-0.1)
+  const house: BlockSpec = { y0, y1: y0 + 0.95, wb: 1.5, wt: 1.35, wbF: 1.15, wtF: 0.9, zb0: -0.1, zf0: 2.6, zb1: -0.1, zf1: 1.2 }
+  body.push(block(house, PAINT.offWhite))
+  glass.push(...sidePanels(house, [[0.05, 0.2], [0.8, 0.2], [0.95, 0.85], [0.05, 0.85]], PAINT.glass))
+  body.push(rectPanel(house, 'front', 0.05, 0.95, 0.15, 0.92, PAINT.screen))
+  const fore: BlockSpec = { y0: hull.sheerAt(0.4), y1: hull.sheerAt(0.4) + 0.2, wb: 1.1, wt: 1.0, wbF: 0.6, wtF: 0.5, zb0: 2.6, zf0: 4.2, zb1: 2.6, zf1: 4.0 }
+  body.push(block(fore, PAINT.offWhite))
+  body.push(box(1.6, 0.12, 1.2, PAINT.cream, 0, fore.y1 + 0.06, 3.2))
+  // Dark hardtop arch over the cockpit, from the deckhouse back.
+  const TOP = y0 + 1.55
+  body.push(block({ y0: TOP, y1: TOP + 0.1, wb: 1.5, wt: 1.45, wbF: 1.3, wtF: 1.25, zb0: -2.4, zf0: 0.9, zb1: -2.4, zf1: 0.7 }, PAINT.charcoal))
+  for (const side of [1, -1] as const) {
+    body.push(
+      hexa(
+        [
+          [side * 1.38, deckAft + 0.05, -3.0],
+          [side * 1.5, deckAft + 0.05, -3.0],
+          [side * 1.5, deckAft + 0.05, -2.3],
+          [side * 1.38, deckAft + 0.05, -2.3],
+          [side * 1.3, TOP, -2.4],
+          [side * 1.42, TOP, -2.4],
+          [side * 1.42, TOP, -1.8],
+          [side * 1.3, TOP, -1.8],
+        ],
+        PAINT.charcoal,
+      ),
+    )
+    body.push(rod([side * 1.2, y0 + 0.95, 0.6], [side * 1.2, TOP, 0.6], 0.04, PAINT.charcoal, 4))
+  }
+  body.push(blob(0.2, PAINT.white, 0, TOP + 0.2, -1.0, 1, 0.5, 1, 8, 4))
+  body.push(...bowRail(hull, 0.45, 0.93, 0.4))
+
+  underwaterLights(hull, lights, 2.0)
+  lights.push(box(2.2, 0.02, 2.0, PAINT.courtesy, 0, TOP - 0.012, -1.0))
+  lights.push(box(tw * 2 - 0.3, 0.03, 0.04, PAINT.courtesy, 0, 0.27, -H - 1.2))
+  navLights(lights, 1.2, hull.sheerAt(0.25) + 0.1, hull.halfBeam(0.25) - 0.02, [0, TOP + 0.45, -1.0])
+
+  return { body, glass, lights, hull: hull.spec, fenderZ: [-2.8, 1.4] }
+}
+
+/* ============================================================ the build === */
+
+const DESIGNS: Record<LuxuryDesign, { dims: Dims; build: (d: Dims, paint: LuxuryPaint) => DesignParts }> = {
+  main: { dims: { length: 18, beam: 4.4, draught: 1.1 }, build: mainYacht },
+  fly: { dims: { length: 15, beam: 4, draught: 1.05 }, build: flybridgeYacht },
+  modern: { dims: { length: 10, beam: 3.4, draught: 0.85 }, build: sportYacht },
+}
+
+/** Design metres to the boat's own: length and height by one factor, beam by another. */
+function scaleParts(parts: readonly Part[], k: number, kb: number): Part[] {
+  if (k === 1 && kb === 1) return [...parts]
+  const m = new Matrix4().makeScale(kb, k, k)
+  for (const part of parts) part.geometry.applyMatrix4(m)
+  return [...parts]
+}
+
+/** A swinging mooring: a buoy ahead of the bow and its pennant to the stem. */
+function buoyMooring(hull: Hull): Part[] {
+  const H = hull.half
+  const buoy: V3 = [0, 0.2, H + BUOY_AHEAD]
+  const stem: V3 = [0, hull.sheerAt(0.96) + 0.05, H * 0.96]
+  return [
+    blob(0.38, PAINT.white, buoy[0], buoy[1], buoy[2], 1, 0.75, 1, 8, 5),
+    tube(0.4, 0.08, PAINT.lifebuoy, buoy[0], buoy[1] - 0.1, buoy[2], 0, 0, 0, 8),
+    rod(stem, [buoy[0], buoy[1] + 0.25, buoy[2]], 0.025, PAINT.line, 3),
+  ]
+}
+
+export type LuxuryFleetGeometry = {
+  body: BufferGeometry
+  glass: BufferGeometry
+  lights: BufferGeometry
+  /** Triangles per boat, in `LUXURY_BOATS` order. */
+  trianglesPerBoat: number[]
+}
+
+/** Tag every vertex of a merged boat with its bone (skin index, weight 1). */
+function skinned(geometry: BufferGeometry, bone: number): BufferGeometry {
+  const n = geometry.getAttribute('position').count
+  const index = new Uint16Array(n * 4)
+  const weight = new Float32Array(n * 4)
+  for (let i = 0; i < n; i++) {
+    index[i * 4] = bone
+    weight[i * 4] = 1
+  }
+  geometry.setAttribute('skinIndex', new Uint16BufferAttribute(index, 4))
+  geometry.setAttribute('skinWeight', new Float32BufferAttribute(weight, 4))
+  return geometry
+}
+
+const ATTRIBUTES = ['position', 'normal', 'color', 'skinIndex', 'skinWeight'] as const
+
+/** Concatenate geometries that all carry position/normal/color/skinIndex/skinWeight. */
+function concat(list: readonly BufferGeometry[]): BufferGeometry {
+  const out = new BufferGeometry()
+  for (const name of ATTRIBUTES) {
+    const size = list[0].getAttribute(name).itemSize
+    const total = list.reduce((s, g) => s + g.getAttribute(name).count, 0) * size
+    const isIndex = name === 'skinIndex'
+    const array = isIndex ? new Uint16Array(total) : new Float32Array(total)
+    let at = 0
+    for (const g of list) {
+      const src = (g.getAttribute(name) as BufferAttribute).array
+      if (isIndex) (array as Uint16Array).set(src as Uint16Array, at)
+      else (array as Float32Array).set(src as Float32Array, at)
+      at += src.length
+    }
+    out.setAttribute(name, isIndex ? new Uint16BufferAttribute(array, size) : new BufferAttribute(array, size))
+  }
+  for (const g of list) g.dispose()
+  return out
+}
+
+function boatParts(id: LuxuryBoatId): BoatParts {
+  const b = LUXURY_BOATS.find((x) => x.id === id)
+  if (!b) throw new Error(`[yacht] no luxury boat ${id}`)
+  const design = DESIGNS[b.design]
+  const k = b.length / design.dims.length
+  const kb = b.beam / design.dims.beam
+  const built = design.build(design.dims, b.paint)
+  // The mooring is drawn at her TRUE size, since its lines end on the quay.
+  const spec = built.hull
+  const hull = new Hull({
+    ...spec,
+    length: spec.length * k,
+    beam: spec.beam * kb,
+    draught: spec.draught * k,
+    sheerAft: spec.sheerAft * k,
+    sheerFwd: spec.sheerFwd * k,
+    forefoot: spec.forefoot * k,
+    chine: spec.chine * k,
+  })
   return {
-    body: merge([...hullParts(), ...superstructureParts()]),
-    glass: merge(glassParts()),
+    body: scaleParts(built.body, k, kb),
+    glass: scaleParts(built.glass, k, kb),
+    lights: scaleParts(built.lights, k, kb),
+    moor: b.face === 'buoy' ? buoyMooring(hull) : mooring(hull, b, built.fenderZ.map((z) => z * k)),
   }
 }
 
-/** Measured, for the test and the report. */
-export function yachtBudget(): { drawCalls: number; triangles: number; minY: number; maxY: number } {
-  const built = buildYachtGeometry()
+/** Every luxury boat, merged per material, each vertex bound to its boat's bone. */
+export function buildLuxuryFleetGeometry(): LuxuryFleetGeometry {
+  const bodies: BufferGeometry[] = []
+  const glasses: BufferGeometry[] = []
+  const lightsList: BufferGeometry[] = []
+  const trianglesPerBoat: number[] = []
+  LUXURY_BOATS.forEach((b, i) => {
+    const parts = boatParts(b.id)
+    const body = concat([skinned(merge(parts.body), i), skinned(merge(parts.moor), LUXURY_BOATS.length + i)])
+    const glass = skinned(merge(parts.glass), i)
+    const lights = skinned(merge(parts.lights), i)
+    trianglesPerBoat.push(triangleCount(body) + triangleCount(glass) + triangleCount(lights))
+    bodies.push(body)
+    glasses.push(glass)
+    lightsList.push(lights)
+  })
+  return { body: concat(bodies), glass: concat(glasses), lights: concat(lightsList), trianglesPerBoat }
+}
+
+/** One boat's parts merged, in her local frame (for tests and inspection). */
+export function buildBoatGeometry(id: LuxuryBoatId): { body: BufferGeometry; glass: BufferGeometry; lights: BufferGeometry } {
+  const parts = boatParts(id)
+  return { body: merge([...parts.body, ...parts.moor]), glass: merge(parts.glass), lights: merge(parts.lights) }
+}
+
+/** The draw calls the whole luxury fleet costs: body, glass, lights. */
+export const LUXURY_DRAW_CALLS = 3
+
+/**
+ * Measured per boat, for the test and the report. Extents ignore anything
+ * more than half the beam (+0.6 m) off the centreline, which is only the
+ * mooring lines running off to the quay.
+ */
+export function boatBudget(id: LuxuryBoatId): { triangles: number; minY: number; maxY: number; minZ: number; maxZ: number; maxX: number } {
+  const b = LUXURY_BOATS.find((x) => x.id === id)!
+  const built = buildBoatGeometry(id)
+  const geoms = [built.body, built.glass, built.lights]
   let minY = Infinity
   let maxY = -Infinity
-  for (const g of [built.body, built.glass]) {
+  let minZ = Infinity
+  let maxZ = -Infinity
+  let maxX = 0
+  for (const g of geoms) {
     const p = g.getAttribute('position')
     for (let i = 0; i < p.count; i++) {
+      if (Math.abs(p.getX(i)) > b.beam / 2 + 0.6) continue
       minY = Math.min(minY, p.getY(i))
       maxY = Math.max(maxY, p.getY(i))
+      minZ = Math.min(minZ, p.getZ(i))
+      maxZ = Math.max(maxZ, p.getZ(i))
+      maxX = Math.max(maxX, Math.abs(p.getX(i)))
     }
   }
-  const triangles = triangleCount(built.body) + triangleCount(built.glass)
-  built.body.dispose()
-  built.glass.dispose()
-  return { drawCalls: 2, triangles, minY, maxY }
+  const triangles = geoms.reduce((s, g) => s + triangleCount(g), 0)
+  for (const g of geoms) g.dispose()
+  return { triangles, minY, maxY, minZ, maxZ, maxX }
 }

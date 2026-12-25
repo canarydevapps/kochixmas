@@ -547,19 +547,19 @@ const BRIDGE_ROUTE: readonly (readonly [number, number])[] = [
 
 /** Jetty deck -> head -> the 1 : 5.16 gangway -> the floating pontoon. */
 const JETTY_ROUTE: readonly (readonly [number, number])[] = [
-  J(14, 0),
-  J(28, 0),
-  J(31.2, 0),
-  J(31.2, -5),
-  J(31.2, -14),
-  J(31.2, -15.6),
+  J(11, 0),
+  J(20, 0),
+  J(16.7, 0),
+  J(16.7, -5),
+  J(16.7, -14),
+  J(16.7, -15.6),
 ]
 
 /** Just the gangway, approached from the head and run right down it. */
 const GANGWAY_ROUTE: readonly (readonly [number, number])[] = [
-  J(31.2, -2),
-  J(31.2, -6),
-  J(31.2, -14),
+  J(16.7, -2),
+  J(16.7, -6),
+  J(16.7, -14),
 ]
 
 describe('the route', () => {
@@ -918,8 +918,8 @@ const ledgeProbe: SurfaceProbe = (_x, z) => (z >= 0 ? DECK_Y : PONTOON_Y)
  * cannot show whether the sole arrived at the surface's own angle.
  */
 const GANGWAY_GRADE = (() => {
-  const high = J(31.2, -8)
-  const low = J(31.2, -12)
+  const high = J(16.7, -8)
+  const low = J(16.7, -12)
   const a = navProbe(high[0], high[1])
   const b = navProbe(low[0], low[1])
   return a === null || b === null ? 0 : (a - b) / 4
@@ -1457,9 +1457,9 @@ describe('cost', () => {
     const pose = createPose()
     gaitPose(rig, 0, pose)
     const ctx: FootIKContext = {
-      originX: J(31.2, -10)[0],
+      originX: J(16.7, -10)[0],
       originY: -0.8,
-      originZ: J(31.2, -10)[1],
+      originZ: J(16.7, -10)[1],
       yaw: 0.4,
       scale: 1,
       probe: navProbe,

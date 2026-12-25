@@ -446,11 +446,24 @@ function rayPrism(
  *
  * Inflating a box to a larger box (rather than to a rounded box) is
  * conservative at the eight corners by up to radius*(sqrt(3) - 1) ~ 0.2 m at
- * the 0.28 m sweep radius; the same goes for a cylinder's two rims. For a
- * camera that is the right way to be wrong — it stops a little early at a
- * corner, which is what you want anyway.
+ * the 0.28 m sweep radius; the same goes for a cylinder's two rims. That was
+ * once called the right way to be wrong, and it is not when the cast starts at
+ * the player's chest: see below. So the slab test only finds the HULL entry,
+ * and every entry is then checked against the exact distance.
  *
  * The direction must be unit length. Nothing is allocated.
+ *
+ * THE ONE PLACE THAT CONSERVATISM WAS NOT SAFE: AN ORIGIN IN A CORNER. The
+ * inflated box reaches radius * sqrt(3) out along a corner's diagonal (and
+ * radius * sqrt(2) along an edge), but `sweepRadius` in the follow camera only
+ * guarantees the ORIGIN is `radius` clear of the real primitive. So an aim point
+ * standing diagonally off a stall's corner — exactly where you stand to walk
+ * into the gap between two stalls — sat INSIDE the inflated box, the slab test
+ * reported entry at t = 0, and the rig put the lens AT the aim point: inside
+ * the player's own chest, the black screen with a sliver of neck in it. Facing
+ * away from the corner made no difference, which is why it only ever happened
+ * "sometimes, somewhere". `refineContact` resolves every hull entry
+ * against the primitive's exact distance instead.
  */
 export function sphereCast(
   set: ObstacleSet,
@@ -469,15 +482,25 @@ export function sphereCast(
   const { boxes, cylinders, prisms } = set
 
   for (let i = 0; i < prisms.length; i++) {
-    const t = rayPrism(prisms[i], radius, originX, originY, originZ, dirX, dirY, dirZ, nearest)
+    let t = rayPrism(prisms[i], radius, originX, originY, originZ, dirX, dirY, dirZ, nearest)
+    if (t < nearest) {
+      t = refineContact(
+        KIND_PRISM, prisms[i], radius, originX, originY, originZ, dirX, dirY, dirZ, t, nearest,
+      )
+    }
     if (t < nearest) nearest = t
   }
   for (let i = 0; i < boxes.length; i++) {
-    const t = rayBox(boxes[i], radius, originX, originY, originZ, dirX, dirY, dirZ, nearest)
+    let t = rayBox(boxes[i], radius, originX, originY, originZ, dirX, dirY, dirZ, nearest)
+    if (t < nearest) {
+      t = refineContact(
+        KIND_BOX, boxes[i], radius, originX, originY, originZ, dirX, dirY, dirZ, t, nearest,
+      )
+    }
     if (t < nearest) nearest = t
   }
   for (let i = 0; i < cylinders.length; i++) {
-    const t = rayCylinder(
+    let t = rayCylinder(
       cylinders[i],
       radius,
       originX,
@@ -488,10 +511,78 @@ export function sphereCast(
       dirZ,
       nearest,
     )
+    if (t < nearest) {
+      t = refineContact(
+        KIND_CYLINDER, cylinders[i], radius, originX, originY, originZ, dirX, dirY, dirZ, t, nearest,
+      )
+    }
     if (t < nearest) nearest = t
   }
 
   return nearest
+}
+
+const KIND_BOX = 0
+const KIND_PRISM = 1
+const KIND_CYLINDER = 2
+
+/** Beyond this the point is outside the inflated hull of any of the three
+ *  primitives (a cube-inflated corner reaches radius * sqrt(3)). */
+const HULL_REACH = Math.sqrt(3) + 1e-3
+const REFINE_STEPS = 128
+/** Never overshoots a contact by more than this. */
+const REFINE_MIN_STEP = 0.0015
+
+/**
+ * The slab test found where the ray enters the primitive's INFLATED HULL.
+ * Decide whether the ball really touches the primitive there, and if not, where
+ * it first does.
+ *
+ * On a face the two agree exactly. At an edge or a corner the hull is a sharp
+ * box where the true swept shape is rounded, so the hull is entered up to
+ * radius * (sqrt(3) - 1) early — and, worse, an origin standing diagonally off
+ * a corner is already INSIDE the hull at t = 0. For the lens that "early" is
+ * everything: the cast is from the player's chest, so a phantom contact a few
+ * centimetres out puts the lens in the player's own head.
+ *
+ * So from the hull entry this sphere-traces the one primitive's exact distance.
+ * A convex hull is crossed in one interval, and everywhere inside it the point
+ * is within radius * sqrt(3) of the primitive — so once it is further than
+ * that, the ray has left the hull without touching and it is a miss. Bounded:
+ * if the budget runs out (a ray grazing a long edge) the answer is a hit where
+ * it stopped, which is the old conservative behaviour, never worse.
+ */
+function refineContact(
+  kind: number,
+  primitive: CameraBox | CameraPrism | CameraCylinder,
+  radius: number,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  entry: number,
+  maxDistance: number,
+): number {
+  let t = entry
+  for (let i = 0; i < REFINE_STEPS; i++) {
+    const x = ox + dx * t
+    const y = oy + dy * t
+    const z = oz + dz * t
+    const d =
+      kind === KIND_BOX
+        ? boxDistance(primitive as CameraBox, x, y, z)
+        : kind === KIND_PRISM
+          ? prismDistance(primitive as CameraPrism, x, y, z)
+          : cylinderDistance(primitive as CameraCylinder, x, y, z)
+    const gap = d - radius
+    if (gap <= 1e-3) return t
+    if (d > radius * HULL_REACH) return Number.POSITIVE_INFINITY
+    t += gap > REFINE_MIN_STEP ? gap : REFINE_MIN_STEP
+    if (t >= maxDistance) return Number.POSITIVE_INFINITY
+  }
+  return t
 }
 
 /**

@@ -38,6 +38,9 @@ import {
   STALL_WIDTH,
   TARP_APEX,
   VENDOR_STAND_OUT,
+  BACK_SHEET_OUT,
+  BACK_SHEET_TOP,
+  runBackSeams,
   stallBasis,
   type StallKind,
   type StallSite,
@@ -248,6 +251,8 @@ export function buildStalls(sites: readonly StallSite[], seed = 3112): StallBuil
   const vendors: PersonSpec[] = []
   const customers: PersonSpec[] = []
   const keepOut: { x: number; z: number; radius: number }[] = []
+  /** Each pitch's tarpaulin colour, for the back seam strung to its neighbour. */
+  const tarpOf: string[] = []
 
   // Lights. Capacity is generous and the tail is trimmed at the end.
   const capacity = sites.length * 64 + 64
@@ -406,6 +411,22 @@ export function buildStalls(sites: readonly StallSite[], seed = 3112): StallBuil
     panel(0, 0.47, hd - 0.08, [STALL_WIDTH, 0.9, 0.05], 0, counterHex)
     panel(0, 0.93, hd - 0.4, [STALL_WIDTH, 0.06, 0.66], 0, counterHex)
     panel(0, 1.44, -hd + 0.14, [STALL_WIDTH, 0.05, 0.4], 0, counterHex)
+    /*
+     * The BACK SHEET: tarpaulin laced along the back poles up to the shelf.
+     * Without it the back of every pitch was an open frame -- you looked
+     * straight through to the vendor's legs and the underside of the worktop,
+     * and the market read as unfinished from everywhere outside the ring. No
+     * rng: the stream is shared with the people and must not shift.
+     */
+    panel(
+      0,
+      (BACK_SHEET_TOP + 0.03) / 2,
+      BACK_SHEET_OUT,
+      [STALL_WIDTH + 0.04, BACK_SHEET_TOP - 0.03, 0.02],
+      0,
+      tarpHex,
+    )
+    tarpOf[index] = tarpHex
 
     /* ---- stock on the counter and the shelf ------------------------------ */
     const palette = GOODS_COLORS[site.kind]
@@ -527,6 +548,33 @@ export function buildStalls(sites: readonly StallSite[], seed = 3112): StallBuil
 
   // Strings between neighbouring pitches, so a run reads as one lit frontage.
   buildRunStrings(sites, addLight)
+
+  /*
+   * The same sheet carried across the pole gap to the next pitch in the run.
+   * On the ring that gap is a wedge narrower than a body at its tree end, and
+   * `festivalSolids` publishes this exact line as a solid -- so what stops you
+   * is the cloth you can see, not an invisible wall.
+   */
+  for (const seam of runBackSeams(sites)) {
+    const dx = seam.bx - seam.ax
+    const dz = seam.bz - seam.az
+    const length = Math.hypot(dx, dz)
+    if (length < 1e-3) continue
+    // Lapped 15 mm BEHIND the two sheets it joins rather than flush with them:
+    // on a straight run a flush seam would share a plane with both and z-fight.
+    const back = stallBasis(sites[seam.from].yaw)
+    baker.box(
+      [
+        (seam.ax + seam.bx) / 2 - back.forwardX * 0.015,
+        (BACK_SHEET_TOP + 0.03) / 2,
+        (seam.az + seam.bz) / 2 - back.forwardZ * 0.015,
+      ],
+      Math.atan2(-dz / length, dx / length),
+      0,
+      [length + 0.08, BACK_SHEET_TOP - 0.03, 0.02],
+      colour.set(tarpOf[seam.from] ?? TARP_COLORS[0]),
+    )
+  }
 
   const centre: [number, number, number] = [
     (minX + maxX) / 2,

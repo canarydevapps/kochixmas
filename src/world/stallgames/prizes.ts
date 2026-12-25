@@ -1,41 +1,14 @@
 /**
- * What a round costs, what it pays, and the best scores.
- *
- * Paying goes through the festival wallet (`tokens/wallet`), the one place
- * token rules live. This file only decides how many, and when.
+ * What a round wins, and the best scores. Rounds are free: no tokens change
+ * hands, the vendor just hands over a prize that matches the score.
  */
-import { earnTokens, spendTokens, walletState } from '../tokens/wallet'
-import { GAME_COST, MAX_PRIZE_TOKENS, type StallGameId } from './config'
+import type { StallGameId } from './config'
 import { RING_TOSS_MAX_SCORE } from './ringToss'
 import { BALLOON_MAX_SCORE } from './balloonShoot'
 
 export const MAX_SCORE: Record<StallGameId, number> = {
   ringtoss: RING_TOSS_MAX_SCORE,
   balloons: BALLOON_MAX_SCORE,
-}
-
-/** Can the player afford a round right now? */
-export function canAfford(balance = walletState().balance): boolean {
-  return balance >= GAME_COST
-}
-
-/**
- * Pay for a round. Returns false, and takes nothing, when the balance is
- * short.
- */
-export function payForRound(): boolean {
-  return spendTokens(GAME_COST)
-}
-
-/**
- * Tokens a score pays: one token a point, scaled so a perfect round of either
- * game pays MAX_PRIZE_TOKENS, never more, never negative.
- */
-export function prizeTokens(game: StallGameId, score: number): number {
-  if (!Number.isFinite(score) || score <= 0) return 0
-  const max = MAX_SCORE[game]
-  const scaled = Math.round((Math.min(score, max) / max) * MAX_PRIZE_TOKENS)
-  return Math.max(0, Math.min(MAX_PRIZE_TOKENS, scaled))
 }
 
 export type Prize = {
@@ -52,13 +25,6 @@ export function prizeFor(game: StallGameId, score: number): Prize {
   if (share >= 0.25) return { line: 'You won a toy whistle!', emoji: '🎺' }
   if (share > 0) return { line: 'You won a paper star!', emoji: '⭐' }
   return { line: 'No prize this time. Try again?', emoji: '🎪' }
-}
-
-/** Pay out a finished round. Returns the tokens paid. */
-export function awardRound(game: StallGameId, score: number): number {
-  const tokens = prizeTokens(game, score)
-  if (tokens > 0) earnTokens(tokens)
-  return tokens
 }
 
 /* ------------------------------------------------------------ best score */

@@ -31,10 +31,15 @@
  * plain Node along with the rest of the marine maths.
  */
 
+import { calmFactor } from './calm'
 import type { Reflector } from './reflections'
 import {
   SHORE_DAMP_DISTANCE,
   distanceToShore,
+  SEA_INNER,
+  seaExposure,
+  seaHeightAt,
+  seaSlopeAt,
   shoreDamping,
   shoreSegments,
   waterHeightAt,
@@ -55,6 +60,12 @@ export type WaterDatum = {
   timeOffset: number
   /** Metres from the bank over which the swell fades to nothing. */
   shoreDamp: number
+  /**
+   * Open-water sea swell scale (`SEA_SWELLS`), the same number the shader's
+   * uSea is given. Optional and 0 when absent, so a datum that never set it
+   * is the plain lagoon.
+   */
+  sea?: number
   /** The water polygons, world metres, so anything can ask "am I afloat?". */
   shape: readonly (readonly Vec2[])[]
   /**
@@ -144,9 +155,36 @@ export function pointOnWater(x: number, z: number): boolean {
  * `waterHeightAt` is the wave model; this is where the water actually is.
  */
 export function surfaceHeightAt(x: number, z: number, timeSeconds: number): number {
-  const damp = shoreDamping(distanceToBank(x, z), datum.shoreDamp)
-  const h = waterHeightAt(x, z, timeSeconds + datum.timeOffset, datum.amplitude * damp)
+  const bank = distanceToBank(x, z)
+  const damp = shoreDamping(bank, datum.shoreDamp)
+  const t = timeSeconds + datum.timeOffset
+  const h = waterHeightAt(x, z, t, datum.amplitude * damp) + seaHeightAt(x, z, t, seaScale(x, z, bank))
   return datum.level + (Number.isFinite(h) ? h : 0)
+}
+
+/** Same as the vertex shader: shore damping x inner/open mix x pontoon calm. */
+function seaScale(x: number, z: number, bank: number): number {
+  const sea = datum.sea ?? 0
+  if (!(sea > 0)) return 0
+  const exposure = seaExposure(bank)
+  return (
+    sea *
+    shoreDamping(bank, datum.shoreDamp) *
+    (SEA_INNER + (1 - SEA_INNER) * exposure) *
+    calmFactor(x, z)
+  )
+}
+
+/**
+ * The open-water sea swell alone at a point, metres from still water -- what
+ * to ADD to the lagoon `waterHeightAt` for anything that is handed that bare
+ * model (the Scene passes it to the fleet) so its hull rides the sea too.
+ */
+export function seaSwellAt(x: number, z: number, timeSeconds: number): number {
+  const scale = seaScale(x, z, distanceToBank(x, z))
+  if (scale === 0) return 0
+  const h = seaHeightAt(x, z, timeSeconds + datum.timeOffset, scale)
+  return Number.isFinite(h) ? h : 0
 }
 
 /** Surface gradient [dH/dx, dH/dz] at a point, matching `surfaceHeightAt`. */
@@ -155,8 +193,14 @@ export function surfaceSlopeAt(
   z: number,
   timeSeconds: number,
 ): [number, number] {
-  const damp = shoreDamping(distanceToBank(x, z), datum.shoreDamp)
-  return waterSlopeAt(x, z, timeSeconds + datum.timeOffset, datum.amplitude * damp)
+  const bank = distanceToBank(x, z)
+  const damp = shoreDamping(bank, datum.shoreDamp)
+  const t = timeSeconds + datum.timeOffset
+  const [sx, sz] = waterSlopeAt(x, z, t, datum.amplitude * damp)
+  const scale = seaScale(x, z, bank)
+  if (scale === 0) return [sx, sz]
+  const [ex, ez] = seaSlopeAt(x, z, t, scale)
+  return [sx + ex, sz + ez]
 }
 
 /* ------------------------------------------------------------------ *

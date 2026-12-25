@@ -35,6 +35,8 @@ import {
   Vector3,
   type IUniform,
 } from 'three'
+import { fixDisabled } from '../../perf/switches'
+import { calmGlsl } from './calm'
 import { chopGlsl, chopTexture } from './chop'
 import { MAX_REFLECTORS, reflectionsGlsl } from './reflections'
 
@@ -174,6 +176,143 @@ export function waterTimeOffset(seed = 0): number {
 export function waterAmplitudeFor(night: number): number {
   const n = Math.min(Math.max(night, 0), 1)
   return 0.75 + 0.25 * n
+}
+
+/* ------------------------------------------------------------- sea swell -- */
+
+/**
+ * THE SEA. The owner's note was that the water "looks like a swimming pool":
+ * five 20 cm sines read as a pond. This is a second, bigger swell -- long,
+ * crested waves rolling in towards the promenade -- that runs only on OPEN
+ * water. It is scaled by `seaExposure(distance to bank)`, so the narrow canal
+ * and the water along the sea wall keep the calm lagoon swell, and the open
+ * basin carries 0.3-0.4 m crests.
+ *
+ * Height only (no horizontal Gerstner motion), so it stays a pure function of
+ * (x, z, t) and `surfaceHeightAt` in datum.ts can return it exactly. Crests
+ * are sharpened with h = a (sin p - cos^2 p / 2 + 1/4): peaks narrow and
+ * tall (+1.25a), troughs broad and shallow (-0.75a), zero mean.
+ *
+ * The first `SEA_DISPLACED` waves move vertices; the shorter one is shading
+ * only, because the mesh cannot carry a 13 m wave far from its focus.
+ */
+export const SEA_SWELLS: readonly Swell[] = [
+  { amplitude: 0.15, wavelength: 34, speed: 5.4, direction: [-1, 0.25], phase: 0.7 },
+  { amplitude: 0.1, wavelength: 21, speed: 4.3, direction: [-0.85, -0.45], phase: 2.6 },
+  { amplitude: 0.065, wavelength: 13, speed: 3.4, direction: [-0.95, 0.6], phase: 4.4 },
+]
+
+/** Sea waves that displace vertices; the rest are shading only. */
+export const SEA_DISPLACED = 2
+
+const SEA: readonly CompiledSwell[] = SEA_SWELLS.map((s) => {
+  const len = Math.hypot(s.direction[0], s.direction[1]) || 1
+  const k = round8((Math.PI * 2) / s.wavelength)
+  const a = round8(s.amplitude)
+  return {
+    a,
+    k,
+    w: round8(k * s.speed),
+    dx: round8(s.direction[0] / len),
+    dz: round8(s.direction[1] / len),
+    phase: round8(s.phase),
+    ak: round8(a * k),
+  }
+})
+
+/** Hard bound on |seaHeightAt| at scale 1 (crests are 1.25a). */
+export const MAX_SEA_HEIGHT = SEA.slice(0, SEA_DISPLACED).reduce((sum, s) => sum + 1.25 * s.a, 0)
+
+/** Metres from the bank where the sea starts, and where it is full. */
+export const SEA_FROM = 10
+export const SEA_FULL = 55
+
+/**
+ * The sea that still runs in the canal and the bays, as a share of the open
+ * sea: 0.32 of 0.39 m is a 0.12 m crest -- small, but water that moves, not a
+ * pool. Faded to nothing in the last metres at the bank by the same shore
+ * damping as the lagoon swell, and at the pontoons by `calm.ts`.
+ */
+export const SEA_INNER = 0.32
+
+/** `aShore` given to the horizon plane's vertices; see Backwaters. */
+export const HORIZON_SHORE = 2e4
+
+/** 0 near the bank and in the canal, 1 on open water. Matches the shader. */
+export function seaExposure(distanceToBank: number): number {
+  if (!(distanceToBank > SEA_FROM)) return 0
+  const t = Math.min((distanceToBank - SEA_FROM) / (SEA_FULL - SEA_FROM), 1)
+  return t * t * (3 - 2 * t)
+}
+
+/** Displaced sea height, metres, before exposure. What the vertices do. */
+export function seaHeightAt(x: number, z: number, t: number, scale = 1): number {
+  let h = 0
+  for (let i = 0; i < SEA_DISPLACED; i++) {
+    const s = SEA[i]
+    const p = (x * s.dx + z * s.dz) * s.k - s.w * t + s.phase
+    const sn = Math.sin(p)
+    const cs = Math.cos(p)
+    h += s.a * (sn - 0.5 * cs * cs + 0.25)
+  }
+  return h * scale
+}
+
+/** Gradient of `seaHeightAt`. */
+export function seaSlopeAt(x: number, z: number, t: number, scale = 1): [number, number] {
+  let sx = 0
+  let sz = 0
+  for (let i = 0; i < SEA_DISPLACED; i++) {
+    const s = SEA[i]
+    const p = (x * s.dx + z * s.dz) * s.k - s.w * t + s.phase
+    // d/dp (sin p - cos^2 p / 2) = cos p (1 + sin p)
+    const c = s.ak * Math.cos(p) * (1 + Math.sin(p))
+    sx += c * s.dx
+    sz += c * s.dz
+  }
+  return [sx * scale, sz * scale]
+}
+
+/**
+ * GLSL for the sea: `canarySeaHeight` (displaced waves, vertex shader) and
+ * `canarySea` (fragment: vec3(slope.xz of ALL waves, crest 0..1)).
+ */
+function seaGlsl(): string {
+  const ph = (s: CompiledSwell) =>
+    `dot(p, vec2(${f(s.dx)}, ${f(s.dz)})) * ${f(s.k)} - ${f(s.w)} * t + ${f(s.phase)}`
+  const heightTerm = (s: CompiledSwell) => `      {
+        float ph = ${ph(s)};
+        float c = cos(ph);
+        h += ${f(s.a)} * (sin(ph) - 0.5 * c * c + 0.25);
+      }`
+  const fullTerm = (s: CompiledSwell) => `      {
+        float ph = ${ph(s)};
+        float sn = sin(ph);
+        float c = cos(ph);
+        float g = ${f(s.ak)} * c * (1.0 + sn);
+        sx += g * ${f(s.dx)};
+        sz += g * ${f(s.dz)};
+        h += ${f(s.a)} * (sn - 0.5 * c * c + 0.25);
+      }`
+  const total = SEA.reduce((sum, s) => sum + 1.25 * s.a, 0)
+  return /* glsl */ `
+    // GENERATED from SEA_SWELLS in waterSurface.ts -- do not hand-edit.
+    float canarySeaHeight(vec2 p, float t) {
+      float h = 0.0;
+${SEA.slice(0, SEA_DISPLACED).map(heightTerm).join('\n')}
+      return h;
+    }
+    vec3 canarySea(vec2 p, float t) {
+      float h = 0.0;
+      float sx = 0.0;
+      float sz = 0.0;
+${SEA.map(fullTerm).join('\n')}
+      return vec3(sx, sz, clamp(h / ${f(total)}, -1.0, 1.0));
+    }
+    float canarySeaExposure(float shore) {
+      return smoothstep(${f(SEA_FROM)}, ${f(SEA_FULL)}, shore);
+    }
+  `
 }
 
 const f = (n: number) => n.toFixed(8)
@@ -523,10 +662,120 @@ export function shoreSegments(shape: readonly (readonly Vec2[])[], bankAt?: Bank
 
 /** Shortest distance from a point to any of `shoreSegments`' banks; Infinity if none. */
 export function distanceToShore(banks: Float64Array, x: number, z: number): number {
+  const grid = shoreGridOn ? bankGridOf(banks) : null
+  if (grid !== null) {
+    const exact = gridDistance(grid, banks, x, z)
+    if (exact >= 0) return exact
+  }
   let best = Infinity
   for (let s = 0; s + 3 < banks.length; s += 4) {
     const d = distanceToSegment(x, z, banks[s], banks[s + 1], banks[s + 2], banks[s + 3])
     if (d < best) best = d
+  }
+  return best
+}
+
+/*
+ * A uniform grid over the bank segments, so `distanceToShore` stops scanning
+ * every bank for every water vertex. MEASURED (production build, cold load,
+ * Intel UHD laptop): the brute-force scan was the single largest function in
+ * building the world, 1.3 s of `distanceToSegment` on the main thread before
+ * the first frame, because the water mesh asks it once per vertex.
+ *
+ * EXACT, not approximate: it returns the minimum of the very same
+ * `distanceToSegment` values, over a set of segments proven to contain the
+ * nearest one, so every vertex gets bit-for-bit the number it got before. The
+ * search walks square rings of cells outwards from the query's cell and stops
+ * once the best distance found is no further than the nearest point any
+ * unvisited ring could hold (`ring * cell`, since the query lies inside the
+ * centre cell). Queries outside the grid fall back to the full scan.
+ */
+type BankGrid = {
+  minX: number
+  minZ: number
+  cell: number
+  nx: number
+  nz: number
+  /** CSR: segment offsets (into `banks`, already *4) for cell c are items[start[c]..start[c+1]). */
+  start: Int32Array
+  items: Int32Array
+}
+
+/** `/?nofix=shoregrid` turns the index off, for an A/B in one build. */
+const shoreGridOn = !fixDisabled('shoregrid')
+const bankGrids = new WeakMap<Float64Array, BankGrid | null>()
+/** Below this many segments a scan is as fast as an index. */
+const GRID_MIN_SEGMENTS = 48
+const GRID_MAX_SIDE = 256
+
+function bankGridOf(banks: Float64Array): BankGrid | null {
+  let grid = bankGrids.get(banks)
+  if (grid !== undefined) return grid
+  grid = buildBankGrid(banks)
+  bankGrids.set(banks, grid)
+  return grid
+}
+
+function buildBankGrid(banks: Float64Array): BankGrid | null {
+  const segments = banks.length >> 2
+  if (segments < GRID_MIN_SEGMENTS) return null
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity
+  for (let i = 0; i < segments * 4; i += 2) {
+    const x = banks[i], z = banks[i + 1]
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
+  }
+  const w = Math.max(maxX - minX, 1)
+  const h = Math.max(maxZ - minZ, 1)
+  // About one segment per cell on average, at least 1 m, at most 256 a side.
+  let cell = Math.max(Math.sqrt((w * h) / segments), 1)
+  cell = Math.max(cell, w / GRID_MAX_SIDE, h / GRID_MAX_SIDE)
+  const nx = Math.floor(w / cell) + 1
+  const nz = Math.floor(h / cell) + 1
+  const counts = new Int32Array(nx * nz + 1)
+  const span = (s: number, visit: (c: number) => void) => {
+    const ax = banks[s], az = banks[s + 1], bx = banks[s + 2], bz = banks[s + 3]
+    const x0 = Math.floor((Math.min(ax, bx) - minX) / cell)
+    const x1 = Math.floor((Math.max(ax, bx) - minX) / cell)
+    const z0 = Math.floor((Math.min(az, bz) - minZ) / cell)
+    const z1 = Math.floor((Math.max(az, bz) - minZ) / cell)
+    for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) visit(cz * nx + cx)
+  }
+  for (let s = 0; s < segments * 4; s += 4) span(s, (c) => counts[c + 1]++)
+  for (let c = 0; c < nx * nz; c++) counts[c + 1] += counts[c]
+  const start = counts
+  const fill = start.slice(0, nx * nz)
+  const items = new Int32Array(start[nx * nz])
+  for (let s = 0; s < segments * 4; s += 4) span(s, (c) => { items[fill[c]++] = s })
+  return { minX, minZ, cell, nx, nz, start, items }
+}
+
+/** Exact nearest-bank distance via the grid, or -1 when the point is off the grid. */
+function gridDistance(g: BankGrid, banks: Float64Array, x: number, z: number): number {
+  const cx = Math.floor((x - g.minX) / g.cell)
+  const cz = Math.floor((z - g.minZ) / g.cell)
+  if (!(cx >= 0 && cz >= 0 && cx < g.nx && cz < g.nz)) return -1
+  const maxRing = Math.max(cx, cz, g.nx - 1 - cx, g.nz - 1 - cz)
+  let best = Infinity
+  for (let r = 0; r <= maxRing; r++) {
+    const z0 = cz - r, z1 = cz + r, x0 = cx - r, x1 = cx + r
+    for (let iz = z0; iz <= z1; iz++) {
+      if (iz < 0 || iz >= g.nz) continue
+      const edgeRow = iz === z0 || iz === z1
+      for (let ix = x0; ix <= x1; ix += edgeRow ? 1 : x1 - x0 || 1) {
+        if (ix < 0 || ix >= g.nx) continue
+        const c = iz * g.nx + ix
+        for (let k = g.start[c]; k < g.start[c + 1]; k++) {
+          const s = g.items[k]
+          const d = distanceToSegment(x, z, banks[s], banks[s + 1], banks[s + 2], banks[s + 3])
+          if (d < best) best = d
+        }
+      }
+    }
+    if (best <= r * g.cell) return best
   }
   return best
 }
@@ -1013,18 +1262,54 @@ export type WaterMaterialOptions = {
    * creation; never toggled at runtime, so it never costs a recompile.
    */
   chop?: boolean
+  /**
+   * Build the SEE-THROUGH variant: alpha at about this value (raised by
+   * fresnel and foam, as real water is), for the small patch over the fish
+   * pen. Omitted, the water is opaque. Compiled in at creation.
+   */
+  seeThrough?: number
+  /**
+   * Build the FLOOR variant, for the horizon sea under the see-through
+   * window: inside `uSeeWindow` it shades as a murky silt bed instead of open
+   * sea (no whitecaps), so what the fish swim over through the window is a
+   * bed, not a second, brighter sea. Compiled in at creation.
+   */
+  floor?: boolean
+}
+
+/**
+ * Metres over which the see-through patch fades from fully opaque at its
+ * edge (where it meets the opaque water, at the fish pen's fence) to its
+ * see-through alpha. Over this band the patch IS the opaque water, pixel for
+ * pixel, so there is no seam to see.
+ */
+export const WINDOW_FEATHER = 3.5
+
+/** Pure mirror of the shader's feather: 1 = opaque (at/after the edge), down to `alpha` inside. */
+export function windowAlpha(
+  win: { x: number; z: number; r: number; maxZ: number },
+  x: number,
+  z: number,
+  alpha: number,
+): number {
+  const edge = Math.min(win.r - Math.hypot(x - win.x, z - win.z), win.maxZ - z)
+  const t = Math.min(1, Math.max(0, edge / WINDOW_FEATHER))
+  const inner = t * t * (3 - 2 * t)
+  return 1 + (alpha - 1) * inner
 }
 
 export const WATER_COLORS = {
   // Estuary green-teal by day.
-  dayColor: '#2d6b74',
+  // Sea, not pool: a murky grey-green-blue, like Marine Drive's water under
+  // haze. Was '#2d6b74', a saturated teal that read as a swimming pool.
+  dayColor: '#3a5759',
   // Night. Measured against the city's #2e2b27 ground: this sits a little
   // below it in luminance so the shoreline still reads, while the fresnel
   // sheen and the sky floor in the shader keep it off black. The client's
   // standing complaint on this project is unreadable night scenes, so treat
   // this as the floor, not a starting point for going darker.
-  nightColor: '#133243',
-  shallowColor: '#4a7866',
+  nightColor: '#142e38',
+  shallowColor: '#46564a',
   foamColor: '#dceaf0',
 } as const
 
@@ -1068,6 +1353,8 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
        * most of the number.
        */
       uWaterLevel: { value: 0 },
+      /** Sea swell scale on open water (SEA_SWELLS). 0 is a flat lagoon. */
+      uSea: { value: 1 },
     },
   ])
 
@@ -1092,6 +1379,20 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
   uniforms.uSunColor = { value: new Color(0, 0, 0) }
   uniforms.uHorizonColor = { value: new Color('#0b1a35') }
   uniforms.uSparkle = { value: 1 }
+  /**
+   * The see-through window: (x, z, radius), world metres. The OPAQUE water
+   * drops its fragments inside it so the see-through patch drawn there is
+   * the only surface. Radius 0 means no window.
+   */
+  uniforms.uWindow = { value: new Vector3(0, 0, 0) }
+  /** The window is clipped to z <= this (the bay mouth; the canal stays opaque). */
+  uniforms.uWindowMaxZ = { value: 1e9 }
+  /**
+   * The same window, as the see-through patch and the floor read it (the
+   * opaque water's `uWindow` cuts; this one only shades). Backwaters hands
+   * both the opaque material's `uWindow` object, so one write moves all three.
+   */
+  uniforms.uSeeWindow = { value: new Vector3(0, 0, 0) }
   if (chop) {
     uniforms.uChopTex = { value: chopTexture() }
     uniforms.uChop = { value: 1 }
@@ -1103,11 +1404,12 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
     // The water is seen from above and, in the channel under the bridge, from
     // almost level with it -- so both faces have to shade.
     side: DoubleSide,
-    transparent: false,
+    transparent: options.seeThrough !== undefined,
     vertexShader: /* glsl */ `
       uniform float uTime;
       uniform float uAmplitude;
       uniform float uShoreDamp;
+      uniform float uSea;
 
       attribute float aShore;
 
@@ -1116,10 +1418,14 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       varying float vShore;
       /** The live amplitude AFTER shore damping, so the fragment half matches. */
       varying float vDamp;
+      /** Sea swell scale here: uSea times exposure (open water only). */
+      varying float vSea;
 
       #include <fog_pars_vertex>
 
       ${waterGlsl()}
+      ${seaGlsl()}
+      ${calmGlsl()}
 
       void main() {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
@@ -1129,8 +1435,13 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         float damp = clamp(aShore / max(uShoreDamp, 0.001), 0.0, 1.0);
         damp = damp * damp * (3.0 - 2.0 * damp);
 
+        // aShore above HORIZON_SHORE marks the horizon plane (Backwaters):
+        // four corners km apart cannot carry any swell, so they get none --
+        // its sea is shaded per pixel in the fragment shader instead.
+        float horizon = step(${f(HORIZON_SHORE * 0.75)}, aShore);
+
         vec3 wave = canaryWater(worldPos.xz, uTime);
-        float amp = uAmplitude * damp;
+        float amp = uAmplitude * damp * (1.0 - horizon);
 
         worldPos.y += wave.x * amp;
         // The short swells are handed to the fragment shader instead, which can
@@ -1138,6 +1449,12 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // here keeps the total exact -- see DETAIL_FROM in waterSurface.ts.
         vSlope = (wave.yz - canaryWaterDetail(worldPos.xz, uTime)) * amp;
         vDamp = amp;
+
+        // The sea: bigger crested swell, open water only (see SEA_SWELLS).
+        float sea = uSea * damp * mix(${f(SEA_INNER)}, 1.0, canarySeaExposure(aShore))
+          * canaryCalm(worldPos.xz);
+        worldPos.y += canarySeaHeight(worldPos.xz, uTime) * sea * (1.0 - horizon);
+        vSea = sea;
         vWorldPos = worldPos.xyz;
         vShore = aShore;
 
@@ -1163,11 +1480,16 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       uniform vec3 uSunColor;
       uniform vec3 uHorizonColor;
       uniform float uSparkle;
+      uniform vec3 uWindow;
+      uniform float uWindowMaxZ;
+      uniform vec3 uSeeWindow;
 
       varying vec3 vWorldPos;
       varying vec2 vSlope;
       varying float vShore;
       varying float vDamp;
+      varying float vSea;
+      uniform float uSea;
 
       #include <fog_pars_fragment>
       // NOTE: do NOT #include <tonemapping_pars_fragment> here. three.js
@@ -1179,8 +1501,26 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
       // prefix copy that declares it.
 
       ${waterDetailGlsl()}
+      ${seaGlsl()}
       ${reflectionsGlsl(capacity)}
       ${chop ? chopGlsl() : ''}
+
+      // Cheap value noise (sin-free hash, safe at large world coordinates).
+      float canaryHash(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+      float canaryNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(canaryHash(i), canaryHash(i + vec2(1.0, 0.0)), u.x),
+          mix(canaryHash(i + vec2(0.0, 1.0)), canaryHash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
 
       /**
        * Centimetre-scale ripple, as shading only -- it never moves a vertex, so
@@ -1211,6 +1551,19 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
 
       void main() {
         float eyeDist = distance(cameraPosition, vWorldPos);
+        // Pixel footprint in metres: what every high-frequency term below is
+        // faded to its average against, so nothing aliases from the air.
+        float footprint = length(fwidth(vWorldPos.xz));
+
+        // Low-frequency variation over the sea: two octaves of noise at 85 m
+        // and 37 m, slowly drifting. A sum of a few sines repeats; this makes
+        // patches of the sea livelier or calmer, so no tile ever looks like
+        // the one beside it from the aerial view. 0.35..1.
+        vec2 mp = vWorldPos.xz;
+        float seaMask = 0.35 + 0.65 * (
+          0.6 * canaryNoise(mp * 0.01176 + vec2(uTime * 0.004, 0.0)) +
+          0.4 * canaryNoise(vec2(0.8 * mp.x - 0.6 * mp.y, 0.6 * mp.x + 0.8 * mp.y) * 0.027 - vec2(0.0, uTime * 0.006))
+        );
         // Close enough that the screen can resolve centimetre ripple.
         float near = 1.0 - smoothstep(8.0, 55.0, eyeDist);
         // Close enough that the metre-scale chop is worth evaluating at all.
@@ -1218,7 +1571,10 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         float detail = 1.0 - smoothstep(55.0, 170.0, eyeDist);
 
         // The swell: long waves, as before. Drives the far look on its own.
+        // The sea swell, per pixel: crisp crests at any mesh density.
+        vec3 sea = canarySea(vWorldPos.xz, uTime);
         vec2 swell =
+          sea.xy * vSea * seaMask +
           vSlope +
           canaryWaterDetail(vWorldPos.xz, uTime) * vDamp * detail +
           canaryMicroSlope(vWorldPos.xz, uTime, ${chop ? '0.0' : 'near'}) * uAmplitude;
@@ -1230,7 +1586,7 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
             ? 'vec4 chop = canaryChop(vWorldPos.xz, uTime, eyeDist);'
             : 'vec4 chop = vec4(0.0);'
         }
-        vec2 slope = swell + chop.xy * uAmplitude;
+        vec2 slope = swell + chop.xy * uAmplitude * mix(0.6, 1.0, seaMask);
         float chopOn = chop.w;
         float crest = chop.z;
 
@@ -1258,7 +1614,7 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // Silty shallows. Pulled back at night, when you would not see the bed.
         float shallow = 1.0 - clamp(vShore / max(uShallowDepth, 0.001), 0.0, 1.0);
         shallow = shallow * shallow;
-        body = mix(body, uShallowColor, shallow * 0.45 * (1.0 - 0.55 * uNight));
+        body = mix(body, uShallowColor, shallow * 0.32 * (1.0 - 0.55 * uNight));
 
         // Sky sheen plus a small unconditional floor, so the darkest patch of
         // water still sits above black and the shoreline reads against it.
@@ -1282,8 +1638,18 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         // through skyRefl above, and fed through here its steeper faces just
         // saturate the clamp into a hard two-tone.
         vec2 viewAz = normalize(vec2(cameraPosition.x - vWorldPos.x, cameraPosition.z - vWorldPos.z) + 1e-5);
-        float facet = 0.5 + 0.5 * clamp(dot(swell, viewAz) / 0.045, -1.0, 1.0);
-        colour += uSkyColor * (facet - 0.25) * mix(0.30, 0.10, uNight) * uSheen;
+        // (Lagoon swell only: the sea's steep faces band through skyRefl.)
+        float facet = 0.5 + 0.5 * clamp(dot(swell - sea.xy * vSea * seaMask, viewAz) / 0.045, -1.0, 1.0);
+        colour += uSkyColor * (facet - 0.25) * mix(0.30, 0.10, uNight) * uSheen * mix(0.55, 1.0, seaMask);
+
+        // The sea's own bands, so the swell reads from the aerial frame too:
+        // faces tilted towards the eye lighter, the backs darker, and the
+        // crests lifted against the troughs. Not faded with distance -- the
+        // swell is 13-34 m long and resolves fine from the air.
+        float seaLit = clamp(vSea, 0.0, 1.2) * seaMask;
+        float seaFacet = clamp(dot(sea.xy * vSea, viewAz) / 0.07, -1.0, 1.0);
+        colour += skyRefl * seaFacet * 0.22 * seaLit * mix(1.0, 0.55, uNight);
+        colour *= 1.0 + sea.z * 0.16 * seaLit;
 
         // Sun (or moon) glint. A broad lobe draws the glitter path towards a
         // low sun; a very tight one, on the chop's faces, is the sparkle.
@@ -1292,6 +1658,25 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
         float broad = pow(toSun, 70.0);
         float sharp = pow(toSun, 1100.0);
         colour += uSunColor * (broad * 0.10 + sharp * 5.0 * uSparkle * chopOn) * (0.25 + fresnel);
+
+        // Whitecaps: sparse foam on the sea's highest crests, brightest on the
+        // face running downwind, broken up by the chop near the eye and by a
+        // slow coarse field far out so they come and go rather than striping.
+        float capNoise = 0.5 + 0.5 * sin(vWorldPos.x * 0.83 + vWorldPos.z * 0.61 + uTime * 0.55)
+                                   * sin(vWorldPos.z * 1.27 - vWorldPos.x * 0.43 - uTime * 0.41);
+        float capField = mix(capNoise, crest, chopOn);
+        // Pixel footprint, metres. Where one pixel covers more than the
+        // breakup field's detail, the field is replaced by its average and
+        // the threshold softened: far whitecaps become a steady fleck of foam
+        // along each crest instead of a crawling, aliasing sparkle.
+        float capFar = smoothstep(0.6, 3.0, footprint);
+        capField = mix(capField, 0.55, capFar);
+        vec2 wind = vec2(-0.970143, 0.242536);
+        float downwind = clamp(-dot(sea.xy, wind) / 0.12, 0.0, 1.0);
+        float whitecap = smoothstep(mix(0.42, 0.5, capFar), 0.92, sea.z) * smoothstep(0.12, 0.6, vSea)
+          * smoothstep(mix(0.38, 0.2, capFar), mix(0.8, 0.9, capFar), capField) * (0.5 + 0.7 * downwind)
+          * smoothstep(0.3, 0.8, seaMask);
+        colour = mix(colour, uFoamColor * mix(0.95, 0.30, uNight), clamp(whitecap * mix(0.7, 0.5, capFar), 0.0, 1.0));
 
         // The headline: shore lights streaking down the water. Gated on night,
         // because a street lamp throws no visible reflection at noon -- without
@@ -1318,7 +1703,9 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
          *      two slow crossing swells run it up and back along the shore, so
          *      the line is never straight for two frames together.
          * ------------------------------------------------------------------ */
-        float band = max(uFoamWidth, 0.001);
+        // Surf: on a sea day the wash at the wall is wider and arrives with
+        // each swell (sea.z is the swell's phase here, not damped by shore).
+        float band = max(uFoamWidth, 0.001) * (1.0 + 0.6 * uSea);
 
         // Where the water has run to, 0.35 to 1.15 of the band, varying along
         // the shore and in time.
@@ -1326,6 +1713,7 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
           0.5
           + 0.25 * sin(vWorldPos.x * 0.19 + vWorldPos.z * 0.23 - uTime * 0.52)
           + 0.25 * sin(vWorldPos.z * 0.41 - vWorldPos.x * 0.31 - uTime * 0.83);
+        surge = mix(surge, 0.5 + 0.5 * sea.z, 0.55 * clamp(uSea, 0.0, 1.0));
         float lip = band * (0.35 + 0.80 * surge);
 
         // 1. Darken into the bank. Squared, so it is a soft gradient out in the
@@ -1335,23 +1723,54 @@ export function createWaterMaterial(options: WaterMaterialOptions): ShaderMateri
 
         // 2 and 3. Lace, not a line: a product of two incommensurate ripples,
         // so the crest is broken into fingers rather than running on evenly.
-        float lace = max(
-          0.42
-            + 0.58 * sin(vWorldPos.x * 3.7 - vWorldPos.z * 2.9 + uTime * 1.6)
-                   * sin(vWorldPos.z * 4.3 + vWorldPos.x * 2.1 - uTime * 1.1),
-          0.0
-        );
+        //    (Value noise, not a product of sines: sin x sin is literally a
+        //    checkerboard, and from the air that is exactly what it showed.)
+        float laceN =
+          0.65 * canaryNoise(vWorldPos.xz * 0.9 + vec2(uTime * 0.21, -uTime * 0.13)) +
+          0.35 * canaryNoise(vWorldPos.xz * 2.3 - vec2(uTime * 0.31, uTime * 0.17));
+        float lace = smoothstep(0.25, 0.75, laceN) * 1.15 + 0.2;
+        // Fade the breakup to its average once a pixel is wider than it, so a
+        // distant bank is a soft, even white band instead of a crawling one.
+        lace = mix(lace, 0.78, smoothstep(0.25, 1.2, footprint));
         // Near the eye the chop's own crests decide where the lace gathers, so
         // the foam follows the waves that are visibly arriving at the wall.
         lace *= mix(1.0, 0.35 + 1.3 * crest, chopOn);
-        float run = (vShore - lip * 0.45) / (lip * 0.55 + 0.03);
+        float run = (vShore - lip * 0.45) / (lip * 0.55 + 0.03 + footprint * 0.6);
         float foam = exp(-run * run) * lace;
         // And a thin wash right at the wall, so the crest never looks as though
         // it is floating offshore with clear water behind it.
-        foam += (1.0 - smoothstep(0.0, lip * 0.5 + 0.05, vShore)) * 0.5 * lace;
-        colour = mix(colour, uFoamColor, clamp(foam * 0.62, 0.0, 1.0));
+        foam += (1.0 - smoothstep(0.0, lip * 0.5 + 0.05 + footprint * 0.5, vShore)) * 0.5 * lace;
+        // Clearly white by day; held back at night so it does not bloom.
+        colour = mix(colour, uFoamColor * mix(1.0, 0.5, uNight), clamp(foam * mix(0.62, 0.9, clamp(uSea, 0.0, 1.0)), 0.0, 1.0));
 
-        gl_FragColor = vec4(max(colour, vec3(0.0)), 1.0);
+        // Metres inside the see-through window's edge (negative outside).
+        float seeEdge = uSeeWindow.z > 0.0
+          ? min(uSeeWindow.z - distance(vWorldPos.xz, uSeeWindow.xy), uWindowMaxZ - vWorldPos.z)
+          : -1.0;
+        ${
+          options.floor
+            ? `// The bed under the window: silt, mottled, dark -- not open sea.
+        float bedIn = smoothstep(-1.0, 1.5, seeEdge);
+        float silt = 0.78 + 0.34 * canaryNoise(vWorldPos.xz * 0.55) + 0.12 * canaryNoise(vWorldPos.xz * 2.1);
+        vec3 bed = mix(uShallowColor * 0.55 + uDayColor * 0.18, uNightColor * 0.6, uNight) * silt;
+        colour = mix(colour, bed, bedIn);`
+            : ''
+        }
+        ${
+          options.seeThrough === undefined
+            ? `// Inside the see-through window the patch is the surface.
+        if (uWindow.z > 0.0 && vWorldPos.z < uWindowMaxZ && distance(vWorldPos.xz, uWindow.xy) < uWindow.z) discard;
+        gl_FragColor = vec4(max(colour, vec3(0.0)), 1.0);`
+            : `// Murky water: you see a metre or so in looking down, nothing at a
+        // grazing angle, and nothing through foam. Fully opaque at the
+        // window's edge, fading in over WINDOW_FEATHER, so where it meets the
+        // opaque water it is the same surface and no seam shows.
+        float seeT = clamp(seeEdge / ${f(WINDOW_FEATHER)}, 0.0, 1.0);
+        float seeInner = seeT * seeT * (3.0 - 2.0 * seeT);
+        float alpha = clamp(${f(options.seeThrough)} + fresnel * 0.7 + foam * 0.6 + whitecap * 0.6, 0.0, 1.0);
+        alpha = mix(1.0, alpha, seeInner);
+        gl_FragColor = vec4(max(colour, vec3(0.0)), alpha);`
+        }
 
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

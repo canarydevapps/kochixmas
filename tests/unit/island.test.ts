@@ -36,6 +36,7 @@ import {
   ISLAND_ACROSS,
   ISLAND_CENTRE,
   ISLAND_BAY,
+  ISLAND_BAY_CORNERS,
   ISLAND_SETBACK,
   ISLAND_X,
   CANAL_RECT,
@@ -794,11 +795,18 @@ describe('the bay, re-cut round the island in grid E7', () => {
     // Both mouth points on the canal's north bank, straddling the island.
     expect(ISLAND_BAY[0][1]).toBe(CHANNEL_NORTH_BANK_Z)
     expect(ISLAND_BAY[ISLAND_BAY.length - 1][1]).toBe(CHANNEL_NORTH_BANK_Z)
-    expect(ISLAND_BAY[0][0]).toBeCloseTo(-88.29, 1)
-    expect(ISLAND_BAY[ISLAND_BAY.length - 1][0]).toBeCloseTo(-53.71, 1)
-    const mouth = ISLAND_BAY[ISLAND_BAY.length - 1][0] - ISLAND_BAY[0][0]
+    // The superellipse's own mouth, before its two land corners were rounded
+    // (`ISLAND_BAY_CORNER_RADIUS`); the drawn shoreline leaves the bank a few
+    // metres further out on each side, where the rounding meets it.
+    expect(ISLAND_BAY_CORNERS[0][0]).toBeCloseTo(-88.29, 1)
+    expect(ISLAND_BAY_CORNERS[1][0]).toBeCloseTo(-53.71, 1)
+    const mouth = ISLAND_BAY_CORNERS[1][0] - ISLAND_BAY_CORNERS[0][0]
     expect(mouth).toBeGreaterThan(30)
     expect(mouth).toBeLessThan(35)
+    expect(ISLAND_BAY[0][0]).toBeLessThan(ISLAND_BAY_CORNERS[0][0])
+    expect(ISLAND_BAY[ISLAND_BAY.length - 1][0]).toBeGreaterThan(ISLAND_BAY_CORNERS[1][0])
+    const drawnMouth = ISLAND_BAY[ISLAND_BAY.length - 1][0] - ISLAND_BAY[0][0]
+    expect(drawnMouth - mouth).toBeLessThan(8)
     // The whole bay lies north of the canal, in grid D6-F7 round E7.
     for (const [x, z] of ISLAND_BAY) {
       expect(z).toBeLessThanOrEqual(CHANNEL_NORTH_BANK_Z)
@@ -816,7 +824,7 @@ describe('the bay, re-cut round the island in grid E7', () => {
       }
       return Math.max(...xs) - Math.min(...xs)
     }
-    let previous = mouth
+    let previous = drawnMouth
     for (let z = CHANNEL_NORTH_BANK_Z - 1; z > back + 0.5; z -= 1) {
       const w = widthAt(z)
       expect(w, `bay width at z ${z}`).toBeLessThanOrEqual(previous + 1e-6)

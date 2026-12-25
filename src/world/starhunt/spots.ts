@@ -41,7 +41,7 @@ export const STAR_SPOTS: readonly StarSpot[] = [
   // The Rainbow Bridge's south landing.
   { id: 'bridge-approach', where: 'by the lamps at the foot of the Rainbow Bridge approach', x: 35, z: -142 },
   // The jetty and the palm promenade along the backwaters.
-  { id: 'jetty-head', where: 'out at the head of the jetty, by the bench', x: 90, z: -112 },
+  { id: 'jetty-head', where: 'out at the head of the jetty, by the bench', x: 74, z: -112 },
   { id: 'promenade-bench', where: 'under a palm by a bench on Marine Drive walkway', x: 53, z: -16 },
   // Was (60.5, 51), at the old south tail of the walkway, which is water now:
   // the walkway turns the corner there and runs west along the south frontage.
@@ -73,10 +73,6 @@ export const GLOW_RADIUS = 40
 
 /** How high the star floats over the ground under it, metres: about chest height. */
 export const HOVER_HEIGHT = 1.05
-
-/** Tokens for each star, and the bonus for all twelve. */
-export const STAR_TOKENS = 5
-export const FINDER_BONUS_TOKENS = 50
 
 /** After this many stars, the hint compass unlocks. */
 export const HINT_UNLOCK = 6

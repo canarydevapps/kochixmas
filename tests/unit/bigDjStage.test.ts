@@ -35,8 +35,8 @@ import { FENCE, insideFence } from '../../src/world/fence/plan'
 import { inWater } from '../../src/world/navigation/festivalSolids'
 import { CLUB_SITES, STAGE_AUDIENCE, stageSiteToWorld } from '../../src/world/stage/site'
 import { buildStageGeometry, createLedGeometry } from '../../src/world/veli/dj/rigGeometry'
-import { createSideScreenGeometry } from '../../src/world/veli/dj/megaStage'
-import { WALL_HEIGHT, WALL_WIDTH } from '../../src/world/veli/dj/videoWall'
+import { WALL_BOTTOM, WALL_HEIGHT, WALL_WIDTH } from '../../src/world/veli/dj/videoWall'
+import { HEADER_Y, WING_DROP_Z } from '../../src/world/veli/dj/djLights'
 import { DJ_SEED } from '../../src/world/veli/dj/beat'
 import { getPlayerNav, PLAYER_RADIUS } from '../../src/world/navigation'
 
@@ -106,7 +106,7 @@ function samples(): Vec2[] {
 }
 
 describe('the big DJ stage', () => {
-  it('is big: a 36 m deck, a 26 m wall, a 27 m roof', () => {
+  it('is big: a 36 m deck, a 34 m wall, a 27 m roof', () => {
     const deckWidth = STAGE.deckHalfWidth * 2
     const deckDepth = STAGE.deckFront - STAGE.deckBack
     console.log(
@@ -123,8 +123,22 @@ describe('the big DJ stage', () => {
     expect(deckDepth).toBeLessThanOrEqual(16)
     expect(STAGE.deckTop).toBeGreaterThanOrEqual(1.5)
     expect(STAGE.deckTop).toBeLessThanOrEqual(2)
-    expect(WALL_WIDTH * STAGE.scale).toBeGreaterThanOrEqual(25)
-    expect(WALL_HEIGHT * STAGE.scale).toBeGreaterThanOrEqual(10)
+    // BIGGER WALL: 1.3x the old 34 x 17.8 m (same aspect), under the roof and
+    // inside the published +-23 m footprint.
+    expect(WALL_WIDTH * STAGE.scale).toBeGreaterThanOrEqual(34 * 1.29)
+    expect(WALL_WIDTH * STAGE.scale).toBeLessThanOrEqual(46)
+    expect(WALL_HEIGHT * STAGE.scale).toBeGreaterThanOrEqual(17.8 * 1.29)
+    expect(WALL_WIDTH / WALL_HEIGHT).toBeCloseTo(34 / 17.8, 1)
+    expect((WALL_BOTTOM + WALL_HEIGHT) * STAGE.scale).toBeLessThan(STAGE.roofTop - 1)
+    // The header truss it hangs from clears its top hem, and the wing ladders
+    // stand outboard of its edges rather than in front of the picture.
+    expect(WALL_BOTTOM + WALL_HEIGHT).toBeLessThan(HEADER_Y - 0.15)
+    expect(WING_DROP_Z - 0.2).toBeGreaterThan(WALL_WIDTH / 2)
+    // The wall hangs between the roof legs fore and aft, and the roof is as
+    // wide as the wall.
+    expect(STAGE.roofHalfSpan).toBeGreaterThanOrEqual((WALL_WIDTH / 2) * STAGE.scale - 0.2)
+    expect(STAGE.roofLegForward[0]).toBeLessThan(-1.58 * STAGE.scale - 1)
+    expect(STAGE.roofLegForward[1]).toBeGreaterThan(-1.58 * STAGE.scale + 1)
     expect(RIG_MAX_HEIGHT).toBeGreaterThanOrEqual(STAGE.roofTop)
     // The barrier is the full deck width and more.
     const barrier = Math.hypot(
@@ -134,6 +148,8 @@ describe('the big DJ stage', () => {
     expect(barrier).toBeGreaterThanOrEqual(deckWidth)
     // The deck sits inside the published footprint, and so do the PA towers.
     expect(STAGE.paLateral + 1).toBeLessThanOrEqual(23)
+    // The PA towers' ground subs (1.4 m wide) stay clear of the front roof legs' feet.
+    expect(STAGE.roofHalfSpan - 0.8 - (STAGE.paLateral + 0.7)).toBeGreaterThan(0)
     expect(STAGE_BOX.maxX - STAGE_BOX.minX).toBeGreaterThanOrEqual(deckWidth)
   })
 
@@ -247,9 +263,6 @@ describe('the big DJ stage', () => {
     console.log(`  big stage merged geometry: ${tris} triangles, 1 draw call`)
     expect(tris).toBeLessThan(60_000)
     stage.dispose()
-    const screens = createSideScreenGeometry()
-    expect(screens.groups.length).toBe(0)
-    screens.dispose()
     const leds = createLedGeometry(DJ_SEED + 3, { stage: true })
     expect(leds.getAttribute('position').count).toBeLessThan(1000)
     leds.dispose()

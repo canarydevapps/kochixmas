@@ -13,7 +13,6 @@ import {
   MARK_MISS,
   PERFECT_MS,
   Round,
-  TOKENS_PER_ROUND_CAP,
   applyJudgement,
   emptyScore,
   judge,
@@ -21,7 +20,6 @@ import {
   multiplier,
   readBest,
   saveBest,
-  tokensForScore,
 } from '../../src/world/dancegame/scoring'
 import { DANCE_MAX_SCORE, readDanceEvent, wireScore } from '../../src/world/dancegame/wire'
 
@@ -62,12 +60,17 @@ describe('chart generation', () => {
     }
   })
 
-  it('a solo round lasts 30-45 s across the DJ tempo range', () => {
+  it('a solo round lasts about 10 s (8-12 s) across the DJ tempo range', () => {
     for (let bpm = 96; bpm <= 132; bpm += 4) {
       const seconds = roundSeconds(barsForRound(bpm), bpm)
-      expect(seconds).toBeGreaterThanOrEqual(30)
-      expect(seconds).toBeLessThanOrEqual(45)
+      expect(seconds).toBeGreaterThanOrEqual(8)
+      expect(seconds).toBeLessThanOrEqual(12)
     }
+  })
+
+  it('a dance-off lasts 9-12.5 s across the DJ tempo range', () => {
+    expect(roundSeconds(DUEL_BARS, 132)).toBeGreaterThanOrEqual(9)
+    expect(roundSeconds(DUEL_BARS, 96)).toBeLessThanOrEqual(12.5)
   })
 })
 
@@ -99,15 +102,6 @@ describe('timing windows and scoring', () => {
     expect(s.combo).toBe(0)
     expect(s.maxCombo).toBe(2)
     expect(s.score).toBe(150)
-  })
-
-  it('tokens are score/200, capped at 30 a round', () => {
-    expect(tokensForScore(0)).toBe(0)
-    expect(tokensForScore(199)).toBe(0)
-    expect(tokensForScore(1000)).toBe(5)
-    expect(tokensForScore(maxScoreFor(200))).toBe(TOKENS_PER_ROUND_CAP)
-    expect(tokensForScore(Number.POSITIVE_INFINITY)).toBe(0)
-    expect(tokensForScore(-5)).toBe(0)
   })
 
   it('the highest possible chart score fits the wire cap', () => {

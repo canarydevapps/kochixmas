@@ -1,9 +1,10 @@
 import { Canvas } from '@react-three/fiber'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { stageProximityAt } from './audio/site'
 import { useSpatialAudio } from './audio/useSpatialAudio'
 import Attribution from './components/Attribution'
 import AudioControls from './components/AudioControls'
+import DjSoundHint from './components/DjSoundHint'
 import EntryPanel from './components/EntryPanel'
 import HideInPhotoMode from './components/HideInPhotoMode'
 import HintLine from './components/HintLine'
@@ -26,6 +27,7 @@ import type { PlayerProfile } from './player/profile'
 import { useProximityVoice, type VoicePeerInput } from './voice/useProximityVoice'
 import type { RemotePlayerView } from './net/interpolation'
 import Scene from './world/Scene'
+import { markWorldReady } from './world/loading/progress'
 import { SocialOverlay } from './world/social'
 import { BoatPassPrompt } from './world/marine/jetty'
 import InteractPrompt from './world/interact/InteractPrompt'
@@ -128,7 +130,41 @@ export default function App() {
    * The state setter is stable, which Scene's memo depends on.
    */
   const [worldDrawn, setWorldDrawn] = useState(false)
-  const markWorldDrawn = useCallback(() => setWorldDrawn(true), [])
+  const markWorldDrawn = useCallback(() => {
+    setWorldDrawn(true)
+    // The opening screen's loading line fades out (world/loading/progress.ts).
+    markWorldReady()
+  }, [])
+  /*
+   * The canvas mounts one painted frame AFTER the lobby. Building the scene
+   * is a single main-thread freeze of several seconds (measured 9.9 s cold);
+   * mounted in the same task as the lobby, the browser could not paint
+   * anything first, so the visitor stared at the static boot shell. Waiting
+   * two animation frames lets the lobby, its loading bar and the bar's moving
+   * highlight (which the compositor keeps running through the freeze) reach
+   * the screen first. The timeout covers a background tab, where animation
+   * frames do not run.
+   */
+  const [lobbyPainted, setLobbyPainted] = useState(false)
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setLobbyPainted(true))
+    })
+    const fallback = setTimeout(() => setLobbyPainted(true), 250)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(fallback)
+    }
+  }, [])
+  /*
+   * Enter clicked before the world is on screen: the choice is kept, the entry
+   * card says it will go in when the world is ready, and it does -- the
+   * visitor is not dropped into a dark canvas, and the click is not lost.
+   * Without 3D there is nothing to wait for.
+   */
+  const arrived = visitor !== null && (worldDrawn || !canRender3D)
+  const present = arrived ? visitor : null
+  const waitingToEnter = visitor !== null && !arrived
   /*
    * The mic consent dialog waits for the first tap on Talk instead of opening
    * the moment you arrive. Hearing other people does not wait for it: the
@@ -155,8 +191,8 @@ export default function App() {
    * single-player experience is unaffected by a missing or sleeping backend.
    */
   const room = useRoom({
-    enabled: visitor !== null,
-    name: visitor?.name ?? '',
+    enabled: present !== null,
+    name: present?.name ?? '',
     appearance: [2, 3, 170],
     spawnX: localPose.x,
     spawnZ: localPose.z,
@@ -190,8 +226,8 @@ export default function App() {
 
   // Third person only: the brief rules out an eye-level view, and the client
   // confirmed the framing against a GTA V screenshot.
-  const inWorld = visitor !== null && canRender3D
-  const avatarId = visitor?.avatarId
+  const inWorld = present !== null && canRender3D
+  const avatarId = present?.avatarId
   const appearance = useMemo(() => appearanceOf(avatarPresetOrDefault(avatarId)), [avatarId])
 
   /*
@@ -226,7 +262,7 @@ export default function App() {
       {/* Under the canvas, and gone the moment the canvas has something on it. */}
       {canRender3D && !worldDrawn && <StaticBackdrop />}
       {canRender3D ? (
-        <Canvas
+        lobbyPainted && <Canvas
           /*
            * Touch devices get a lighter frame: pixel ratio capped at 1.5 (a
            * DPR-3 phone otherwise renders 2.25x the pixels of 2) and no shadow
@@ -289,6 +325,7 @@ export default function App() {
         <div className="pointer-events-none absolute top-0 right-0 z-20 flex max-w-full flex-col items-end gap-2 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[calc(0.75rem+env(safe-area-inset-right))] pb-3 pl-3 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pr-[calc(1.5rem+env(safe-area-inset-right))] sm:pb-6 sm:pl-6">
           <EntryPanel
             inWorld={inWorld}
+            waiting={waitingToEnter}
             onEnter={(profile) => {
               // Inside the Enter click, which browsers count as a gesture: start
               // hearing people now, since the consent dialog no longer opens here.
@@ -316,6 +353,9 @@ export default function App() {
           <FriendsCorner inWorld={inWorld} status={status} selfId={selfId} playerCount={playerCount} capacity={capacity} />
         </div>
       </HideInPhotoMode>
+
+      {/* Near the big stage with the sound off: "Tap to hear the DJ". */}
+      <HideInPhotoMode>{inWorld && <DjSoundHint audio={audio} />}</HideInPhotoMode>
 
       {/*
         Bottom-right: the mic, and who is within earshot. Diagonally opposite
@@ -374,7 +414,7 @@ export default function App() {
       </HideInPhotoMode>
       {/* Resolution stars and the wish box: panels, notices, "Let it go". src/components/activities. */}
       <ActivitiesOverlay inWorld={inWorld} name={visitor?.name ?? ''} />
-      {/* Sky lanterns at the walkway stand: wish, pay, let go. src/components/lanterns. */}
+      {/* Sky lanterns at the walkway stand: wish, let go (free). src/components/lanterns. */}
       <LanternPanel inWorld={inWorld} />
 
       <Attribution />

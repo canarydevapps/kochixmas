@@ -10,8 +10,11 @@
  * landmark that moves takes its photo spot with it:
  *
  *   - bridge    9.5 m south of the Rainbow Bridge's south approach foot, on
- *               the promenade's centreline, looking back at the arch. Well
- *               clear of the approach stair.
+ *               the promenade's centreline, looking back half way between the
+ *               arch and the I ❤ KOCHI letters on the plaza to its west
+ *               (2026-12-25), so the shot has both behind the group. Well
+ *               clear of the approach stair. Only the aim moved, not the
+ *               standing place, so server/photospots.mjs is unchanged.
  *   - pappanji  on the south bank across the water from the island, a little
  *               east of the figure's axis so the wish box (x = -21) stays out
  *               of the way.
@@ -34,6 +37,7 @@
 import { BRIDGE, CHANNEL_SOUTH_BANK_Z, ISLAND_CENTRE, RAIN_TREE as TREE } from '../marine/composition'
 import { DEFAULT_SPAN, approachFootX } from '../marine/bridge/bridgeGeometry'
 import { STAGE_SITE, siteWorldPosition, stageSiteToWorld } from '../stage/site'
+import { KOCHI_SIGN } from '../kochisign/site'
 
 export type PhotoSpotId = 'bridge' | 'pappanji' | 'tree' | 'stage'
 
@@ -99,6 +103,28 @@ function spot(
 }
 
 const BRIDGE_SOUTH_FOOT_Z = BRIDGE[1] + approachFootX(DEFAULT_SPAN)
+const BRIDGE_PEOPLE_Z = BRIDGE_SOUTH_FOOT_Z + 9.5
+
+/**
+ * A point to "photograph" from (x, z) that splits the angle between two
+ * landmarks: the bisector of the two directions, 10 m out. The camera then
+ * looks between them and both sit in the frame.
+ */
+function between(x: number, z: number, a: readonly [number, number], b: readonly [number, number]): [number, number] {
+  const ax = a[0] - x
+  const az = a[1] - z
+  const bx = b[0] - x
+  const bz = b[1] - z
+  const la = Math.hypot(ax, az) || 1
+  const lb = Math.hypot(bx, bz) || 1
+  const mx = ax / la + bx / lb
+  const mz = az / la + bz / lb
+  const lm = Math.hypot(mx, mz) || 1
+  return [x + (mx / lm) * 10, z + (mz / lm) * 10]
+}
+
+/** The bridge shot's aim: between the arch and the I ❤ KOCHI letters. */
+const BRIDGE_AIM = between(BRIDGE[0], BRIDGE_PEOPLE_Z, BRIDGE, [KOCHI_SIGN.x, KOCHI_SIGN.z])
 const STAGE_WORLD = siteWorldPosition(STAGE_SITE)
 /** 11 m downstage and 17 m off the centre line to the stage's local -x side:
  *  just outside the audience area (`STAGE_AUDIENCE`, 13 m either side), so the
@@ -110,7 +136,7 @@ const STAGE_PHOTO_AT = stageSiteToWorld(11, -17)
 /** Order is the wire contract: index i on the wire is PHOTO_SPOTS[i].
  *  Append only; KEEP IN LOCKSTEP with PHOTO_SPOT_POSITIONS in server/photospots.mjs. */
 export const PHOTO_SPOTS: readonly PhotoSpot[] = [
-  spot('bridge', 0, 'Rainbow Bridge', BRIDGE[0], BRIDGE_SOUTH_FOOT_Z + 9.5, BRIDGE[0], BRIDGE[1], 46, 1.55),
+  spot('bridge', 0, 'Rainbow Bridge', BRIDGE[0], BRIDGE_PEOPLE_Z, BRIDGE_AIM[0], BRIDGE_AIM[1], 46, 1.55),
   spot(
     'pappanji',
     1,

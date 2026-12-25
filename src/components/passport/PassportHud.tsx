@@ -125,7 +125,6 @@ function StampToast({ event }: { event: StampEvent }) {
         <span className="text-amber-100/80 tabular-nums">
           {event.count} / {event.total} stamps
         </span>
-        <span className="font-semibold text-amber-300">+{event.tokens}</span>
       </div>
     </div>
   )

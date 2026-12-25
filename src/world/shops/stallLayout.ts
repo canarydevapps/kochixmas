@@ -481,6 +481,58 @@ export function stallToWorld(
 }
 
 /**
+ * How far behind a stall's centre its back sheet hangs: just outside the back
+ * poles (at -STALL_DEPTH / 2) and the back shelf, whose rear edge is 6 cm past
+ * them.
+ */
+export const BACK_SHEET_OUT = -STALL_DEPTH / 2 - 0.075
+/** Top of the back sheet: flush with the top of the back shelf. */
+export const BACK_SHEET_TOP = 1.47
+
+/**
+ * THE BACK SEAM between two neighbours in a run: from one stall's back corner
+ * to the next one's, along the line the back sheets hang on.
+ *
+ * WHY. On the ring under the rain tree consecutive pitches are turned 10.5
+ * degrees from each other, so the 0.6 m pole gap between frames is a WEDGE: 0.78
+ * m wide at the back and 0.46 m at the front. A 0.70 m body fits into the mouth
+ * and jams 0.36 m in, and the camera behind it then has nowhere to go but into
+ * the player's head. Nobody can walk through a gap narrower than their
+ * shoulders, so the gap is closed — by a sheet you can SEE, strung between the
+ * two back corners, with the same line published as a solid so the body stops
+ * exactly where the cloth is. The aisles between runs are untouched; they are
+ * the way in.
+ *
+ * `from`/`to` index the two neighbours in the `sites` array handed in.
+ */
+export type BackSeam = { ax: number; az: number; bx: number; bz: number; from: number; to: number }
+
+export function runBackSeams(sites: readonly StallSite[]): BackSeam[] {
+  const seams: BackSeam[] = []
+  for (let i = 0; i < sites.length; i++) {
+    const a = sites[i]
+    if (a.van) continue
+    for (let j = 0; j < sites.length; j++) {
+      const b = sites[j]
+      if (b.van || b.runId !== a.runId || b.ring !== a.ring || b.runIndex !== a.runIndex + 1) continue
+      const basisA = stallBasis(a.yaw)
+      const basisB = stallBasis(b.yaw)
+      // Which end of each frame faces the other.
+      const toBX = b.position.x - a.position.x
+      const toBZ = b.position.z - a.position.z
+      const sideA = toBX * basisA.rightX + toBZ * basisA.rightZ >= 0 ? 1 : -1
+      const sideB = toBX * basisB.rightX + toBZ * basisB.rightZ >= 0 ? -1 : 1
+      const p = stallToWorld(a, sideA * (STALL_WIDTH / 2), BACK_SHEET_OUT)
+      const q = stallToWorld(b, sideB * (STALL_WIDTH / 2), BACK_SHEET_OUT)
+      // A seam is a gap between neighbours, not a span across the market.
+      if (Math.hypot(q.x - p.x, q.z - p.z) > 1.5) continue
+      seams.push({ ax: p.x, az: p.z, bx: q.x, bz: q.z, from: i, to: j })
+    }
+  }
+  return seams
+}
+
+/**
  * The footprint a stall occupies, as a circle: centre and radius. Used for the
  * "nothing intersects anything" check and for anybody who wants to keep a crowd
  * out of the pitches. A van is longer, so it gets a bigger one.

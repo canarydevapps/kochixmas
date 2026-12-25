@@ -14,7 +14,7 @@
 
 import type { Group } from 'three'
 import type { People } from './assets'
-import { ClipBlend, gaitRate } from './clipBlend'
+import { ClipBlend, gaitRate, sprintLean } from './clipBlend'
 import { LOCAL_BODY, noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
 
@@ -66,6 +66,23 @@ export function resolvePlayerAvatar(
   return pickPlayerAvatar(people, fallbackKey)
 }
 
+/**
+ * A whole-body pose that replaces the plain walk: which clip at what rate,
+ * where the figure's feet go and how far it leans. `beach/swim.ts` makes
+ * these (`BeachPose` satisfies this shape); kept structural so this file does
+ * not import the beach.
+ */
+export type PoseOverride = {
+  clip: string
+  rate: number
+  /** Lean about the feet, radians: + forward, - back. */
+  pitch: number
+  heading: number
+  x: number
+  y: number
+  z: number
+}
+
 export class RealPlayer {
   private readonly crowd: PeopleCrowd
   private readonly people: People
@@ -98,6 +115,8 @@ export class RealPlayer {
    * @param heading the controller's heading: 0 looks north (-z), as a camera yaw
    * @param height  the visitor's chosen height in metres
    * @param speed   ground speed in m/s
+   * @param pose    a whole-body override (swimming, lying in a swim ring or on
+   *                a lounger: `beach/swim.ts`), or null to draw `motion`
    */
   update(
     x: number,
@@ -108,11 +127,13 @@ export class RealPlayer {
     motion: PlayerMotion,
     speed: number,
     delta: number,
+    pose: PoseOverride | null = null,
   ): void {
     const avatar = this.people.avatars[this.avatarIndex]
     // Standing still, the idle can be swapped (holding food): handBone.ts.
-    const stand = motion === 'idle' ? standClipFor(LOCAL_BODY) : null
+    const stand = motion === 'idle' && pose === null ? standClipFor(LOCAL_BODY) : null
     const next =
+      (pose !== null ? avatar.clips.get(pose.clip) : undefined) ??
       (stand !== null ? avatar.clips.get(stand) : undefined) ??
       avatar.clips.get(CLIP_OF[motion]) ??
       avatar.clips.get('idle')
@@ -122,13 +143,20 @@ export class RealPlayer {
     // A gait is played at the rate that makes its captured ground speed match
     // the speed the body is really moving at, so the feet do not slide.
     const playhead = this.playhead
-    playhead.play(next, gaitRate(next, speed, scale), delta)
+    playhead.play(next, pose !== null ? pose.rate : gaitRate(next, speed, scale), delta)
+    if (pose !== null) {
+      x = pose.x
+      y = pose.y
+      z = pose.z
+      heading = pose.heading
+    }
 
     // The figure faces +z at yaw 0; the controller's heading 0 faces -z.
     const yaw = heading + Math.PI
     this.crowd.begin()
     // Slot 0: this crowd was built from the one avatar.
-    this.crowd.add(0, x, y, z, yaw, scale, playhead.rowA, playhead.rowB, playhead.blend)
+    const lean = pose !== null ? pose.pitch : motion === 'jog' ? sprintLean(speed) : 0
+    this.crowd.add(0, x, y, z, yaw, scale, playhead.rowA, playhead.rowB, playhead.blend, 1, 1, 1, lean)
     this.crowd.end()
     // For anything held in the hand: handBone.ts.
     const p = playhead

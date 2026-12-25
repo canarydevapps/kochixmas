@@ -413,10 +413,11 @@ describe('the DJ, as a real person', () => {
     expect([...during.plain].sort()).toEqual(['dance', 'dance2', 'dance3'])
   })
 
-  it('is setting up, not dancing, in daylight', () => {
+  it('performs in daylight too: the set runs all day', () => {
     const clock = createBeatClock(4411)
     const seen = new Set<string>()
     for (let t = 0; t < 600; t += 0.04) seen.add(djClip(clock.advance(t, 0.2), 0))
-    expect([...seen].sort()).toEqual(['idle', 'idle2'])
+    expect(seen.has('idle')).toBe(false)
+    expect(seen.has('dance')).toBe(true)
   })
 })

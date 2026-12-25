@@ -111,17 +111,17 @@ export const TOWER_X = -1.95
  */
 export const TOWER_HALF_SPAN = 3.95
 /** Top of the ground towers, metres above the grass. */
-export const TOWER_HEIGHT = 11.6
+export const TOWER_HEIGHT = 14.1
 /** The header truss runs at this height, as a box of two parallel chord runs. */
-export const HEADER_Y = 11.3
+export const HEADER_Y = 13.85
 export const HEADER_BACK_X = TOWER_X
 export const HEADER_FRONT_X = -0.95
 /** The header cantilevers this far either side of the towers. Flown, no feet. */
-export const WING_HALF_SPAN = 7.3
+export const WING_HALF_SPAN = 11.3
 /** The flown vertical truss ladders either side, hung off the cantilever. */
-export const WING_DROP_Z = 6.95
+export const WING_DROP_Z = 11.25
 export const WING_DROP_X = -1.45
-export const WING_DROP_TOP = 11.0
+export const WING_DROP_TOP = 13.55
 export const WING_DROP_BOTTOM = 2.6
 
 const PAR_COUNT = 12

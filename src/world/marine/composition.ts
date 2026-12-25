@@ -317,14 +317,33 @@ export const ISLAND_BAY_SHAPE = {
   n: 2.5,
 } as const
 
+/** How many chords each rounded mouth corner is drawn with. */
+const BAY_CORNER_CHORDS = 8
+
 /**
- * The bay's shoreline, west mouth to east mouth round the back, world metres.
- * Both ends sit exactly on the canal's north bank.
+ * Radius of the two land corners where the bay meets the canal's north bank,
+ * metres.
+ *
+ * ROUNDED (2026-12-24), from the aerial map: "make the corners curved, a small
+ * curve, not this sharp corner". The superellipse meets the straight bank at
+ * 84.6 degrees, so each side of the bay's mouth was a sharp 90-degree point of
+ * Party Side sticking out between the canal and the bay, ringed by surf foam.
+ * Each is now a 3.5 m arc tangent to the bank and to the bay wall. Only land
+ * is cut away -- the water grows by about 2 square metres a corner -- and the
+ * island, the back of the bay and its centre do not move.
  */
-export const ISLAND_BAY: readonly (readonly [number, number])[] = (() => {
+export const ISLAND_BAY_CORNER_RADIUS = 3.5
+
+/**
+ * The bay's superellipse as a curve in its parameter t, and the parameter
+ * range [from, to] that runs from the west mouth round the back to the east
+ * mouth.
+ */
+function bayCurve() {
   const { cx, cz, a, b, n } = ISLAND_BAY_SHAPE
   const e = 2 / n
   const pow = (v: number) => Math.sign(v) * Math.abs(v) ** e
+  const curve = (t: number): [number, number] => [cx + a * pow(Math.cos(t)), cz + b * pow(Math.sin(t))]
   // Where the curve meets the bank: sign(sin t)|sin t|^(2/n) = (bank - cz) / b
   // ... solved for t, so the two mouth points land on z = CHANNEL_NORTH_BANK_Z
   // exactly. SIGNED: the centre may sit north of the bank (a deep bay, t0 > 0,
@@ -333,16 +352,90 @@ export const ISLAND_BAY: readonly (readonly [number, number])[] = (() => {
   const s = (CHANNEL_NORTH_BANK_Z - cz) / b
   const sinMouth = Math.sign(s) * Math.abs(s) ** (n / 2)
   const t0 = Math.asin(Math.min(1, Math.max(-1, sinMouth)))
-  const from = Math.PI - t0
-  const to = 2 * Math.PI + t0
-  const steps = 40
-  const out: [number, number][] = []
-  for (let i = 0; i <= steps; i += 1) {
-    const t = from + ((to - from) * i) / steps
-    const z = i === 0 || i === steps ? CHANNEL_NORTH_BANK_Z : cz + b * pow(Math.sin(t))
-    out.push([cx + a * pow(Math.cos(t)), z])
+  return { curve, from: Math.PI - t0, to: 2 * Math.PI + t0 }
+}
+
+/**
+ * The bay's two SHARP mouth corners, west then east, world metres: where the
+ * superellipse itself meets z = `CHANNEL_NORTH_BANK_Z`. No longer on the drawn
+ * shoreline (each is rounded off by `ISLAND_BAY_CORNER_RADIUS`); kept as the
+ * bay's nominal mouth, 34.6 m wide.
+ */
+export const ISLAND_BAY_CORNERS: readonly (readonly [number, number])[] = (() => {
+  const { curve, from } = bayCurve()
+  const x = curve(from)[0]
+  return [[x, CHANNEL_NORTH_BANK_Z], [2 * ISLAND_BAY_SHAPE.cx - x, CHANNEL_NORTH_BANK_Z]]
+})()
+
+/**
+ * The bay's shoreline, west mouth to east mouth round the back, world metres.
+ * Both ends sit exactly on the canal's north bank, where the rounded corners
+ * (`ISLAND_BAY_CORNER_RADIUS`) leave it.
+ *
+ * Drawn as: the west corner's arc (from the bank, turning north), the
+ * superellipse from that arc's tangent point round the back to the mirrored
+ * tangent point on the east wall, then the east corner's arc down to the bank.
+ * Symmetric about x = `ISLAND_BAY_SHAPE.cx`, with an even number of steps on
+ * the superellipse, so the deepest point is still a sample.
+ */
+export const ISLAND_BAY: readonly (readonly [number, number])[] = (() => {
+  const { cx } = ISLAND_BAY_SHAPE
+  const { curve, from, to } = bayCurve()
+  const bank = CHANNEL_NORTH_BANK_Z
+  const cornerW = ISLAND_BAY_CORNERS[0]
+
+  // THE WEST CORNER'S FILLET. Its centre sits on land, r north of the bank
+  // and r from the bay wall: slide it west along z = bank - r until the
+  // nearest point of the (densely sampled) wall is exactly r away. The wall is
+  // searched over the first quarter of the curve only -- the corner is there.
+  const r = ISLAND_BAY_CORNER_RADIUS
+  const czFillet = bank - r
+  const SEARCH = 2000
+  const nearest = (x: number, z: number) => {
+    let best = Infinity
+    let bestT = from
+    for (let k = 0; k <= SEARCH; k += 1) {
+      const t = from + ((to - from) * 0.25 * k) / SEARCH
+      const p = curve(t)
+      const d = Math.hypot(p[0] - x, p[1] - z)
+      if (d < best) {
+        best = d
+        bestT = t
+      }
+    }
+    return { d: best, t: bestT }
   }
-  return out
+  let lo = cornerW[0] - 4 * r // far enough west: wall more than r away
+  let hi = cornerW[0] // on the corner: wall nearer than r
+  for (let k = 0; k < 50; k += 1) {
+    const mid = (lo + hi) / 2
+    if (nearest(mid, czFillet).d > r) lo = mid
+    else hi = mid
+  }
+  const fx = (lo + hi) / 2
+  const tTangent = nearest(fx, czFillet).t
+  const tangent = curve(tTangent)
+  const aBank = Math.atan2(bank - czFillet, 0)
+  const aWall = Math.atan2(tangent[1] - czFillet, tangent[0] - fx)
+  const westArc: [number, number][] = []
+  for (let k = 0; k < BAY_CORNER_CHORDS; k += 1) {
+    const ang = aBank + ((aWall - aBank) * k) / BAY_CORNER_CHORDS
+    westArc.push([fx + r * Math.cos(ang), k === 0 ? bank : czFillet + r * Math.sin(ang)])
+  }
+
+  // The superellipse between the two tangent points. t -> 3pi - t mirrors the
+  // curve about x = cx, so the east tangent is the west one reflected.
+  const steps = 40
+  const tEnd = 3 * Math.PI - tTangent
+  const middle: [number, number][] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const t = tTangent + ((tEnd - tTangent) * i) / steps
+    const p = curve(t)
+    // Mirror the west end exactly so the two sides agree to the last bit.
+    middle.push(i === steps ? [2 * cx - tangent[0], tangent[1]] : p)
+  }
+  const eastArc = westArc.map((p) => [2 * cx - p[0], p[1]] as [number, number]).reverse()
+  return [...westArc, ...middle, ...eastArc]
 })()
 
 /**
@@ -512,8 +605,15 @@ export const OPEN_WATER: readonly (readonly [number, number])[] = [
  * (`marine/boatjetty`) is gone: it was merged into this one pier, which is why
  * there is one jetty on this water and one gap in the promenade railing.
  */
+/*
+ * SHORTENED TO 25.5 m (2026-12-24), on the owner's word: with few people about,
+ * 46 m was too long a walk. The head now ends at x = 77.5, inside aerial grid
+ * column L (x 60..80) and short of M; the root did not move. The structure
+ * was redesigned around the shorter line in `jetty/jettySite` -- a 3.5 m neck
+ * instead of an 18 m walkway, a 12 m head, an 11 m pontoon.
+ */
 export const JETTY: readonly (readonly [number, number])[] = [
-  [52, -114.45], [98, -114.45],
+  [52, -114.45], [77.5, -114.45],
 ]
 /**
  * Boat lanes: one through the channel and out, one working the open water.
@@ -528,9 +628,21 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
   // (`ISLAND_BAY`, whose east shore meets the canal at x = -53.7 since the
   // island moved to grid E7). The racetrack reaches `CHANNEL_LANE_HALF_WIDTH`
   // (9.75 m) past this end, so the turn sweeps to x = 2.25, 56 m short of the
-  // bay mouth and 65 m short of the island. Boats still come in under the
-  // bridge and turn in sight of the figure.
-  [[12, -158], [40, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
+  // bay mouth and 65 m short of the island.
+  //
+  // WEST END PULLED BACK TO x = 135 (2026-12-25), OUT OF THE CANAL. The canal
+  // is now the trip boats' loop (`marine/trips/route.ts`): the Water Metro
+  // ferry and the trip yacht come up its north lane, stop at the Pappanji
+  // landing in F7, turn at D7/D8 and come back down its south lane. They run
+  // on a timetable and cannot give way, and the launches' racetrack (legs at
+  // z -158 +- 9.75) ran across both trip lanes and round the turn at x 2 --
+  // in a 26 m canal there is no water for four lanes. So the launches now
+  // turn at the canal's mouth, east of where the trip boats come north
+  // through M8 (x <= 103) and the Water Metro's run up into it at x ~108-118:
+  // the turn sweeps to x = 125.25, and the whole
+  // racetrack stays more than 12 m clear of either trip boat
+  // (`tests/unit/tripRoute.test.ts`).
+  [[135, -158], [170, -158], [250, -187], [330, -232], [400, -272]],
   [[260, 380], [300, 230], [346, 60], [386, -110], [430, -270]],
   // Redrawn. The old eastern circuit passed 12.9 m from lane 1 while both run
   // 13 m wide, so their out and return legs physically interleaved and NINE of
@@ -584,9 +696,16 @@ export const BOAT_LANES: readonly (readonly (readonly [number, number])[])[] = [
    * at this z, 11 m further out than the old site's 66.5). Allowing 8 m of
    * settled straight west of the berth centre, as before.
    */
-  [[76, -86.05], [104, -86.05], [106.5, -85.35], [108.3, -83.55], [109, -81.05],
-   [108.3, -78.55], [106.5, -76.75], [104, -76.05], [76, -76.05], [73.5, -76.75],
-   [71.7, -78.55], [71, -81.05], [71.7, -83.55], [73.5, -85.35], [76, -86.05]],
+  /*
+   * WEST END PULLED IN to x = 70 when the pier was shortened to 25.5 m: the
+   * pontoon-south berth centre moved from x = 84 to x = 72, so the straight
+   * now starts 2 m west of it instead of 8. The turn cannot go further west --
+   * its 12 m path radius puts the hulls at x = 58 against the bank at 55.2.
+   * The east end is unchanged, so the 45.55 m to lane 4 is unchanged.
+   */
+  [[70, -86.05], [104, -86.05], [106.5, -85.35], [108.3, -83.55], [109, -81.05],
+   [108.3, -78.55], [106.5, -76.75], [104, -76.05], [70, -76.05], [67.5, -76.75],
+   [65.7, -78.55], [65, -81.05], [65.7, -83.55], [67.5, -85.35], [70, -86.05]],
 
   /*
    * Lane 4 -- the cruise vessel's circuit of the open bay. A 24-vertex ellipse

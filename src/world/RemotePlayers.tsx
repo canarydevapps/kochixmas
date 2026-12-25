@@ -11,6 +11,10 @@ import { PROMENADE_HEIGHT } from './layout'
 import { loadPeople, type People } from './people/assets'
 import { pinToWorld } from './people/pinToWorld'
 import { RemotePeople, type RemoteMotion } from './people/remotePeople'
+import { beginRemoteRiders, createBeachPose, noteRemoteRider, remoteBeachPose } from './beach/swim'
+
+/** The frame clock, for the beach poses (the swell they bob on is a function of it). */
+const beachClock = { time: 0 }
 
 /**
  * Everyone else in the room.
@@ -193,10 +197,21 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
       alive = false
     }
   }, [])
-  const remote = useMemo(
-    () => (people === null ? null : new RemotePeople(people, ROOM_CAPACITY)),
-    [people],
-  )
+  const remote = useMemo(() => {
+    if (people === null) return null
+    const crowd = new RemotePeople(people, ROOM_CAPACITY)
+    // Swimming, swim rings and sun loungers: drawn from where a player is and
+    // the pose code they send, so the room server needs no new code. See
+    // `beach/swim.ts`. Those in a ring get a ring drawn under them.
+    const pose = createBeachPose()
+    crowd.bodyPose = (x, z, motion, heading, speed, heightM) => {
+      const code = motion === 'run' ? STATE.RUN : motion === 'walk' ? STATE.WALK : STATE.IDLE
+      if (!remoteBeachPose(x, z, code, heading, speed, heightM, beachClock.time, pose)) return null
+      if (pose.kind === 'ring') noteRemoteRider(x, z, pose.heading)
+      return pose
+    }
+    return crowd
+  }, [people])
   useEffect(() => {
     if (remote === null) return
     // A handle for the dev console and the browser checks: which figure and
@@ -305,6 +320,8 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
     // Clamped: a backgrounded tab must not fast-forward everyone's stride.
     const delta = Math.min(rawDelta, 0.1)
     if (bodies.current !== null) pinToWorld(bodies.current)
+    beachClock.time = clock.elapsedTime
+    beginRemoteRiders()
     if (remote !== null) {
       remote.begin()
       camera.getWorldDirection(forward)

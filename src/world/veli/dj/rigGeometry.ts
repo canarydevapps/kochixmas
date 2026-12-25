@@ -863,10 +863,12 @@ export function createBannerTexture(): CanvasTexture {
  * wall rather than the whole backdrop: the wall took the backdrop. 6.6 x 2.2 m
  * spanning y 1.2..3.4, which clears the deck at 0.9 m and the picture at 3.6 m.
  */
-const BANNER_WIDTH = 6.6
-const BANNER_HEIGHT = 2.2
+// BIGGER SCREEN (2026-12-24): the wall's bottom hem came down to 2.1 m, so the
+// banner shrank (same 3:1 artwork) to the strip between the deck and the hem.
+const BANNER_WIDTH = 3.3
+const BANNER_HEIGHT = 1.1
 export const BANNER_X = -1.44
-export const BANNER_Y = 2.3
+export const BANNER_Y = 1.5
 
 /**
  * The banner, with its sag baked into the vertices rather than simulated: it

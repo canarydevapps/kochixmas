@@ -1,5 +1,5 @@
 /**
- * Timing windows, points, combos, tokens and the personal best.
+ * Timing windows, points, combos and the personal best.
  *
  * Plus `Round`: the judge for one play of a chart. It holds no clock. The
  * caller tells it where the song is (in beats, from the DJ's beat clock) and
@@ -22,12 +22,6 @@ export const POINTS: Readonly<Record<Judgement, number>> = { perfect: 100, good:
 export const COMBO_STEP = 10
 export const MAX_MULTIPLIER = 3
 
-/** Tokens: one per this many points... */
-export const SCORE_PER_TOKEN = 200
-/** ...and never more than this from one round. */
-export const TOKENS_PER_ROUND_CAP = 30
-/** Extra tokens for winning a dance-off. */
-export const DUEL_WIN_BONUS = 5
 
 /** Judge a press `offsetMs` away from its note (negative = early). */
 export function judge(offsetMs: number): Judgement | null {
@@ -81,11 +75,6 @@ export function maxScoreFor(noteCount: number): number {
     total += Math.round(POINTS.perfect * multiplier(combo))
   }
   return total
-}
-
-export function tokensForScore(score: number): number {
-  if (!Number.isFinite(score) || score <= 0) return 0
-  return Math.min(TOKENS_PER_ROUND_CAP, Math.floor(score / SCORE_PER_TOKEN))
 }
 
 /** 0..100, hits weighted Perfect 1 / Good 0.5. */

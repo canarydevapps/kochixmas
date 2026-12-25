@@ -1,7 +1,7 @@
 /**
  * Food in hand, server side.
  *
- * A player who buys something at a stall holds it for about forty seconds, and
+ * A player who takes something (free) at a stall holds it for 7-9 seconds, and
  * everyone near them should see it. The client says what it holds, {t:'fd', h},
  * or that it holds nothing, {t:'fd'}. This file:
  *
@@ -12,16 +12,17 @@
  *   - relays a CHANGE to everyone else online in the room. A repeat of what is
  *     already stored is accepted and dropped, so a chatty client costs nothing;
  *   - limits a player to FOOD_CHANGES_PER_MINUTE changes, so nobody can make a
- *     room-wide broadcast out of a buy button.
+ *     room-wide broadcast out of a stall menu.
  *
  * The state lives on the record, which is dropped with it; nothing here leaks.
  */
 
 import { MSG, encodeFood, sanitizeFood } from './protocol.mjs'
 
-/** Changes a player may broadcast per minute. Buying, finishing and buying
- *  again is three; nobody needs more than this. */
-export const FOOD_CHANGES_PER_MINUTE = 12
+/** Changes a player may broadcast per minute. Items last 7-9 s, so taking and
+ *  finishing back to back is about sixteen a minute; this leaves room for a
+ *  few early Finishes and nobody needs more. */
+export const FOOD_CHANGES_PER_MINUTE = 30
 const WINDOW_MS = 60_000
 
 /**

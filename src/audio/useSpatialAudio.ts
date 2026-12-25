@@ -906,6 +906,20 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
    */
   useEffect(() => onBurst((burst) => api.firework(burst)), [api])
 
+  /*
+   * A console handle on the live mix, for "why can't I hear the DJ" without a
+   * pair of ears: `__canaryAudio.debug().music` in the dev console gives the
+   * PA's level, cutoff, section and distance; `.engine.stats()` the context.
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const w = window as unknown as { __canaryAudio?: SpatialAudioApi }
+    w.__canaryAudio = api
+    return () => {
+      if (w.__canaryAudio === api) delete w.__canaryAudio
+    }
+  }, [api])
+
   return api
 }
 

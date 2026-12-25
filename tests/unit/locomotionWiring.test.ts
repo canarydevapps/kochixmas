@@ -23,7 +23,8 @@ const GAIT = readFileSync(
 /** Source with line and block comments removed, so a mention in prose cannot
  *  satisfy an assertion about a call. */
 const code = (text: string) =>
-  text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+  // CRLF-normalised first: a checkout with core.autocrlf hands back \r\n.
+  text.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
 
 describe('the gait is actually handed what physics measures', () => {
   const controller = code(CONTROLLER)

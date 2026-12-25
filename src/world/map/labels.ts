@@ -10,13 +10,19 @@ import {
   BRIDGE, CANAL_RECT, ISLAND_CENTRE, JETTY, RAIN_TREE, WALKWAY,
 } from '../marine/composition'
 import { EFFIGY_STANCE } from '../marine/island/islandSite'
+import { THOPPUMPADY_CENTRE, THOPPUMPADY_NAME } from '../bridges/thoppumpady/thoppumpadySite'
 import { WATER_METRO_ROOT } from '../marine/watermetro/waterMetroSite'
+import { LANDING_SITE } from '../marine/trips/landingSite'
 import { FENCE_LANDS, fencedLandAt, type FenceLandId } from '../fence/plan'
 import { BACKDROP_TOWN } from '../city/backdropTownPlan'
 import { LANDMARKS, landmarkById } from '../passport/landmarks'
 import { PHOTO_SPOTS } from '../photospots/sites'
 import { LIGHTHOUSE_LABEL, LIGHTHOUSE_PLOT } from '../lighthouse/plot'
+import { BEACH_Z0, BEACH_Z1, SHORE_X } from '../beach/plan'
 import { GIANT_WHEEL_LABEL, GIANT_WHEEL_PLOT } from '../giantwheel/plot'
+import { SANTA_DISPLAY, SANTA_LABEL } from '../santa/site'
+import { KOCHI_SIGN, KOCHI_SIGN_LABEL } from '../kochisign/site'
+import { COLUMBUS_LABEL, COLUMBUS_PLOT } from '../columbus/plot'
 import { CLUB_SITES, STAGE_WORLD } from '../stage/site'
 import { stallSites } from '../shops/stallLayout'
 import { veliToWorld } from '../veli/frame'
@@ -95,6 +101,10 @@ function build(): MapLabel[] {
   add('food', 'Food stalls', landmarkAt('food'))
   add('park', 'Park', mean(PARK_CORNERS.map((p) => veliToWorld(p[0], p[1]))))
   add('play', 'Play area', landmarkAt('park'))
+  // The Santa sleigh display between the tree's stalls and the canal (santa/site.ts).
+  add('santa', SANTA_LABEL, [SANTA_DISPLAY.x, SANTA_DISPLAY.z])
+  // The I ❤ KOCHI letters on the Rainbow Bridge's Tree Side plaza (kochisign/site.ts).
+  add('kochisign', KOCHI_SIGN_LABEL, [KOCHI_SIGN.x, KOCHI_SIGN.z])
   add('fort', 'Play fort', landmarkAt('fort'), 'minor')
   {
     const north = MAIDAN.north
@@ -105,10 +115,12 @@ function build(): MapLabel[] {
   add('promenade', 'Promenade', landmarkAt('promenade'))
   add('jetty', 'Luxury jetty', mean([JETTY[0], JETTY[JETTY.length - 1]]))
   add('watermetro', 'Kochi Water Metro', [WATER_METRO_ROOT[0], WATER_METRO_ROOT[1]])
+  add('landing', 'Pappanji landing (boat stop)', [(LANDING_SITE.eastX + LANDING_SITE.westX) / 2, LANDING_SITE.bankZ - 4], 'minor')
 
   // The water between.
   add('canal', 'Canal', mean(CANAL_RECT), 'water')
   add('bridge', 'Rainbow Bridge', BRIDGE)
+  add('thoppumpady', THOPPUMPADY_NAME, THOPPUMPADY_CENTRE)
   add('island', 'Pappanji island', ISLAND_CENTRE, 'minor')
   add('pappanji', 'Pappanji', EFFIGY_STANCE)
 
@@ -120,8 +132,12 @@ function build(): MapLabel[] {
 
   // Reserved ground: the future lighthouse at Party Side's north-east tip.
   add('lighthouse', LIGHTHOUSE_LABEL, [LIGHTHOUSE_PLOT.x, LIGHTHOUSE_PLOT.z])
+  // The beach and its roped swim zone, on the same shore just south of it.
+  add('beach', 'Beach (swim zone)', [SHORE_X + 6, (BEACH_Z0 + BEACH_Z1) / 2])
   // And the future giant wheel, between the main stage's audience and the DJ.
   add('giantwheel', GIANT_WHEEL_LABEL, [GIANT_WHEEL_PLOT.x, GIANT_WHEEL_PLOT.z])
+  // And the future Columbus ride, on the diagonal grass edge from E12 to F13.
+  add('columbus', COLUMBUS_LABEL, [COLUMBUS_PLOT.x, COLUMBUS_PLOT.z])
 
   // Photo spots, and the fences.
   for (const spot of PHOTO_SPOTS) add(`photo-${spot.id}`, `Photo spot: ${spot.name}`, [spot.x, spot.z], 'minor')

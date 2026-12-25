@@ -15,9 +15,35 @@ import { rowAt, type ClipRows } from './assets'
 export const BLEND_SECONDS = 0.25
 
 /** A gait is never played slower or faster than this multiple of its capture
- *  speed: beyond it the motion reads as slow motion or as a cartoon. */
+ *  speed: beyond it the motion reads as slow motion or as a cartoon.
+ *
+ *  MAX_RATE was 1.8, which capped the ~3.07 m/s run clip at ~5.5 m/s; the
+ *  player now sprints at 7.5 (`avatar/speed.ts` PLAYER_SPEED), and past the cap
+ *  the feet skate. 2.6 covers 7.5 m/s for any figure down to ~0.94 of capture
+ *  height — fast legs read as a sprint, skating reads as a bug. */
 const MIN_RATE = 0.4
-const MAX_RATE = 1.8
+export const MAX_RATE = 2.6
+
+/** Ground speed a sprint lean starts at, and where it is full, m/s. */
+const LEAN_FROM = 6
+const LEAN_FULL = 13.5
+/** Full sprint lean, radians: about 13 degrees, a sprinter's drive phase. */
+export const SPRINT_LEAN = 0.23
+
+/**
+ * Forward lean of the whole figure for a ground speed, radians.
+ *
+ * WHY. Past ~7 m/s the captured run clip cannot cover the ground with a
+ * believable step rate — a 13.5 m/s player sprint would need 3.9 m steps at
+ * 3.5 steps/s, or 11 steps/s at the clip's own stride — so the clip is held at
+ * MAX_RATE and the body leans into it instead, which is what reads as "flat
+ * out" at a distance. Smoothstep in, so a jog never tips.
+ */
+export function sprintLean(speed: number): number {
+  if (!(speed > LEAN_FROM)) return 0
+  const t = Math.min(1, (speed - LEAN_FROM) / (LEAN_FULL - LEAN_FROM))
+  return SPRINT_LEAN * t * t * (3 - 2 * t)
+}
 
 /**
  * The playback rate that makes a locomotion clip's captured ground speed match

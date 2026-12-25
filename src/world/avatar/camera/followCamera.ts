@@ -146,7 +146,9 @@ export type FollowCameraConfig = {
  */
 export const FOLLOW_CAMERA: FollowCameraConfig = {
   distance: 3.6,
-  sprintDistance: 1.5,
+  // Pull-back and FOV widening at the 13.5 m/s player sprint (avatar/speed.ts):
+  // 1.5 m / +7 deg were sized for a 5.4 m/s sprint and read as no change at all.
+  sprintDistance: 2.2,
   minDistance: 1.6,
   maxDistance: 9,
 
@@ -157,11 +159,11 @@ export const FOLLOW_CAMERA: FollowCameraConfig = {
 
   aimHeight: 1.22,
   sprintAimDrop: 0.16,
-  sprintLookAhead: 1.6,
+  sprintLookAhead: 2.3,
   shoulderOffset: 0.45,
 
   fov: 55,
-  sprintFov: 7,
+  sprintFov: 11,
 
   positionSmoothing: 0.195,
   sprintPositionSmoothing: 0.14,
@@ -742,6 +744,7 @@ export function snapFollowCamera(
   state.lookX = aimX
   state.lookY = aimY
   state.lookZ = aimZ
+  guardLook(state)
   state.fov = cfg.fov + cfg.sprintFov * state.speedNorm.value
   state.needsSnap = false
 }
@@ -1111,7 +1114,36 @@ export function updateFollowCamera(
   state.lookX = state.look.x.value
   state.lookY = state.look.y.value
   state.lookZ = state.look.z.value
+  guardLook(state)
   state.fov = cfg.fov + cfg.sprintFov * fast
+}
+
+/**
+ * The nearest the look-at point may be to the lens, metres.
+ *
+ * Backed into a wall, collision can pull the lens right up to the aim point —
+ * legitimately: the wall is there. A lens ON its own look-at point has no view
+ * direction at all, and one a few centimetres from it swings wildly with every
+ * centimetre the body moves. So the output look-at is pushed forward along the
+ * boom by however much it is short of this, which is continuous (no snap at the
+ * threshold) and leaves the eye spring's own state untouched.
+ */
+const LOOK_MIN = 0.6
+
+export function guardLook(state: FollowCameraState): void {
+  const dx = state.lookX - state.x
+  const dy = state.lookY - state.y
+  const dz = state.lookZ - state.z
+  const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
+  if (!(d < LOOK_MIN)) return
+  // -boom is "forward and a little down": the way the shot was looking anyway.
+  // Push along it by exactly as much as lands the look-at LOOK_MIN from the
+  // lens: |v + s f| = LOOK_MIN, the positive root, always real since d < LOOK_MIN.
+  const along = -(dx * boomX + dy * boomY + dz * boomZ)
+  const push = -along + Math.sqrt(along * along - d * d + LOOK_MIN * LOOK_MIN)
+  state.lookX -= boomX * push
+  state.lookY -= boomY * push
+  state.lookZ -= boomZ * push
 }
 
 /**

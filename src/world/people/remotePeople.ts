@@ -22,10 +22,10 @@
 
 import type { Group, InstancedMesh } from 'three'
 import type { People } from './assets'
-import { ClipBlend, gaitRate } from './clipBlend'
+import { ClipBlend, gaitRate, sprintLean } from './clipBlend'
 import { noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
-import { resolvePlayerAvatar } from './realPlayer'
+import { resolvePlayerAvatar, type PoseOverride } from './realPlayer'
 
 /** What a remote player is doing, in this file's own words so it does not
  *  import the wire protocol. `RemotePlayers.tsx` maps pose codes onto it. */
@@ -51,8 +51,10 @@ const RUN_ABOVE_WHEN_RUNNING = 2.0
 const TELEPORT_METRES = 3
 /** How quickly the measured speed follows the instantaneous one, per second. */
 const SPEED_FOLLOW = 8
-/** Nobody is drawn moving faster than this, whatever the samples say. */
-const MAX_SPEED = 8
+/** Nobody is drawn moving faster than this, whatever the samples say. Above
+ *  the 13.5 m/s player sprint (`avatar/speed.ts`) with room for the downhill
+ *  bonus, so a sprinting remote's stride and lean keep up with their body. */
+const MAX_SPEED = 18
 /** Somebody not placed for this long has their playhead dropped, so they come
  *  back standing in their clip instead of blending out of a stale one. */
 const STALE_SECONDS = 0.5
@@ -115,6 +117,14 @@ export class RemotePeople {
   private readonly known = new Map<string, Person>()
   private placed = 0
   private frame = 0
+  /**
+   * Asked once per placed player for a whole-body pose override (swimming,
+   * lying in a swim ring or on a lounger), from where they are and their pose
+   * code. Null (the default) draws everyone walking. Set by RemotePlayers.
+   */
+  bodyPose:
+    | ((x: number, z: number, motion: RemoteMotion, heading: number, speed: number, heightM: number) => PoseOverride | null)
+    | null = null
 
   /**
    * @param capacity most players in a room. Every one of them may choose the
@@ -225,9 +235,18 @@ export class RemotePeople {
     who.tracked = true
 
     const avatar = this.people.avatars[who.avatar]
-    let clipName = remoteClip(motion, who.speed, who.clipName)
+    // A whole-body pose where their position calls for one (swimming, a swim
+    // ring, a lounger: `beach/swim.ts`). It moves the figure off (x, y, z).
+    const pose = this.bodyPose !== null ? this.bodyPose(x, z, motion, heading, who.speed, heightM) : null
+    if (pose !== null) {
+      x = pose.x
+      y = pose.y
+      z = pose.z
+      heading = pose.heading
+    }
+    let clipName = pose !== null ? pose.clip : remoteClip(motion, who.speed, who.clipName)
     // Standing still, the idle can be swapped (holding food): handBone.ts.
-    if (clipName === 'idle') {
+    if (clipName === 'idle' && pose === null) {
       const stand = standClipFor(id)
       if (stand !== null && avatar.clips.has(stand)) clipName = stand
     }
@@ -236,7 +255,7 @@ export class RemotePeople {
     who.clipName = clipName
 
     const scale = heightM / avatar.height
-    who.playhead.play(clip, gaitRate(clip, who.speed, scale), delta)
+    who.playhead.play(clip, pose !== null ? pose.rate : gaitRate(clip, who.speed, scale), delta)
     if (!draw) return true
 
     // The figure faces +z at yaw 0; a heading of 0 faces -z.
@@ -250,6 +269,10 @@ export class RemotePeople {
       who.playhead.rowA,
       who.playhead.rowB,
       who.playhead.blend,
+      1,
+      1,
+      1,
+      pose !== null ? pose.pitch : clipName === 'run' ? sprintLean(who.speed) : 0,
     )
     if (ok) this.placed++
     // For anything held in the hand: handBone.ts.

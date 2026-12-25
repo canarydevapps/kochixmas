@@ -2,7 +2,10 @@ import { useEffect, useMemo } from 'react'
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, ShapeUtils, Vector2 } from 'three'
 import GroundDetail from '../detail/GroundDetail'
 import { createGroundMaterial } from '../detail/groundShader'
-import { LAND_CENTRE, LAND_EDGE, LAND_OUTER } from './extent'
+import { LAND_EDGE, LAND_OUTER } from './extent'
+import { buildTerrainBanks } from './bankWalls'
+import { fixDisabled } from '../perf/switches'
+import { MeshStandardMaterial } from 'three'
 import { SOUTH_SHORE_Z } from '../marine/composition'
 import {
   clipPolygonToBounds,
@@ -56,15 +59,13 @@ import type { Center, Ring } from './layoutData'
  * the eye -- and anything another module draws at y = 0 now beats all of it.
  */
 /*
- * The horizon sea sits UNDER the real water (`Backwaters`, mounted at -2.4 =
- * -SEA_WALL_DROP), not 0.3 m under the paving. At -0.3 it was a lid 2.1 m over
- * the backwaters wherever the ground fill has a water hole: it hid the live
- * water mesh, the floating pontoon (-1.55), the lower half of the gangway and
- * every boat hull below -0.3 (2026-12-24, "put luxury boat here": the luxury
- * jetty's pontoon showed as railings on flat blue). -2.4 less the swell bound
- * and a margin, so the backwaters always win where the two overlap.
+ * Where the horizon sea lies, world y. It is drawn by marine/water's
+ * Backwaters now (water level -2.4 less 0.6, under the deepest trough), not
+ * here; the number stays because the yacht and Water Metro tests guard that
+ * the horizon never lids the real water again (it once sat at -0.3 and hid
+ * the pontoons and hulls).
  */
-const SEA_Y = -2.75
+export const SEA_Y = -3.0
 const GROUND_Y = 0
 const AREA_Y = 0
 const WATER_Y = 0
@@ -89,17 +90,6 @@ const OFFSET_RECLAIMED = 1
  * night: 23.9 FPS as sorted, 30.3 FPS with this order. Same image either way.
  */
 const GROUND_FILL_RENDER_ORDER = 2
-
-/**
- * Sea reaches well past the fog so there is always a horizon.
- *
- * A multiple of the LAND's own half-extent, not of the survey radius: the two
- * were the same number while the world was a square about the rain tree, and
- * since `city/extent.ts` gave the land its own centre they are not. It is also
- * centred on the land rather than on the tree, so the shoreline sits in the
- * middle of its own sea instead of 103 m off-centre in it.
- */
-const SEA_SPAN = 8
 
 type Surface = 'sand' | 'grass' | 'pitch' | 'water' | 'skip'
 
@@ -239,18 +229,6 @@ function toGeometry(fill: Fill | null): BufferGeometry | null {
 }
 
 /**
- * Side of the horizon plane, metres.
- *
- * `SEA_SPAN` times the land's HALF-extent, which is what the old
- * `radius * SEA_SPAN` was: `radius` was a half-extent too. Two triangles either
- * way, so this is about where the horizon sits and not about cost.
- */
-const seaSpan =
-  (SEA_SPAN *
-    Math.max(LAND_OUTER.maxX - LAND_OUTER.minX, LAND_OUTER.maxZ - LAND_OUTER.minZ)) /
-  2
-
-/**
  * The box the surveyed sand/grass/pitch fills are clipped to: the land, but
  * stopping at the south frontage's water. The land rectangle runs on past it
  * (the margin is cut away by the `OPEN_WATER` hole), and without this a
@@ -300,6 +278,20 @@ function insideWaterHoles(ring: Ring, holes: readonly Ring[]): boolean {
     cz += p[1] / ring.length
   }
   return wet(cx, cz)
+}
+
+/** Stone for the bank walls: vertex-coloured, and a faint lamp wash at night like the ground. */
+function createBankMaterial(): MeshStandardMaterial {
+  const material = new MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0,
+    flatShading: true,
+    emissive: new Color('#ffb070'),
+    emissiveIntensity: 0,
+  })
+  material.name = 'canary-bank-wall'
+  return material
 }
 
 export default function Terrain({ night, radius, center, waterHoles }: TerrainProps) {
@@ -371,18 +363,23 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
       if (clipped.length >= 3) reclaimed.push(clipped)
     }
 
+    // Clipped to the land: OPEN_WATER runs out to x = 560, far past the
+    // terrain, and a hole that leaves its contour is not a hole.
+    const holes = (waterHoles ?? [])
+      .map((h) => clipPolygonToBounds(h, LAND_OUTER))
+      .filter((h) => h.length >= 3)
+
+    /*
+     * The banks: a stone wall down every edge of the ground fill to below
+     * the water, so no edge of the land is a paper-thin sheet with the
+     * horizon sea showing under it. See `bankWalls.ts`. `?nofix=banks` for
+     * the old look.
+     */
+    const banks = fixDisabled('banks') ? null : buildTerrainBanks(land, holes, waterHoles ?? []).geometry
+
     return {
-      ground: toGeometry(
-        buildFillWithHoles(
-          land,
-          // Clipped to the land: OPEN_WATER runs out to x = 560, far past the
-          // terrain, and a hole that leaves its contour is not a hole.
-          (waterHoles ?? [])
-            .map((h) => clipPolygonToBounds(h, LAND_OUTER))
-            .filter((h) => h.length >= 3),
-          GROUND_Y,
-        ),
-      ),
+      ground: toGeometry(buildFillWithHoles(land, holes, GROUND_Y)),
+      banks,
       sand: toGeometry(buildFill(sand, AREA_Y)),
       grass: toGeometry(buildFill(grass, AREA_Y)),
       pitch: toGeometry(buildFill(pitch, AREA_Y)),
@@ -442,12 +439,6 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
       // below every land surface, and that contrast is the only thing that
       // makes a shoreline legible. Darkening it at night erased the coast.
       water: new Color('#36718c'),
-      // The horizon sea beyond the composed water. Now that it lies under the
-      // backwaters instead of over them, it meets their shader at the edge of
-      // `OPEN_WATER` / `CHANNEL`; by day it is matched to that shader's lit
-      // colour (measured on the aerial map: 81,151,174 against 82,152,175) so
-      // the seam does not read as a second sea. Night keeps the old value.
-      sea: new Color('#5ba2b8').lerp(new Color('#36718c'), night),
     }),
     [night],
   )
@@ -481,6 +472,13 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
     for (const surface of Object.values(surfaces)) surface.setNight(night)
   }, [surfaces, colors, night])
 
+  const bankMaterial = useMemo(() => createBankMaterial(), [])
+  useEffect(() => {
+    // Never black after dark: the same faint sodium wash the ground carries.
+    bankMaterial.emissiveIntensity = 0.03 * night
+  }, [bankMaterial, night])
+  useEffect(() => () => bankMaterial.dispose(), [bankMaterial])
+
   useEffect(() => {
     const built = surfaces
     for (const surface of Object.values(built)) {
@@ -502,35 +500,11 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
   return (
     <group>
       {/*
-        The horizon. Sits a little below the land square and far wider than it,
-        so there is still sea out past the edge of what we build. Everything
-        inside the square is covered by the ground fill above.
-
-        Left as a plain material on purpose: the detail field is baked over the
-        festival, not over eight kilometres of open sea, so there is nothing
-        here for the ground shader to read.
-
-        Pushed back further than the ground (factor 2 vs 1, units > OFFSET_GROUND).
-        Polygon offset grows with the surface's slope to the view, so at the
-        overview's grazing angles the ground's own push-back exceeded the 30 cm
-        between them and the sea showed through the land as horizontal streaks
-        across the whole frame. The sea must always lose where they overlap.
+        The horizon sea is no longer drawn here. marine/water's Backwaters
+        draws it with the water's own shader (one quad, same draw count), so
+        the open water and the horizon have the same colour, waves and sky
+        and there is no seam where the water mesh ends.
       */}
-      <mesh
-        position={[LAND_CENTRE[0], SEA_Y, LAND_CENTRE[1]]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        renderOrder={GROUND_FILL_RENDER_ORDER + 1}
-      >
-        <planeGeometry args={[seaSpan, seaSpan]} />
-        <meshStandardMaterial
-          color={colors.sea}
-          roughness={0.35}
-          metalness={0.15}
-          polygonOffset
-          polygonOffsetFactor={2}
-          polygonOffsetUnits={OFFSET_GROUND + 4}
-        />
-      </mesh>
 
       {/*
         Every ground fill is double-sided. They are flat, so the extra
@@ -544,6 +518,9 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
           receiveShadow
           renderOrder={GROUND_FILL_RENDER_ORDER}
         />
+      )}
+      {geometries.banks && (
+        <mesh name="bank-walls" geometry={geometries.banks} material={bankMaterial} receiveShadow />
       )}
       {geometries.sand && (
         <mesh geometry={geometries.sand} material={surfaces.sand.material} receiveShadow />

@@ -283,7 +283,7 @@ describe('the playhead both the visitor and the room are drawn from', () => {
     expect(gaitRate(stride, stride.speed, 0.9)).toBeCloseTo(1 / 0.9, 6)
     // Never slow motion, never a cartoon.
     expect(gaitRate(stride, 0.01, 1)).toBe(0.4)
-    expect(gaitRate(stride, 40, 1)).toBe(1.8)
+    expect(gaitRate(stride, 40, 1)).toBe(2.6)
     // A clip that stays on the spot plays at its own speed whatever is passed.
     expect(gaitRate(clip('wave'), 3, 1)).toBe(1)
     expect(gaitRate(clip('idle'), 0, 1)).toBe(1)

@@ -174,3 +174,130 @@ describe('water material with chop', () => {
     expect(m.version).toBe(0)
   })
 })
+
+describe('open-water sea swell', () => {
+  it('stays within its bound and is crested (tall peaks, shallow troughs)', async () => {
+    const { MAX_SEA_HEIGHT, seaHeightAt } = await import('../../src/world/marine/water/waterSurface')
+    let hi = -Infinity
+    let lo = Infinity
+    for (let i = 0; i < 4000; i++) {
+      const h = seaHeightAt(i * 1.37 - 300, i * -0.91 + 200, i * 0.173)
+      hi = Math.max(hi, h)
+      lo = Math.min(lo, h)
+    }
+    expect(hi).toBeLessThanOrEqual(MAX_SEA_HEIGHT + 1e-9)
+    expect(hi).toBeGreaterThan(0.25)
+    expect(-lo).toBeLessThan(hi)
+    // 0.3-0.4 m crests: sea, but never over the 0.85 m pontoon freeboard
+    // even with the lagoon swell on top.
+    expect(MAX_SEA_HEIGHT + MAX_WAVE_HEIGHT).toBeLessThan(0.85)
+  })
+
+  it('is zero by the bank and in the canal, full on open water', async () => {
+    const { seaExposure, SEA_FROM, SEA_FULL } = await import('../../src/world/marine/water/waterSurface')
+    expect(seaExposure(0)).toBe(0)
+    expect(seaExposure(SEA_FROM)).toBe(0)
+    expect(seaExposure(SEA_FULL)).toBe(1)
+    expect(seaExposure(Number.POSITIVE_INFINITY)).toBe(1)
+  })
+
+  it('floats hulls on the same sea the mesh draws', async () => {
+    const datum = await import('../../src/world/marine/water/datum')
+    const surface = await import('../../src/world/marine/water/waterSurface')
+    datum.clearWaterDatum()
+    // No sea published: the surface is the plain lagoon, as before.
+    expect(datum.seaSwellAt(10, 10, 3)).toBe(0)
+    datum.publishWaterDatum({ level: -2.4, amplitude: 1, timeOffset: 0, shoreDamp: 2.6, shape: [], sea: 1 })
+    // No banks -> open water everywhere: surface = level + lagoon + sea.
+    const t = 7.25
+    const want = -2.4 + surface.waterHeightAt(30, -12, t) + surface.seaHeightAt(30, -12, t)
+    expect(datum.surfaceHeightAt(30, -12, t)).toBeCloseTo(want, 12)
+    expect(datum.seaSwellAt(30, -12, t)).toBeCloseTo(surface.seaHeightAt(30, -12, t), 12)
+    datum.clearWaterDatum()
+  })
+
+  it('is in the shader as a uniform, not a recompile', () => {
+    const m = createWaterMaterial({ reflectorCapacity: 8 })
+    expect(m.uniforms.uSea.value).toBe(1)
+    expect(m.vertexShader).toContain('canarySeaHeight(')
+    expect(m.fragmentShader).toContain('canarySea(')
+  })
+})
+
+describe('canal, bay and pontoons', () => {
+  it('keeps a small sea running in the canal and calms it at the pontoons', async () => {
+    const datum = await import('../../src/world/marine/water/datum')
+    const surface = await import('../../src/world/marine/water/waterSurface')
+    const calm = await import('../../src/world/marine/water/calm')
+    // Inner water: 0.08-0.15 m crests.
+    const inner = surface.MAX_SEA_HEIGHT * surface.SEA_INNER
+    expect(inner).toBeGreaterThan(0.08)
+    expect(inner).toBeLessThan(0.15)
+    // Flat at each pontoon, free water well away.
+    for (const z of calm.CALM_ZONES) {
+      expect(calm.calmFactor(z.x, z.z)).toBe(0)
+      expect(calm.calmFactor(z.x + z.r + z.fade + 1, z.z)).toBeGreaterThan(0.5)
+    }
+    // CPU float height includes the same calm: zero sea at a pontoon.
+    datum.publishWaterDatum({ level: -2.4, amplitude: 1, timeOffset: 0, shoreDamp: 2.6, shape: [], sea: 1 })
+    const z0 = calm.CALM_ZONES[0]
+    expect(datum.seaSwellAt(z0.x, z0.z, 3.3)).toBe(0)
+    datum.clearWaterDatum()
+  })
+
+  it('bakes the calm zones into the vertex shader', () => {
+    const m = createWaterMaterial({ reflectorCapacity: 0 })
+    expect(m.vertexShader).toContain('canaryCalm(worldPos.xz)')
+    expect(m.fragmentShader).toContain('fwidth(')
+  })
+})
+
+describe('see-through window over the fish pen', () => {
+  it('opaque water discards inside the window; the patch variant is translucent', () => {
+    const opaque = createWaterMaterial({ reflectorCapacity: 8 })
+    expect(opaque.transparent).toBe(false)
+    expect(opaque.fragmentShader).toContain('discard')
+    expect(opaque.uniforms.uWindow.value).toBeInstanceOf(Vector3)
+    const patch = createWaterMaterial({ reflectorCapacity: 8, seeThrough: 0.42 })
+    expect(patch.transparent).toBe(true)
+    expect(patch.fragmentShader).not.toContain('discard')
+    expect(patch.fragmentShader).toContain('float alpha')
+  })
+
+  it('wraps every point of the fish pen fence, with a margin', async () => {
+    const { WATER_WINDOW, WINDOW_MARGIN } = await import('../../src/world/marine/water/window')
+    const { FISH_PEN_WINDOW } = await import('../../src/world/marine/fishpen/fishPenPlan')
+    expect(FISH_PEN_WINDOW.points.length).toBeGreaterThan(2)
+    for (const [x, z] of FISH_PEN_WINDOW.points) {
+      expect(Math.hypot(x - WATER_WINDOW.x, z - WATER_WINDOW.z)).toBeLessThanOrEqual(
+        WATER_WINDOW.r - WINDOW_MARGIN + 1e-9,
+      )
+    }
+  })
+
+  it('falls back to the bay round the island on a bad shape', async () => {
+    const { windowAround, FALLBACK_WINDOW } = await import('../../src/world/marine/water/window')
+    const { ISLAND_CENTRE } = await import('../../src/world/marine/composition')
+    expect(windowAround([])).toBeNull()
+    expect(FALLBACK_WINDOW.x).toBe(ISLAND_CENTRE[0])
+    expect(FALLBACK_WINDOW.z).toBe(ISLAND_CENTRE[1])
+    expect(FALLBACK_WINDOW.r).toBe(16)
+  })
+})
+
+describe('the see-through window stays out of the canal', () => {
+  it('clips the window and every patch vertex at the bay mouth', async () => {
+    const { WATER_WINDOW, windowPatch, WINDOW_OVERLAP } = await import('../../src/world/marine/water/window')
+    const { CHANNEL_NORTH_BANK_Z } = await import('../../src/world/marine/composition')
+    // The discard region is circle AND z < maxZ: never into the canal.
+    expect(WATER_WINDOW.maxZ).toBeLessThanOrEqual(CHANNEL_NORTH_BANK_Z + 1e-9)
+    const patch = windowPatch(WATER_WINDOW, () => 50)
+    for (let i = 0; i < patch.positions.length; i += 3) {
+      expect(patch.positions[i + 2]).toBeLessThanOrEqual(CHANNEL_NORTH_BANK_Z + WINDOW_OVERLAP + 1e-6)
+    }
+    // And the opaque water knows the same line.
+    const m = createWaterMaterial({ reflectorCapacity: 0 })
+    expect(m.uniforms.uWindowMaxZ).toBeDefined()
+    expect(m.fragmentShader).toContain('vWorldPos.z < uWindowMaxZ')
+  })
+})

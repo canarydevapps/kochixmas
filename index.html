@@ -23,10 +23,16 @@
         background: radial-gradient(60% 45% at 50% 62%, rgba(255,170,90,.16), transparent 70%), #050912; }
       .boot small { font: 500 .6rem/1 ui-sans-serif, system-ui, sans-serif;
         letter-spacing: .4em; text-transform: uppercase; color: rgba(255,255,255,.55); }
-      .boot i { width: 46px; height: 2px; border-radius: 2px; background: #fcd34d;
-        opacity: .25; animation: boot 1.6s ease-in-out infinite; }
-      @keyframes boot { 50% { opacity: .9; } }
-      @media (prefers-reduced-motion: reduce) { .boot i { animation: none; opacity: .6; } }
+      .boot .track { position: relative; width: 192px; height: 3px; border-radius: 3px;
+        overflow: hidden; background: rgba(255,255,255,.12); }
+      .boot .track b { position: absolute; inset: 0; transform-origin: left; transform: scaleX(0);
+        background: linear-gradient(90deg, #fde68a, #fbbf24); transition: transform .3s ease-out; }
+      .boot .track em { position: absolute; top: 0; bottom: 0; left: 0; width: 33%;
+        background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent);
+        animation: boot 1.4s linear infinite; }
+      @keyframes boot { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+      @media (prefers-reduced-motion: reduce) { .boot .track em { display: none; } }
+      .boot .line { letter-spacing: .08em; text-transform: none; color: rgba(255,255,255,.5); }
     </style>
   </head>
   <body>
@@ -34,9 +40,39 @@
       <div class="boot" role="status" aria-label="Loading Kochi New Year">
         canarymas
         <small>Kochi New Year 2027 · loading</small>
-        <i aria-hidden="true"></i>
+        <span class="track" aria-hidden="true"><b id="boot-fill"></b><em></em></span>
+        <small class="line" id="boot-line">Loading the world · 0%</small>
       </div>
     </div>
+    <!-- Real progress while the JavaScript arrives: script files fetched so
+         far, against how many the last visit needed (or no total on a first
+         visit). Counted and weighted exactly as src/world/loading/progress.ts
+         and stages.ts do (scripts = 14% of the bar), so the bar carries on
+         from here without a jump. No seconds: see stages.ts. Stops itself
+         when React replaces the shell. -->
+    <script>
+      (function () {
+        try {
+          // The default buffer holds 250 entries; the dev server sends more
+          // modules than that, and the count would stall.
+          performance.setResourceTimingBufferSize(5000);
+          var expected = Number(localStorage.getItem('canarymas.loadFiles.v1')) || 0;
+          var fill = document.getElementById('boot-fill'), line = document.getElementById('boot-line');
+          var re = /\.(m?js|jsx|tsx?)(\?|$)/;
+          var tick = function () {
+            if (!line || !line.isConnected) return clearInterval(id);
+            var r = performance.getEntriesByType('resource'), n = 0;
+            for (var k = 0; k < r.length; k++) if (r[k].initiatorType === 'script' || re.test(r[k].name)) n++;
+            var f = n <= 0 ? 0 : expected > 0 ? Math.min(n / expected, 0.98) : n / (n + 150);
+            var overall = 0.14 * f;
+            fill.style.transform = 'scaleX(' + overall + ')';
+            line.textContent = 'Loading the world \u00b7 ' + Math.floor(overall * 100) + '% \u00b7 Downloading the world (' +
+              (expected > 0 ? Math.min(n, expected) + '/' + expected : n) + ' files)';
+          };
+          var id = setInterval(tick, 200); tick();
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

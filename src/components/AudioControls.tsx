@@ -142,7 +142,17 @@ export default function AudioControls({
       <div className={`relative ${className}`}>
         <button
           type="button"
-          onClick={() => (running ? setOpen((v) => !v) : void enable())}
+          onClick={() => {
+            if (!running) return void enable()
+            // Muted: the speaker button UNMUTES (and shows the mixer), rather
+            // than opening a panel of greyed-out sliders.
+            if (mix.muted) {
+              engine.setMuted(false)
+              setOpen(true)
+              return
+            }
+            setOpen((v) => !v)
+          }}
           aria-expanded={running ? open : undefined}
           aria-label={!running ? 'Turn on sound' : open ? 'Hide sound settings' : 'Sound settings'}
           title={!running ? 'Turn on sound' : 'Sound'}

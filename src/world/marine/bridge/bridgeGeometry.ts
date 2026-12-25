@@ -49,14 +49,16 @@ import { SEA_WALL_DROP } from '../walkway/paving'
  *     of one flight.
  *   - At night the arches are traced in colour-changing LEDs — the "rainbow".
  *
- * Every real figure, with where it came from, is in `REAL_BRIDGE`. The one
- * place this model departs from the real thing on purpose is the DECK LENGTH:
+ * Every real figure, with where it came from, is in `REAL_BRIDGE`. The model
+ * departs from the real thing on purpose in three places: the flights are
+ * wider (5.4 m clear, not 3.0 — `STAIR_CLEAR_WIDTH`) and taller (30 risers,
+ * not 24 — `STAIR_RISERS`), and the DECK LENGTH:
  * the real deck is about 20 m over a canal mouth about 13 m wide; this world's
  * canal is 26 m wide (a composition decision, see `composition.CHANNEL`), so
  * the deck spans 31.2 m and the arches, which spring from the stair feet, are
  * scaled up with it by the real ratio of crown height to foot spread. The
- * people-sized parts — steps, rails, deck width, arch section, crown ladder —
- * are real size.
+ * people-sized parts — risers and treads, rails, mid-span deck width, arch
+ * section, crown ladder — are real size.
  *
  * LOCAL COORDINATES (unchanged, so the scene mount is unchanged):
  *
@@ -182,8 +184,27 @@ export const STAIR_RISE = STAIR_RISERS * STAIR_RISER
  * 30th riser landing on the walkway. 8.12 m.
  */
 export const STAIR_RUN = (STAIR_RISERS - 1) * STAIR_TREAD
+/**
+ * Clear width between the stair walls — and of the forecourt and the walking
+ * corridor. 5.4 m.
+ *
+ * DELIBERATE DEPARTURE, asked for by the owner ("step side make more wider"):
+ * the real flight is about 3.0 m (`REAL_BRIDGE.stairClearWidth`), which reads
+ * as a pinch point once a festival crowd is going up and coming down at once.
+ * 1.8 x the real width lets two streams pass with room to spare. The deck's
+ * lens now swells from this width at the head of each flight (not 3.0 m) to
+ * the unchanged 10 m at mid-span, so the flight meets the deck flush, wall
+ * line to rail line, with no step in or out.
+ *
+ * The bound: the arch legs come down just OUTSIDE the stair walls (feet at
+ * |z| = 4.6, footing blocks reaching in to 3.85). At 5.4 m the outer wall face
+ * is at 2.9 and the leg's inner face never comes within 0.5 m of the walking
+ * width below head height — see the "wider flights" tests. Much wider and the
+ * flight would have to run between the arch feet, which it cannot.
+ */
+export const STAIR_CLEAR_WIDTH = 5.4
 /** Half the clear width between the stair walls — and of the walking corridor. */
-export const STAIR_CLEAR_HALF_WIDTH = REAL_BRIDGE.stairClearWidth / 2
+export const STAIR_CLEAR_HALF_WIDTH = STAIR_CLEAR_WIDTH / 2
 /** The stair side walls, white concrete upstands. */
 export const STAIR_WALL = 0.2
 /** Out-to-out half width of a flight. */
@@ -582,6 +603,52 @@ export const KIOSK = {
   height: 2.6,
 } as const
 
+/** An axis-aligned plan box in WORLD metres. */
+export type WorldPlanRect = {
+  readonly minX: number
+  readonly maxX: number
+  readonly minZ: number
+  readonly maxZ: number
+}
+
+/**
+ * THE BRIDGEHEADS, in the WORLD frame, for anything placed beside them (the
+ * "I ❤ KOCHI" sign, the bank railing, crowd spots): at each bank, from the
+ * deck end to the approach foot on the promenade.
+ *
+ *   walk   the flight and its level forecourt, wall face to wall face — the
+ *          paving a visitor walks up from. Keep it clear.
+ *   whole  everything the bridge stands on that bank: the walk plus the arch
+ *          footings either side and, on the south bank, the kiosk.
+ *
+ * `south` is the Tree Side end (world +z of the canal), `north` Party Side.
+ * The mount is local +x = world -z, local +z = world +x; local -x is south.
+ */
+export const BRIDGEHEAD_FOOTPRINT: {
+  readonly south: { readonly walk: WorldPlanRect; readonly whole: WorldPlanRect }
+  readonly north: { readonly walk: WorldPlanRect; readonly whole: WorldPlanRect }
+} = (() => {
+  const halfDeck = DEFAULT_DECK_LENGTH / 2
+  const reach = ARCH_FOOT_Z + ARCH_PLINTH_HALF
+  const at = (sign: 1 | -1) => {
+    // World z of the deck end and of the approach foot on this bank.
+    const a = BRIDGE[1] + sign * halfDeck
+    const b = BRIDGE[1] + sign * (halfDeck + APPROACH_LENGTH)
+    const minZ = Math.min(a, b)
+    const maxZ = Math.max(a, b)
+    const walk = {
+      minX: BRIDGE[0] - STAIR_OUTER_HALF_WIDTH,
+      maxX: BRIDGE[0] + STAIR_OUTER_HALF_WIDTH,
+      minZ,
+      maxZ,
+    }
+    // The kiosk is at local -z (world -x), beside the south flight.
+    const west = sign > 0 ? Math.max(reach, Math.abs(KIOSK.z1)) : reach
+    return { walk, whole: { minX: BRIDGE[0] - west, maxX: BRIDGE[0] + reach, minZ, maxZ } }
+  }
+  return { south: at(1), north: at(-1) }
+})()
+
 // ---------------------------------------------------------------------------
 // Painter: bake colour into vertices, merge into one geometry
 // ---------------------------------------------------------------------------
@@ -918,6 +985,47 @@ function deckStations(span: number): number[] {
   return Array.from({ length: n + 1 }, (_, i) => -halfDeck + (2 * halfDeck * i) / n)
 }
 
+/**
+ * THE LIFTING SPAN (`bridgeLift.ts`). The middle of the deck, local |x| <=
+ * `cut`, rises straight up between the arches while a trip boat goes through.
+ * Every builder below takes a `part`:
+ *
+ *   'all'    the whole bridge as one piece, exactly as before (tests, tools)
+ *   'fixed'  everything that never moves: arches, stairs, the two deck stubs
+ *            over the banks, the kiosk, the gate posts
+ *   'lift'   only the span: its slab, paving, fascia, posts, rails, lamps and
+ *            the GCDA lettering, with end caps at the two joints
+ *   'cables' (steel only) the cables from the crown hubs down to the span's
+ *            posts, which the component stretches as the span rises
+ *
+ * `fixed` + `lift` (+ `cables`) together draw what `all` draws, plus the two
+ * joint caps, which sit inside the slab while the span is down.
+ */
+export type BridgePart = 'all' | 'fixed' | 'lift' | 'cables'
+
+/** Default half-length of the lifting span, local x. Must equal `bridgeLift.LIFT_HALF_LENGTH`. */
+export const DEFAULT_LIFT_CUT = 10
+
+/** Does a piece centred at local x belong in `part`? */
+function inPart(part: BridgePart, x: number, cut: number): boolean {
+  if (part === 'all') return true
+  const lifted = Math.abs(x) < cut
+  return part === 'lift' ? lifted : part === 'fixed' ? !lifted : false
+}
+
+/** The deck stations as segments, split exactly at the two joints (+-cut). `i` is the station index. */
+function deckSegments(span: number, cut: number): { i: number; xa: number; xb: number }[] {
+  const xs = deckStations(span)
+  const out: { i: number; xa: number; xb: number }[] = []
+  for (let i = 0; i < xs.length - 1; i++) {
+    const pieces = [xs[i]]
+    for (const c of [-cut, cut]) if (c > xs[i] + 1e-9 && c < xs[i + 1] - 1e-9) pieces.push(c)
+    pieces.push(xs[i + 1])
+    for (let k = 0; k < pieces.length - 1; k++) out.push({ i, xa: pieces[k], xb: pieces[k + 1] })
+  }
+  return out
+}
+
 /** A cheap deterministic hash in [0, 1). */
 function hash2(i: number, j: number): number {
   const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453
@@ -930,7 +1038,11 @@ function hash2(i: number, j: number): number {
  * walls, the forecourts, the two arches and their footings, the crown ladder,
  * the swan-neck rail posts and the kiosk.
  */
-export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
+export function buildConcreteGeometry(
+  dims: BridgeDims,
+  part: BridgePart = 'all',
+  cut: number = DEFAULT_LIFT_CUT,
+): BufferGeometry {
   const painter = createPainter()
   const soup = new Soup()
   const P = REFERENCE_PAINT
@@ -939,13 +1051,12 @@ export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
   const top = deckSurfaceY(dims.deckHeight)
   const rise = dims.deckHeight - BANK_Y
   const riser = rise / STAIR_RISERS
-  const xs = deckStations(span)
+  const fixedParts = part === 'all' || part === 'fixed'
 
   /* --- deck: paving, soffit, fascia ------------------------------------ */
   const ACROSS = 18
-  for (let i = 0; i < xs.length - 1; i++) {
-    const xa = xs[i]
-    const xb = xs[i + 1]
+  for (const { i, xa, xb } of deckSegments(span, cut)) {
+    if (!inPart(part, (xa + xb) / 2, cut)) continue
     const wa = deckOuterHalfWidthAt(xa, span)
     const wb = deckOuterHalfWidthAt(xb, span)
     for (let j = 0; j < ACROSS; j++) {
@@ -981,6 +1092,42 @@ export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
       soup.quad([xa, top + 0.12, ka], [xa, top + 0.12, za], [xb, top + 0.12, zb], [xb, top + 0.12, kb], P.concrete)
       soup.quad([xb, top, kb], [xa, top, ka], [xa, top + 0.12, ka], [xb, top + 0.12, kb], P.concrete)
     }
+  }
+
+  /* --- the two joints: end caps where the span parts from the stubs ----- */
+  // Drawn on both sides of each joint (span and stub) so a lifted span shows a
+  // finished slab edge, not a hollow box. Down, they sit inside the slab and
+  // beams, face to face, and nothing outside can see them.
+  if (part === 'fixed' || part === 'lift') {
+    const under = top - DECK_THICKNESS
+    const yb = top - FASCIA_DEPTH
+    for (const c of [-cut, cut]) {
+      const w = deckOuterHalfWidthAt(c, span)
+      soup.quad([c, under, -w], [c, under, w], [c, top, w], [c, top, -w], P.soffit)
+      for (const side of [1, -1] as const) {
+        const zo = side * w
+        const zi = side * (w - 0.25)
+        soup.quad([c, yb, zi], [c, yb, zo], [c, top + 0.12, zo], [c, top + 0.12, zi], P.concrete)
+      }
+    }
+  }
+
+  /* --- the gate posts: one at each joint, on the stub ------------------- */
+  // A barrier post just outside each end of the span (the boom it carries is
+  // `buildGateArmGeometry`, drawn by the component). North end on the +z
+  // side, south end on the -z side, so each boom swings across from the right.
+  if (fixedParts) {
+    for (const g of gatePlacements(dims, cut)) {
+      soupBox(soup, [g.x - 0.13, top, g.z - 0.13], [g.x + 0.13, g.pivotY + 0.12, g.z + 0.13], P.kioskRed)
+      soupBox(soup, [g.x - 0.15, g.pivotY + 0.12, g.z - 0.15], [g.x + 0.15, g.pivotY + 0.2, g.z + 0.15], P.concrete, false)
+    }
+  }
+
+  if (!fixedParts) {
+    /* --- swan-neck posts on the span -------------------------------------- */
+    addDeckPosts(painter, span, top, part, cut)
+    painter.add(soup.build(), P.concrete)
+    return painter.build()
   }
 
   /* --- bank seats: the abutments under the deck ends ------------------- */
@@ -1039,12 +1186,14 @@ export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
     const f0 = end * (halfDeck + STAIR_RUN)
     const f1 = end * (halfDeck + APPROACH_LENGTH)
     const n = 14
+    // Slabs about 0.6 m across, whatever the flight's width.
+    const across = Math.max(5, Math.round((2 * STAIR_CLEAR_HALF_WIDTH) / 0.6))
     for (let i = 0; i < n; i++) {
       const xa = f0 + ((f1 - f0) * i) / n
       const xb = f0 + ((f1 - f0) * (i + 1)) / n
-      for (let j = 0; j < 5; j++) {
-        const za = -STAIR_CLEAR_HALF_WIDTH + (2 * STAIR_CLEAR_HALF_WIDTH * j) / 5
-        const zb = -STAIR_CLEAR_HALF_WIDTH + (2 * STAIR_CLEAR_HALF_WIDTH * (j + 1)) / 5
+      for (let j = 0; j < across; j++) {
+        const za = -STAIR_CLEAR_HALF_WIDTH + (2 * STAIR_CLEAR_HALF_WIDTH * j) / across
+        const zb = -STAIR_CLEAR_HALF_WIDTH + (2 * STAIR_CLEAR_HALF_WIDTH * (j + 1)) / across
         const tone = P.paving[Math.floor(hash2(i + 101 * end, j) * P.paving.length)]
         const lo = Math.min(xa, xb)
         const hi = Math.max(xa, xb)
@@ -1096,26 +1245,7 @@ export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
   for (const x of LADDER_TIES_X) beam(x, 0.25, 0.3)
 
   /* --- swan-neck posts along the deck edge ------------------------------ */
-  for (const [x, side] of postStations(span)) {
-    const z = side * deckRailZ(x, span)
-    const y0 = top + 0.12
-    // A white concrete fin: rises, then curls outward over the water.
-    const curve: Vector3[] = []
-    for (let i = 0; i <= 6; i++) {
-      const s = i / 6
-      curve.push(new Vector3(x, y0 + s * (RAILING_HEIGHT + 0.05), z + side * 0.32 * s * s * s))
-    }
-    const across = curve.map(() => new Vector3(1, 0, 0))
-    painter.add(
-      sweepBox(
-        curve,
-        across,
-        curve.map(() => 0.12),
-        curve.map((_, i) => 0.2 - 0.08 * (i / 6)),
-      ),
-      P.concrete,
-    )
-  }
+  addDeckPosts(painter, span, top, part, cut)
 
   /* --- the kiosk -------------------------------------------------------- */
   {
@@ -1138,6 +1268,74 @@ export function buildConcreteGeometry(dims: BridgeDims): BufferGeometry {
 
   painter.add(soup.build(), P.concrete)
   return painter.build()
+}
+
+/** The white swan-neck posts of `part` along the deck edge. */
+function addDeckPosts(painter: Painter, span: number, top: number, part: BridgePart, cut: number): void {
+  for (const [x, side] of postStations(span)) {
+    if (!inPart(part, x, cut)) continue
+    const z = side * deckRailZ(x, span)
+    const y0 = top + 0.12
+    // A white concrete fin: rises, then curls outward over the water.
+    const curve: Vector3[] = []
+    for (let i = 0; i <= 6; i++) {
+      const s = i / 6
+      curve.push(new Vector3(x, y0 + s * (RAILING_HEIGHT + 0.05), z + side * 0.32 * s * s * s))
+    }
+    const across = curve.map(() => new Vector3(1, 0, 0))
+    painter.add(
+      sweepBox(
+        curve,
+        across,
+        curve.map(() => 0.12),
+        curve.map((_, i) => 0.2 - 0.08 * (i / 6)),
+      ),
+      REFERENCE_PAINT.concrete,
+    )
+  }
+}
+
+/** Where each gate stands: post (x, z), boom pivot height, which way the boom points (local z sign), boom length. */
+export type GatePlacement = { x: number; z: number; pivotY: number; dir: 1 | -1; length: number }
+
+/** How far outside each joint the gates stand, local x. Navigation's gate band ends here. */
+export const GATE_OFFSET = 0.35
+
+/**
+ * The two gates, local coordinates: one on each stub, `GATE_OFFSET` outside
+ * the joint. The post stands just inside the rail line; the boom, lowered,
+ * reaches across to just short of the far rail.
+ */
+export function gatePlacements(dims: BridgeDims = resolveDims(), cut: number = DEFAULT_LIFT_CUT): GatePlacement[] {
+  const top = deckSurfaceY(dims.deckHeight)
+  return ([1, -1] as const).map((end) => {
+    const x = end * (cut + GATE_OFFSET)
+    const clear = deckClearHalfWidthAt(x, dims.span)
+    const side = end
+    return {
+      x,
+      z: side * (clear - 0.2),
+      pivotY: top + 0.95,
+      dir: (-side) as 1 | -1,
+      length: 2 * clear - 0.45,
+    }
+  })
+}
+
+/**
+ * One boom, in its own frame: pivot at the origin, lying along -z, red and
+ * white bands. The component instances it twice and swings it up about x.
+ */
+export function buildGateArmGeometry(length: number): BufferGeometry {
+  const soup = new Soup()
+  const band = 0.5
+  for (let s = 0, k = 0; s < length; s += band, k++) {
+    const e = Math.min(length, s + band)
+    soupBox(soup, [-0.05, -0.05, -e], [0.05, 0.05, -s], k % 2 === 0 ? '#d4202a' : '#f4f1ea', false)
+  }
+  // The counterweight behind the pivot.
+  soupBox(soup, [-0.09, -0.09, 0], [0.09, 0.09, 0.45], '#3a3d40', false)
+  return soup.build()
 }
 
 /**
@@ -1172,7 +1370,11 @@ export function postStations(span: number = DEFAULT_SPAN): [number, 1 | -1][] {
  * Everything steel: the deck's tube rails, the stair handrails and their
  * posts, the cable fans and the two brown crown grilles. One draw call.
  */
-export function buildSteelGeometry(dims: BridgeDims): BufferGeometry {
+export function buildSteelGeometry(
+  dims: BridgeDims,
+  part: BridgePart = 'all',
+  cut: number = DEFAULT_LIFT_CUT,
+): BufferGeometry {
   const painter = createPainter()
   const P = REFERENCE_PAINT
   const span = dims.span
@@ -1180,22 +1382,42 @@ export function buildSteelGeometry(dims: BridgeDims): BufferGeometry {
   const top = deckSurfaceY(dims.deckHeight)
 
   /* --- deck rails: three tubes along the swan-neck posts ---------------- */
+  // 'all' draws each tube end to end, as it always was; the split parts cut
+  // it at the two joints (span: the middle run; fixed: the two stub runs).
+  const x0 = -halfDeck + 0.1
+  const x1 = halfDeck - 0.1
+  const runs: [number, number][] =
+    part === 'all' ? [[x0, x1]] : part === 'lift' ? [[-cut, cut]] : part === 'fixed' ? [[x0, -cut], [cut, x1]] : []
   for (const side of [1, -1] as const) {
     for (const [h, r] of [
       [RAILING_HEIGHT, 0.03],
       [0.72, 0.018],
       [0.42, 0.018],
     ] as const) {
-      const pts: Vector3[] = []
-      const n = 80
       // Where on the post's curl this tube passes.
       const s = (h - 0.12) / (RAILING_HEIGHT + 0.05)
-      for (let i = 0; i <= n; i++) {
-        const x = -halfDeck + 0.1 + ((2 * halfDeck - 0.2) * i) / n
-        pts.push(new Vector3(x, top + h, side * (deckRailZ(x, span) + 0.32 * s * s * s)))
+      for (const [ra, rb] of runs) {
+        const pts: Vector3[] = []
+        const n = Math.max(4, Math.round((80 * (rb - ra)) / (x1 - x0)))
+        for (let i = 0; i <= n; i++) {
+          const x = ra + ((rb - ra) * i) / n
+          pts.push(new Vector3(x, top + h, side * (deckRailZ(x, span) + 0.32 * s * s * s)))
+        }
+        painter.add(sweepTube(pts, pts.map(() => r), 6, true), P.steel)
       }
-      painter.add(sweepTube(pts, pts.map(() => r), 6, true), P.steel)
     }
+  }
+
+  if (part === 'lift') return painter.build()
+  if (part === 'cables') {
+    for (const side of [1, -1] as const) {
+      const hub = cableHub(dims, side)
+      for (const x of cableAnchorXs(span)) {
+        if (Math.abs(x) >= cut) continue
+        painter.add(strut(hub, cableAnchor(dims, x, side), 0.014, 3), P.steel)
+      }
+    }
+    return painter.build()
   }
 
   /* --- stair handrails ------------------------------------------------- */
@@ -1234,6 +1456,8 @@ export function buildSteelGeometry(dims: BridgeDims): BufferGeometry {
   for (const side of [1, -1] as const) {
     const hub = cableHub(dims, side)
     for (const x of cableAnchorXs(span)) {
+      // The span's own cables are the 'cables' part (stretched as it rises).
+      if (part === 'fixed' && Math.abs(x) < cut) continue
       painter.add(strut(hub, cableAnchor(dims, x, side), 0.014, 3), P.steel)
     }
     // The hub itself: a steel collar.
@@ -1290,7 +1514,11 @@ export function buildSteelGeometry(dims: BridgeDims): BufferGeometry {
  * and `aStrip` (which strip), for a colour-chasing shader. Not vertex
  * coloured: the colour is computed every frame on the GPU.
  */
-export function buildLedGeometry(dims: BridgeDims): BufferGeometry {
+export function buildLedGeometry(
+  dims: BridgeDims,
+  part: BridgePart = 'all',
+  cut: number = DEFAULT_LIFT_CUT,
+): BufferGeometry {
   const positions: number[] = []
   const runs: number[] = []
   const strips: number[] = []
@@ -1320,6 +1548,7 @@ export function buildLedGeometry(dims: BridgeDims): BufferGeometry {
   // arch reads as traced from any side.
   const stations = archStations(96)
   for (const side of [1, -1] as const) {
+    if (part !== 'all' && part !== 'fixed') break
     const n = archPlaneNormal(dims, side)
     const centres = stations.map((t) => archPoint(dims, t, side))
     // tangent x normal is continuous along the arch; pick the sign once, at
@@ -1344,13 +1573,28 @@ export function buildLedGeometry(dims: BridgeDims): BufferGeometry {
   }
 
   // Under the fascia, both sides.
+  // `aRun` is the station's place along the whole fascia, so the span's
+  // strip and the stubs' strips are one continuous colour run when down.
   const span = dims.span
-  const xs = deckStations(span)
+  const halfDeck = deckLength(span) / 2
   const top = deckSurfaceY(dims.deckHeight)
+  const y = top - FASCIA_DEPTH + 0.08
+  const up = new Vector3(0, 0.05, 0)
   for (const side of [1, -1] as const) {
-    const line = xs.map((x) => new Vector3(x, top - FASCIA_DEPTH + 0.08, side * (deckOuterHalfWidthAt(x, span) + 0.012)))
-    const width = xs.map(() => new Vector3(0, 0.05, 0))
-    ribbon(line, width, side > 0 ? 2 : 3)
+    const strip = side > 0 ? 2 : 3
+    for (const { xa, xb } of deckSegments(span, cut)) {
+      if (!inPart(part, (xa + xb) / 2, cut)) continue
+      const pa = new Vector3(xa, y, side * (deckOuterHalfWidthAt(xa, span) + 0.012))
+      const pb = new Vector3(xb, y, side * (deckOuterHalfWidthAt(xb, span) + 0.012))
+      const ra = (xa + halfDeck) / (2 * halfDeck)
+      const rb = (xb + halfDeck) / (2 * halfDeck)
+      push(pa.clone().add(up), ra, strip)
+      push(pa.clone().sub(up), ra, strip)
+      push(pb.clone().add(up), rb, strip)
+      push(pa.clone().sub(up), ra, strip)
+      push(pb.clone().sub(up), rb, strip)
+      push(pb.clone().add(up), rb, strip)
+    }
   }
 
   const g = new BufferGeometry()
@@ -1365,14 +1609,19 @@ export function buildLedGeometry(dims: BridgeDims): BufferGeometry {
  * Lamp lenses: the crown floodlights, a warm lamp on every fourth rail post,
  * the kiosk's lit window. Vertex coloured, drawn unlit.
  */
-export function buildGlowGeometry(dims: BridgeDims): BufferGeometry {
+export function buildGlowGeometry(
+  dims: BridgeDims,
+  part: BridgePart = 'all',
+  cut: number = DEFAULT_LIFT_CUT,
+): BufferGeometry {
   const painter = createPainter()
   const span = dims.span
   const top = deckSurfaceY(dims.deckHeight)
-  for (const [xa, xb] of [
+  const fixedParts = part === 'all' || part === 'fixed'
+  for (const [xa, xb] of fixedParts ? [
     [LADDER_RUNGS_X[0], LADDER_RUNGS_X[1]],
     [LADDER_RUNGS_X[1], LADDER_RUNGS_X[2]],
-  ] as const) {
+  ] as const : []) {
     const xm = (xa + xb) / 2
     const y = BANK_Y + archHeightAt(archStationAt(xm, span), dims.archRise)
     for (const z of [-0.45, 0.45]) {
@@ -1385,6 +1634,7 @@ export function buildGlowGeometry(dims: BridgeDims): BufferGeometry {
       const p = posts[k]
       if (!p) continue
       const [x, side] = p
+      if (!inPart(part, x, cut)) continue
       painter.add(
         new BoxGeometry(0.1, 0.06, 0.06),
         LIGHT_WARM,
@@ -1392,6 +1642,7 @@ export function buildGlowGeometry(dims: BridgeDims): BufferGeometry {
       )
     }
   }
+  if (!fixedParts) return painter.build()
   const { x0, x1, z0, z1 } = KIOSK
   painter.add(
     new BoxGeometry(Math.abs(x1 - x0) - 0.9, 0.85, 0.02),
@@ -1412,7 +1663,11 @@ export const SIGN_HALF_LENGTH = 7.4
 /** Share of the atlas width the kiosk board uses (it is 7:1, the fascia 28:1). */
 export const KIOSK_SIGN_U = 0.26
 
-export function buildSignGeometry(dims: BridgeDims): BufferGeometry {
+export function buildSignGeometry(
+  dims: BridgeDims,
+  part: BridgePart = 'all',
+  cut: number = DEFAULT_LIFT_CUT,
+): BufferGeometry {
   const positions: number[] = []
   const uvs: number[] = []
   const normals: number[] = []
@@ -1428,6 +1683,7 @@ export function buildSignGeometry(dims: BridgeDims): BufferGeometry {
       // Seen from outside on +z the text runs toward +x; on -z, toward -x.
       const xa = side * (-SIGN_HALF_LENGTH + 2 * SIGN_HALF_LENGTH * fa)
       const xb = side * (-SIGN_HALF_LENGTH + 2 * SIGN_HALF_LENGTH * fb)
+      if (!inPart(part, (xa + xb) / 2, cut)) continue
       const za = side * (deckOuterHalfWidthAt(xa, span) + 0.01)
       const zb = side * (deckOuterHalfWidthAt(xb, span) + 0.01)
       const quad: [number, number, number, number, number][] = [
@@ -1446,7 +1702,7 @@ export function buildSignGeometry(dims: BridgeDims): BufferGeometry {
     }
   }
   // Kiosk board on its walkway face (-z), reading toward +x from outside.
-  {
+  if (part === 'all' || part === 'fixed') {
     const { x0, x1, z0, z1, height } = KIOSK
     const zf = Math.min(z0, z1) - 0.27
     const lo = Math.min(x0, x1) - 0.2

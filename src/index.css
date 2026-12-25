@@ -7,6 +7,18 @@
  */
 @theme {
   --animate-rise: rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* The loading bar's moving highlight. transform only, so the compositor
+     runs it even while the main thread is frozen building the world. */
+  --animate-shimmer: shimmer 1.4s linear infinite;
+}
+
+@keyframes shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
 }
 
 @keyframes rise {

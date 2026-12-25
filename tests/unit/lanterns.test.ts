@@ -27,7 +27,6 @@ import {
   resetLanterns,
 } from '../../src/world/lanterns/store'
 import { decodeLanternFrame, encodeLanternRelease, isLanternFrame } from '../../src/world/lanterns/wire'
-import { earnTokens, resetWallet, spendTokens, walletState } from '../../src/world/tokens/wallet'
 
 describe('flight path', () => {
   it('starts in the hands, climbs, drifts out over the sea and goes out after ~2.5 min', () => {
@@ -130,7 +129,7 @@ describe('server validation, rate limit and room cap', () => {
     expect(server.readLantern({ x: 500, z: -600, s: 1 })).toEqual({ x: 50, z: -60, seed: 1 })
   })
 
-  it('one per player per 20 s (with 2 s of jitter slack), relayed to others only', () => {
+  it('one per player per 10 s (with 2 s of jitter slack), relayed to others only', () => {
     const a = player('a')
     const b = player('b')
     const room = roomOf(a, b)
@@ -138,9 +137,9 @@ describe('server validation, rate limit and room cap', () => {
     expect(server.releaseLantern(room, a, lantern, 0)).toBe('ok')
     expect(a.sent).toHaveLength(0)
     expect(b.sent).toHaveLength(1)
-    expect(server.releaseLantern(room, a, lantern, 10_000)).toBe('cooldown')
-    expect(server.releaseLantern(room, a, lantern, 17_999)).toBe('cooldown')
-    expect(server.releaseLantern(room, a, lantern, 18_000)).toBe('ok')
+    expect(server.releaseLantern(room, a, lantern, 5_000)).toBe('cooldown')
+    expect(server.releaseLantern(room, a, lantern, 7_999)).toBe('cooldown')
+    expect(server.releaseLantern(room, a, lantern, 8_000)).toBe('ok')
   })
 
   it('refuses releases far from the player', () => {
@@ -167,10 +166,9 @@ describe('server validation, rate limit and room cap', () => {
   })
 })
 
-describe('release flow: tokens, cooldown and privacy', () => {
+describe('release flow: free, cooldown and privacy', () => {
   beforeEach(() => {
     resetLanterns()
-    resetWallet()
   })
 
   it('the network message carries no text, ever', () => {
@@ -193,24 +191,13 @@ describe('release flow: tokens, cooldown and privacy', () => {
     expect(myWishes()).toEqual([wish])
   })
 
-  it('charges 5 tokens, enforces the 20 s cooldown, and works offline', () => {
-    const before = walletState().balance
+  it('is free, enforces the 10 s cooldown, and works offline', () => {
+    expect(checkLantern(0)).toEqual({ ok: true })
     expect(releaseLantern({ wish: '', x: 51, z: -60, heading: 0, nowMs: 0 }).ok).toBe(true)
-    expect(walletState().balance).toBe(before - config.LANTERN_COST)
     expect(lanternSky.aliveCount(1)).toBe(1)
-    const again = releaseLantern({ wish: '', x: 51, z: -60, heading: 0, nowMs: 5_000 })
-    expect(again).toEqual({ ok: false, reason: 'cooldown', waitS: 15 })
-    expect(walletState().balance).toBe(before - config.LANTERN_COST)
-    expect(releaseLantern({ wish: '', x: 51, z: -60, heading: 0, nowMs: 20_000 }).ok).toBe(true)
-  })
-
-  it('says how many tokens are missing when short, and charges nothing', () => {
-    spendTokens(walletState().balance - 2)
-    expect(checkLantern(0)).toEqual({ ok: false, reason: 'tokens', short: 3 })
-    expect(releaseLantern({ wish: 'x', x: 0, z: 0, heading: 0, nowMs: 0 }).ok).toBe(false)
-    expect(walletState().balance).toBe(2)
-    earnTokens(3)
-    expect(checkLantern(0).ok).toBe(true)
+    const again = releaseLantern({ wish: '', x: 51, z: -60, heading: 0, nowMs: 4_000 })
+    expect(again).toEqual({ ok: false, reason: 'cooldown', waitS: 6 })
+    expect(releaseLantern({ wish: '', x: 51, z: -60, heading: 0, nowMs: 10_000 }).ok).toBe(true)
   })
 
   it('refuses when the sky already holds the room cap', () => {

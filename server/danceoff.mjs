@@ -33,8 +33,9 @@ export const DANCE_CHALLENGE_RANGE_SERVER_M = 8
 /** Gap between the accept and the first beat, for both phones to get ready. */
 export const DANCE_START_DELAY_MS = 4_000
 /** Longest a dance-off can run before it is settled with what has arrived:
- *  16 bars at the slowest tempo (96 BPM) is 40 s, plus count-in and slack. */
-export const DANCE_ROUND_MAX_MS = 55_000
+ *  5 bars (DUEL_BARS in src/world/dancegame/chart.ts) at the slowest tempo
+ *  (96 BPM) is 12.5 s, plus slack for a late final score. */
+export const DANCE_ROUND_MAX_MS = 25_000
 export const MAX_DANCE_ID_LENGTH = 64
 
 function isId(value) {

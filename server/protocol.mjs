@@ -151,6 +151,12 @@ export const MSG = {
    *  server time and starter id. Index only, never a picture. See
    *  server/photospots.mjs. */
   GROUP_PHOTO: 'ph',
+  /** Beach toy event {t:'bp', k, i, n, p?, v?, a?}: a pick-up, throw, kick or
+   *  kite steer. See server/beachprops.mjs. */
+  BEACH_PROPS: 'bp',
+  /** Flash Tower seat claim, release or state {t:'ft', k, i, ...}. See
+   *  server/flashtower.mjs. */
+  FLASH_TOWER: 'ft',
 }
 
 /** Animation/pose hint. A plain object, not an enum, so the client mirror can
@@ -630,13 +636,13 @@ export function readMove(message) {
 // ---------------------------------------------------------------------------
 // FOOD ('fd') — KEEP IN LOCKSTEP with FOOD_IDS in src/net/protocol.ts
 // ---------------------------------------------------------------------------
-//   -> {t:'fd', h:itemId}   I am holding this (bought at a stall)
+//   -> {t:'fd', h:itemId}   I am holding this (taken, free, at a stall)
 //   -> {t:'fd'}             I am holding nothing (finished or dropped)
 //   <- {t:'fd', i:id, h:itemId} / {t:'fd', i:id}   relayed to the room
 // Only an id from the fixed list below travels, never text. Records in
 // welcome/join carry `fd` while the item can still be in hand.
 
-/** Everything a stall sells. Ids only; names and models live in the client. */
+/** Everything a stall hands out. Ids only; names and models live in the client. */
 export const FOOD_IDS = [
   'chai',
   'sulaimani',
@@ -653,8 +659,8 @@ export const FOOD_IDS = [
 
 const KNOWN_FOOD_IDS = new Set(FOOD_IDS)
 
-/** Nothing is in hand longer than this (the client finishes it at 40 s). */
-export const FOOD_HOLD_MS = 45_000
+/** Nothing is in hand longer than this (the client finishes it in 7-9 s). */
+export const FOOD_HOLD_MS = 12_000
 
 /** A food id off the wire, or null for "nothing" / anything unknown. */
 export function sanitizeFood(value) {

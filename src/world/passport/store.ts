@@ -5,18 +5,11 @@
  * a future change of format can start a fresh key instead of misreading this
  * one. Ids not in today's landmark list are dropped on load, so retiring a
  * landmark never leaves the count stuck above the total.
- *
- * Tokens: each new stamp earns STAMP_TOKENS, the full set a further
- * SET_BONUS_TOKENS, through the shared wallet. Only a NEW stamp pays, so the
- * same stamp can never be cashed twice.
  */
 
-import { earnTokens } from '../tokens/wallet'
 import { LANDMARKS, STAMP_TOTAL, landmarkById, type Landmark } from './landmarks'
 
 export const PASSPORT_KEY = 'kochixmas.passport.v1'
-export const STAMP_TOKENS = 10
-export const SET_BONUS_TOKENS = 100
 
 export type PassportState = {
   /** Landmark id -> epoch ms the stamp landed. */
@@ -32,7 +25,6 @@ export type StampEvent = {
   readonly total: number
   /** This stamp finished the set. */
   readonly completed: boolean
-  readonly tokens: number
 }
 
 const listeners = new Set<() => void>()
@@ -96,7 +88,7 @@ export function stampCount(): number {
 
 /**
  * Land a stamp. Returns the event, or null if it was already held (or the id is
- * unknown) -- in which case nothing is saved and nothing is paid.
+ * unknown) -- in which case nothing is saved and nothing fires.
  */
 export function collectStamp(id: string, now = Date.now()): StampEvent | null {
   const landmark = landmarkById(id)
@@ -104,10 +96,8 @@ export function collectStamp(id: string, now = Date.now()): StampEvent | null {
   const stamps = { ...state.stamps, [id]: now }
   const count = Object.keys(stamps).length
   const completed = count === STAMP_TOTAL
-  const tokens = STAMP_TOKENS + (completed ? SET_BONUS_TOKENS : 0)
   commit({ stamps, completedAt: completed ? now : null })
-  earnTokens(tokens)
-  const event: StampEvent = { landmark, count, total: STAMP_TOTAL, completed, tokens }
+  const event: StampEvent = { landmark, count, total: STAMP_TOTAL, completed }
   for (const listener of stampListeners) listener(event)
   return event
 }

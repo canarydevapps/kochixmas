@@ -8,8 +8,9 @@
  * instead of by looking at a screenshot.
  *
  * ---------------------------------------------------------------------------
- * THE CENTRELINE IS NOT OURS. It is `composition.JETTY`, the surveyed 46 m
- * deck, re-seated by the composition so its root meets the promenade's east
+ * THE CENTRELINE IS NOT OURS. It is `composition.JETTY` -- once the surveyed
+ * 46 m deck, shortened to 25.5 m on the owner's word (2026-12-24) so the pier
+ * ends inside aerial grid column L -- seated so its root meets the promenade's east
  * kerb. This file derives its own frame from that line and holds no world
  * coordinate of its own, so moving the line moves the pier, the berths, the
  * railings, the kiosk and the lamps together.
@@ -152,17 +153,35 @@ export const APRON_HALF_WIDTH = 6
 export const GANGWAY_WIDTH = 2.4
 /** Width of the floating pontoon, metres. */
 export const PONTOON_WIDTH = 3
-/**
- * Where the pontoon starts along the deck, metres from the root.
+/*
+ * SHORTENED (2026-12-24). The owner found the 46 m pier too long a walk with
+ * few people about, and asked for it to end inside aerial grid cell L10 rather
+ * than run on into M10 (column L is x 60..80). The root stays on the kerb at
+ * x = 52; the whole structure now ends at s = 25.5, x = 77.5 -- 77.58 counting
+ * the end railing. What went: 14.5 m of the walkway (18 m -> a 3.5 m neck),
+ * 6 m of the head (18 m -> 12 m) and 17 m of the pontoon (28 m -> 11 m).
+ * The forecourt, kiosk, gate and queue are untouched.
  *
- * It reaches 12 m further in than the head does, which looks odd until you
- * check it against the fleet: the cruise vessel is 26 m long, and a 16 m
- * pontoon under the head alone would have refused her — `berthRefusal` compares
- * craft length against the face, so she simply would not have called anywhere
- * and the waterfront would have been quietly launch-only. 28 m takes her with
- * a metre to spare at each end, or three launches bow to stern.
+ * The cruise vessel never called here anyway (she cannot turn into the pocket
+ * west of the pier -- see `composition.BOAT_LANES[4]`), so the pontoon is now
+ * sized to the launches: one 9.6 m 8-seater with room to spare.
  */
-export const PONTOON_S0 = 18
+
+/** Where the narrow neck ends and the head begins, metres from the root. */
+export const HEAD_S0 = 13.5
+/**
+ * The seaward end of the head and of the pontoon, metres from the root: the
+ * surveyed-line length itself, so nothing reaches past `composition.JETTY`.
+ */
+export const HEAD_S1 = JETTY_AXIS.length
+/** Where the gangway leaves the head's down-frame edge, metres from the root. */
+export const GANGWAY_S0 = HEAD_S0 + 2
+/** The gangway's foot: the pontoon's up-frame edge, `t` metres. */
+export const GANGWAY_FOOT_T = -14
+/** Where the pontoon starts along the deck, metres from the root. */
+export const PONTOON_S0 = 14.5
+/** Where the pontoon ends: flush with the head's seaward end. */
+export const PONTOON_S1 = HEAD_S1
 
 /**
  * The structure, as five rectangles.
@@ -178,32 +197,30 @@ export const PONTOON_S0 = 18
  */
 export const JETTY_ZONES: readonly JettyZone[] = [
   { id: 'forecourt', s0: 0, s1: 10, t0: -APRON_HALF_WIDTH, t1: APRON_HALF_WIDTH, y: DECK_Y, slope: null },
-  { id: 'deck', s0: 10, s1: 28, t0: -DECK_HALF_WIDTH, t1: DECK_HALF_WIDTH, y: DECK_Y, slope: null },
-  { id: 'head', s0: 28, s1: 46, t0: -APRON_HALF_WIDTH, t1: APRON_HALF_WIDTH, y: DECK_Y, slope: null },
+  { id: 'deck', s0: 10, s1: HEAD_S0, t0: -DECK_HALF_WIDTH, t1: DECK_HALF_WIDTH, y: DECK_Y, slope: null },
+  { id: 'head', s0: HEAD_S0, s1: HEAD_S1, t0: -APRON_HALF_WIDTH, t1: APRON_HALF_WIDTH, y: DECK_Y, slope: null },
   // The gangway hangs off the head's down-frame edge and drops to the pontoon
   // over 8 m, which is 1 : 5.16 — the same gradient family as the bridge's
   // approach ramps, so it reads as an approach and not as a hill.
   {
     id: 'gangway',
-    s0: 30,
-    s1: 30 + GANGWAY_WIDTH,
-    t0: -14,
+    s0: GANGWAY_S0,
+    s1: GANGWAY_S0 + GANGWAY_WIDTH,
+    t0: GANGWAY_FOOT_T,
     t1: -APRON_HALF_WIDTH,
     y: DECK_Y,
-    slope: [-APRON_HALF_WIDTH, -14, PONTOON_Y],
+    slope: [-APRON_HALF_WIDTH, GANGWAY_FOOT_T, PONTOON_Y],
   },
   {
     id: 'pontoon',
     s0: PONTOON_S0,
-    s1: 46,
-    t0: -14 - PONTOON_WIDTH,
-    t1: -14,
+    s1: PONTOON_S1,
+    t0: GANGWAY_FOOT_T - PONTOON_WIDTH,
+    t1: GANGWAY_FOOT_T,
     y: PONTOON_Y,
     slope: null,
   },
 ]
-
-const GANGWAY_FOOT_T = -14
 
 function insideZone(zone: JettyZone, s: number, t: number, pad: number): boolean {
   return s >= zone.s0 - pad && s <= zone.s1 + pad && t >= zone.t0 - pad && t <= zone.t1 + pad
@@ -369,32 +386,35 @@ function direction(ds: number, dt: number): Vec2 {
   return [b[0] - a[0], b[1] - a[1]]
 }
 
+/** Where the show-yacht face starts, metres from the root (see head-north). */
+const YACHT_FACE_S0 = 6
+
 export const BERTHS: readonly Berth[] = [
   {
     /*
      * The primary berth, and the only one with real sea room behind it: open
-     * backwaters down-frame, nothing within 170 m of a lane corridor.
+     * backwaters down-frame.
      *
-     * 28 m of face, which is set by the FLEET and not by the pier — the cruise
-     * vessel is 26 m and `berthRefusal` compares her length against this
-     * number, so a shorter pontoon would have left her with nowhere to call.
+     * 11 m of face since the pier was shortened: one launch at a time (the
+     * 8-seater is 9.6 m), and the jetty loop queues the others astern. Its
+     * midpoint, x = 72, is what `composition.BOAT_LANES[3]` is drawn against.
      * Bow seaward, so she lies ready to pull straight out.
      */
     id: 'pontoon-south',
-    face: face(PONTOON_S0, GANGWAY_FOOT_T - PONTOON_WIDTH, 46, GANGWAY_FOOT_T - PONTOON_WIDTH),
-    length: 46 - PONTOON_S0,
+    face: face(PONTOON_S0, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_S1, GANGWAY_FOOT_T - PONTOON_WIDTH),
+    length: PONTOON_S1 - PONTOON_S0,
     waterSide: direction(0, -1),
     bow: direction(1, 0),
-    entry: fromJettyFrame(38, -47),
+    entry: fromJettyFrame((PONTOON_S0 + PONTOON_S1) / 2, -47),
     edgeY: PONTOON_Y,
     freeboard: PONTOON_FREEBOARD,
     maxBeam: 8,
-    maxLength: 46 - PONTOON_S0,
+    maxLength: PONTOON_S1 - PONTOON_S0,
     standOff: 4.4,
     dwell: 26,
     boarding: true,
     note:
-      'Primary. The cruise vessel, or three launches bow to stern. Floating ' +
+      'Primary. One launch at a time; the loop queues the rest astern. Floating ' +
       'pontoon: the lip holds 0.85 m over the water whatever the swell does, ' +
       'which is why this is the only berth where the step is right for a launch.',
   },
@@ -405,23 +425,23 @@ export const BERTHS: readonly Berth[] = [
      * that is a fact about an 8 m basin rather than a rule imposed on it.
      */
     id: 'pontoon-north',
-    face: face(30 + GANGWAY_WIDTH, GANGWAY_FOOT_T, 46, GANGWAY_FOOT_T),
-    length: 46 - (30 + GANGWAY_WIDTH),
+    face: face(GANGWAY_S0 + GANGWAY_WIDTH, GANGWAY_FOOT_T, PONTOON_S1, GANGWAY_FOOT_T),
+    length: PONTOON_S1 - (GANGWAY_S0 + GANGWAY_WIDTH),
     // The hull lies on the UP-FRAME side of this face, in the basin — the only
     // berth here where the boat is not on the seaward side of its own quay.
     waterSide: direction(0, 1),
     bow: direction(-1, 0),
-    entry: fromJettyFrame(66, -10),
+    entry: fromJettyFrame(HEAD_S1 + 20, -10),
     edgeY: PONTOON_Y,
     freeboard: PONTOON_FREEBOARD,
     maxBeam: 3,
-    maxLength: 10,
+    maxLength: PONTOON_S1 - (GANGWAY_S0 + GANGWAY_WIDTH),
     standOff: 1.95,
     dwell: 18,
     boarding: true,
     note:
       'Inner basin, 8 m wide and closed at the shore end — enter from seaward, ' +
-      'bow in. One 8-seater, or two 4s. No room to turn inside.',
+      'bow in. One 4- or 6-seater. No room to turn inside.',
   },
   {
     /*
@@ -433,8 +453,15 @@ export const BERTHS: readonly Berth[] = [
      * means punching a gap in that rail, and nothing has asked for one.
      */
     id: 'head-north',
-    face: face(28, APRON_HALF_WIDTH, 46, APRON_HALF_WIDTH),
-    length: 18,
+    /*
+     * The whole up-frame side at t = +6, forecourt AND head, since the pier was
+     * shortened: the 12 m head alone is too short for the show yacht. Between
+     * s 10 and 13.5 the walking edge steps in to the neck's t = +3, so over
+     * that stretch the face is the line of the fenders, not of a deck edge;
+     * the hull lies at t >= 6.45 all along it either way.
+     */
+    face: face(YACHT_FACE_S0, APRON_HALF_WIDTH, HEAD_S1, APRON_HALF_WIDTH),
+    length: HEAD_S1 - YACHT_FACE_S0,
     waterSide: direction(0, 1),
     bow: direction(1, 0),
     /*
@@ -450,16 +477,16 @@ export const BERTHS: readonly Berth[] = [
      * channel's south edge is z = -145 and this sits 6.55 m down-frame of it.
      * Still 18 m off the quay face and clear of the whole structure.
      */
-    entry: fromJettyFrame(37, 24),
+    entry: fromJettyFrame((YACHT_FACE_S0 + HEAD_S1) / 2, 24),
     edgeY: DECK_Y,
     freeboard: DECK_FREEBOARD,
     maxBeam: 8,
-    maxLength: 22,
+    maxLength: HEAD_S1 - YACHT_FACE_S0,
     standOff: 4.4,
     dwell: 0,
     boarding: false,
     note:
-      'Show berth: a yacht lies alongside here under the lamps. Bollards at 6 m, ' +
+      'Show berth: a yacht lies alongside here under the lamps. Bollards at 8 m, ' +
       'fenders at deck level, 2.4 m of freeboard. MOORING ONLY — the deck edge ' +
       'is railed continuously and no passenger crosses it.',
   },
@@ -522,24 +549,24 @@ export const JETTY_RAILS: readonly (readonly [number, number, number, number])[]
   [10, DECK_HALF_WIDTH, 10, APRON_HALF_WIDTH],
   [10, -APRON_HALF_WIDTH, 10, -DECK_HALF_WIDTH],
   // Deck
-  [10, DECK_HALF_WIDTH, 28, DECK_HALF_WIDTH],
-  [10, -DECK_HALF_WIDTH, 28, -DECK_HALF_WIDTH],
+  [10, DECK_HALF_WIDTH, HEAD_S0, DECK_HALF_WIDTH],
+  [10, -DECK_HALF_WIDTH, HEAD_S0, -DECK_HALF_WIDTH],
   // Head
-  [28, DECK_HALF_WIDTH, 28, APRON_HALF_WIDTH],
-  [28, -APRON_HALF_WIDTH, 28, -DECK_HALF_WIDTH],
-  [28, APRON_HALF_WIDTH, 46, APRON_HALF_WIDTH],
-  [46, -APRON_HALF_WIDTH, 46, APRON_HALF_WIDTH],
-  [28, -APRON_HALF_WIDTH, 30, -APRON_HALF_WIDTH],
-  [30 + GANGWAY_WIDTH, -APRON_HALF_WIDTH, 46, -APRON_HALF_WIDTH],
+  [HEAD_S0, DECK_HALF_WIDTH, HEAD_S0, APRON_HALF_WIDTH],
+  [HEAD_S0, -APRON_HALF_WIDTH, HEAD_S0, -DECK_HALF_WIDTH],
+  [HEAD_S0, APRON_HALF_WIDTH, HEAD_S1, APRON_HALF_WIDTH],
+  [HEAD_S1, -APRON_HALF_WIDTH, HEAD_S1, APRON_HALF_WIDTH],
+  [HEAD_S0, -APRON_HALF_WIDTH, GANGWAY_S0, -APRON_HALF_WIDTH],
+  [GANGWAY_S0 + GANGWAY_WIDTH, -APRON_HALF_WIDTH, HEAD_S1, -APRON_HALF_WIDTH],
   // Gangway, both sides, so there is no way off it but down
-  [30, -14, 30, -APRON_HALF_WIDTH],
-  [30 + GANGWAY_WIDTH, -14, 30 + GANGWAY_WIDTH, -APRON_HALF_WIDTH],
-  // Pontoon: full perimeter less the gangway mouth at s 30..32.4
-  [PONTOON_S0, GANGWAY_FOOT_T, 30, GANGWAY_FOOT_T],
-  [30 + GANGWAY_WIDTH, GANGWAY_FOOT_T, 46, GANGWAY_FOOT_T],
-  [PONTOON_S0, GANGWAY_FOOT_T - PONTOON_WIDTH, 46, GANGWAY_FOOT_T - PONTOON_WIDTH],
+  [GANGWAY_S0, GANGWAY_FOOT_T, GANGWAY_S0, -APRON_HALF_WIDTH],
+  [GANGWAY_S0 + GANGWAY_WIDTH, GANGWAY_FOOT_T, GANGWAY_S0 + GANGWAY_WIDTH, -APRON_HALF_WIDTH],
+  // Pontoon: full perimeter less the gangway mouth
+  [PONTOON_S0, GANGWAY_FOOT_T, GANGWAY_S0, GANGWAY_FOOT_T],
+  [GANGWAY_S0 + GANGWAY_WIDTH, GANGWAY_FOOT_T, PONTOON_S1, GANGWAY_FOOT_T],
+  [PONTOON_S0, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_S1, GANGWAY_FOOT_T - PONTOON_WIDTH],
   [PONTOON_S0, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_S0, GANGWAY_FOOT_T],
-  [46, GANGWAY_FOOT_T - PONTOON_WIDTH, 46, GANGWAY_FOOT_T],
+  [PONTOON_S1, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_S1, GANGWAY_FOOT_T],
 ]
 
 /** Half-thickness of a railing, metres. Matches the bridge's. */
@@ -575,10 +602,10 @@ export const QUEUE_RAIL: readonly [number, number, number, number] = [3, 1, 7, 1
 export const JETTY_BENCHES: readonly { s: number; t: number; faceT: number }[] = [
   { s: 2.5, t: -4.6, faceT: -1 },
   { s: 7.5, t: -4.6, faceT: -1 },
-  { s: 32, t: 5, faceT: 1 },
-  { s: 42, t: 5, faceT: 1 },
-  { s: 36, t: -5, faceT: -1 },
-  { s: 43.5, t: -5, faceT: -1 },
+  { s: HEAD_S0 + 3, t: 5, faceT: 1 },
+  { s: HEAD_S1 - 3.5, t: 5, faceT: 1 },
+  { s: GANGWAY_S0 + GANGWAY_WIDTH + 2.5, t: -5, faceT: -1 },
+  { s: HEAD_S1 - 1.5, t: -5, faceT: -1 },
 ]
 
 /**
@@ -599,16 +626,14 @@ export const JETTY_PILES: readonly { x: number; z: number; r: number }[] = (() =
   for (let s = 1; s <= 9; s += 4) {
     for (const t of [-5.5, 0, 5.5]) push(s, t, 0.21)
   }
-  for (let s = 29; s <= 45; s += 4) {
+  for (let s = HEAD_S0 + 1; s <= HEAD_S1 - 0.5; s += 3.5) {
     for (const t of [-5.5, 0, 5.5]) push(s, t, 0.21)
   }
-  // Bents under the narrow deck: two legs every 4.5 m.
-  for (let s = 11.5; s <= 27; s += 4.5) {
-    for (const t of [-2.55, 2.55]) push(s, t, 0.19)
-  }
-  // The pontoon FLOATS. Its only fixed structure is two guide piles it rides
+  // One bent under the short neck, two legs.
+  for (const t of [-2.55, 2.55]) push((10 + HEAD_S0) / 2, t, 0.19)
+  // The pontoon FLOATS. Its only fixed structure is the guide piles it rides
   // up and down against, which is why the berth freeboard is constant.
-  for (const s of [PONTOON_S0 + 1, 31, 45]) {
+  for (const s of [PONTOON_S0 + 0.6, (PONTOON_S0 + PONTOON_S1) / 2, PONTOON_S1 - 0.6]) {
     push(s, GANGWAY_FOOT_T - PONTOON_WIDTH / 2, 0.24)
   }
   return out
@@ -639,16 +664,14 @@ export const JETTY_LAMPS: readonly { x: number; z: number; y: number; warm: bool
       post(s, APRON_HALF_WIDTH, DECK_Y, 3.2, true)
       post(s, -APRON_HALF_WIDTH, DECK_Y, 3.2, false)
     }
-    for (let s = 11.5; s <= 27; s += 4.5) {
-      post(s, DECK_HALF_WIDTH, DECK_Y, 3.2, true)
-      post(s, -DECK_HALF_WIDTH, DECK_Y, 3.2, false)
-    }
-    for (let s = 29.5; s <= 45.5; s += 4) {
+    post((10 + HEAD_S0) / 2, DECK_HALF_WIDTH, DECK_Y, 3.2, true)
+    post((10 + HEAD_S0) / 2, -DECK_HALF_WIDTH, DECK_Y, 3.2, false)
+    for (let s = HEAD_S0 + 1; s <= HEAD_S1 - 0.5; s += 3.5) {
       post(s, APRON_HALF_WIDTH, DECK_Y, 3.2, true)
       post(s, -APRON_HALF_WIDTH, DECK_Y, 3.2, false)
     }
     // Pontoon: knee-high, so the light lands on the water and the boats.
-    for (let s = PONTOON_S0 + 1; s <= 45; s += 3.5) {
+    for (let s = PONTOON_S0 + 1; s <= PONTOON_S1 - 0.5; s += 3) {
       post(s, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_Y, 0.9, true)
     }
     // The lit sign over the gate, and the kiosk window.
@@ -660,11 +683,13 @@ export const JETTY_LAMPS: readonly { x: number; z: number; y: number; warm: bool
 /** Mooring bollards in WORLD metres, 6 m apart down the two boarding faces. */
 export const JETTY_BOLLARDS: readonly { x: number; z: number; y: number }[] = (() => {
   const out: { x: number; z: number; y: number }[] = []
-  for (let s = PONTOON_S0 + 2; s <= 45; s += 6.5) {
+  for (const s of [PONTOON_S0 + 1.5, PONTOON_S1 - 1.5]) {
     const p = fromJettyFrame(s, GANGWAY_FOOT_T - PONTOON_WIDTH + 0.45)
     out.push({ x: p[0], z: p[1], y: PONTOON_Y })
   }
-  for (let s = 30; s <= 44; s += 7) {
+  // The show yacht's lines: one aft on the forecourt (clear of the kiosk,
+  // which ends at s = 7), one amidships, one at the head's far corner.
+  for (const s of [8.5, HEAD_S0 + 6, HEAD_S1 - 1]) {
     const p = fromJettyFrame(s, APRON_HALF_WIDTH - 0.6)
     out.push({ x: p[0], z: p[1], y: DECK_Y })
   }

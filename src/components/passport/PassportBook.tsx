@@ -1,6 +1,6 @@
 /**
  * The passport book: every stamp, collected or still to find, the explorer
- * badge and the token balance. A modal over the world; the parent owns
+ * badge. A modal over the world; the parent owns
  * open/close and the keyboard (see world/passport/bookKeys).
  */
 
@@ -8,13 +8,10 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 import {
   LANDMARKS,
-  SET_BONUS_TOKENS,
-  STAMP_TOKENS,
   STAMP_TOTAL,
   passportState,
   subscribePassport,
 } from '../../world/passport'
-import { subscribeWallet, walletState } from '../../world/tokens/wallet'
 import StampSeal, { StampGlyph } from './StampSeal'
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = {
@@ -32,21 +29,8 @@ function when(ms: number): string {
   }
 }
 
-export function TokenChip({ balance }: { balance: number }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-900/10 px-2.5 py-1 text-xs font-bold text-amber-900">
-      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="10" fill="#f2b632" stroke="#a16207" strokeWidth="1.6" />
-        <circle cx="12" cy="12" r="6" fill="none" stroke="#a16207" strokeWidth="1.2" />
-      </svg>
-      {balance} <span className="font-semibold text-amber-900/70">tokens</span>
-    </span>
-  )
-}
-
 export default function PassportBook({ onClose }: { onClose: () => void }) {
   const passport = useSyncExternalStore(subscribePassport, passportState, passportState)
-  const wallet = useSyncExternalStore(subscribeWallet, walletState, walletState)
   const closeRef = useRef<HTMLButtonElement>(null)
   const count = Object.keys(passport.stamps).length
   const complete = passport.completedAt !== null
@@ -118,11 +102,10 @@ export default function PassportBook({ onClose }: { onClose: () => void }) {
                 <p className="text-xs text-amber-950/65">
                   {complete
                     ? `Every stamp found${passport.completedAt ? ` · ${when(passport.completedAt)}` : ''}`
-                    : `Collect all ${STAMP_TOTAL} stamps for this badge and ${SET_BONUS_TOKENS} bonus tokens`}
+                    : `Collect all ${STAMP_TOTAL} stamps for this badge`}
                 </p>
               </div>
             </div>
-            <TokenChip balance={wallet.balance} />
           </div>
 
           <ul className="grid grid-cols-2 gap-x-2 gap-y-4 min-[440px]:grid-cols-3 sm:grid-cols-5">
@@ -151,7 +134,7 @@ export default function PassportBook({ onClose }: { onClose: () => void }) {
           </ul>
 
           <p className="mt-5 border-t border-amber-900/15 pt-3 text-center text-[0.72rem] text-amber-950/65">
-            Walk to a landmark to stamp it: +{STAMP_TOKENS} tokens each. Faint gold rings in the
+            Walk to a landmark to stamp it. Faint gold rings in the
             world show the ones you have not found yet.
           </p>
         </div>

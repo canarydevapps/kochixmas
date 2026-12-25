@@ -40,7 +40,9 @@ import {
   distanceToCanopy,
   distanceToFort,
   isInsidePark,
+  isPromenadeEdge,
   placePoint,
+  promenadeEdgePlanted,
 } from './site'
 
 type Vec2 = readonly [number, number]
@@ -217,6 +219,12 @@ export function parkPlanting(): ParkPlanting {
       const spread = 0.55 + rng() * 0.4
       const color = rng() > 0.5 ? PALETTE.shrubDark : PALETTE.shrubLight
       const sy = spread * (0.55 + rng() * 0.3)
+      const shade = 0.82 + rng() * 0.3
+      // The promenade side is a row of planters with wide openings: a shrub
+      // only stands behind a planter, clear of its ends by its own spread, so
+      // no opening has a bush in it. Tested AFTER the draws above so the rest
+      // of the park's planting comes out of the generator exactly as before.
+      if (isPromenadeEdge(x, z) && !promenadeEdgePlanted(z, spread * 1.15)) continue
       verge.push({
         x,
         z,
@@ -225,7 +233,7 @@ export function parkPlanting(): ParkPlanting {
         sy,
         sz: spread,
         color,
-        shade: 0.82 + rng() * 0.3,
+        shade,
       })
     }
   }

@@ -242,24 +242,21 @@ describe('stamping rule', () => {
   })
 })
 
-/* ------------------------------------------------- saving and reward --- */
+/* -------------------------------------------------- saving and badge --- */
 
-describe('saving, loading and the reward', () => {
+describe('saving, loading and the badge', () => {
   let store: typeof import('../../src/world/passport/store')
-  let wallet: typeof import('../../src/world/tokens/wallet')
   let storage: MemoryStorage
 
   beforeAll(async () => {
     storage = new MemoryStorage()
     vi.stubGlobal('localStorage', storage)
     vi.resetModules()
-    wallet = await import('../../src/world/tokens/wallet')
     store = await import('../../src/world/passport/store')
   })
 
   beforeEach(() => {
     store.resetPassportForTests()
-    wallet.resetWallet()
   })
 
   it('saves each stamp under a versioned key and reloads it', () => {
@@ -284,16 +281,14 @@ describe('saving, loading and the reward', () => {
     expect(store.parsePassport(null).stamps).toEqual({})
   })
 
-  it('pays once per stamp, never twice', () => {
-    const start = wallet.walletState().balance
-    expect(store.collectStamp('raintree')?.tokens).toBe(store.STAMP_TOKENS)
+  it('stamps once per landmark, never twice', () => {
+    expect(store.collectStamp('raintree')?.count).toBe(1)
     expect(store.collectStamp('raintree')).toBeNull()
     expect(store.collectStamp('no-such-place')).toBeNull()
-    expect(wallet.walletState().balance).toBe(start + store.STAMP_TOKENS)
+    expect(store.stampCount()).toBe(1)
   })
 
-  it('completing the set gives the badge and the bonus, exactly once', () => {
-    const start = wallet.walletState().balance
+  it('completing the set gives the badge, exactly once', () => {
     const events: { completed: boolean }[] = []
     const off = store.onStampCollected((event) => events.push(event))
     LANDMARKS.forEach((landmark, i) => store.collectStamp(landmark.id, 10_000 + i))
@@ -303,9 +298,6 @@ describe('saving, loading and the reward', () => {
     expect(events.filter((e) => e.completed)).toHaveLength(1)
     expect(events[events.length - 1].completed).toBe(true)
     expect(store.passportState().completedAt).toBe(10_000 + STAMP_TOTAL - 1)
-    expect(wallet.walletState().balance).toBe(
-      start + STAMP_TOTAL * store.STAMP_TOKENS + store.SET_BONUS_TOKENS,
-    )
 
     // Survives a reload with the badge intact.
     store.reloadPassport()

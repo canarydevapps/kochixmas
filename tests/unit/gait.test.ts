@@ -56,7 +56,22 @@ import {
   updateAnimator,
 } from '../../src/world/avatar/animations'
 import { createPose } from '../../src/world/avatar/body/pose'
-import { BODY_ACCEL, SPEED_RAMP, speedForHold, stepSpeed } from '../../src/world/avatar/speed'
+import {
+  BODY_ACCEL,
+  PLAYER_TOP_SPEED,
+  SPEED_RAMP,
+  speedForHold as playerSpeedForHold,
+  stepSpeed,
+} from '../../src/world/avatar/speed'
+
+/**
+ * The ramp's SHAPE driven across the gait's own reference gears (walk 1.4 ..
+ * sprint 5.4), which is what the boundary and pop tests here are about. The
+ * player's game speeds (PLAYER_SPEED) run past the top of the gait table, where
+ * cadence simply rises; that is covered by the stopping test below.
+ */
+const speedForHold = (held: number): number =>
+  playerSpeedForHold(held, WALK_SPEED, JOG_SPEED, SPRINT_SPEED)
 import {
   measureFlight,
   measurePinSlip,
@@ -1142,9 +1157,11 @@ describe('starting, stopping and turning', () => {
   it('takes a real distance to pull up from a sprint', () => {
     // The exponential this replaced stopped a 5.4 m/s sprint in 0.35 s and
     // 0.46 m -- inside ONE sprint stride, which no cadence and no settle can
-    // make look like a person stopping.
+    // make look like a person stopping. The limit is game-crisp now (the owner
+    // asked for fast movement) but the player's 7.5 m/s sprint still takes
+    // most of a second and a stride or so to pull up, not a frame.
     const dt = 1 / 60
-    let speed = SPRINT_SPEED
+    let speed: number = PLAYER_TOP_SPEED
     let distance = 0
     let time = 0
     while (speed > 0.02 && time < 5) {
@@ -1152,11 +1169,11 @@ describe('starting, stopping and turning', () => {
       distance += speed * dt
       time += dt
     }
-    expect(time).toBeGreaterThan(0.7)
-    expect(distance).toBeGreaterThan(1.5)
+    expect(time).toBeGreaterThan(0.5)
+    expect(distance).toBeGreaterThan(1.4)
     expect(distance).toBeLessThan(4)
-    const strides = distance / strideLengthFor(SPRINT_SPEED)
-    expect(strides).toBeGreaterThan(1.2)
+    const strides = distance / strideLengthFor(PLAYER_TOP_SPEED)
+    expect(strides).toBeGreaterThan(0.8)
     console.log(
       `sprint to a stop: ${time.toFixed(2)} s, ${distance.toFixed(2)} m, ${strides.toFixed(1)} steps`,
     )

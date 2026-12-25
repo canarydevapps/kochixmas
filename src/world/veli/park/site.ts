@@ -69,7 +69,9 @@ import {
   PARK_OUTLINE,
   RAIN_TREE_AT,
   TREE,
+  WALKWAY_ARM_SOUTH,
   isInsideOutline,
+  parkEastEdgeAt,
 } from './outline'
 import type { Gate } from './outline'
 import {
@@ -1536,8 +1538,53 @@ const OPENING_FLARE = 1.2
 /** Shorter than this and a stub of hedge is not worth planting. */
 const MIN_HEDGE_RUN = 1.5
 
+/**
+ * THE PROMENADE SIDE IS OPEN ALMOST EVERYWHERE.
+ *
+ * The walkway arm's long east edge faces the promenade, and the owner asked
+ * for the park to be enterable from the walking area "from everywhere … not
+ * small entry exits". So along that edge the hedge is not a run with three
+ * doorways in it any more but a row of short clipped planters: `planter`
+ * metres of box, then `pitch - planter` metres open, all the way down. The
+ * boundary still reads as a boundary from the water; a body walking down the
+ * promenade is never more than a few steps from a way in.
+ *
+ * Laid off survey z rather than arc length: the edge runs within a few
+ * degrees of north-south, so z is its arc length to within 1 %, and a pattern
+ * keyed on z is the same pattern whichever bends the outline is drawn with.
+ */
+export const PROMENADE_EDGE = {
+  /** Length of each hedge planter along the edge, metres. */
+  planter: 3,
+  /** One planter plus one opening, metres. 6 m open, 4.5 m of it clear to a body. */
+  pitch: 9,
+  /** A boundary point this close inside the walkway-side edge counts as on it. */
+  band: 4,
+} as const
+
+/** Is this boundary point on the walkway arm's promenade-facing edge? */
+export function isPromenadeEdge(x: number, z: number): boolean {
+  return (
+    z > CANAL_EDGE_Z + 3 &&
+    z < WALKWAY_ARM_SOUTH + 1 &&
+    x > parkEastEdgeAt(z) - PROMENADE_EDGE.band
+  )
+}
+
+/**
+ * Is the promenade edge PLANTED at this z, at least `margin` metres inside a
+ * planter's ends? Only meaningful where `isPromenadeEdge` holds.
+ */
+export function promenadeEdgePlanted(z: number, margin = 0): boolean {
+  const { planter, pitch } = PROMENADE_EDGE
+  const m = (((z - CANAL_EDGE_Z) % pitch) + pitch) % pitch
+  return m >= margin && m <= planter - margin
+}
+
 /** Is the boundary OPEN here — an entrance, or a path arriving at the edge? */
 export function isHedgeOpening(x: number, z: number): boolean {
+  // The promenade side first: open everywhere between its planters.
+  if (isPromenadeEdge(x, z) && !promenadeEdgePlanted(z)) return true
   /*
    * THE THREE GATES OF THE L COME FIRST, and they are the reason this function
    * is the only place the question is asked. The renderer plants from

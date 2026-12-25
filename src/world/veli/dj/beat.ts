@@ -1,6 +1,9 @@
 import { useMemo } from 'react'
 import { createRng } from '../../layout'
 import { safeFlashesPerBeat } from '../../flashSafety'
+import { serverNow } from '../../../net/serverClock'
+import { readSongPulse } from './djPulse'
+import { setPositionAt, type SectionKind } from './djSet'
 
 /**
  * The local BPM clock for the Veli Ground DJ setup.
@@ -86,6 +89,25 @@ export type BeatState = {
   build: boolean
   /** Square wave for strobes. Always false unless `drop` or `build`. */
   strobe: boolean
+  /**
+   * The set's section (djSet.ts) while the clock follows the shared set;
+   * 'song' while a playlist song pins the tempo, 'free' with no timeline.
+   */
+  section: SectionKind | 'song' | 'free'
+  /** Which of the set's tracks is playing, -1 when not following the set. */
+  trackIndex: number
+  /** 1 on the downbeat a drop lands, fading over two bars: CO2, confetti, cheers. */
+  dropImpact: number
+}
+
+export type BeatClockOptions = {
+  /**
+   * World-clock milliseconds (`serverNow`). With it, the clock follows the
+   * shared DJ set (djSet.ts): tempo, sections, builds and drops all come from
+   * the world clock, so every visitor is on the same beat and the same drop.
+   * Without it (tests, the old behaviour), the clock free-runs from page load.
+   */
+  timeline?: () => number
 }
 
 export type BeatClock = {
@@ -103,6 +125,18 @@ export type BeatClock = {
    * which we do not want.
    */
   advance(elapsedTime: number, phase: number): BeatState
+  /**
+   * Pin the tempo to a playing track's BPM (from `public/media/dj/playlist.json`),
+   * or `null` to go back to the evening's own curve (`bpmForPhase`).
+   */
+  setTempo(bpm: number | null): void
+  /**
+   * Pull the grid onto a track's own position, in beats (audio time x bpm / 60).
+   * Small errors are slewed out over a few frames; more than two beats out
+   * (a seek, a new track) snaps. Lights, screens and the crowd follow for free
+   * because they all read this one clock.
+   */
+  follow(beats: number): void
 }
 
 /**
@@ -114,7 +148,8 @@ export type BeatClock = {
  */
 const DROP_PATTERN_LENGTH = 64
 
-export function createBeatClock(seed: number): BeatClock {
+export function createBeatClock(seed: number, options: BeatClockOptions = {}): BeatClock {
+  const timeline = options.timeline ?? null
   const rng = createRng(seed)
   const dropRolls = Array.from({ length: DROP_PATTERN_LENGTH }, () => rng())
 
@@ -136,10 +171,16 @@ export function createBeatClock(seed: number): BeatClock {
     drop: false,
     build: false,
     strobe: false,
+    section: 'free',
+    trackIndex: -1,
+    dropImpact: 0,
   }
 
   let lastElapsed = -1
   let beats = 0
+  let tempo: number | null = null
+  /** Outstanding correction from `follow`, applied gradually by `advance`. */
+  let correction = 0
 
   const isDropPhrase = (phraseIndex: number, energy: number): boolean => {
     if (phraseIndex < 0) return false
@@ -156,6 +197,19 @@ export function createBeatClock(seed: number): BeatClock {
 
   return {
     state,
+    setTempo(bpm: number | null): void {
+      tempo = bpm !== null && Number.isFinite(bpm) && bpm >= 40 && bpm <= 240 ? bpm : null
+    },
+    follow(target: number): void {
+      if (!Number.isFinite(target)) return
+      const error = target - beats
+      if (Math.abs(error) > 2) {
+        beats = target
+        correction = 0
+      } else {
+        correction = error
+      }
+    },
     advance(elapsedTime: number, phase: number): BeatState {
       if (elapsedTime === lastElapsed) return state
 
@@ -167,9 +221,29 @@ export function createBeatClock(seed: number): BeatClock {
       // fire a burst of downbeats on the frame it comes back.
       const delta = rawDelta > 0.05 ? 0.05 : rawDelta < 0 ? 0 : rawDelta
 
-      const bpm = bpmForPhase(phase)
+      // THE SHARED SET. Follow the world clock's position in the DJ set:
+      // integrate at the set's tempo, then pull the residual in (a sync nudge
+      // is slewed out over a few frames; a seek or a new cycle snaps).
+      const pos = tempo === null && timeline ? setPositionAt(timeline()) : null
+      const bpm = pos ? pos.bpm : (tempo ?? bpmForPhase(phase))
       const previousBeatIndex = Math.floor(beats)
       beats += (delta * bpm) / 60
+      if (pos) {
+        const error = pos.beats - beats
+        if (Math.abs(error) > 2) {
+          beats = pos.beats
+          correction = 0
+        } else {
+          correction = error
+        }
+      }
+      if (correction !== 0) {
+        // Slew a quarter of the error per 1/60 s: gone in a few frames, never a jump.
+        const take = correction * Math.min(1, delta * 15)
+        beats += take
+        correction -= take
+        if (Math.abs(correction) < 1e-4) correction = 0
+      }
 
       const beatIndex = Math.floor(beats)
       const beatPhase = beats - beatIndex
@@ -181,14 +255,22 @@ export function createBeatClock(seed: number): BeatClock {
 
       // Evening progress is most of the energy; the phrase adds the rest, so a
       // quiet 21:00 phrase still breathes and a 23:00 one is relentless.
-      const energy = clamp01(0.12 + 0.88 * smoothstep01(phase))
+      // Following the set, the music's own section sets the energy, with the
+      // evening adding the last fifth: the stage is a show all day long.
+      const energy = pos
+        ? clamp01(pos.energy * (0.82 + 0.18 * smoothstep01(phase)))
+        : clamp01(0.12 + 0.88 * smoothstep01(phase))
 
-      const drop = isDropPhrase(phraseIndex, energy)
+      const drop = pos ? pos.drop : isDropPhrase(phraseIndex, energy)
       // The two bars before a drop are the build. Look ahead one phrase.
-      const build =
-        !drop &&
-        beatsIntoPhrase >= BEATS_PER_PHRASE - 2 * BEATS_PER_BAR &&
-        isDropPhrase(phraseIndex + 1, energy)
+      const build = pos
+        ? pos.build
+        : !drop &&
+          beatsIntoPhrase >= BEATS_PER_PHRASE - 2 * BEATS_PER_BAR &&
+          isDropPhrase(phraseIndex + 1, energy)
+      state.section = pos ? pos.section : tempo !== null ? 'song' : 'free'
+      state.trackIndex = pos ? pos.trackIndex : -1
+      state.dropImpact = pos ? pos.dropImpact : 0
 
       state.beats = beats
       state.bpm = bpm
@@ -216,7 +298,21 @@ export function createBeatClock(seed: number): BeatClock {
       // A drop asks for two flashes a beat and a build for four, but never more
       // than three a second (WCAG 2.3.1, see flashSafety) and none with reduced
       // motion. `strobeRate` counts on+off halves, so two per flash.
-      const flashesPerBeat = drop || build ? safeFlashesPerBeat(build ? 4 : 2, bpm) : 0
+      // A playlist song is playing: its own measured kick and loudness win
+      // over the grid, so a song with no `bpm` still drives the show.
+      const song = readSongPulse(typeof performance !== 'undefined' ? performance.now() : Date.now())
+      if (song) {
+        state.punch = Math.max(song.punch, tempo !== null ? state.punch * 0.5 : 0)
+        state.energy = clamp01(0.45 + 0.55 * song.level)
+        if (tempo === null) {
+          state.drop = song.level > 0.72
+          state.build = false
+          state.dropImpact = 0
+        }
+        state.section = 'song'
+        state.trackIndex = -1
+      }
+      const flashesPerBeat = state.drop || state.build ? safeFlashesPerBeat(state.build ? 4 : 2, bpm) : 0
       const strobeRate = flashesPerBeat * 2
       state.strobe = strobeRate > 0 && Math.floor(beats * strobeRate) % 2 === 0
 
@@ -251,5 +347,6 @@ export function createBeatClock(seed: number): BeatClock {
  * its own, which is what keeps the component usable on its own.
  */
 export function useDjBeatClock(seed: number = DJ_SEED): BeatClock {
-  return useMemo(() => createBeatClock(seed), [seed])
+  // On the WORLD clock: everyone in the room is on the same beat and drop.
+  return useMemo(() => createBeatClock(seed, { timeline: serverNow }), [seed])
 }

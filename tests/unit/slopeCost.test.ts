@@ -4,6 +4,7 @@ import {
   GRADE_SMOOTHING,
   JOG_SPEED,
   LEAN_BLEND_GRADE,
+  PLAYER_SPEED,
   SLOPE_LEAN,
   SPEED_RAMP,
   SPRINT_SPEED,
@@ -200,7 +201,10 @@ describe('surface cost', () => {
       bridge: SOULE_GOLDMAN.blacktop,
       wood: SOULE_GOLDMAN.blacktop,
       matting: SOULE_GOLDMAN.blacktop,
-      grass: SOULE_GOLDMAN.dirtRoad,
+      // THE ONE DELIBERATE DEPARTURE: the owner asked for the maidan's 9 %
+      // drag to go ("increase the speed more more more"). 1.02 keeps grass a
+      // shade softer than paving, so the ordering below still holds.
+      grass: 1.02,
       pontoon: SOULE_GOLDMAN.dirtRoad,
       sand: SOULE_GOLDMAN.heavyBrush,
     }
@@ -398,7 +402,9 @@ function traverse(options: {
   while (distance < options.metres && seconds < 600) {
     const gain = live ? holdGain(grade, surfaceFactor) : 1
     held += dt * (options.running ? SPEED_RAMP.runMultiplier : 1) * gain
-    const base = speedForHold(held, WALK_SPEED, JOG_SPEED, SPRINT_SPEED)
+    // The controller's own ramp: cruise with no run key, sprint with it.
+    const top = options.running ? PLAYER_SPEED.sprint : PLAYER_SPEED.cruise
+    const base = speedForHold(held, PLAYER_SPEED.walk, PLAYER_SPEED.jog, top)
     const target = base * (live ? terrainPace(grade, surfaceFactor) : 1)
     speed = stepSpeed(speed, target, dt)
     distance += speed * dt
@@ -412,9 +418,10 @@ describe('walking the real gangway', () => {
     const flat = traverse({ metres: GANGWAY.run })
     const up = traverse({ metres: GANGWAY.run, grade: GANGWAY.grade })
     const down = traverse({ metres: GANGWAY.run, grade: -GANGWAY.grade })
-    // 8 m of ramp: 3.58 s on the level, 6.89 s up, 4.89 s down.
-    expect(flat.seconds).toBeGreaterThan(3.4)
-    expect(flat.seconds).toBeLessThan(3.8)
+    // 8 m of ramp at the player's arcade ramp: about 1.3 s on the level (it
+    // was 3.58 s at the original walking pace), and still nearly twice that up.
+    expect(flat.seconds).toBeGreaterThan(1.0)
+    expect(flat.seconds).toBeLessThan(1.6)
     expect(up.seconds / flat.seconds).toBeGreaterThan(1.8)
     // Down is slower than the level too, at eleven degrees -- that is the brake,
     // and it is the model's doing rather than a second rule.
@@ -425,30 +432,30 @@ describe('walking the real gangway', () => {
   it('will not let you sprint up it', () => {
     const flat = traverse({ metres: 60, running: true })
     const up = traverse({ metres: 60, grade: GANGWAY.grade, running: true })
-    expect(flat.topSpeed).toBeCloseTo(SPRINT_SPEED, 6)
+    expect(flat.topSpeed).toBeCloseTo(PLAYER_SPEED.sprint, 6)
     // Flat out up an eleven-degree ramp is a shade over half a sprint, and the
     // body is not running a sprint cycle while it does it.
-    expect(up.topSpeed).toBeLessThan(JOG_SPEED)
-    expect(up.topSpeed).toBeGreaterThan(WALK_SPEED)
+    expect(up.topSpeed).toBeLessThan(PLAYER_SPEED.cruise)
+    expect(up.topSpeed).toBeGreaterThan(PLAYER_SPEED.walk)
     expect(up.topSpeed / flat.topSpeed).toBeCloseTo(slopeSpeedFactor(GANGWAY.grade), 3)
   })
 
   it('makes the wind-up itself take longer on a hill', () => {
     /*
      * ITEM 4. If the ramp ignored the grade you would arrive at sprint STAGE
-     * after the same 1.93 s of shift-held input on the gangway as on the maidan
+     * after the same 0.5 s of shift-held input on the gangway as on the maidan
      * and merely be divided down afterwards, which reads as the game holding
-     * you back. Scaling the accrual means you do not get there: 3.8 s, and on
-     * sand 2.89 s.
+     * you back. Scaling the accrual means you do not get there: ~1 s, and on
+     * sand 0.75 s.
      */
     const toStage = (grade: number, surfaceFactor: number) =>
       SPEED_RAMP.sprintAt / (SPEED_RAMP.runMultiplier * holdGain(grade, surfaceFactor))
     const flat = toStage(0, 1)
     const up = toStage(GANGWAY.grade, 1)
     const sand = toStage(0, surfaceSpeedFactor('sand'))
-    expect(flat).toBeCloseTo(1.929, 2)
+    expect(flat).toBeCloseTo(0.5, 2)
     expect(up / flat).toBeCloseTo(1 / slopeSpeedFactor(GANGWAY.grade), 6)
-    expect(up).toBeGreaterThan(3.5)
+    expect(up).toBeGreaterThan(0.9)
     expect(sand).toBeGreaterThan(flat * 1.4)
     // And a gentle descent lets you fall into it slightly sooner, as it should.
     expect(toStage(TOBLER.peakGrade, 1)).toBeLessThan(flat)
@@ -482,7 +489,7 @@ describe('negative control: the terrain layer cannot be silently disabled', () =
     expect(terrainPace(GANGWAY.grade, 1)).toBeLessThan(0.6)
     expect(terrainPace(-GANGWAY.grade, 1)).toBeLessThan(0.75)
     expect(surfaceSpeedFactor('sand')).toBeLessThan(0.7)
-    expect(surfaceSpeedFactor('grass')).toBeLessThan(0.95)
+    expect(surfaceSpeedFactor('grass')).toBeLessThan(1)
     // Grass is 151,424 m2 of the site. If its factor ever becomes 1 the layer is
     // doing nothing anywhere the player normally stands.
     expect(surfaceSpeedFactor('grass')).not.toBe(1)

@@ -1,6 +1,6 @@
 /**
- * Kerala food at the stalls: menus per trade, paying with tokens, how long an
- * item lasts, and what may cross the wire about it.
+ * Kerala food at the stalls: menus per trade, all free, how long an item lasts
+ * (7-9 s), and what may cross the wire about it.
  */
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FOOD_IDS, asFoodId, decodeServerMessage, encodeFood } from '../../src/net/protocol'
@@ -10,15 +10,15 @@ import {
   sanitizeFood,
 } from '../../server/protocol.mjs'
 import { handleFood, FOOD_CHANGES_PER_MINUTE } from '../../server/food.mjs'
-import { FOOD, HOLD_SECONDS, STALL_MENUS, menuFor, promptLabel } from '../../src/world/food/menu'
+import { FOOD, MAX_HOLD_SECONDS, STALL_MENUS, holdSeconds, menuFor, promptLabel } from '../../src/world/food/menu'
 import {
   biteAmount,
   bitesTaken,
-  buyFood,
   finishFood,
   heldFood,
   resetHeld,
   secondsLeft,
+  takeFood,
   tickHeld,
 } from '../../src/world/food/held'
 import {
@@ -31,13 +31,11 @@ import {
 import { foodSpots } from '../../src/world/food/stallSpots'
 import { stallSites } from '../../src/world/shops/stallLayout'
 import { veliToWorld } from '../../src/world/veli/frame'
-import { resetWallet, walletState, spendTokens } from '../../src/world/tokens/wallet'
 import { GRIP, buildFoodGeometry } from '../../src/world/food/models'
 
 beforeEach(() => {
   resetHeld()
   resetFoodNet()
-  resetWallet()
 })
 
 describe('menus', () => {
@@ -51,19 +49,25 @@ describe('menus', () => {
     for (const kind of ['balloons', 'toys', 'santa-caps'] as const) expect(menuFor(kind)).toBeNull()
   })
 
-  it('lists every item on some menu, priced in whole tokens', () => {
+  it('lists every item on some menu, free, lasting 7-9 seconds', () => {
     const onMenu = new Set(Object.values(STALL_MENUS).flatMap((menu) => menu?.items ?? []))
     for (const id of FOOD_IDS) {
       expect(onMenu.has(id)).toBe(true)
       expect(FOOD[id].id).toBe(id)
-      expect(Number.isInteger(FOOD[id].price) && FOOD[id].price > 0).toBe(true)
+      expect('price' in FOOD[id]).toBe(false)
+      expect(FOOD[id].seconds).toBeGreaterThanOrEqual(7)
+      expect(FOOD[id].seconds).toBeLessThanOrEqual(9)
       expect(GRIP[id]).toBeGreaterThan(0)
     }
+    expect(FOOD.chai.seconds).toBe(7)
+    expect(FOOD.cottoncandy.seconds).toBe(7)
+    expect(MAX_HOLD_SECONDS).toBe(9)
   })
 
-  it('words the prompt plainly', () => {
-    expect(promptLabel(menuFor('tea')!)).toBe('Buy chai and snacks (from 3 tokens)')
-    expect(promptLabel(menuFor('corn')!)).toBe('Buy roast corn (3 tokens)')
+  it('words the prompt plainly, with no price', () => {
+    expect(promptLabel(menuFor('tea')!)).toBe('Get chai and snacks')
+    expect(promptLabel(menuFor('corn')!)).toBe('Get roast corn')
+    for (const menu of Object.values(STALL_MENUS)) expect(promptLabel(menu!)).not.toMatch(/token|coin|₹|\d/)
   })
 
   it('puts one spot on the counter of every food stall, in world metres', () => {
@@ -89,43 +93,42 @@ describe('menus', () => {
   })
 })
 
-describe('buying and holding', () => {
-  it('spends the price and puts the item in hand', () => {
-    const before = walletState().balance
-    expect(buyFood('chai', 1000)).toBe('bought')
-    expect(walletState().balance).toBe(before - FOOD.chai.price)
+describe('taking and holding', () => {
+  it('is free and puts the item in hand', () => {
+    takeFood('chai', 1000)
     expect(heldFood().item).toBe('chai')
   })
 
-  it('refuses when the wallet is short, changing nothing', () => {
-    spendTokens(walletState().balance - 2)
-    expect(buyFood('biryani', 0)).toBe('short')
-    expect(walletState().balance).toBe(2)
+  it('finishes after its own seconds, or on Finish', () => {
+    takeFood('cottoncandy', 0)
+    expect(holdSeconds('cottoncandy')).toBe(7)
+    expect(secondsLeft(1000)).toBe(6)
+    expect(tickHeld(6900)).toBe(false)
+    expect(tickHeld(7000)).toBe(true)
     expect(heldFood().item).toBeNull()
-  })
-
-  it('finishes after HOLD_SECONDS, or on Finish', () => {
-    buyFood('kulfi', 0)
-    expect(secondsLeft(1000)).toBe(HOLD_SECONDS - 1)
-    expect(tickHeld((HOLD_SECONDS - 0.1) * 1000)).toBe(false)
-    expect(tickHeld(HOLD_SECONDS * 1000)).toBe(true)
-    expect(heldFood().item).toBeNull()
-    buyFood('corn', 0)
+    takeFood('biryani', 0)
+    expect(secondsLeft(0)).toBe(9)
+    expect(tickHeld(8999)).toBe(false)
+    expect(tickHeld(9000)).toBe(true)
+    takeFood('corn', 0)
     finishFood()
     expect(heldFood().item).toBeNull()
   })
 
-  it('buying again replaces what is in hand', () => {
-    buyFood('chai', 0)
-    buyFood('pazham-pori', 5000)
+  it('taking again replaces what is in hand', () => {
+    takeFood('chai', 0)
+    takeFood('pazham-pori', 5000)
     expect(heldFood()).toEqual({ item: 'pazham-pori', startedAt: 5000 })
   })
 
-  it('takes a sip every few seconds, not continuously', () => {
+  it('takes a quick sip or bite every couple of seconds, not continuously', () => {
     expect(biteAmount(0)).toBe(0)
-    expect(biteAmount(2.55)).toBeGreaterThan(0.9)
-    expect(biteAmount(5)).toBe(0)
-    expect(bitesTaken(HOLD_SECONDS)).toBeGreaterThanOrEqual(5)
+    expect(biteAmount(0.95)).toBeGreaterThan(0.9)
+    expect(biteAmount(1.6)).toBe(0)
+    // Four bites in a seven-second snack, the last one done before it is gone.
+    expect(bitesTaken('cottoncandy', 7)).toBe(4)
+    expect(biteAmount(6.99)).toBe(0)
+    expect(bitesTaken('biryani', 9)).toBeGreaterThanOrEqual(5)
   })
 })
 
@@ -155,7 +158,7 @@ describe('the wire', () => {
     expect(handleFood(room, me, { t: 'fd', h: 'chai' }, 10)).toBe(true)
     expect(sent).toEqual(['{"t":"fd","i":"a1","h":"chai"}'])
     expect(foodField(me, 1000)).toEqual({ fd: 'chai' })
-    expect(foodField(me, 60_000)).toEqual({})
+    expect(foodField(me, 13_000)).toEqual({})
     expect(handleFood(room, me, { t: 'fd', h: 'drop table' }, 20)).toBe(false)
     expect(handleFood(room, me, { t: 'fd' }, 30)).toBe(true)
     expect(sent[1]).toBe('{"t":"fd","i":"a1"}')
@@ -189,7 +192,7 @@ describe('the wire', () => {
     foodFromRoom({ kind: 'food', id: 'x', item: null }, socket)
     expect(remoteFood('x')).toBeNull()
     foodFromRoom({ kind: 'food', id: 'y', item: 'biryani' }, socket)
-    expect(remoteFood('y', performance.now() + 60_000)).toBeNull()
+    expect(remoteFood('y', performance.now() + 13_000)).toBeNull()
     foodFromRoom({ kind: 'food', id: 'z', item: 'chai' }, socket)
     foodRoomGone()
     expect(remoteFood('z')).toBeNull()

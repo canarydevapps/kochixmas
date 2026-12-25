@@ -291,6 +291,14 @@ async function partA(): Promise<void> {
       () => meshOf(createWaterMaterial({ reflectorCapacity: capacity }), new PlaneGeometry(80, 80)),
     )
   }
+  // The see-through patch over the fish pen and the silt floor under it are
+  // their own programs (Backwaters builds both).
+  await run('water (see-through window)', 'src/world/marine/water/waterSurface.ts', 'factory', () =>
+    meshOf(createWaterMaterial({ reflectorCapacity: 24, seeThrough: 0.42 }), new PlaneGeometry(80, 80)),
+  )
+  await run('water (horizon floor)', 'src/world/marine/water/waterSurface.ts', 'factory', () =>
+    meshOf(createWaterMaterial({ reflectorCapacity: 0, chop: false, floor: true }), new PlaneGeometry(80, 80)),
+  )
 
   await run('shop sign atlas', 'src/world/shops/signAtlas.ts', 'factory', () => {
     const atlas = buildSignAtlas([

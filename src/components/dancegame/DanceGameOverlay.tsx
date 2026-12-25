@@ -363,7 +363,7 @@ function resultLine(r: RoundResults): string {
           : r.duel.outcome === 'draw'
             ? 'A draw. '
             : ''
-  return `${duel}Score ${nf.format(r.score)}. ${r.tokens} tokens.${r.newBest ? ' New best.' : ''}`
+  return `${duel}Score ${nf.format(r.score)}.${r.newBest ? ' New best.' : ''}`
 }
 
 const panelClass =
@@ -464,9 +464,6 @@ function Results({ snap }: { snap: DanceSnapshot }) {
       )}
       <p className="mt-1 text-xs text-white/70">
         Perfect {r.perfect} · Good {r.good} · Miss {r.miss} · Longest run {r.maxCombo} · {r.accuracy}%
-      </p>
-      <p className="mt-1 text-xs font-semibold text-amber-100">
-        {r.tokens > 0 ? `+${r.tokens} tokens` : 'No tokens this time'}
       </p>
       {snap.notice !== null && <p className="mt-1 text-xs text-amber-100">{snap.notice}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-2">

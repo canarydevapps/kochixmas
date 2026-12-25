@@ -21,7 +21,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties }
 
 import { starCompass } from '../../world/starhunt/compass'
 import { distanceWord, type DistanceWord } from '../../world/starhunt/rules'
-import { FINDER_BONUS_TOKENS, HINT_UNLOCK, STAR_TOKENS, STAR_TOTAL } from '../../world/starhunt/spots'
+import { HINT_UNLOCK, STAR_TOTAL } from '../../world/starhunt/spots'
 import {
   onStarFound,
   setStarPlayer,
@@ -77,8 +77,8 @@ export default function StarHuntHud({
     () =>
       onStarFound((event: StarEvent) => {
         const text = event.finder
-          ? `Star Finder! All ${event.total} stars found · +${event.tokens} tokens`
-          : `Star ${event.count} of ${event.total} · +${event.tokens} tokens`
+          ? `Star Finder! All ${event.total} stars found`
+          : `Star ${event.count} of ${event.total}`
         setToast({ key: Date.now(), text, finder: event.finder })
         setBump((b) => b + 1)
         window.clearTimeout(toastTimer.current)
@@ -209,7 +209,7 @@ export default function StarHuntHud({
             <p className="pointer-events-auto max-w-[16rem] rounded-xl border border-white/12 bg-slate-950/80 px-3 py-2 text-[0.74rem] leading-snug text-white/85 shadow-sm backdrop-blur-md">
               {complete
                 ? `You found all ${STAR_TOTAL} golden stars. Star Finder badge earned!`
-                : `${STAR_TOTAL} golden stars are hidden round the festival. Walk into one to collect it: +${STAR_TOKENS} tokens each, +${FINDER_BONUS_TOKENS} more for all ${STAR_TOTAL}.`}
+                : `${STAR_TOTAL} golden stars are hidden round the festival. Walk into one to collect it.`}
               {!complete && count < HINT_UNLOCK && (
                 <span className="mt-1 block text-white/55">Find {HINT_UNLOCK} to unlock a hint.</span>
               )}

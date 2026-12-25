@@ -13,6 +13,7 @@ import {
   saveProfile,
   type PlayerProfile,
 } from '../player/profile'
+import { useLoadProgress } from '../world/loading/progress'
 import AvatarPicker from './AvatarPicker'
 import { PersonPortrait } from './AvatarPreview'
 
@@ -47,6 +48,12 @@ type EntryPanelProps = {
   onEnter: (profile: PlayerProfile) => void
   onLeave: () => void
   inWorld: boolean
+  /**
+   * Enter was pressed but the world is still loading. The card says it will go
+   * in when the world is ready (with the % loaded), and offers Cancel,
+   * which calls `onLeave`.
+   */
+  waiting?: boolean
   /**
    * Icon buttons shown in the in-world chip, before Leave (sound, photo).
    * One anchored cluster per corner instead of a stack of separate controls.
@@ -85,7 +92,7 @@ function PencilIcon() {
   )
 }
 
-export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: EntryPanelProps) {
+export default function EntryPanel({ onEnter, onLeave, inWorld, waiting = false, actions }: EntryPanelProps) {
   // Lazy initialiser: one read of localStorage for the life of the panel, and
   // it happens before first paint so there is never a flash of the empty form.
   const [profile, setProfile] = useState<PlayerProfile | null>(loadProfile)
@@ -114,7 +121,6 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
     if (view === 'editName') nameInput.current?.select()
   }, [view])
 
-  const preset = avatarPresetOrDefault(avatarId)
   const nameOk = isValidName(draftName)
 
   /** Persist then hand up. Both callers want exactly this, in this order. */
@@ -140,7 +146,11 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
         className={`${PANEL} flex items-center gap-2 py-1.5 pr-1.5 pl-2.5 text-xs`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <PersonPortrait preset={preset} className="h-6 w-6" />
+          {/* The SAVED person: `avatarId` is the picker's draft. */}
+          <PersonPortrait
+            preset={avatarPresetOrDefault(profile?.avatarId ?? avatarId)}
+            className="h-6 w-6"
+          />
           {/*
             Short on a phone on purpose: this chip and the clock pill opposite
             have to share 320px between them, and a name is the only part of
@@ -297,7 +307,8 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
       className={`${PANEL} flex w-[15.5rem] max-w-full flex-col p-3 sm:w-60`}
     >
       <div className="flex items-center gap-2.5">
-        <PersonPortrait preset={preset} className="h-12 w-12" />
+        {/* The saved person, not the picker's draft `avatarId`. */}
+        <PersonPortrait preset={avatarPresetOrDefault(profile.avatarId)} className="h-12 w-12" />
 
         {editing ? (
           <input
@@ -354,29 +365,63 @@ export default function EntryPanel({ onEnter, onLeave, inWorld, actions }: Entry
       </div>
 
       {/* The one click that is the whole point of this panel. */}
-      <button
-        type="button"
-        onClick={() => commitAndEnter(editing ? draftName : profile.name, profile.avatarId)}
-        disabled={editing && !nameOk}
-        className={`${PRIMARY} mt-3 w-full`}
-      >
-        <span className="block truncate">
-          Enter as {editing ? normalizeName(draftName) || profile.name : profile.name}
-        </span>
-      </button>
+      {waiting ? (
+        <WaitingToEnter name={profile.name} />
+      ) : (
+        <button
+          type="button"
+          onClick={() => commitAndEnter(editing ? draftName : profile.name, profile.avatarId)}
+          disabled={editing && !nameOk}
+          className={`${PRIMARY} mt-3 w-full`}
+        >
+          <span className="block truncate">
+            Enter as {editing ? normalizeName(draftName) || profile.name : profile.name}
+          </span>
+        </button>
+      )}
 
-      <button
-        type="button"
-        onClick={() => {
-          setDraftName(profile.name)
-          setAvatarId(profile.avatarId)
-          setShowNameError(false)
-          setView('setup')
-        }}
-        className={`${QUIET_LINK} mt-2 self-center`}
-      >
-        Change your look
-      </button>
+      {waiting ? (
+        <button type="button" onClick={onLeave} className={`${QUIET_LINK} mt-2 self-center`}>
+          Cancel
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setDraftName(profile.name)
+            setAvatarId(profile.avatarId)
+            setShowNameError(false)
+            setView('setup')
+          }}
+          className={`${QUIET_LINK} mt-2 self-center`}
+        >
+          Change your look
+        </button>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Enter was pressed while the world is still loading. Not a disabled button
+ * and not a silent wait: it says what will happen, and how far the load is.
+ * Its own component so only it re-renders with the progress (5 Hz at most).
+ */
+function WaitingToEnter({ name }: { name: string }) {
+  const { percent, ready } = useLoadProgress()
+  return (
+    <div className="mt-3 flex min-h-9 w-full cursor-wait flex-col items-center justify-center gap-0.5 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-semibold text-slate-900 pointer-coarse:min-h-11 pointer-coarse:text-sm">
+      <span role="status" className="flex max-w-full items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 motion-safe:animate-pulse"
+        />
+        <span className="truncate">Entering as {name}…</span>
+      </span>
+      <span className="text-[0.62rem] font-normal text-slate-700 tabular-nums">
+        {ready ? 'now' : 'when the world is ready'}
+        {!ready && <span aria-hidden="true"> · {percent}</span>}
+      </span>
     </div>
   )
 }

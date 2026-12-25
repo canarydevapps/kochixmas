@@ -16,7 +16,7 @@
  *      grade under your feet and the surface they are on. This is the layer
  *      that makes a hill cost something rather than merely exist.
  *   3. THE RATE LIMIT (`stepSpeed`). What a body can do about a change of
- *      target: 4.5 m/s^2 pushing off, 6 braking.
+ *      target: 30 m/s^2 pushing off, 36 braking (see `BODY_ACCEL`).
  *
  * GRAVITY IS NOT IN THIS FILE and that is not an omission. `physics/gravity.ts`
  * owns the one `GRAVITY`; this file needs no copy of it because g divides
@@ -44,21 +44,59 @@ export { JOG_SPEED, SPRINT_SPEED, WALK_SPEED }
 export type { Surface }
 
 /**
+ * What the PLAYER moves at, m/s. Game speeds, not the biomechanical reference
+ * gaits in `body/gait.ts` (WALK_SPEED 1.4 / JOG_SPEED 3.2 / SPRINT_SPEED 5.4),
+ * which stay where they are because the procedural gait, the footstep audio
+ * and Tobler's cross-check below are all measured against them.
+ *
+ * The site is ~1.7 km across and the owner asked, twice, for much more speed
+ * ("increase the speed more more more"). History: 1.4 -> 5.4 over 5.4 s
+ * originally; then 2.0 / 4.2 / 5.6 / 7.5; now:
+ *
+ *   walk    3.0    the first tenth of a second, and a light touch on the stick
+ *   jog     6.0    0.45 s into holding a direction
+ *   cruise  8.5    holding a direction, no run key — reached in ~1 s
+ *   sprint  13.5   holding Shift / pad A / the stick at its edge — ~0.5 s
+ *
+ * These are arcade speeds (13.5 m/s is above a world-record sprint), on
+ * purpose: the owner wants to cross the maidan, not hike it. Water is the
+ * exception and stays slow — see `PLAYER_WADE_SPEED`.
+ */
+export const PLAYER_SPEED = {
+  walk: 3.0,
+  jog: 6.0,
+  cruise: 8.5,
+  sprint: 13.5,
+} as const
+
+/** The fastest the player is ever asked to go on the level: the camera's
+ *  framing, the turn spring and anything normalising "how fast" read this. */
+export const PLAYER_TOP_SPEED = PLAYER_SPEED.sprint
+
+/**
+ * Ceiling on ground speed while WADING (feet on a floor under the water,
+ * `playerNav`'s beach shallows). Wading is slow whatever the run key says:
+ * an absolute cap rather than a percentage, because 60 % of a 13.5 m/s sprint
+ * is still a speedboat.
+ */
+export const PLAYER_WADE_SPEED = 2.2
+
+/**
  * How long you have to keep moving before each stage arrives, in seconds.
- * Holding a direction should feel like a body getting going: a step or two at
- * a walk, then lengthening into a jog, then running, then flat out. A constant
- * speed from the first frame is the thing that makes a world feel like a
- * diagram rather than a place.
+ * Holding a direction is a body getting going — a step at a walk, then a jog,
+ * then flat out — but QUICKLY: the original 0.9 / 2.6 / 5.4 s ramp read as the
+ * game holding the player back. With Shift the build-up accrues
+ * `runMultiplier` times faster, so the sprint stage arrives at 0.5 s.
  */
 export const SPEED_RAMP = {
   /** Walk only, no build-up at all. Long enough that nudging a key is a walk. */
-  walkUntil: 0.9,
+  walkUntil: 0.1,
   /** Reaches jog speed here. */
-  jogAt: 2.6,
-  /** Reaches sprint here. */
-  sprintAt: 5.4,
+  jogAt: 0.45,
+  /** Reaches the top (cruise, or sprint with Shift) here. */
+  sprintAt: 1.0,
   /** Shift multiplies how fast the build-up accrues; it does not skip stages. */
-  runMultiplier: 2.8,
+  runMultiplier: 2.0,
   /** Momentum bleeds off this many times faster than it builds. */
   decayRate: 2.2,
   /** Stand still longer than this and you start from a walk again. */
@@ -72,9 +110,9 @@ export const SPEED_RAMP = {
  */
 export function speedForHold(
   heldSeconds: number,
-  walk: number = WALK_SPEED,
-  jog: number = JOG_SPEED,
-  sprint: number = SPRINT_SPEED,
+  walk: number = PLAYER_SPEED.walk,
+  jog: number = PLAYER_SPEED.jog,
+  sprint: number = PLAYER_SPEED.sprint,
 ): number {
   if (heldSeconds <= SPEED_RAMP.walkUntil) return walk
   if (heldSeconds >= SPEED_RAMP.sprintAt) return sprint
@@ -109,13 +147,19 @@ export function speedForHold(
  * two sprint strides, which is what it costs.
  */
 export const BODY_ACCEL = {
-  /** Pushing off. */
-  accelerate: 4.5,
-  /** Pulling up. Braking beats pushing off, on real legs. */
-  brake: 6,
+  /**
+   * Pushing off. Was 4.5 (a measured human figure) and that made every start
+   * feel like wading. 30 reaches the 13.5 m/s sprint about half a second after
+   * the run key goes down, which is arcade-responsive while still a visible
+   * acceleration rather than a switch.
+   */
+  accelerate: 30,
+  /** Pulling up. Braking beats pushing off: a 13.5 m/s sprint stops in about
+   *  0.45 s and ~3 m, so letting go is crisp, not a skid. */
+  brake: 36,
   /** The exponential underneath, so small corrections stay smooth. */
-  accelDamping: 9,
-  decelDamping: 14,
+  accelDamping: 14,
+  decelDamping: 20,
 } as const
 
 /**
@@ -269,7 +313,10 @@ export const TERRAIN_COEFFICIENT: Readonly<Record<Surface, number>> = {
   bridge: 1.0,
   wood: 1.0,
   matting: 1.0,
-  grass: 1.1,
+  // 1.02, not the dirt-road 1.1: the owner found the 9 % tax across 151,424 m2
+  // of maidan read as the game dragging its feet. 2 % keeps grass a shade
+  // softer than paving (the order surfaceTax.test pins) without the drag.
+  grass: 1.02,
   pontoon: 1.1,
   sand: 1.5,
 } as const

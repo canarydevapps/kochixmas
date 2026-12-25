@@ -124,10 +124,12 @@ describe('the jetty', () => {
     expect(isWet(head), 'jetty head is on dry land — no boat can call').toBe(true)
   })
 
-  it('keeps the surveyed 46 m deck', () => {
+  it('is the shortened 25.5 m deck, ending inside grid column L (x < 80)', () => {
+    // Was the surveyed 46 m; shortened on the owner's word (2026-12-24) so the
+    // walk is short and the head ends in cell L10, not M10.
     const [root, head] = [JETTY[0], JETTY[JETTY.length - 1]]
-    expect(Math.hypot(head[0] - root[0], head[1] - root[1])).toBeGreaterThan(40)
-    expect(Math.hypot(head[0] - root[0], head[1] - root[1])).toBeLessThan(52)
+    expect(Math.hypot(head[0] - root[0], head[1] - root[1])).toBeCloseTo(25.5, 6)
+    expect(head[0]).toBeLessThanOrEqual(78)
   })
 })
 

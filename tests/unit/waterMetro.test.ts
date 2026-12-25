@@ -46,15 +46,26 @@ import {
   waterMetroHeightAt,
 } from '../../src/world/marine/watermetro/waterMetroSite'
 import {
+  FERRY_DOORS,
   FERRY_DOOR_WIDTH,
   FERRY_DOOR_Z,
   FERRY_DRAUGHT,
+  FERRY_DRAW_CALLS,
+  FERRY_LIGHTS,
+  FERRY_PALETTE,
+  FERRY_WALK_AREAS,
+  ferryBudget,
+  WM_NIGHT_LIGHT,
+  applyWaterMetroNight,
+  createWaterMetroMaterials,
   ferryParts,
+  terminalNightGeometry,
   waterMetroBudget,
+  waterMetroNightLevels,
 } from '../../src/world/marine/watermetro/waterMetroGeometry'
 import { merge } from '../../src/world/marine/jetty/jettyGeometry'
 import { readFileSync } from 'node:fs'
-import { Matrix4, Vector3 } from 'three'
+import { AdditiveBlending, Color, Matrix4, Vector3, type BufferGeometry } from 'three'
 import { ISLAND_EXTENT } from '../../src/world/marine/island/islandSite'
 import { buildRibbon } from '../../src/world/marine/walkway/paving'
 import {
@@ -117,6 +128,23 @@ const FERRY_CORNERS: Vec2[] = (() => {
 })()
 
 describe('where the Water Metro terminal stands', () => {
+  it('ends inside aerial grid column L, short of M (x < 80), railings and all', () => {
+    // The owner's brief (2026-12-24): a shorter walk, ending in cell L10.
+    let maxX = -Infinity
+    for (const zone of WATER_METRO_ZONES) {
+      for (const s of [zone.s0, zone.s1]) maxX = Math.max(maxX, fromWaterMetroFrame(s, 0)[0])
+    }
+    for (const [s0, t0, s1, t1] of WATER_METRO_RAILS) {
+      maxX = Math.max(maxX, fromWaterMetroFrame(s0, t0)[0] + WM_RAIL_RADIUS, fromWaterMetroFrame(s1, t1)[0] + WM_RAIL_RADIUS)
+    }
+    for (const p of [...WM_POSTS, ...WM_PILES]) maxX = Math.max(maxX, p.x + p.r)
+    expect(maxX).toBeLessThanOrEqual(78)
+    expect(maxX).toBeLessThan(80)
+    // The pier's own walking length: hall, neck, gangway and pontoon.
+    expect(PONTOON_S1).toBeLessThanOrEqual(24.4)
+  })
+
+
   it('is to the RIGHT of the luxury jetty as seen from the promenade (down-frame, +z)', () => {
     // Looking east at the water, right is +z.
     expect(WATER_METRO_ROOT[1]).toBeGreaterThan(fromJettyFrame(0, 0)[1] + 40)
@@ -210,7 +238,7 @@ describe('the levels', () => {
 
   it('reports nothing off the structure', () => {
     expect(waterMetroHeightAt(...fromWaterMetroFrame(-1, 0))).toBeNull()
-    expect(waterMetroHeightAt(...fromWaterMetroFrame(20, 4))).toBeNull()
+    expect(waterMetroHeightAt(...fromWaterMetroFrame(GANGWAY_S0 + 4, 4))).toBeNull()
     expect(waterMetroHeightAt(...fromWaterMetroFrame(PONTOON_S1 + 1, 0))).toBeNull()
   })
 })
@@ -292,7 +320,13 @@ describe('in the solid world and navigation', () => {
       expect(ground.y).toBeCloseTo(waterMetroHeightAt(x, z)!, 9)
     }
     // Water just off the pontoon, the walkway and the gangway: not standable.
-    for (const [s, t] of [[PONTOON_S1 + 1.5, 0], [19, 4], [29, 3], [35, PONTOON_T1 + 2], [35, PONTOON_T0 - 2]] as const) {
+    const pontoonMid = (PONTOON_S0 + PONTOON_S1) / 2
+    for (const [s, t] of [
+      [PONTOON_S1 + 1.5, 0],
+      [GANGWAY_S0 + 4, 4],
+      [pontoonMid, PONTOON_T1 + 2],
+      [pontoonMid, PONTOON_T0 - 2],
+    ] as const) {
       const [x, z] = fromWaterMetroFrame(s, t)
       expect(nav.groundAt(x, z, ground).standable, `s=${s} t=${t}`).toBe(false)
     }
@@ -325,9 +359,12 @@ describe('the ferry and the budget', () => {
     expect(WM_FERRY.t + WM_FERRY.length / 2).toBeLessThanOrEqual(PONTOON_T1)
   })
 
-  it('costs at most six draw calls and a modest triangle count', () => {
+  it('costs at most eight draw calls (one of them night-only, three the instanced ferries) and a modest triangle count', () => {
     const budget = waterMetroBudget()
-    expect(budget.drawCalls).toBeLessThanOrEqual(6)
+    expect(budget.drawCalls).toBeLessThanOrEqual(8)
+    // The night dress is a small mesh: LED bars, panes and a few fans.
+    expect(budget.nightTriangles).toBeGreaterThan(100)
+    expect(budget.nightTriangles).toBeLessThan(1_000)
     expect(budget.triangles).toBeGreaterThan(500)
     expect(budget.triangles).toBeLessThan(25_000)
     // Built where the contract says: nothing landward of the promenade, nothing past the ferry.
@@ -351,14 +388,16 @@ describe('the moored Kochi Water Metro ferry', () => {
     return { geometry, box, pos, local: local.boundingBox! }
   })()
 
-  it('is the real boat: 24 m long, about 7 m in the beam', () => {
-    expect(WM_FERRY.length).toBe(24)
-    expect(WM_FERRY.beam).toBe(7)
+  it('is the shortened boat: 18 m long, 6 m in the beam (the same 3 : 1)', () => {
+    expect(WM_FERRY.length).toBe(18)
+    expect(WM_FERRY.beam).toBe(6)
     // Measured off the geometry: bow to stern along +t (world z), beam across s (world x).
-    expect(world.local.max.z - world.local.min.z).toBeCloseTo(24, 1)
+    expect(world.local.max.z - world.local.min.z).toBeCloseTo(18, 1)
     const beam = world.local.max.x - world.local.min.x
-    expect(beam).toBeGreaterThan(6.8)
-    expect(beam).toBeLessThan(7.5) // 7 m hull plus the fenders
+    expect(beam).toBeGreaterThan(5.8)
+    expect(beam).toBeLessThan(6.5) // 6 m hull plus the fenders
+    // The wheelhouse keeps its size; the door stays aft of it, on the cabin.
+    expect(FERRY_DOOR_Z + FERRY_DOOR_WIDTH / 2).toBeLessThan(WM_FERRY.length / 2 - 6.5)
     // Bow north, along the pontoon.
     const bow = new Vector3(0, 0, 1).applyAxisAngle(new Vector3(0, 1, 0), WM_FERRY.yaw)
     expect(bow.z).toBeCloseTo(-1, 6)
@@ -406,11 +445,201 @@ describe('the moored Kochi Water Metro ferry', () => {
     expect(read('src/world/Scene.tsx')).toMatch(/<WaterMetroTerminal\b/)
     expect(read('src/world/map/MapWorld.tsx')).toMatch(/<WaterMetroTerminal\b/)
     const component = read('src/world/marine/watermetro/WaterMetroTerminal.tsx')
-    expect(component).toMatch(/geometry=\{built\.ferry\}/)
-    expect(component).toMatch(/geometry=\{built\.windows\}/)
+    // The ferry and its glass/lights are drawn for the whole fleet, instanced.
+    expect(component).toMatch(/geometry: built\.ferry\b/)
+    expect(component).toMatch(/geometry: built\.windows\b/)
+    expect(component).toMatch(/<FerryFleet parts=\{fleetParts\}/)
     // The terrain's horizon sea once lay 2.1 m above the real water and hid the hulls.
     const sea = /const SEA_Y = (-?[\d.]+)/.exec(read('src/world/city/Terrain.tsx'))
     expect(sea, 'Terrain SEA_Y').not.toBeNull()
     expect(Number(sea![1])).toBeLessThan(WM_WATER_Y - 0.3)
+  })
+})
+
+describe('the terminal and the ferry at night', () => {
+  it('leaves the day exactly as it was: the night mesh adds nothing and is not even drawn', () => {
+    const day = waterMetroNightLevels(0)
+    expect(day.nightMesh).toBe(0)
+    expect(day.nightVisible).toBe(false)
+    // The day values the terminal has always had.
+    expect(day.glow).toBeCloseTo(0.82, 6)
+    expect(day.windows).toBeCloseTo(0.035, 6)
+    expect(day.solidEmissive).toBeCloseTo(0.08, 6)
+    expect(day.sign).toBeCloseTo(0.12, 6)
+    expect(day.lampOpacity).toBeCloseTo(0.12, 6)
+    expect(day.lampSize).toBeCloseTo(0.4, 6)
+    const materials = createWaterMetroMaterials()
+    applyWaterMetroNight(materials, 0)
+    expect(materials.night.color.r + materials.night.color.g + materials.night.color.b).toBe(0)
+    // Additive and unlit: black adds nothing to the frame.
+    expect(materials.night.blending).toBe(AdditiveBlending)
+    expect(materials.night.depthWrite).toBe(false)
+  })
+
+  it('lights up after dark: night mesh on, glass, boards and lamps brighter', () => {
+    const day = waterMetroNightLevels(0)
+    const night = waterMetroNightLevels(1)
+    expect(night.nightVisible).toBe(true)
+    expect(night.nightMesh).toBe(1)
+    expect(night.windows).toBeGreaterThan(1)
+    expect(night.glow).toBeGreaterThan(day.glow)
+    expect(night.sign).toBeGreaterThan(1)
+    expect(night.solidEmissive).toBeGreaterThan(day.solidEmissive)
+    expect(night.lampOpacity).toBeCloseTo(1, 6)
+    expect(night.lampSize).toBeGreaterThan(day.lampSize)
+    // Monotonic through dusk, and clamped outside 0..1.
+    let previous = -1
+    for (let n = 0; n <= 1.0001; n += 0.1) {
+      const level = waterMetroNightLevels(n)
+      expect(level.windows).toBeGreaterThan(previous)
+      previous = level.windows
+    }
+    expect(waterMetroNightLevels(2)).toEqual(night)
+    expect(waterMetroNightLevels(-1)).toEqual(day)
+  })
+
+  it('never recompiles at dusk: only material values change, never a define or a program key', () => {
+    const materials = createWaterMetroMaterials()
+    const key = (m: { defines?: Record<string, unknown>; vertexColors: boolean; transparent: boolean; blending: number; toneMapped: boolean }) =>
+      JSON.stringify([m.defines ?? null, m.vertexColors, m.transparent, m.blending, m.toneMapped])
+    const before = Object.values(materials).map(key)
+    const versions = Object.values(materials).map((m) => m.version)
+    for (const n of [0, 0.3, 0.7, 1]) applyWaterMetroNight(materials, n)
+    expect(Object.values(materials).map(key)).toEqual(before)
+    // `needsUpdate` bumps `version`, which is what forces a program rebuild.
+    expect(Object.values(materials).map((m) => m.version)).toEqual(versions)
+  })
+
+  it('has the night dress where it belongs, bright enough to bloom but not to blow out', () => {
+    const geometry = terminalNightGeometry()
+    const pos = geometry.getAttribute('position')
+    const col = geometry.getAttribute('color')
+    expect(pos.count % 3).toBe(0)
+    let maxLevel = 0
+    for (let i = 0; i < pos.count; i += 1) {
+      // Inside the terminal's built extent: shore root to just past the pontoon roof.
+      expect(pos.getX(i)).toBeGreaterThan(WATER_METRO_ROOT[0] - 1)
+      expect(pos.getX(i)).toBeLessThan(fromWaterMetroFrame(PONTOON_S1 + 0.8, 0)[0])
+      expect(pos.getY(i)).toBeLessThan(8)
+      maxLevel = Math.max(maxLevel, col.getX(i), col.getY(i), col.getZ(i))
+    }
+    // The LED lines reach the bloom (night threshold 0.75) like the jetty's
+    // lamp glow (emissive 2.0) does, and stay at or under it.
+    expect(maxLevel).toBeGreaterThan(1)
+    expect(maxLevel).toBeLessThanOrEqual(2.05)
+    // The big glazed areas sit under the threshold so the hall glows, not flares.
+    expect(WM_NIGHT_LIGHT.pane[1]).toBeLessThan(0.75)
+    expect(WM_NIGHT_LIGHT.pool[1]).toBeLessThan(0.75)
+    geometry.dispose()
+  })
+
+  it("lights the ferry's navigation lights in its own (local) glass mesh, port red to port", () => {
+    const glow = merge(ferryParts().glow)
+    const pos = glow.getAttribute('position')
+    const col = glow.getAttribute('color')
+    let red = 0
+    let green = 0
+    for (let i = 0; i < pos.count; i += 1) {
+      // Bright red: x > 0 is port (facing +z, the bow, with y up).
+      if (col.getX(i) > 1 && col.getY(i) < 0.2) {
+        expect(pos.getX(i)).toBeGreaterThan(0)
+        red += 1
+      }
+      if (col.getY(i) > 1 && col.getX(i) < 0.2) {
+        expect(pos.getX(i)).toBeLessThan(0)
+        green += 1
+      }
+    }
+    expect(red).toBeGreaterThan(0)
+    expect(green).toBeGreaterThan(0)
+    expect(FERRY_LIGHTS.masthead[1]).toBeGreaterThan(1)
+    glow.dispose()
+  })
+
+  it('draws the night mesh in the component and offers its lamps to the water', () => {
+    const root = new URL('../../', import.meta.url)
+    const component = readFileSync(new URL('src/world/marine/watermetro/WaterMetroTerminal.tsx', root), 'utf8')
+    expect(component).toMatch(/geometry=\{built\.night\}/)
+    expect(component).toMatch(/registerReflectors\('water-metro'/)
+    // No real lights: emissive materials and the bloom only.
+    expect(component).not.toMatch(/<(point|spot|directional|ambient|hemisphere|rectArea)Light\b/)
+    expect(component).not.toMatch(/new (Point|Spot|Directional|Ambient|Hemisphere|RectArea)Light\b/)
+  })
+})
+
+describe('the ferry looks like the real Kochi Water Metro boat', () => {
+  /** True if some vertex of `geometry` carries `hex` (as merged: linear, within a hair). */
+  const hasColour = (geometry: BufferGeometry, hex: string) => {
+    const want = new Color(hex)
+    const col = geometry.getAttribute('color')
+    for (let i = 0; i < col.count; i += 1) {
+      if (Math.abs(col.getX(i) - want.r) + Math.abs(col.getY(i) - want.g) + Math.abs(col.getZ(i) - want.b) < 1e-3) return true
+    }
+    return false
+  }
+
+  it('fits one ferry in three draw calls and under 8k triangles', () => {
+    const budget = ferryBudget()
+    expect(FERRY_DRAW_CALLS).toBe(3)
+    expect(budget.drawCalls).toBeLessThanOrEqual(4)
+    expect(budget.triangles).toBeLessThanOrEqual(8_000)
+    // Detailed enough to carry the livery and the interior.
+    expect(budget.structure).toBeGreaterThan(2_500)
+    expect(budget.glass).toBeGreaterThan(0)
+    expect(budget.glow).toBeGreaterThan(0)
+  })
+
+  it('wears the livery: violet hull, white cabin, blue wheelhouse and wave, magenta stripe, turquoise seats inside', () => {
+    const structure = merge(ferryParts().structure)
+    for (const key of ['hull', 'hullDark', 'cabin', 'blue', 'wave', 'waveLight', 'magenta', 'fender', 'buoy', 'seat', 'handle', 'lettering'] as const) {
+      expect(hasColour(structure, FERRY_PALETTE[key]), key).toBe(true)
+    }
+    // Violet: blue and red over green; the wheelhouse: blue well over red.
+    const hull = new Color(FERRY_PALETTE.hull)
+    expect(hull.b).toBeGreaterThan(hull.g)
+    expect(hull.r).toBeGreaterThan(hull.g)
+    const blue = new Color(FERRY_PALETTE.blue)
+    expect(blue.b).toBeGreaterThan(blue.r * 2)
+    const seat = new Color(FERRY_PALETTE.seat)
+    expect(seat.g).toBeGreaterThan(seat.r * 2)
+    structure.dispose()
+  })
+
+  it('keeps its interior inside the cabin and its glass in one transparent material', () => {
+    const glass = merge(ferryParts().glass)
+    glass.computeBoundingBox()
+    // Panes stay within the hull plan, and above the deck.
+    expect(glass.boundingBox!.min.y).toBeGreaterThan(1.3)
+    expect(Math.max(-glass.boundingBox!.min.x, glass.boundingBox!.max.x)).toBeLessThan(WM_FERRY.beam / 2)
+    glass.dispose()
+    const materials = createWaterMetroMaterials()
+    expect(materials.glass.transparent).toBe(true)
+    expect(materials.glass.depthWrite).toBe(false)
+    applyWaterMetroNight(materials, 0)
+    const dayOpacity = materials.glass.opacity
+    expect(dayOpacity).toBeGreaterThan(0.3)
+    expect(dayOpacity).toBeLessThan(0.9)
+    expect(materials.glass.emissiveIntensity).toBe(0)
+    applyWaterMetroNight(materials, 1)
+    expect(materials.glass.emissiveIntensity).toBeGreaterThan(0)
+    expect(materials.glass.opacity).toBeLessThan(dayOpacity)
+    for (const m of Object.values(materials)) m.dispose()
+    // The bench rows fit the cabin floor, clear of the aisle.
+    const { cabin, aisle } = FERRY_WALK_AREAS
+    expect(aisle.x1 - aisle.x0).toBeGreaterThan(0.7)
+    expect(cabin.x1).toBeLessThan(WM_FERRY.beam / 2)
+  })
+
+  it('opens its boarding doors opposite the gangway, on both sides', () => {
+    expect(FERRY_DOORS).toHaveLength(2)
+    for (const door of FERRY_DOORS) {
+      expect(door.z).toBe(FERRY_DOOR_Z)
+      expect(door.width).toBe(FERRY_DOOR_WIDTH)
+      expect(Math.abs(door.sheerX)).toBeCloseTo(WM_FERRY.beam / 2, 9)
+    }
+    // +x is the side against the pontoon: the port door faces it.
+    expect(FERRY_DOORS.find((d) => d.side === 'port')!.x).toBeGreaterThan(0)
+    // The door's middle lies opposite the gangway mouth (t = 0).
+    expect(Math.abs(WM_FERRY.t + FERRY_DOOR_Z)).toBeLessThan(FERRY_DOOR_WIDTH / 2)
   })
 })

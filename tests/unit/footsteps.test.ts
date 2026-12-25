@@ -319,7 +319,10 @@ describe('the surface under the avatar is the structure that is there', () => {
      * Both are asserted, because both were audible: a hollow box deck
      * answering a step taken on the paving beside it.
      */
-    expect(BRIDGE_NAV.halfWidth).toBeLessThan(2.6)
+    // The flights were widened to 5.4 m clear (bridgeGeometry.STAIR_CLEAR_WIDTH),
+    // so the corridor is now 2.7 m either side: what must hold is that it is
+    // the bridge's own, narrower than the deck's widest, not a padded box.
+    expect(BRIDGE_NAV.halfWidth).toBeLessThan(deckRailZ(0))
     expect(BRIDGE_NAV.halfLength).toBeLessThan(16)
     const justPastPlate = BRIDGE_NAV.z + BRIDGE_NAV.halfLength + 0.5
     expect(surfaceAt(BRIDGE_NAV.x, justPastPlate)).not.toBe('bridge')
@@ -357,7 +360,7 @@ describe('the surface under the avatar is the structure that is there', () => {
 
   it('changes underfoot at the bottom of the gangway, where the float begins', () => {
     const s = (PONTOON_S0 + JETTY_AXIS.length) / 2
-    const onDeck = fromJettyFrame(30 + GANGWAY_WIDTH / 2, -APRON_HALF_WIDTH - 0.5)
+    const onDeck = fromJettyFrame(15.5 + GANGWAY_WIDTH / 2, -APRON_HALF_WIDTH - 0.5)
     const onFloat = fromJettyFrame(s, -14 - PONTOON_WIDTH / 2)
     expect(surfaceAt(onDeck[0], onDeck[1])).toBe('wood')
     expect(surfaceAt(onFloat[0], onFloat[1])).toBe('pontoon')

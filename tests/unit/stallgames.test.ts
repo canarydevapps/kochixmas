@@ -1,15 +1,14 @@
 /**
  * Stall games: ring toss and balloon shoot. The rules (throws, hits, scores),
- * the token cost and prize rules, and where the booths stand.
+ * the (free) prize rules, round length, and where the booths stand.
  */
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   BOOTHS,
   BOOTH_DEPTH,
   BOOTH_WIDTH,
-  GAME_COST,
-  MAX_PRIZE_TOKENS,
   PLAY_RADIUS,
+  ROUND_SECONDS,
   boothBoxes,
 } from '../../src/world/stallgames/config'
 import {
@@ -44,16 +43,11 @@ import {
 } from '../../src/world/stallgames/balloonShoot'
 import {
   MAX_SCORE,
-  awardRound,
   bestScore,
-  canAfford,
-  payForRound,
   prizeFor,
-  prizeTokens,
   recordScore,
   resetBestScores,
 } from '../../src/world/stallgames/prizes'
-import { START_BALANCE, resetWallet, spendTokens, walletState } from '../../src/world/tokens/wallet'
 import { openStallGame, setOpenStallGame, subscribeStallGame } from '../../src/world/stallgames/store'
 
 /** A tiny deterministic rng. */
@@ -66,7 +60,7 @@ function seeded(seed: number): () => number {
 }
 const always = (value: number) => () => value
 
-// Node has no localStorage; give the wallet and best scores one.
+// Node has no localStorage; give the best scores one.
 class MemoryStorage {
   private data = new Map<string, string>()
   getItem(key: string) {
@@ -272,64 +266,13 @@ describe('balloon shoot', () => {
   })
 })
 
-describe('tokens: cost and prizes', () => {
+describe('free rounds and prizes', () => {
   beforeEach(() => {
-    resetWallet()
     resetBestScores()
   })
 
-  it('a round costs GAME_COST tokens', () => {
-    expect(walletState().balance).toBe(START_BALANCE)
-    expect(payForRound()).toBe(true)
-    expect(walletState().balance).toBe(START_BALANCE - GAME_COST)
-  })
-
-  it('without enough tokens a round is refused and nothing is taken', () => {
-    expect(spendTokens(START_BALANCE - (GAME_COST - 1))).toBe(true)
-    expect(walletState().balance).toBe(GAME_COST - 1)
-    expect(canAfford()).toBe(false)
-    expect(payForRound()).toBe(false)
-    expect(walletState().balance).toBe(GAME_COST - 1)
-  })
-
-  it('exactly enough is enough', () => {
-    spendTokens(START_BALANCE - GAME_COST)
-    expect(canAfford()).toBe(true)
-    expect(payForRound()).toBe(true)
-    expect(walletState().balance).toBe(0)
-  })
-
-  it('prize tokens grow with the score, top out at MAX_PRIZE_TOKENS, never go negative', () => {
-    for (const game of ['ringtoss', 'balloons'] as const) {
-      expect(prizeTokens(game, 0)).toBe(0)
-      expect(prizeTokens(game, -3)).toBe(0)
-      expect(prizeTokens(game, Number.NaN)).toBe(0)
-      expect(prizeTokens(game, MAX_SCORE[game])).toBe(MAX_PRIZE_TOKENS)
-      expect(prizeTokens(game, MAX_SCORE[game] * 5)).toBe(MAX_PRIZE_TOKENS)
-      let previous = 0
-      for (let s = 0; s <= MAX_SCORE[game]; s++) {
-        const tokens = prizeTokens(game, s)
-        expect(tokens).toBeGreaterThanOrEqual(previous)
-        previous = tokens
-      }
-    }
-    // Ring toss pays a token a point.
-    expect(prizeTokens('ringtoss', 7)).toBe(7)
-  })
-
-  it('a good round pays back more than it costs; a poor one does not', () => {
-    expect(prizeTokens('ringtoss', 9)).toBeGreaterThan(GAME_COST)
-    expect(prizeTokens('balloons', 8)).toBeGreaterThan(GAME_COST)
-    expect(prizeTokens('ringtoss', 2)).toBeLessThan(GAME_COST)
-  })
-
-  it('awarding a round puts the tokens in the wallet', () => {
-    payForRound()
-    const paid = awardRound('ringtoss', 12)
-    expect(paid).toBe(12)
-    expect(walletState().balance).toBe(START_BALANCE - GAME_COST + 12)
-    expect(awardRound('balloons', 0)).toBe(0)
-    expect(walletState().balance).toBe(START_BALANCE - GAME_COST + 12)
+  it('a round is short: ten seconds at most', () => {
+    expect(ROUND_SECONDS).toBe(10)
   })
 
   it('prizes: a teddy for a good score, something small for a little, nothing for zero', () => {

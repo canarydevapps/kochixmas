@@ -28,7 +28,7 @@ const LOOK_RECHECK_MS = 60_000
  * (`npm run dev`), never in a build, and it expires by itself at midnight Kochi
  * time. A `?look=` or `?hour=` in the URL still wins. Delete after today.
  */
-const DEV_DAY_UNTIL = Date.parse('2026-12-25T00:00:00+05:30')
+const DEV_DAY_UNTIL = Date.parse('2026-12-26T00:00:00+05:30')
 
 function devDayHold(): boolean {
   return import.meta.env.DEV && Date.now() < DEV_DAY_UNTIL

@@ -224,7 +224,14 @@ const STALE_MS = 3000
 /** Two samples further apart than this are not a walk, they are a reconnect or
  *  a spawn. Snap instead of sliding an avatar across Kochi. */
 const SNAP_DISTANCE = 15
-const SNAP_DISTANCE_SQ = SNAP_DISTANCE * SNAP_DISTANCE
+/**
+ * ...or further apart than a sprint could cover in the gap between them. The
+ * player sprints at 13.5 m/s (`world/avatar/speed.ts`), so a far-tier player
+ * sampled at 1.25 Hz, or one tick late, legitimately covers more than the flat
+ * 15 m; snapping them would teleport a runner. 20 m/s is the sprint plus a
+ * downhill and jitter margin. Metres per MILLISECOND, as sample times are.
+ */
+const SNAP_SPEED_M_PER_MS = 20 / 1000
 
 /** What the renderer reads. Mutated in place between frames — treat as a view
  *  valid only until the next `sample()` call. */
@@ -670,7 +677,8 @@ export class RemoteTracks {
           const dx = newer.x - older.x
           const dz = newer.z - older.z
 
-          if (dx * dx + dz * dz > SNAP_DISTANCE_SQ) {
+          const snapAt = Math.max(SNAP_DISTANCE, SNAP_SPEED_M_PER_MS * span)
+          if (dx * dx + dz * dz > snapAt * snapAt) {
             x = newer.x
             z = newer.z
             yaw = newer.yaw

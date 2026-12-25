@@ -10,7 +10,9 @@
  * machine's load moves by tens of percent between one run and the next. The
  * cost of keeping the switch is one string comparison at start-up.
  *
- * Names in use: `warmup` (grade/shaderWarmup.ts), `lightcull`
+ * Names in use: `warmup`, `preupload` and `shadercheck`
+ * (grade/shaderWarmup.ts), `staging` (loading/StagedMount.tsx), `shoregrid`
+ * (marine/water/waterSurface.ts), `lightcull`
  * (grade/lightCulling.ts).
  */
 

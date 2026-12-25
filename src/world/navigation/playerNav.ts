@@ -42,6 +42,7 @@
 
 import type { Surface } from './walkable'
 import type { Vec2 } from './layoutSource'
+import type { RideView } from '../avatar/camera/rideView'
 import {
   BRIDGE_NAV,
   BRIDGE_APPROACH_FEET,
@@ -60,6 +61,8 @@ import {
   waterMetroHeightAt,
 } from './festivalSolids'
 import type { Solid, SolidTag } from './festivalSolids'
+import { landingHeightAt } from '../marine/trips/landingSite'
+import { beachBodyFloorAt } from '../beach/plan'
 
 /* ------------------------------------------------------------- tuning --- */
 
@@ -111,6 +114,10 @@ const SURFACE_CODES: readonly Surface[] = ['tar', 'sand', 'grass', 'paving']
 /** The same four multipliers, indexed by code — no string hash per frame. */
 const SPEED_BY_CODE = Float64Array.from(SURFACE_CODES, (s) => SURFACE_SPEED[s])
 const CODE_SAND = 1
+/** Below this the beach's sand is under still water. */
+const BEACH_WADE_Y = -2.4
+/** Pace in the water, as a share of pace on sand. */
+const BEACH_WADE_SCALE = 0.6
 const CODE_GRASS = 2
 const CODE_PAVING = 3
 
@@ -240,6 +247,22 @@ export interface PlayerNav {
 
   /** Debug: the solids overlapping a disc, newest first. Allocates. */
   solidsNear(x: number, z: number, radius: number): Solid[]
+
+  /**
+   * Optional: a moving floor under the body (a boat being ridden). The
+   * controller calls this every frame, moving or not; when it returns true
+   * the body is put at `out`. See `marine/trips/ride.ts`.
+   */
+  carry?(x: number, z: number, out: { x: number; z: number }): boolean
+
+  /**
+   * Optional, with `carry`: how the lens should treat the moving floor this
+   * frame (the boat's motion to carry the rig with, a chase framing, the
+   * board/leave one-shots). Called once a frame after `carry`; returns true
+   * when `out` has anything for the camera (aboard, or just left). See
+   * `avatar/camera/rideView.ts`.
+   */
+  rideView?(out: RideView): boolean
 }
 
 /* ------------------------------------------------------------- build ---- */
@@ -617,6 +640,41 @@ export function buildPlayerNav(): PlayerNav {
       out.speedScale = 1
       out.onBridge = false
       out.onJetty = true
+      return out
+    }
+    /*
+     * The beach's boat landing (`marine/trips/landingSite.ts`): a timber stem
+     * off the beach's sand, a gangway and a floating pontoon. BEFORE the beach,
+     * because its stem runs out over the beach's squeezed south end.
+     */
+    const landing = landingHeightAt(x, z)
+    if (landing !== null) {
+      out.y = landing
+      out.standable = true
+      out.surface = 'paving'
+      out.speedScale = 1
+      out.onBridge = false
+      out.onJetty = true
+      return out
+    }
+    /*
+     * The beach (`beach/plan.ts`), also before the water: its slope runs out
+     * past the land edge and, inside the buoy rope, down under the surface to
+     * a sea floor about 2.1 m deep at the rope. The body stands on the sand
+     * and wades; where the water is deeper than a person stands it FLOATS
+     * instead (`beachBodyFloorAt` holds the feet at `BEACH_FLOAT_Y`) and
+     * `beach/swim.ts` draws it swimming. Past the rope or the dry edge this
+     * answers null and the water says no.
+     */
+    const sand = beachBodyFloorAt(x, z)
+    if (sand !== null) {
+      out.y = sand
+      out.standable = true
+      out.surface = 'sand'
+      // Wading drags: full sand pace on the dry, 60% of it in the water.
+      out.speedScale = SPEED_BY_CODE[CODE_SAND] * (sand < BEACH_WADE_Y ? BEACH_WADE_SCALE : 1)
+      out.onBridge = false
+      out.onJetty = false
       return out
     }
     /*

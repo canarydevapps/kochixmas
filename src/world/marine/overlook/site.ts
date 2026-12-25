@@ -32,6 +32,7 @@
  */
 
 import { CANAL_RECT, CHANNEL, OPEN_WATER } from '../composition'
+import { touchesKochiSign } from '../../kochisign/site'
 // Type only — erased at build time, so no runtime import and no module cycle.
 import type { Solid } from '../../navigation/festivalSolids'
 
@@ -534,13 +535,18 @@ function buildSite(nav: BridgeDeckContract): OverlookSite {
       for (const [index, wish] of [outX - xSign * 1.8, inX + xSign * 1.6].entries()) {
         const px = fit(wish, 0.8)
         const cz = apronFarZ - zSign * 4.5
-        planters.push({
+        const planter: PlanterSpot = {
           id: `${id}-p${index}`,
           x0: px - 0.8,
           x1: px + 0.8,
           z0: cz - 0.5,
           z1: cz + 0.5,
-        })
+        }
+        // The I ❤ KOCHI sign took the Tree Side west plaza (the owner,
+        // 2026-12-25: "here place I love Kochi"); a planter that would stand
+        // on its letters or in its photo space is left out, solid and all.
+        if (touchesKochiSign(planter)) continue
+        planters.push(planter)
       }
     }
   }

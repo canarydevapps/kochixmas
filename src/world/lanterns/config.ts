@@ -2,7 +2,7 @@
  * Sky lanterns: the numbers, in one place.
  *
  * A player walks up to the lantern stand on the Marine Drive walkway, types a
- * wish (or not), pays a few festival tokens and lets a paper lantern go. It
+ * wish (or not) and lets a paper lantern go, free. It
  * climbs out of their hands, drifts out over the backwaters on the breeze and
  * fades high up a couple of minutes later. Everyone in the room sees it; only
  * the person who wrote the wish ever sees the wish.
@@ -13,9 +13,6 @@
  * follows.
  */
 
-/** Tokens a lantern costs. Cheap enough to be a gesture, not a purchase. */
-export const LANTERN_COST = 5
-
 /** Longest wish, in characters (code points). Short on purpose: a wish, not a letter. */
 export const WISH_MAX_CHARS = 60
 
@@ -23,9 +20,10 @@ export const WISH_MAX_CHARS = 60
 export const LANTERN_LIFE_S = 150
 export const LANTERN_LIFE_MS = LANTERN_LIFE_S * 1000
 
-/** One lantern per player per this long. The server allows a little slack for
- *  network jitter (see `server/lanterns.mjs`), never less than this minus 2 s. */
-export const LANTERN_COOLDOWN_MS = 20_000
+/** One lantern per player per this long: a short breath, then another. The
+ *  server allows a little slack for network jitter (see `server/lanterns.mjs`),
+ *  never less than this minus 2 s. */
+export const LANTERN_COOLDOWN_MS = 10_000
 
 /** Most player lanterns alive in one room at once. Past it the server refuses
  *  new ones until the oldest have faded. */
@@ -81,7 +79,3 @@ export const HANDS_Y = 1.35
 
 /** How far ahead of the body the hands hold it, metres. */
 export const HANDS_AHEAD = 0.45
-
-/** Where people learn about earning tokens. Shown when a player is short. */
-export const EARN_HINT =
-  'Earn tokens at the stall games, by collecting passport stamps or by finding stars.'

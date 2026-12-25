@@ -474,7 +474,7 @@ export default function Dj({ night, phase, clock, seed = 4411 }: DjProps) {
     /* ---- what he is doing right now, decided by the music, not a timer ---- */
     let modeLeft: ArmMode = 'deck'
     let modeRight: ArmMode = 'mixer'
-    if (beat.drop && beat.phrasePhase < 0.3) {
+    if ((beat.drop && beat.phrasePhase < 0.3) || beat.dropImpact > 0.15) {
       // First two bars of a drop: one hand stays on the deck, the other goes up.
       modeRight = energy > 0.55 ? 'up' : 'point'
     } else if (beat.build) {

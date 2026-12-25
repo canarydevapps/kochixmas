@@ -57,6 +57,7 @@ import {
   railPolylines,
   resolveDims,
 } from '../marine/bridge/bridgeGeometry'
+import { LIFT_HALF_LENGTH, bridgeGateClosedNow, bridgeLiftNow } from '../marine/bridge/bridgeLift'
 import {
   overlookDeckHeightAt,
   overlookPavedRuns,
@@ -84,9 +85,15 @@ import {
   inWaterMetroFootprint,
   waterMetroHeightAt,
 } from '../marine/watermetro/waterMetroSite'
+import {
+  THOPPUMPADY_SHORE_SKIP_PAD,
+  inThoppumpadyFootprint,
+  thoppumpadyHeightAt,
+  thoppumpadySolids,
+} from '../bridges/thoppumpady/thoppumpadySite'
 import { buildRibbon, ribbonPoint } from '../marine/walkway/paving'
-import { buildFurniture } from '../marine/walkway/furniture'
-import { stallSites } from '../shops'
+import { buildFurniture, isHedgePlanted } from '../marine/walkway/furniture'
+import { runBackSeams, stallSites } from '../shops'
 import {
   BARRIER_LINE,
   BRIDGE_LANE,
@@ -126,9 +133,14 @@ import { STAGE_DEPTH, STAGE_WIDTH } from '../stage/audienceZones'
 import { EFFIGY_SITE } from '../pappanji/islandBurnSite'
 import { activitySolids } from '../activities/sites'
 import { photoSpotSolids } from '../photospots/sites'
+import { santaDisplaySolids } from '../santa/site'
+import { kochiSignSolids } from '../kochisign/site'
 import { LANTERN_STAND } from '../lanterns/config'
 import { FENCE_REACH, fenceSolids } from '../fence/plan'
 import { backdropTownSolids } from '../city/backdropTownPlan'
+import { beachHeightAt, beachOpensShore, beachSolids } from '../beach/plan'
+import { landingOpensShore, landingSolids } from '../marine/trips/landingSite'
+import { bankRailSolids } from '../marine/bankrail/bankRailPlan'
 import type { Vec2 } from './layoutSource'
 
 /** Footprints of the stall-game booths, world metres (see stallgames/config
@@ -363,7 +375,8 @@ export const PLAY_BOUNDS = {
  *
  * The contract keeps its old shape because the overlook, the crowd, the audio
  * and the camera all read it: `halfWidth` is now the clear half-width of the
- * FLIGHTS (1.5 m — the 3.0 m stair), which is the narrowest part of the
+ * FLIGHTS (2.7 m — the 5.4 m stair, widened from the real 3.0 m), which is
+ * the narrowest part of the
  * crossing and the corridor every route uses; the deck itself is wider (up to
  * 10 m) and `bridgeHeightAt` answers for all of it.
  *
@@ -409,6 +422,9 @@ function bridgeToWorld(lx: number, lz: number): Vec2 {
 
 const BRIDGE_DIMS = resolveDims()
 
+/** Depth of the gate band past each end of the lifting span, metres: to just past the boom posts. */
+export const GATE_BAND = 0.45
+
 /**
  * Walking height on the bridge, WORLD y, or `null` where the bridge is not
  * underfoot: the deck (4.5), the 29 treads of each flight, and 0 on the level
@@ -421,6 +437,10 @@ const BRIDGE_DIMS = resolveDims()
  * walk-under anyway.
  */
 export function bridgeHeightAt(x: number, z: number): number | null {
+  // The Thoppumpady Bridge over the canal's west end (`bridges/thoppumpady`):
+  // its own ramps and deck, a 4-compare reject anywhere else.
+  const thoppumpady = thoppumpadyHeightAt(x, z)
+  if (thoppumpady !== null) return thoppumpady
   // Cheap reject: outside the whole structure's box.
   const along = BRIDGE_NAV.z - z
   const across = x - BRIDGE_NAV.x
@@ -432,6 +452,18 @@ export function bridgeHeightAt(x: number, z: number): number | null {
     // platform), but its contract is still asked, so it can add some back.
     return overlookDeckHeightAt(BRIDGE_NAV, x, z)
   }
+  /*
+   * THE LIFTING SPAN (`marine/bridge/bridgeLift.ts`). The middle of the deck
+   * rises while a trip boat passes under: on it, the floor is wherever the
+   * span is. While its gates are closed, a thin band on each stub just
+   * outside the span answers null, so it is a wall: walkers are held back on
+   * the stubs, and anybody caught on the span rides it and walks off once it
+   * is down. With no clock installed (node, the tests) the span is down and
+   * the gates open, so this is the plain deck.
+   */
+  const reach = Math.abs(along)
+  if (reach <= LIFT_HALF_LENGTH) return local - BANK_Y + bridgeLiftNow()
+  if (reach <= LIFT_HALF_LENGTH + GATE_BAND && bridgeGateClosedNow()) return null
   return local - BANK_Y
 }
 
@@ -568,6 +600,13 @@ export { inJettyFootprint, jettyHeightAt }
  * its own height function that `playerNav.groundAt` asks before the water.
  */
 export { inWaterMetroFootprint, waterMetroHeightAt }
+
+/**
+ * The beach on Party Side's east shore (`beach/plan.ts`): its sand slope and
+ * the roped swim zone, where the walking surface runs down under the water.
+ * `playerNav.groundAt` asks it before the water, like the two piers.
+ */
+export { beachHeightAt }
 
 /*
  * THERE IS NO SECOND JETTY. `marine/boatjetty`, the small landing that stood
@@ -1123,6 +1162,16 @@ export function buildFestivalSolids(): Solid[] {
       su: -Math.sin(site.yaw),
     })
   }
+  // The back sheets strung across the pole gaps inside a run (see
+  // `runBackSeams`): on the ring those gaps are wedges a body jams in, so the
+  // cloth you can see across them is what stops you.
+  for (const seam of runBackSeams(stallSites())) {
+    const a = veliToWorld(seam.ax, seam.az)
+    const b = veliToWorld(seam.bx, seam.bz)
+    if (a[0] < PLAY_BOUNDS.minX || a[0] > PLAY_BOUNDS.maxX) continue
+    if (a[1] < PLAY_BOUNDS.minZ || a[1] > PLAY_BOUNDS.maxZ) continue
+    pushRun(out, 'stall', a[0], a[1], b[0], b[1], 0.06)
+  }
 
   /* --- the promenade -------------------------------------------------- */
   {
@@ -1183,14 +1232,14 @@ export function buildFestivalSolids(): Solid[] {
         inJettyFootprint(mx, mz, 1) || inWaterMetroFootprint(mx, mz, 1),
       )
     }
-    // The clipped hedge on the land side, WITH its gaps. `buildFurniture`
-    // breaks it every 24 m so people can step off towards the road, and those
-    // openings are the only way between the promenade and the park alley, so
-    // the condition below is the renderer's own, character for character.
+    // The clipped hedge on the land side, as the renderer plants it: short
+    // planters with wide gaps between them, so the park and the tree's ground
+    // are open off the promenade almost everywhere. The SAME predicate the
+    // renderer uses (`isHedgePlanted`), imported rather than copied.
     const hedgeOffset = 6 - 1.35
     const stations = ribbon.stations
     for (let i = 0; i + 1 < stations.length; i += 1) {
-      if (stations[i].s % 24 > 17.5) continue
+      if (!isHedgePlanted(stations[i].s)) continue
       const a = ribbonPoint(ribbon, i, hedgeOffset, 6)
       const b = ribbonPoint(ribbon, i + 1, hedgeOffset, 6)
       pushRun(out, 'wall', a[0], a[1], b[0], b[1], 0.55)
@@ -1214,6 +1263,11 @@ export function buildFestivalSolids(): Solid[] {
   // aprons, plus the three walled sides of each viewing bay. Laid out from
   // BRIDGE_NAV above, so it follows the crossing wherever it moves next.
   for (const solid of overlookSolids(BRIDGE_NAV)) out.push(solid)
+
+  /* --- the Thoppumpady Bridge (bridges/thoppumpady) ------------------- */
+  // Both parapets foot to foot, the gate pillars, and the bank re-closed
+  // either side of it (the shore line below is opened for the deck).
+  for (const solid of thoppumpadySolids()) out.push(solid)
 
   /* --- the jetty ------------------------------------------------------ */
   {
@@ -1310,6 +1364,11 @@ export function buildFestivalSolids(): Solid[] {
   // water so nobody slips round them. Drawn from the same posts by `fence/`.
   for (const solid of fenceSolids()) out.push(solid)
 
+  /* --- the canal railing (marine/bankrail) ---------------------------- */
+  // Along every bank with no railing, wall or tetrapods, open at the bridges
+  // and the boat landing; its fingerposts' posts too.
+  for (const solid of bankRailSolids(BRIDGE_NAV)) out.push(solid)
+
   /* --- the water's edge ----------------------------------------------- */
   // The shore is a wall like any other, which is what gives walking into the
   // channel the same slide as walking into the park fence instead of a dead
@@ -1332,6 +1391,7 @@ export function buildFestivalSolids(): Solid[] {
           return true
         }
         if (inBridgeCorridor(mx, mz, 0.6)) return true
+        if (inThoppumpadyFootprint(mx, mz, THOPPUMPADY_SHORE_SKIP_PAD)) return true
         // The jetty's forecourt straddles the shoreline: dry land on its
         // landward half, piled deck over the water on its seaward half, one
         // level surface across both. A shore wall through the middle of it
@@ -1339,6 +1399,12 @@ export function buildFestivalSolids(): Solid[] {
         if (inJettyFootprint(mx, mz, 1)) return true
         // The Water Metro hall straddles the shore the same way.
         if (inWaterMetroFootprint(mx, mz, 1)) return true
+        // The beach: the land runs on down its slope into the swim zone, which
+        // is closed by its own rope and dry edges (`beachSolids` below).
+        if (beachOpensShore(mx, mz)) return true
+        // The boat landing's quay platform at F7, level with the land: the one
+        // stretch of the canal's north bank a walker steps straight off.
+        if (landingOpensShore(mx, mz)) return true
         for (let k = 0; k < WATER_RINGS.length; k += 1) {
           if (k !== r && inRing(WATER_RINGS[k], mx, mz)) return true
         }
@@ -1347,11 +1413,30 @@ export function buildFestivalSolids(): Solid[] {
     }
   }
 
+  /* --- the beach on Party Side (src/world/beach) ----------------------- */
+  // The buoy rope, the dry edges of the beach's ends, and the props that
+  // stand up. World metres.
+  for (const solid of beachSolids()) out.push(solid)
+
+  /* --- the Pappanji boat landing at F7 (marine/trips) ----------------- */
+  // Rails along the platform and the steps, round the pontoon less the two
+  // boat gates, and along the quay edge behind them; the bollards and the
+  // sign posts.
+  for (const solid of landingSolids()) out.push(solid)
+
   /* --- the wish box on the south bank (src/world/activities) ---------- */
   for (const solid of activitySolids()) out.push(solid)
 
   /* --- the group-photo frame posts (src/world/photospots) ------------ */
   for (const solid of photoSpotSolids()) out.push(solid)
+
+  /* --- the Santa sleigh display on Tree Side (src/world/santa) -------- */
+  // The sleigh's plan, and the reindeer's legs and barrel.
+  for (const solid of santaDisplaySolids()) out.push(solid)
+
+  /* --- the I ❤ KOCHI sign on the bridge's Tree Side plaza (src/world/kochisign) - */
+  // One box round the KOCHI row; the top row stands on it.
+  for (const solid of kochiSignSolids()) out.push(solid)
 
   /* --- the backdrop town west of Tree Side's fence (city/backdropTownPlan) - */
   for (const solid of backdropTownSolids()) out.push(solid)

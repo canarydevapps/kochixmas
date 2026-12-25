@@ -4,7 +4,7 @@
  * Placements: `waterMetroSite.ts`. Geometry: `waterMetroGeometry.ts`. This file
  * only turns those into meshes and keeps them lit.
  *
- * DRAW CALLS: 6, materials: 4, no three.js lights, no shadow casters.
+ * DRAW CALLS: 8 (7 by day), materials: 6, no three.js lights, no shadow casters.
  *
  *   1. terminal   hall, roof, walkway, gangway, pontoon, piles, rails, seats,
  *                 gates and counter, merged, vertex-coloured, standard material
@@ -12,30 +12,62 @@
  *                 unlit, vertex-coloured, brighter after dark
  *   3. lamps      one additive Points system for the bulbs
  *   4. signs      both station boards, ONE geometry with one canvas texture
- *   5. ferry      the catamaran, merged; SHARES material 1
- *   6. windows    the ferry's cabin and wheelhouse glass: tinted by day, lit
- *                 at night
+ *   5. ferry      the catamaran, an InstancedMesh
+ *                 (`FerryFleet`); SHARES material 1
+ *   6. glass      the fleet's cabin, door and wheelhouse panes, one
+ *                 InstancedMesh, transparent tinted glass: the cabin interior
+ *                 (`ferryModel.ts`) shows through by day and glows at night
+ *   7. windows    the fleet's navigation lights and cabin LED strips, one
+ *                 InstancedMesh: near-black by day, lit at night
+ *   8. night      additive, NIGHT ONLY (not drawn by day): the hall's glazing
+ *                 lit from inside, LED lines under the fascia and along the
+ *                 canopies and gangway rails, the roof outlined in Water Metro
+ *                 teal, backlit board frames, pools of lamplight on the pontoon
  *
- * The ferry is the only thing that moves: it rides the swell at its mooring.
- * `useFrame` writes three numbers into an existing group and allocates nothing.
+ * Materials and their night levels live in `waterMetroGeometry.ts`
+ * (`createWaterMetroMaterials`, `applyWaterMetroNight`) so every ferry in the
+ * livery lights the same. Night writes material values only; nothing recompiles.
+ *
+ * The ferry is the only thing that moves: ONE boat on a shared-clock
+ * timetable (`ferryTimetable.ts`) -- alongside here, across the channel to the
+ * beach landing, back again. `FerryFleet` draws it instanced (one instance per
+ * part, the same draw calls a plain mesh would cost) and writes its matrix each
+ * frame without allocating.
  */
 
 import { useEffect, useMemo, useRef } from 'react'
-import { useFrame } from '@react-three/fiber'
 import {
   AdditiveBlending,
   CanvasTexture,
   Color,
-  MeshBasicMaterial,
-  MeshStandardMaterial,
   SRGBColorSpace,
-  type Group,
+  type Mesh,
   type PointsMaterial,
   type Texture,
 } from 'three'
 import { merge } from '../jetty/jettyGeometry'
-import { ferryParts, signGeometry, terminalParts } from './waterMetroGeometry'
-import { WM_FERRY, WM_LAMPS, WM_SIGN, WM_WATER_Y } from './waterMetroSite'
+import { registerReflectors, releaseReflectors } from '../water/datum'
+import type { Reflector } from '../water/reflections'
+import {
+  applyWaterMetroNight,
+  createWaterMetroMaterials,
+  ferryDetailStart,
+  ferryParts,
+  signGeometry,
+  terminalNightGeometry,
+  terminalParts,
+  waterMetroNightLevels,
+} from './waterMetroGeometry'
+import {
+  HALL_DEPTH,
+  PONTOON_S0,
+  WM_DECK_Y,
+  WM_LAMPS,
+  WM_SIGN,
+  fromWaterMetroFrame,
+  toWaterMetroFrame,
+} from './waterMetroSite'
+import FerryFleet, { type FerryFleetPart } from './FerryFleet'
 
 export type WaterMetroTerminalProps = {
   /** 0 day, 1 night. */
@@ -47,6 +79,25 @@ export type WaterMetroTerminalProps = {
    */
   waterHeightAt?: (x: number, z: number, timeSeconds: number) => number
 }
+
+/* -------------------------------------------------------- reflections --- */
+
+/**
+ * What the terminal offers the water's night reflections: every other pontoon
+ * lamp and the lit seaward glazing of the hall. Three of the shared pool's 24
+ * slots -- the pool is the whole shore's, so this stays a sample.
+ */
+const WM_REFLECTORS: Reflector[] = (() => {
+  const out: Reflector[] = []
+  const pontoon = WM_LAMPS.filter((lamp) => toWaterMetroFrame(lamp.x, lamp.z)[0] >= PONTOON_S0)
+  for (let i = 0; i < pontoon.length; i += 2) {
+    const lamp = pontoon[i]
+    out.push({ x: lamp.x, y: lamp.y, z: lamp.z, color: '#e3f2ff', intensity: 0.8 })
+  }
+  const hall = fromWaterMetroFrame(HALL_DEPTH, 0)
+  out.push({ x: hall[0], y: WM_DECK_Y + 2.2, z: hall[1], color: '#ffc98a', intensity: 0.7 })
+  return out
+})()
 
 /* --------------------------------------------------------------- the sign */
 
@@ -137,7 +188,7 @@ function lampTexture(): Texture | null {
 /* ---------------------------------------------------------- component --- */
 
 export default function WaterMetroTerminal({ night, waterHeightAt }: WaterMetroTerminalProps) {
-  const ferryRef = useRef<Group>(null)
+  const nightMeshRef = useRef<Mesh>(null)
   const lampMaterialRef = useRef<PointsMaterial>(null)
   const sprite = useMemo(() => lampTexture(), [])
   const board = useMemo(() => signTexture(), [])
@@ -145,6 +196,8 @@ export default function WaterMetroTerminal({ night, waterHeightAt }: WaterMetroT
   const built = useMemo(() => {
     const terminal = terminalParts()
     const ferry = ferryParts()
+    // Read before merging: merge disposes the parts.
+    const ferryDetail = ferryDetailStart(ferry)
     const positions: number[] = []
     const tints: number[] = []
     const warm = new Color('#ffd9a0')
@@ -158,53 +211,40 @@ export default function WaterMetroTerminal({ night, waterHeightAt }: WaterMetroT
       terminal: merge(terminal.structure),
       glow: merge(terminal.glow),
       ferry: merge(ferry.structure),
+      ferryDetail,
       windows: merge(ferry.glow),
+      glass: merge(ferry.glass),
       signs: signGeometry(),
+      night: terminalNightGeometry(),
       positions: new Float32Array(positions),
       colors: new Float32Array(tints),
     }
   }, [])
 
-  const materials = useMemo(
-    () => ({
-      solid: new MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.78,
-        metalness: 0.04,
-        emissive: new Color('#4a3a2a'),
-        emissiveIntensity: 0.1,
-      }),
-      glow: new MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
-      windows: new MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
-      sign: new MeshStandardMaterial({
-        map: board ?? null,
-        emissiveMap: board ?? null,
-        emissive: new Color('#ffffff'),
-        emissiveIntensity: 0.1,
-        roughness: 0.6,
-        toneMapped: false,
-      }),
-    }),
-    [board],
-  )
+  const materials = useMemo(() => createWaterMetroMaterials(board ?? null), [board])
 
+  // Night changes material VALUES only (see `applyWaterMetroNight`): no
+  // define, no program switch, nothing recompiles at dusk.
   useEffect(() => {
-    const { solid, glow, windows, sign } = materials
-    solid.emissiveIntensity = 0.08 + 0.3 * night
-    // Unlit surfaces: `color` multiplies the vertex colours.
-    glow.color.setScalar(0.82 + 0.8 * night)
-    // Near-black tinted glass by day (0.14 read as tan once sRGB-encoded), lit after dark.
-    windows.color.setScalar(0.035 + 1.2 * night)
-    sign.emissiveIntensity = 0.12 + 0.75 * night
+    const level = applyWaterMetroNight(materials, night)
     const lamp = lampMaterialRef.current
     if (lamp) {
-      lamp.opacity = 0.12 + 0.88 * night
-      lamp.size = 0.4 + 0.45 * night
+      lamp.opacity = level.lampOpacity
+      lamp.size = level.lampSize
     }
+    const nightMesh = nightMeshRef.current
+    if (nightMesh) nightMesh.visible = level.nightVisible
   }, [night, materials])
 
+  // The pontoon lamps and the lit hall, offered to the water's night
+  // reflections like the jetty's and the bridge's lamps.
   useEffect(() => {
-    const geometries = [built.terminal, built.glow, built.ferry, built.windows, built.signs]
+    registerReflectors('water-metro', WM_REFLECTORS)
+    return () => releaseReflectors('water-metro')
+  }, [])
+
+  useEffect(() => {
+    const geometries = [built.terminal, built.glow, built.ferry, built.windows, built.glass, built.signs, built.night]
     return () => {
       for (const g of geometries) g.dispose()
     }
@@ -216,28 +256,29 @@ export default function WaterMetroTerminal({ night, waterHeightAt }: WaterMetroT
     }
   }, [materials])
 
-  // The ferry rides the swell at her lines. Damped (she is moored, and close to
-  // the bank where the swell fades) and clamped, so she can never climb onto
-  // the pontoon whatever the water module's amplitude does.
-  useFrame((state) => {
-    const group = ferryRef.current
-    if (!group) return
-    const time = state.clock.elapsedTime
-    let heave = 0.05 * Math.sin(time * 0.9)
-    if (waterHeightAt) {
-      const h = waterHeightAt(WM_FERRY.x, WM_FERRY.z, time) * 0.6
-      heave = h > 0.3 ? 0.3 : h < -0.3 ? -0.3 : h
-    }
-    group.position.y = WM_WATER_Y + heave
-    group.rotation.z = 0.012 * Math.sin(time * 0.7 + 1.3)
-    group.rotation.x = 0.006 * Math.sin(time * 0.55)
-  })
+  const fleetParts = useMemo<FerryFleetPart[]>(
+    () => [
+      // The cabin furniture is near-only: see FerryFleet's DETAIL_NEAR.
+      { geometry: built.ferry, material: materials.solid, receiveShadow: true, detailFrom: built.ferryDetail },
+      { geometry: built.glass, material: materials.glass },
+      { geometry: built.windows, material: materials.windows },
+    ],
+    [built, materials],
+  )
 
   return (
     <group name="kochi-water-metro">
       <mesh geometry={built.terminal} material={materials.solid} receiveShadow />
       <mesh geometry={built.glow} material={materials.glow} />
       <mesh geometry={built.signs} material={materials.sign} />
+      {/* Additive, night-only: lit glazing, LED lines, roof outline, board frames, lamp pools. */}
+      <mesh
+        ref={nightMeshRef}
+        geometry={built.night}
+        material={materials.night}
+        visible={waterMetroNightLevels(night).nightVisible}
+        renderOrder={2}
+      />
       <points frustumCulled={false}>
         <bufferGeometry>
           <bufferAttribute attach="attributes-position" args={[built.positions, 3]} />
@@ -252,17 +293,12 @@ export default function WaterMetroTerminal({ night, waterHeightAt }: WaterMetroT
           blending={AdditiveBlending}
           toneMapped={false}
           map={sprite ?? null}
-          size={0.4 + 0.45 * night}
-          opacity={0.12 + 0.88 * night}
+          size={waterMetroNightLevels(night).lampSize}
+          opacity={waterMetroNightLevels(night).lampOpacity}
         />
       </points>
-      {/* Yaw first, then the small roll/pitch the frame loop writes. */}
-      <group position={[WM_FERRY.x, 0, WM_FERRY.z]} rotation={[0, WM_FERRY.yaw, 0]}>
-        <group ref={ferryRef} position={[0, WM_WATER_Y, 0]}>
-          <mesh geometry={built.ferry} material={materials.solid} receiveShadow />
-          <mesh geometry={built.windows} material={materials.windows} />
-        </group>
-      </group>
+      {/* Every ferry, moored and under way: one instanced draw per ferry part. */}
+      <FerryFleet parts={fleetParts} waterHeightAt={waterHeightAt} />
     </group>
   )
 }

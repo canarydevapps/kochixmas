@@ -273,7 +273,7 @@ export const CHANNEL_BANK_Z = CHANNEL_SOUTH_BANK_Z
  * which is the thing people describe about the real night.
  */
 export const CLUB_SITES: readonly (readonly [number, number])[] = [
-  fromTree(-93, 41), // Tree Side, west, by the canal bank -- world (-115, -132), 18 m north-west of where it was (-100, -122), which the rain tree's move to D10 (2026-12-24) put inside its stall ring
+  fromTree(-91, 39), // Tree Side, west, by the canal bank -- world (-113, -130), moved 2 m east and 2 m south (2026-12-24) to clear the Thoppumpady Bridge foot; first set 18 m north-west of where it was (-100, -122), which the rain tree's move to D10 (2026-12-24) put inside its stall ring
   fromTree(-84, 93), // Party Side bank, far west — world (-106, -184); 3 m east (2026-12-24) so its disc clears the west fence, which shifted when the stage went north
   fromTree(-8, 93), // Party Side bank, east of the effigy's bay — world (-30, -184); was (-58, -184), which the bay cut for the island's move to E7 (2026-12-24) swallowed, so it went 28 m east onto the old bay's filled-in ground
   fromTree(26, 93), // Party Side bank, further east — world (4, -184)

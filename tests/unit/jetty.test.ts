@@ -57,6 +57,11 @@ import {
   APRON_HALF_WIDTH,
   BERTHS,
   DECK_Y,
+  GANGWAY_FOOT_T,
+  GANGWAY_S0,
+  GANGWAY_WIDTH,
+  HEAD_S0,
+  HEAD_S1,
   JETTY_AXIS,
   JETTY_LAMPS,
   JETTY_PILES,
@@ -64,6 +69,7 @@ import {
   JETTY_ZONES,
   KIOSK,
   MAX_STEP,
+  PONTOON_S1,
   PONTOON_Y,
   TICKET_POINT,
   WATER_Y,
@@ -103,6 +109,9 @@ function inPolygon(point: Vec2, polygon: readonly (readonly [number, number])[])
   }
   return inside
 }
+
+/** The gangway's centreline, metres from the root. */
+const GANGWAY_MID = GANGWAY_S0 + GANGWAY_WIDTH / 2
 
 const isWet = (p: Vec2): boolean => inPolygon(p, OPEN_WATER) || inPolygon(p, CHANNEL)
 
@@ -170,12 +179,12 @@ describe('the jetty is one continuous walking surface', () => {
   const route: readonly Vec2[] = [
     [-4, 0],
     [9, 0],
-    [27, 0],
-    [34, 0],
-    [34, -4.5],
-    [31.2, -4.5],
-    [31.2, -15.5],
-    [45, -15.5],
+    [HEAD_S0 - 1, 0],
+    [GANGWAY_MID + 3, 0],
+    [GANGWAY_MID + 3, -4.5],
+    [GANGWAY_MID, -4.5],
+    [GANGWAY_MID, -15.5],
+    [PONTOON_S1 - 1, -15.5],
   ]
 
   const walk = (): { s: number; t: number; y: number | null }[] => {
@@ -224,7 +233,7 @@ describe('the jetty is one continuous walking surface', () => {
 
   it('answers null off the structure, so nothing else floats', () => {
     // One metre to the up-frame side of the deck, which is open water.
-    const beside = fromJettyFrame(20, APRON_HALF_WIDTH)
+    const beside = fromJettyFrame((10 + HEAD_S0) / 2, APRON_HALF_WIDTH)
     expect(jettyHeightAt(beside[0], beside[1])).toBeNull()
     expect(isWet(beside)).toBe(true)
     // And well behind the root, on the promenade.
@@ -233,12 +242,12 @@ describe('the jetty is one continuous walking surface', () => {
   })
 
   it('meets its own gangway exactly at both ends', () => {
-    const top = fromJettyFrame(31.2, -APRON_HALF_WIDTH)
-    const foot = fromJettyFrame(31.2, -14)
+    const top = fromJettyFrame(GANGWAY_MID, -APRON_HALF_WIDTH)
+    const foot = fromJettyFrame(GANGWAY_MID, GANGWAY_FOOT_T)
     expect(jettyHeightAt(top[0], top[1])).toBeCloseTo(DECK_Y, 9)
     expect(jettyHeightAt(foot[0], foot[1])).toBeCloseTo(PONTOON_Y, 9)
     // Half way down is half the drop, by construction.
-    const mid = fromJettyFrame(31.2, -10)
+    const mid = fromJettyFrame(GANGWAY_MID, (GANGWAY_FOOT_T - APRON_HALF_WIDTH) / 2)
     expect(jettyHeightAt(mid[0], mid[1])).toBeCloseTo((DECK_Y + PONTOON_Y) / 2, 9)
   })
 
@@ -246,8 +255,8 @@ describe('the jetty is one continuous walking surface', () => {
     for (const [s, t] of [
       [0, 0],
       [23.5, -2.2],
-      [46, 6],
-      [31.2, -15.5],
+      [HEAD_S1, 6],
+      [GANGWAY_MID, -15.5],
     ] as const) {
       const world = fromJettyFrame(s, t)
       const back = toJettyFrame(world[0], world[1])
@@ -261,8 +270,38 @@ describe('the jetty sits where the survey puts it', () => {
   it('derives its axis from the composition and nothing else', () => {
     expect(JETTY_AXIS.rootX).toBe(JETTY[0][0])
     expect(JETTY_AXIS.rootZ).toBe(JETTY[0][1])
-    expect(JETTY_AXIS.length).toBeCloseTo(46, 6)
+    expect(JETTY_AXIS.length).toBeCloseTo(25.5, 6)
     expect(Math.hypot(JETTY_AXIS.ux, JETTY_AXIS.uz)).toBeCloseTo(1, 9)
+  })
+
+  it('ends inside aerial grid column L, short of M (x < 80), railings and all', () => {
+    /*
+     * The owner's brief (2026-12-24): too long a walk with few people about,
+     * so the pier must end fully inside cell L10 and not run on into M10.
+     * Column L is x 60..80 (20 m cells from x = -160), row 10 z -120..-100.
+     */
+    let maxX = -Infinity
+    for (const zone of JETTY_ZONES) {
+      for (const s of [zone.s0, zone.s1]) {
+        for (const t of [zone.t0, zone.t1]) maxX = Math.max(maxX, fromJettyFrame(s, t)[0])
+      }
+    }
+    for (const [s0, t0, s1, t1] of JETTY_RAILS) {
+      maxX = Math.max(maxX, fromJettyFrame(s0, t0)[0] + 0.08, fromJettyFrame(s1, t1)[0] + 0.08)
+    }
+    for (const p of [...JETTY_PILES, ...JETTY_LAMPS]) maxX = Math.max(maxX, p.x)
+    expect(maxX).toBeLessThanOrEqual(78)
+    expect(maxX).toBeLessThan(80)
+    const drawn = jettyPierBudget().bounds
+    expect(drawn.maxX, 'drawn pier (with the yacht left out) past x = 80').toBeLessThan(80)
+    // Row 10: the deck and the head sit in z -120..-100.
+    for (const zone of JETTY_ZONES.filter((z) => z.id !== 'pontoon' && z.id !== 'gangway')) {
+      for (const t of [zone.t0, zone.t1]) {
+        const z = fromJettyFrame(zone.s1, t)[1]
+        expect(z).toBeGreaterThanOrEqual(-120.5)
+        expect(z).toBeLessThanOrEqual(-100)
+      }
+    }
   })
 
   it('keeps every zone inside the surveyed deck length', () => {
@@ -360,8 +399,10 @@ describe('the berth contract', () => {
     for (const launch of LAUNCHES) {
       expect(take(launch), launch.label).not.toEqual([])
     }
-    // The 26 m cruise vessel is the reason the pontoon is 28 m and not 16.
-    expect(take(CRUISE), CRUISE.label).toContain('jetty-pontoon-south')
+    // The 26 m cruise vessel no longer fits the shortened 11 m pontoon, and
+    // never called here anyway: she cannot turn into the pocket west of the
+    // pier, so she works the open bay on lane 4. Pinned so it is a decision.
+    expect(take(CRUISE), CRUISE.label).not.toContain('jetty-pontoon-south')
   })
 
   it('stands hulls off far enough that no beam reaches through the deck', () => {
@@ -445,8 +486,8 @@ describe('the boat pass', () => {
   })
 
   it('comes from the kiosk and nowhere else', () => {
-    // Out on the head, 30 m away.
-    const far = fromJettyFrame(40, 0)
+    // Out on the head, well clear of the kiosk's prompt radius.
+    const far = fromJettyFrame(HEAD_S1 - 1, 0)
     updateKioskProximity(far[0], far[1])
     expect(boatPassState().near).toBe(false)
     expect(takeBoatPass()).toBe(false)
@@ -520,7 +561,7 @@ describe('the pier that is drawn', () => {
     // `marine/boatjetty` was merged into this pier.
     expect(budget.drawCalls).toBe(5)
     expect(budget.triangles).toBeGreaterThan(1000)
-    expect(budget.lamps).toBeGreaterThan(24)
+    expect(budget.lamps).toBeGreaterThan(20)
     expect(budget.piles).toBe(JETTY_PILES.length)
     expect(budget.rails).toBeGreaterThan(12)
   })
@@ -571,8 +612,8 @@ describe('the gangway is drawn the way it is walked', () => {
      * each end's height from `jettyHeightAt`, which is the same function the
      * player's feet use, so the two cannot disagree.
      */
-    const foot = fromJettyFrame(30, -14)
-    const head = fromJettyFrame(30, -APRON_HALF_WIDTH)
+    const foot = fromJettyFrame(GANGWAY_S0, GANGWAY_FOOT_T)
+    const head = fromJettyFrame(GANGWAY_S0, -APRON_HALF_WIDTH)
     expect(jettyHeightAt(foot[0], foot[1])).toBeCloseTo(PONTOON_Y, 9)
     expect(jettyHeightAt(head[0], head[1])).toBeCloseTo(DECK_Y, 9)
   })
@@ -616,7 +657,7 @@ describe('the pier moved to the bridge end of the promenade', () => {
     ).map(([s, t]) => fromJettyFrame(s, t)),
   )
 
-  it('roots on the promenade kerb beside the bridge, same bearing and same 46 m', () => {
+  it('roots on the promenade kerb beside the bridge, same bearing, shortened to 25.5 m', () => {
     // The kerb is MEASURED off the ribbon the walkway actually builds, not
     // assumed from the polyline: this is the number the root has to equal, and
     // the old seat was 0.78 m inboard of its own.
@@ -631,10 +672,10 @@ describe('the pier moved to the bridge end of the promenade', () => {
     }
     expect(kerbX).toBeCloseTo(JETTY_AXIS.rootX, 6)
 
-    // Due east, 46 m, exactly as before: this is a MOVE, not a redesign.
+    // Due east as before; 25.5 m since the owner had it shortened (2026-12-24).
     expect(JETTY_AXIS.ux).toBeCloseTo(1, 9)
     expect(JETTY_AXIS.uz).toBeCloseTo(0, 9)
-    expect(JETTY_AXIS.length).toBeCloseTo(46, 9)
+    expect(JETTY_AXIS.length).toBeCloseTo(25.5, 9)
     // Still on the water-facing side: every zone reaches east of the kerb.
     for (const c of corners) expect(c[0]).toBeGreaterThanOrEqual(JETTY_AXIS.rootX - 1e-9)
   })
@@ -1007,15 +1048,15 @@ describe('promenade -> gate -> pier end -> back, through the real solver', () =>
     const legs: readonly (readonly [number, number, number])[] = [
       // [target s, target t, seconds allowed]
       [5, 0, 6],
-      [20, 0, 8],
-      [40, 0, 8],
-      [31.2, -5, 8],
-      [31.2, -13, 8],
-      [44, -15.5, 10],
-      [31.2, -15.5, 10],
-      [31.2, -5, 8],
-      [40, 0, 8],
-      [20, 0, 8],
+      [HEAD_S0 - 1, 0, 8],
+      [HEAD_S1 - 2, 0, 8],
+      [GANGWAY_MID, -5, 8],
+      [GANGWAY_MID, -13, 8],
+      [PONTOON_S1 - 1, -15.5, 10],
+      [GANGWAY_MID, -15.5, 10],
+      [GANGWAY_MID, -5, 8],
+      [HEAD_S1 - 2, 0, 8],
+      [HEAD_S0 - 1, 0, 8],
       [2, 0, 8],
       [-4, 0, 6],
     ]

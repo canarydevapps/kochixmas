@@ -23,6 +23,7 @@
 
 import { createElement, useMemo, type ReactElement } from 'react'
 import { createBeatClock, type BeatClock } from '../veli/dj/beat'
+import { serverNow } from '../../net/serverClock'
 import CrowdInstances from './CrowdInstances'
 import { DEFAULT_CENTER, createCrowd, type CrowdPlacement } from './behaviours'
 import type { PlayerPose } from './player'
@@ -150,7 +151,7 @@ export function Crowd({
     [count, centerX, centerZ],
   )
 
-  const fallbackBeat = useMemo(() => createBeatClock(DJ_SEED), [])
+  const fallbackBeat = useMemo(() => createBeatClock(DJ_SEED, { timeline: serverNow }), [])
 
   return createElement(CrowdInstances, {
     world,

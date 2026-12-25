@@ -1,5 +1,5 @@
 /**
- * Where you stand to buy food: one spot in front of every food stall's counter.
+ * Where you stand to get food: one spot in front of every food stall's counter.
  *
  * The stalls are authored in the Veli survey frame and drawn inside the scene's
  * single Veli-to-world offset; the "press E" registry works in world metres

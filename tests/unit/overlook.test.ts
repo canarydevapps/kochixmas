@@ -75,8 +75,9 @@ describe('the bridge contract the standalone check copies', () => {
     // over the water.
     expect(BRIDGE_NAV.halfWidth).toBeLessThan(walkableWidth(DEFAULT_DECK_WIDTH) / 2)
     expect(BRIDGE_NAV.halfLength).toBeCloseTo(deckLength(DEFAULT_SPAN) / 2, 9)
-    // The researched clear width of the real stair: ~3.0 m (was 3.8, a guess).
-    expect(2 * BRIDGE_NAV.halfWidth).toBeCloseTo(3.0, 9)
+    // The flights' clear width: 5.4 m, widened on purpose from the real
+    // stair's ~3.0 m (bridgeGeometry.STAIR_CLEAR_WIDTH).
+    expect(2 * BRIDGE_NAV.halfWidth).toBeCloseTo(5.4, 9)
   })
 })
 

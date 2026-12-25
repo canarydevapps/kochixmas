@@ -53,6 +53,8 @@ import { bindLanternSender, receiveLanternFrame, sendOnSocket } from '../world/l
 import { isLanternFrame } from '../world/lanterns/wire'
 import { bindGroupPhotoSocket, isGroupPhotoFrame, receiveGroupPhotoFrame } from '../world/photospots/net'
 import { foodFromRoom, foodRoomGone } from '../world/food/foodNet'
+import { beachPropsPlayerLeft, bindBeachPropSender, receiveBeachPropFrame } from '../world/beach/props/net'
+import { isBeachPropFrame } from '../world/beach/props/wire'
 
 export type RoomStatus = 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
@@ -317,6 +319,8 @@ export function useRoom(options: UseRoomOptions): RoomApi {
   useEffect(() => bindLanternSender(sendOnSocket(socketRef)), [])
   // And group photo countdowns; see src/world/photospots/net.ts.
   useEffect(() => bindGroupPhotoSocket(() => socketRef.current), [])
+  // And the beach toys; see src/world/beach/props/net.ts.
+  useEffect(() => bindBeachPropSender(sendOnSocket(socketRef)), [])
 
   /** Inbound voice listeners. A Set in a ref, so subscribing does not re-render
    *  and the connect effect does not depend on the listener list. */
@@ -493,6 +497,11 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           receiveLanternFrame(event.data)
           return
         }
+        // Beach toys ('bp' frames): src/world/beach/props/net.ts.
+        if (isBeachPropFrame(event.data)) {
+          receiveBeachPropFrame(event.data)
+          return
+        }
         // Group photo countdowns ('ph' frames): src/world/photospots/net.ts.
         if (isGroupPhotoFrame(event.data)) {
           receiveGroupPhotoFrame(event.data)
@@ -567,6 +576,7 @@ export function useRoom(options: UseRoomOptions): RoomApi {
           }
           case 'leave': {
             tracks.remove(message.id)
+            beachPropsPlayerLeft(message.id, serverNow())
             setPlayerCount((count) => (count > 1 ? count - 1 : 1))
             break
           }

@@ -5,7 +5,7 @@
  *   - the room socket (`src/net/useRoom.ts`) binds a sender and hands inbound
  *     lantern frames to `receiveLanternFrame`;
  *   - the panel (`src/components/lanterns`) opens, asks whether a lantern can
- *     be bought, and calls `releaseLantern`;
+ *     go up now, and calls `releaseLantern`;
  *   - the renderer (`LanternLayer`) reads `lanternSky` every frame.
  *
  * PRIVACY. A wish is typed into the panel, kept in this module's memory for the
@@ -14,13 +14,11 @@
  * does not take text, so there is nothing to leak it through.
  */
 
-import { spendTokens, walletState } from '../tokens/wallet'
 import { socialBus } from '../social/bus'
 import {
   HANDS_AHEAD,
   HANDS_Y,
   LANTERN_COOLDOWN_MS,
-  LANTERN_COST,
   LANTERN_ROOM_CAP,
   LANTERN_SEED_MAX,
   WISH_MAX_CHARS,
@@ -127,18 +125,15 @@ export function receiveLanternFrame(text: string, nowMs = Date.now()): boolean {
 export type LanternCheck =
   | { ok: true }
   | { ok: false; reason: 'cooldown'; waitS: number }
-  | { ok: false; reason: 'tokens'; short: number }
   | { ok: false; reason: 'full' }
 
-/** Whether a lantern can be bought right now, and if not, why. */
+/** Whether a lantern can go up right now (it is free), and if not, why. */
 export function checkLantern(nowMs = Date.now()): LanternCheck {
   const since = nowMs - lastReleaseAt
   if (since < LANTERN_COOLDOWN_MS) {
     return { ok: false, reason: 'cooldown', waitS: Math.ceil((LANTERN_COOLDOWN_MS - since) / 1000) }
   }
   if (lanternSky.aliveCount(nowMs) >= LANTERN_ROOM_CAP) return { ok: false, reason: 'full' }
-  const balance = walletState().balance
-  if (balance < LANTERN_COST) return { ok: false, reason: 'tokens', short: LANTERN_COST - balance }
   return { ok: true }
 }
 
@@ -170,17 +165,13 @@ export type ReleaseResult = LanternCheck & {
 }
 
 /**
- * Buys and lets go of one lantern. Checks, charges, launches locally, then
- * tells the room -- in that order, so a player with no connection still gets
- * the whole thing and a player who cannot pay gets nothing at all.
+ * Lets go of one lantern (free). Checks, launches locally, then tells the room
+ * -- in that order, so a player with no connection still gets the whole thing.
  */
 export function releaseLantern(request: ReleaseRequest): ReleaseResult {
   const nowMs = request.nowMs ?? Date.now()
   const check = checkLantern(nowMs)
   if (!check.ok) return check
-  if (!spendTokens(LANTERN_COST)) {
-    return { ok: false, reason: 'tokens', short: LANTERN_COST - walletState().balance }
-  }
 
   // From the hands: half a metre ahead of the body. Quantised to the wire's
   // decimetres BEFORE launching, so the flight on this screen is the exact

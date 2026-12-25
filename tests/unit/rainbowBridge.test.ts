@@ -15,14 +15,24 @@ import {
   DEFAULT_DECK_HEIGHT,
   DEFAULT_SPAN,
   REAL_BRIDGE,
+  ARCH_PLINTH_HALF,
+  ARCH_WIDTH,
+  APPROACH_LENGTH,
+  BRIDGEHEAD_FOOTPRINT,
+  KIOSK,
   STAIR_CLEAR_HALF_WIDTH,
+  STAIR_CLEAR_WIDTH,
+  STAIR_OUTER_HALF_WIDTH,
+  STAIR_WALL,
   STAIR_RISE,
   STAIR_RISER,
   STAIR_RISERS,
   STAIR_RUN,
   STAIR_TREAD,
+  archDepthAt,
   archLegCapsules,
   archPoint,
+  archStations,
   buildConcreteGeometry,
   deckClearHalfWidthAt,
   deckLength,
@@ -33,7 +43,15 @@ import {
 } from '../../src/world/marine/bridge/bridgeGeometry'
 import { BRIDGE, CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z } from '../../src/world/marine/composition'
 import { SEA_WALL_DROP } from '../../src/world/marine/walkway/paving'
-import { BRIDGE_NAV, bridgeHeightAt, buildFestivalSolids } from '../../src/world/navigation/festivalSolids'
+import {
+  BRIDGE_APPROACH_FEET,
+  BRIDGE_NAV,
+  bridgeHeightAt,
+  buildFestivalSolids,
+} from '../../src/world/navigation/festivalSolids'
+import { bankRailSolids } from '../../src/world/marine/bankrail/bankRailPlan'
+import { inJettyFootprint } from '../../src/world/marine/jetty/jettySite'
+import { inWaterMetroFootprint } from '../../src/world/marine/watermetro/waterMetroSite'
 import type { Solid } from '../../src/world/navigation/festivalSolids'
 
 const dims = resolveDims()
@@ -152,7 +170,9 @@ describe('walking the bridge end to end', () => {
   it('leaves the stairs and deck free of solids along the walking line', () => {
     const reach = halfDeck + BRIDGE_NAV.approachLength - 0.3
     for (let a = -reach; a <= reach; a += 0.25) {
-      for (const across of [-0.9, 0, 0.9]) {
+      // The whole width of the (widened) flight, not just the middle of it.
+      const w = STAIR_CLEAR_HALF_WIDTH - 0.35
+      for (let across = -w; across <= w + 1e-9; across += w / 4) {
         const [x, z] = toWorld(a, across)
         expect(blockedAt(x, z, 0.3, ['railing', 'wall', 'stall'])).toBe(false)
       }
@@ -182,7 +202,8 @@ describe('what stops a walker', () => {
   })
 
   it('makes the kiosk solid', () => {
-    expect(solids.some((s) => s.tag === 'stall' && distanceTo(s, ...toWorld(-(halfDeck + 1.9), -2.95)) < 0)).toBe(true)
+    const at = toWorld((KIOSK.x0 + KIOSK.x1) / 2, (KIOSK.z0 + KIOSK.z1) / 2)
+    expect(solids.some((s) => s.tag === 'stall' && distanceTo(s, ...at) < 0)).toBe(true)
   })
 })
 
@@ -222,6 +243,139 @@ describe('the boat opening under the deck', () => {
         expect(foot.y).toBeCloseTo(BANK_Y, 6)
         const [, z] = toWorld(foot.x, foot.z)
         expect(z < CHANNEL_NORTH_BANK_Z || z > CHANNEL_SOUTH_BANK_Z).toBe(true)
+      }
+    }
+  })
+})
+
+describe('the wider flights (owner: "step side make more wider")', () => {
+  /** u metres out from the deck end, on the south (local -x) or north (+x) flight. */
+  const along = (end: 1 | -1, u: number) => end * (halfDeck + u)
+
+  it('are 1.8 x the real 3.0 m stair, and the corridor everyone reads is that width', () => {
+    expect(STAIR_CLEAR_WIDTH).toBeCloseTo(5.4, 9)
+    expect(STAIR_CLEAR_WIDTH / REAL_BRIDGE.stairClearWidth).toBeGreaterThanOrEqual(1.6)
+    expect(STAIR_CLEAR_WIDTH / REAL_BRIDGE.stairClearWidth).toBeLessThanOrEqual(2)
+    expect(2 * STAIR_CLEAR_HALF_WIDTH).toBeCloseTo(STAIR_CLEAR_WIDTH, 9)
+    expect(2 * BRIDGE_NAV.halfWidth).toBeCloseTo(STAIR_CLEAR_WIDTH, 9)
+    // Still narrower than the deck's widest, so the deck still swells.
+    expect(STAIR_CLEAR_HALF_WIDTH).toBeLessThan(DECK_MID_CLEAR_HALF_WIDTH)
+  })
+
+  it('stands the walker on the exact tread across the whole width of both flights', () => {
+    for (const end of [1, -1] as const) {
+      // Mid-tread on every tread (a sample on a nosing is a coin toss in floats).
+      for (let k = 1; k < STAIR_RISERS; k++) {
+        const u = (k - 0.5) * STAIR_TREAD
+        const want = stairHeightAt(u)
+        for (let c = -STAIR_CLEAR_HALF_WIDTH + 0.02; c <= STAIR_CLEAR_HALF_WIDTH - 0.02; c += 0.2) {
+          expect(bridgeHeightAt(...toWorld(along(end, u), c))).toBeCloseTo(want, 6)
+        }
+      }
+    }
+  })
+
+  it('levels the forecourt to the promenade across the whole width', () => {
+    for (const end of [1, -1] as const) {
+      for (let u = STAIR_RUN + 0.1; u < APPROACH_LENGTH; u += 0.5) {
+        for (let c = -STAIR_CLEAR_HALF_WIDTH + 0.02; c <= STAIR_CLEAR_HALF_WIDTH - 0.02; c += 0.3) {
+          expect(bridgeHeightAt(...toWorld(along(end, u), c))).toBeCloseTo(0, 6)
+        }
+      }
+    }
+  })
+
+  it('meets the deck flush: same width at the head of the flight, no step anywhere across it', () => {
+    expect(deckClearHalfWidthAt(halfDeck)).toBeCloseTo(STAIR_CLEAR_HALF_WIDTH, 9)
+    expect(deckClearHalfWidthAt(halfDeck - 0.5)).toBeGreaterThanOrEqual(STAIR_CLEAR_HALF_WIDTH)
+    for (const end of [1, -1] as const) {
+      for (let c = -STAIR_CLEAR_HALF_WIDTH + 0.02; c <= STAIR_CLEAR_HALF_WIDTH - 0.02; c += 0.2) {
+        // Walk from 1 m onto the deck to the foot of the flight on this line.
+        let prev: number | null = null
+        for (let a = -1; a <= STAIR_RUN + 0.5; a += 0.02) {
+          const h = bridgeHeightAt(...toWorld(along(end, a), c))
+          expect(h).not.toBeNull()
+          if (prev !== null) expect(Math.abs((h as number) - prev)).toBeLessThanOrEqual(STAIR_RISER + 1e-6)
+          prev = h
+        }
+      }
+    }
+  })
+
+  it('rails both new edges of both flights, and nothing walkable lies outside the walls', () => {
+    for (const end of [1, -1] as const) {
+      for (const u of [0.5, 2, 4, 6, 7.8]) {
+        for (const side of [1, -1] as const) {
+          // The rail line is the wall's centreline: solid right at the clear edge.
+          expect(blockedAt(...toWorld(along(end, u), side * (STAIR_CLEAR_HALF_WIDTH + STAIR_WALL / 2)), 0.05, ['railing'])).toBe(true)
+          // ...and not a hair inside the walking width.
+          expect(blockedAt(...toWorld(along(end, u), side * (STAIR_CLEAR_HALF_WIDTH - 0.25)), 0.05, ['railing'])).toBe(false)
+          // Past the wall there is no tread to stand on (nothing floats mid-air).
+          const off = bridgeHeightAt(...toWorld(along(end, u), side * (STAIR_OUTER_HALF_WIDTH + 0.15)))
+          expect(off === null || Math.abs(off) < 0.01).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('keeps the arch legs and their footings outside the flights, clear above the walking width', () => {
+    for (const side of [1, -1] as const) {
+      for (const t of archStations(400)) {
+        const p = archPoint(dims, t, side)
+        const u = Math.abs(p.x) - halfDeck
+        if (u < 0 || u > APPROACH_LENGTH) continue
+        // Bottom of the leg's section here, against a 2.1 m head on the tread below.
+        const under = p.y - archDepthAt(t) / 2 - BANK_Y
+        const head = stairHeightAt(u) + 2.1
+        if (under > head) continue
+        expect(Math.abs(p.z) - ARCH_WIDTH / 2 - STAIR_CLEAR_HALF_WIDTH).toBeGreaterThan(0.4)
+      }
+      // The footing block's inner face is outboard of the stair wall.
+      expect(Math.abs(archPoint(dims, 1, side).z) - ARCH_PLINTH_HALF).toBeGreaterThan(STAIR_OUTER_HALF_WIDTH + 0.5)
+    }
+    // And the kiosk stands off the outer face of the wall.
+    expect(Math.abs(KIOSK.z0)).toBeGreaterThan(STAIR_OUTER_HALF_WIDTH)
+  })
+
+  it('publishes the bridgehead footprint in world metres, both banks', () => {
+    const { south, north } = BRIDGEHEAD_FOOTPRINT
+    expect(south.walk.maxZ).toBeCloseTo(BRIDGE_APPROACH_FEET.south, 6)
+    expect(north.walk.minZ).toBeCloseTo(BRIDGE_APPROACH_FEET.north, 6)
+    for (const head of [south, north]) {
+      expect(head.walk.maxX - head.walk.minX).toBeCloseTo(2 * STAIR_OUTER_HALF_WIDTH, 6)
+      expect(head.whole.minX).toBeLessThanOrEqual(head.walk.minX)
+      expect(head.whole.maxX).toBeGreaterThanOrEqual(head.walk.maxX)
+      // Every walking point of the flight is inside `walk`.
+      for (let u = 0.1; u < APPROACH_LENGTH; u += 1) {
+        for (const c of [-STAIR_CLEAR_HALF_WIDTH, 0, STAIR_CLEAR_HALF_WIDTH]) {
+          const end = head === south ? -1 : 1
+          const [x, z] = toWorld(end * (halfDeck + u), c)
+          expect(x >= head.walk.minX - 1e-9 && x <= head.walk.maxX + 1e-9).toBe(true)
+          expect(z >= head.walk.minZ - 1e-9 && z <= head.walk.maxZ + 1e-9).toBe(true)
+        }
+      }
+    }
+    // The kiosk is inside the south `whole`.
+    const k = toWorld(KIOSK.x1, KIOSK.z1)
+    expect(k[0]).toBeGreaterThanOrEqual(south.whole.minX - 1e-9)
+    expect(k[1]).toBeLessThanOrEqual(south.whole.maxZ + 1e-9)
+  })
+
+  it('stays clear of the canal bank railing, the luxury jetty and the Water Metro landing', () => {
+    const rails = bankRailSolids(BRIDGE_NAV)
+    for (const head of [BRIDGEHEAD_FOOTPRINT.south, BRIDGEHEAD_FOOTPRINT.north]) {
+      const r = head.walk
+      for (let x = r.minX; x <= r.maxX + 1e-9; x += 0.25) {
+        for (let z = r.minZ + 0.1; z <= r.maxZ - 0.1; z += 0.25) {
+          expect(rails.some((s) => distanceTo(s, x, z) < 0.05)).toBe(false)
+        }
+      }
+      const w = head.whole
+      for (let x = w.minX; x <= w.maxX + 1e-9; x += 0.5) {
+        for (let z = w.minZ; z <= w.maxZ + 1e-9; z += 0.5) {
+          expect(inJettyFootprint(x, z)).toBe(false)
+          expect(inWaterMetroFootprint(x, z)).toBe(false)
+        }
       }
     }
   })

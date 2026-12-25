@@ -8,11 +8,13 @@ import {
   Points,
   type PointLight,
   type ShaderMaterial,
+  Frustum,
+  Matrix4,
+  Vector3,
 } from 'three'
 import Dj from './Dj'
 import { createBeatClock, DJ_SEED, type BeatClock } from './beat'
 import { RAIN_TREE_CENTRE, RIG_OFFSET_FROM_TREE, RIG_YAW, STAGE, type Vec2 } from './danceZone'
-import { createSideScreenGeometry } from './megaStage'
 import {
   createDjLightRig,
   FIXTURE_COUNT,
@@ -32,6 +34,21 @@ import {
   ledVertexShader,
 } from './rigGeometry'
 import { createVideoWall, WALL_CENTRE_Y, WALL_X } from './videoWall'
+import { createMediaPicture, currentTrack, mediaVersion, requestPlaylist, tickPlaylist } from './djMedia'
+import { createStageFx, dropAgeSeconds } from './stageFx'
+import { createArtWall, setCardStyle, songCardStyle } from './djArt'
+import { setBeatInfo, SET_ARTIST, SET_TRACKS } from './djSet'
+
+/**
+ * Playlist pictures load only while the camera is this close to the wall and
+ * it is in view (or very close), and are let go after this long out of range.
+ */
+const MEDIA_LOAD_DISTANCE = 320
+const MEDIA_ALWAYS_DISTANCE = 120
+const MEDIA_RELEASE_SECONDS = 8
+const scratchWall = new Vector3()
+const scratchFrustum = new Frustum()
+const scratchMatrix = new Matrix4()
 
 /**
  * The DJ programme on the west side of the Veli Ground rain tree: a 13.2 m LED
@@ -112,10 +129,17 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
   // BIG STAGE: the flown rig, the life-size booth and the stage shell, merged.
   const rigGeometry = useMemo(() => buildStageGeometry(seed), [seed])
   // The two side screens: one geometry, the wall's own material.
-  const sideScreens = useMemo(() => createSideScreenGeometry(), [])
 
   const lightRig = useMemo(() => createDjLightRig(seed + 1), [seed])
   const videoWall = useMemo(() => createVideoWall(), [])
+  const picture = useMemo(() => createMediaPicture(), [])
+  const art = useMemo(() => createArtWall(), [])
+  const media = useRef({ version: -1, lastActive: -1e9 })
+
+  // The manifest is a few hundred bytes; ask for it once the stage mounts.
+  useEffect(() => {
+    requestPlaylist()
+  }, [])
 
   /**
    * The rig's own material, with ONE extra term injected: the spill of the LED
@@ -218,11 +242,12 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
       banner.material.dispose()
       banner.texture.dispose()
       ledGeometry.dispose()
-      sideScreens.dispose()
       lightRig.dispose()
       videoWall.dispose()
+      picture.dispose()
+      art.dispose()
     },
-    [rigGeometry, rigMaterial, banner, ledGeometry, sideScreens, lightRig, videoWall],
+    [rigGeometry, rigMaterial, banner, ledGeometry, lightRig, videoWall, picture, art],
   )
 
   useFrame((state) => {
@@ -231,6 +256,65 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
     // The wall first: the floor pools, the haloes, the rig's spill term and the
     // colour of the one real light all read what it settled on this frame.
     videoWall.update(beat, night, phase)
+
+    // What the wall shows: the playlist song's own pictures/video, or an
+    // ORIGINAL "now playing" card (djArt.ts). Lazy: near or in view only.
+    const now = state.clock.elapsedTime
+    tickPlaylist(now)
+    const track = currentTrack()
+    videoWall.mesh.getWorldPosition(scratchWall)
+    const dist = state.camera.position.distanceTo(scratchWall)
+    let active = dist < MEDIA_ALWAYS_DISTANCE
+    if (!active && dist < MEDIA_LOAD_DISTANCE) {
+      scratchMatrix.multiplyMatrices(state.camera.projectionMatrix, state.camera.matrixWorldInverse)
+      active = scratchFrustum.setFromProjectionMatrix(scratchMatrix).containsPoint(scratchWall)
+    }
+    if (active) media.current.lastActive = now
+    else active = now - media.current.lastActive < MEDIA_RELEASE_SECONDS
+
+    if (track) {
+      if (mediaVersion() !== media.current.version) {
+        media.current.version = mediaVersion()
+        const name = track.titleMl ? `${track.titleMl}  ·  ${track.titleEn}` : track.titleEn
+        videoWall.setTitle(name, track.artist ?? track.titleEn)
+      }
+      let texture = picture.update(active, beat.beats)
+      let aspect = picture.aspect
+      if (!texture && active && !track.video && track.images.length === 0) {
+        // A song with no art of its own gets a generated title card.
+        const style = songCardStyle(track.titleEn)
+        texture = art.show({
+          ...style,
+          titleMl: track.titleMl,
+          titleEn: track.titleEn,
+          artist: track.artist,
+          tag: 'KOCHI · NEW YEAR NIGHT',
+        })
+        aspect = art.aspect
+      }
+      videoWall.setMedia(texture, aspect)
+    } else {
+      media.current.version = -1
+      picture.update(false, beat.beats)
+      // THE ORIGINAL SET: a title card for every section, the big festive
+      // greeting on the builds and drops. On the world clock like the music.
+      let texture = null
+      if (active && beat.trackIndex >= 0 && !beat.build && !beat.drop) {
+        const set = SET_TRACKS[beat.trackIndex]
+        const info = setBeatInfo(beat.beats)
+        if (set) {
+          texture = art.show({
+            ...setCardStyle(beat.trackIndex, info.sectionIndex),
+            titleMl: set.titleMl,
+            titleEn: set.title,
+            artist: SET_ARTIST,
+            tag: `${info.section.toUpperCase()}  ·  ${Math.round(set.bpm)} BPM  ·  KOCHI NEW YEAR 2027`,
+          })
+          videoWall.setTitle(`${set.titleMl}  ·  ${set.title}`, SET_ARTIST)
+        }
+      }
+      videoWall.setMedia(texture, art.aspect)
+    }
 
     lightRig.update(
       {
@@ -331,7 +415,6 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
     </group>
 
       {/* The side screens: unscaled, on the wall's own material. */}
-      <mesh geometry={sideScreens} material={videoWall.mesh.material} frustumCulled={false} />
 
       <pointLight
         ref={keyLight}
@@ -405,6 +488,7 @@ export function VeliDj({
   const content = (
     <>
       <DjSetup night={night} phase={phase} clock={clock} seed={seed} />
+      <StageFxLayer clock={clock} phase={phase} seed={seed + 29} />
       {/* BIG STAGE: on the life-size booth, centre-front of the deck. */}
       <group position={[STAGE.boothForward + DJ_STAND_X, STAGE.deckTop + DECK, 0]}>
         <Dj night={night} phase={phase} clock={clock} seed={seed + 11} />
@@ -438,4 +522,22 @@ export function VeliDj({
       {content}
     </group>
   )
+}
+
+/**
+ * CO2 jets and confetti on every drop (stageFx.ts): one always-mounted Points
+ * draw call, driven by the seconds since the drop landed on the shared clock.
+ */
+function StageFxLayer({ clock, phase, seed }: { clock: BeatClock; phase: number; seed: number }) {
+  const fx = useMemo(() => createStageFx(seed), [seed])
+  const lastDropAt = useRef(-1e4)
+  useEffect(() => () => fx.dispose(), [fx])
+  useFrame((state) => {
+    const beat = clock.advance(state.clock.elapsedTime, phase)
+    const now = state.clock.elapsedTime
+    const age = dropAgeSeconds(beat.dropImpact, beat.bpm)
+    if (age !== null) lastDropAt.current = now - age
+    fx.update(now - lastDropAt.current, now, state.size.height * state.viewport.dpr)
+  })
+  return <primitive object={fx.points} />
 }

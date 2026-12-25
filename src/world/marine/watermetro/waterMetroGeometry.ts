@@ -16,7 +16,16 @@
  * blue wave, a magenta band and a blue wheelhouse.
  */
 
-import { BufferAttribute, BufferGeometry, Color, Vector3 } from 'three'
+import {
+  AdditiveBlending,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  MeshBasicMaterial,
+  MeshStandardMaterial,
+  Vector3,
+  type Texture,
+} from 'three'
 import { box, merge, triangleCount, tube, type Part } from '../jetty/jettyGeometry'
 import {
   AFC_GATE_S,
@@ -36,7 +45,6 @@ import {
   WATER_METRO_RAILS,
   WM_AFC_GATES,
   WM_DECK_Y,
-  WM_FERRY,
   WM_LAMPS,
   WM_PILES,
   WM_PONTOON_Y,
@@ -47,8 +55,10 @@ import {
   WM_TICKET_COUNTER,
   WM_WATER_Y,
   fromWaterMetroFrame,
+  toWaterMetroFrame,
   waterMetroHeightAt,
 } from './waterMetroSite'
+import { ferryParts } from './ferryModel'
 
 /* ------------------------------------------------------------ palette --- */
 
@@ -96,7 +106,94 @@ const LIT = {
   soffit: '#f2f8ff',
 } as const
 
+/**
+ * The terminal's NIGHT-ONLY light: [colour, gain]. Drawn as one additive mesh
+ * (`terminalNightGeometry`) whose material colour is `night`, so by day it adds
+ * exactly nothing and the daytime picture is untouched; it is not even drawn
+ * below `NIGHT_MESH_MIN`. Gains are the linear level at full night, pitched
+ * against the jetty's lamp glow (emissive 2.0) and the bloom's night threshold
+ * (0.75): the LED lines bloom, the big glazed areas sit just under it.
+ */
+export const WM_NIGHT_LIGHT = {
+  /** Hall glazing, lit from inside: warm, and kept under the bloom threshold. */
+  pane: ['#ffc98a', 0.62],
+  /** Warm-white LED line under the maroon fascia, all round the eaves. */
+  eave: ['#fff1d8', 1.7],
+  /** Water Metro teal-blue outline on the roof: eaves, hips and ridge. */
+  outline: ['#33c8ff', 1.25],
+  /** Cool LED lines along the steel canopies' edges. */
+  canopy: ['#e3f2ff', 1.5],
+  /** The white backlight frame round each station board. */
+  halo: ['#ffffff', 1.35],
+  /** Handrail LEDs along the gangway. */
+  rail: ['#bfeaff', 1.1],
+  /** Centre of each lamp's pool of light on the pontoon deck; fades to 0 at the rim. */
+  pool: ['#ffe6bf', 0.42],
+} as const satisfies Record<string, readonly [string, number]>
+
+/** Below this night factor the additive night mesh is not drawn at all. */
+export const NIGHT_MESH_MIN = 0.01
+
 /* ------------------------------------------------------------ helpers --- */
+
+/** A box whose vertex colour is `colour` times `gain` (may exceed 1: unlit, bloom-fed). */
+function litBox(
+  w: number,
+  h: number,
+  d: number,
+  [colour, gain]: readonly [string, number],
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): Part {
+  const part = box(w, h, d, colour, x, y, z, rx, ry, rz)
+  part.color.multiplyScalar(gain)
+  return part
+}
+
+/**
+ * A square-section bar of side `w` from world point `a` to `b`, any direction:
+ * the LED lines that follow the roof's hips and the sloped gangway.
+ */
+function bar(a: P3, b: P3, w: number, [colour, gain]: readonly [string, number]): Part {
+  const d = new Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize()
+  const ref = Math.abs(d.y) > 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)
+  const u = new Vector3().crossVectors(d, ref).normalize().multiplyScalar(w / 2)
+  const v = new Vector3().crossVectors(d, u).normalize().multiplyScalar(w / 2)
+  const corner = (p: P3, su: number, sv: number): P3 => [
+    p[0] + u.x * su + v.x * sv,
+    p[1] + u.y * su + v.y * sv,
+    p[2] + u.z * su + v.z * sv,
+  ]
+  const ring = (p: P3) => [corner(p, 1, 1), corner(p, -1, 1), corner(p, -1, -1), corner(p, 1, -1)]
+  const A = ring(a)
+  const B = ring(b)
+  const tris: P3[][] = []
+  for (let i = 0; i < 4; i += 1) {
+    const j = (i + 1) % 4
+    tris.push([A[i], A[j], B[j]], [A[i], B[j], B[i]])
+  }
+  tris.push([A[0], A[2], A[1]], [A[0], A[3], A[2]], [B[0], B[1], B[2]], [B[0], B[2], B[3]])
+  // Wind every face outward (away from the bar's middle), so front-face
+  // culling shows the near faces whichever way `u` and `v` came out.
+  const mid = new Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2)
+  const e1 = new Vector3()
+  const e2 = new Vector3()
+  const out = new Vector3()
+  for (let i = 0; i < tris.length; i += 1) {
+    const [p, q, r] = tris[i]
+    e1.set(q[0] - p[0], q[1] - p[1], q[2] - p[2])
+    e2.set(r[0] - p[0], r[1] - p[1], r[2] - p[2])
+    out.set((p[0] + q[0] + r[0]) / 3, (p[1] + q[1] + r[1]) / 3, (p[2] + q[2] + r[2]) / 3).sub(mid)
+    if (e1.cross(e2).dot(out) < 0) tris[i] = [p, r, q]
+  }
+  const part = triangles(colour, tris)
+  part.color.multiplyScalar(gain)
+  return part
+}
 
 /** A box centred on (s, t) at world y, `lenS` along s, `lenT` along t. */
 function sBox(
@@ -144,30 +241,6 @@ function triangles(colour: string, tris: readonly (readonly [number, number, num
 }
 
 type P3 = readonly [number, number, number]
-
-/**
- * A vertical prism from a CONVEX plan outline (counter-clockwise seen from
- * above, in the caller's x/z), y0 to y1. Used for the pointed ferry hulls.
- */
-function prism(colour: string, outline: readonly (readonly [number, number])[], y0: number, y1: number): Part {
-  const tris: P3[][] = []
-  const n = outline.length
-  // Top and bottom fans.
-  for (let i = 1; i + 1 < n; i += 1) {
-    const p0 = outline[0]
-    const p1 = outline[i]
-    const p2 = outline[i + 1]
-    tris.push([[p0[0], y1, p0[1]], [p2[0], y1, p2[1]], [p1[0], y1, p1[1]]])
-    tris.push([[p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p2[0], y0, p2[1]]])
-  }
-  for (let i = 0; i < n; i += 1) {
-    const p = outline[i]
-    const q = outline[(i + 1) % n]
-    tris.push([[p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], y1, q[1]]])
-    tris.push([[p[0], y0, p[1]], [q[0], y1, q[1]], [p[0], y1, p[1]]])
-  }
-  return fixWinding(triangles(colour, tris), outline, (y0 + y1) / 2)
-}
 
 /**
  * Flip any face whose normal points INTO the solid. Cheaper to check than to
@@ -484,189 +557,314 @@ export function terminalParts(): { structure: Part[]; glow: Part[] } {
   return { structure: S, glow: G }
 }
 
-/* ----------------------------------------------------------- the ferry --- */
-
-/** Where the side boarding doors sit along the boat, metres from midships (+ toward the bow). */
-export const FERRY_DOOR_Z = 3
-/** Clear width of each boarding door, metres. */
-export const FERRY_DOOR_WIDTH = 1.3
-/** Hull draught below the waterline, metres. */
-export const FERRY_DRAUGHT = 0.95
+/* ----------------------------------------------------- the terminal at night --- */
 
 /**
- * The ferry in its OWN frame: origin on the waterline at the hull's centre,
- * +z the bow, x across the beam. +x is the side that lies against the pontoon
- * (the component's yaw of pi turns local +x to world west, toward the shore).
- * The component places and bobs it.
+ * The terminal's night dress, as ONE geometry for one additive draw call: the
+ * hall's glazing lit from inside, an LED line under the fascia, the roof drawn
+ * in Water Metro teal (eaves, hips, ridge), backlit frames on both boards, LED
+ * edges on the steel canopies, handrail LEDs down the gangway, and soft pools of
+ * lamplight on the pontoon deck. Everything sits ON or just proud of geometry
+ * that is already there, so by day (where it adds nothing) there is nothing new
+ * to see, and the walkable surfaces and solids are unchanged.
  *
- * Modelled on Cochin Shipyard's 24 m, 100-passenger aluminium catamaran
- * ("Muziris" class, Wikimedia Commons "KWM Boat.jpg"):
- *
- *   - two slim lilac-purple demi-hulls with pointed bows, a darker purple
- *     below the waterline, joined by a purple bridge deck;
- *   - a white passenger cabin set in from the sheer, so from the air the
- *     purple gunwales and the two bows show either side of a white roof;
- *   - one long dark window band, a deep-blue wave with a light crest along
- *     the cabin foot rising toward the bow, a magenta vertical stripe;
- *   - a blue wheelhouse forward with a raked windscreen and a flat roof;
- *   - a solar array down the middle of the cabin roof, white margins either side;
- *   - black fenders, and a sliding boarding door each side amidships.
- *
- * Cheap: boxes and convex prisms, all merged by the component into the
- * terminal's two ferry draw calls (structure + glass).
+ * Vertex colours carry the full-night level (`WM_NIGHT_LIGHT` gains); the
+ * material colour is the night factor.
  */
-export function ferryParts(): { structure: Part[]; glow: Part[] } {
-  const S: Part[] = []
-  const G: Part[] = []
-  const P = WM_PALETTE
-  const L = WM_FERRY.length / 2
-  const B = WM_FERRY.beam / 2
-  const lb = (w: number, h: number, d: number, c: string, x: number, y: number, z: number, rx = 0) =>
-    box(w, h, d, c, x, y, z, rx, 0, 0)
-
-  /* Levels, local metres over the waterline. */
-  const HULL_TOP = 0.95
-  const DECK_Y = 1.4
-  const CABIN_TOP = 3.75
-  const ROOF_Y = CABIN_TOP + 0.08
-
-  /* -- hulls -------------------------------------------------------------- */
-  const hullHalf = 0.85
-  for (const side of [-1, 1]) {
-    const cx = side * (B - hullHalf)
-    const outline: (readonly [number, number])[] = [
-      [cx - hullHalf, -L],
-      [cx + hullHalf, -L],
-      [cx + hullHalf, L - 3.6],
-      [cx + 0.15, L],
-      [cx - 0.15, L],
-      [cx - hullHalf, L - 3.6],
-    ]
-    S.push(prism(P.hullDark, outline, -FERRY_DRAUGHT, 0.12))
-    S.push(prism(P.hull, outline, 0.12, HULL_TOP))
+export function terminalNightGeometry(): BufferGeometry {
+  const N: Part[] = []
+  const L = WM_NIGHT_LIGHT
+  const at = (s: number, t: number, y: number): P3 => {
+    const p = fromWaterMetroFrame(s, t)
+    return [p[0], y, p[1]]
   }
-  // Bridge deck between the hulls, with its nose tapered toward the bows.
-  S.push(lb(B * 2, DECK_Y - HULL_TOP, L * 2 - 2.6, P.hull, 0, (HULL_TOP + DECK_Y) / 2, -1.3))
-  S.push(
-    prism(P.hull, [[-B, L - 2.6], [B, L - 2.6], [B - 1.2, L - 0.7], [-B + 1.2, L - 0.7]], HULL_TOP - 0.05, DECK_Y),
-  )
-  // Walking deck, grey, inset so a purple gunwale shows round it from the air.
-  S.push(lb(B * 2 - 0.9, 0.04, L * 2 - 1.6, P.deck, 0, DECK_Y + 0.02, -0.8))
-  // Purple gunwales along both sheers: the "hull showing at the sides" from above.
-  for (const side of [-1, 1]) {
-    S.push(lb(0.45, 0.14, L * 2 - 2.6, P.hull, side * (B - 0.225), DECK_Y + 0.07, -1.3))
-    S.push(lb(0.06, 0.08, L * 2 - 2.6, P.waveLight, side * (B - 0.02), HULL_TOP - 0.1, -1.3))
+  const lit = (light: readonly [string, number], s: number, t: number, y: number, lenS: number, lenT: number, h: number) => {
+    const p = fromWaterMetroFrame(s, t)
+    N.push(litBox(lenS, h, lenT, light, p[0], y, p[1]))
   }
 
-  /* -- passenger cabin ---------------------------------------------------- */
-  const cabHalf = B - 0.6
-  const cab0 = -L + 1.4
-  const cab1 = 4.3
-  const cabMid = (cab0 + cab1) / 2
-  const cabLen = cab1 - cab0
-  const cabH = CABIN_TOP - DECK_Y
-  S.push(lb(cabHalf * 2, cabH, cabLen, P.cabin, 0, DECK_Y + cabH / 2, cabMid))
-  // Flat white roof, a little proud of the walls.
-  S.push(lb(cabHalf * 2 + 0.2, 0.14, cabLen + 0.3, P.cabin, 0, ROOF_Y, cabMid))
-  // Solar array down the middle, white margins either side of it.
-  for (let k = 0; k < 6; k += 1) {
-    const z = cab0 + 1.0 + k * 2.15
-    if (z + 1 > cab1 - 0.6) break
-    S.push(lb(2.2, 0.06, 1.95, P.solar, 0, ROOF_Y + 0.1, z + 0.97))
-  }
-  // AC units, aft of the array.
-  S.push(lb(1.2, 0.35, 1.1, P.roofKit, cabHalf - 0.9, ROOF_Y + 0.24, cab0 + 0.9))
-  S.push(lb(1.2, 0.35, 1.1, P.roofKit, -cabHalf + 0.9, ROOF_Y + 0.24, cab0 + 0.9))
-
-  const doorZ0 = FERRY_DOOR_Z - FERRY_DOOR_WIDTH / 2
-  const doorZ1 = FERRY_DOOR_Z + FERRY_DOOR_WIDTH / 2
+  /* -- the hall's glazing, lit from inside: slightly fatter than the glass so
+   *    both faces glow, slightly shorter so it never pokes past the columns. */
   for (const side of [-1, 1]) {
-    const x = side * (cabHalf + 0.02)
-    // The wave: deep blue band along the cabin foot, a light-blue crest that
-    // rises toward the bow. Broken at the door.
-    const n = 10
-    for (let k = 0; k < n; k += 1) {
-      const z0 = cab0 + (cabLen * k) / n
-      const z1 = z0 + cabLen / n
-      const zc = (z0 + z1) / 2
-      if (zc > doorZ0 - 0.3 && zc < doorZ1 + 0.3) continue
-      const rise = 0.35 * (k / (n - 1)) + 0.1 * Math.sin((k / (n - 1)) * Math.PI * 2)
-      const h = 0.55 + rise
-      S.push(lb(0.04, h, z1 - z0 + 0.02, P.wave, x, DECK_Y + h / 2, zc))
-      S.push(lb(0.05, 0.1, z1 - z0 + 0.02, P.waveLight, x, DECK_Y + h + 0.05, zc))
-    }
-    // The long dark window band, aft of the door and forward of it.
-    const winY = 2.85
-    const winH = 1.05
-    G.push(lb(0.05, winH, doorZ0 - 0.3 - (cab0 + 0.5), LIT.window, x, winY, (cab0 + 0.5 + doorZ0 - 0.3) / 2))
-    G.push(lb(0.05, winH, cab1 - 1.0 - (doorZ1 + 0.3), LIT.window, x, winY, (doorZ1 + 0.3 + cab1 - 1.0) / 2))
-    // Boarding door: steel frame, glazed sliding leaves, lit inside at night.
-    S.push(lb(0.06, 2.15, FERRY_DOOR_WIDTH + 0.2, P.doorFrame, side * (cabHalf + 0.03), DECK_Y + 1.075, FERRY_DOOR_Z))
-    G.push(lb(0.05, 1.85, FERRY_DOOR_WIDTH - 0.1, LIT.window, side * (cabHalf + 0.07), DECK_Y + 0.98, FERRY_DOOR_Z))
-    // Magenta stripe: a vertical band near the front of the cabin, wrapped
-    // over onto the roof edge so it reads from the air too.
-    S.push(lb(0.06, cabH, 0.7, P.magenta, side * (cabHalf + 0.04), DECK_Y + cabH / 2, cab1 - 0.6))
-    S.push(lb(0.5, 0.05, 0.7, P.magenta, side * (cabHalf - 0.12), ROOF_Y + 0.08, cab1 - 0.6))
-    // Lifebuoys on the cabin side.
-    for (const z of [cab0 + 1.2, doorZ0 - 0.9]) {
-      S.push(tube(0.3, 0.09, P.buoy, side * (cabHalf + 0.08), 2.05, z, 0, 0, Math.PI / 2, 10))
-    }
-    // Fenders: black, hung off the gunwale along both sides.
-    for (let z = -L + 2.5; z <= L - 3.5; z += 3.5) {
-      S.push(lb(0.2, 0.45, 0.7, P.fender, side * (B + 0.06), 1.0, z))
+    lit(L.pane, HALL_DEPTH / 2, side * HALL_HALF_WIDTH, WM_DECK_Y + 2.15, HALL_DEPTH - 0.6, 0.1, 1.8)
+    const tMid = side * (HALL_HALF_WIDTH + WALKWAY_HALF_WIDTH) / 2
+    const lenT = HALL_HALF_WIDTH - WALKWAY_HALF_WIDTH
+    lit(L.pane, HALL_DEPTH, tMid, WM_DECK_Y + 2.15, 0.1, lenT - 0.2, 1.8)
+  }
+
+  /* -- the roof ------------------------------------------------------------ */
+  {
+    const { s0, s1, t0, t1, eaveY, ridgeY } = HALL_ROOF
+    const midT = (t0 + t1) / 2
+    const halfT = (t1 - t0) / 2
+    const r0 = s0 + halfT
+    const r1 = s1 - halfT
+    // Warm LED line along the foot of the 0.45 m fascia, a hair outside it.
+    const foot = eaveY - 0.45 - 0.03
+    lit(L.eave, (s0 + s1) / 2, t0 - 0.03, foot, s1 - s0 + 0.12, 0.08, 0.06)
+    lit(L.eave, (s0 + s1) / 2, t1 + 0.03, foot, s1 - s0 + 0.12, 0.08, 0.06)
+    lit(L.eave, s0 - 0.03, midT, foot, 0.08, t1 - t0, 0.06)
+    lit(L.eave, s1 + 0.03, midT, foot, 0.08, t1 - t0, 0.06)
+    // Teal outline: the four eaves, the four hips, the ridge. Lifted 4 cm off
+    // the tiles so it never z-fights them.
+    const lift = 0.04
+    const A = at(s0, t0, eaveY + lift)
+    const B = at(s1, t0, eaveY + lift)
+    const C = at(s1, t1, eaveY + lift)
+    const D = at(s0, t1, eaveY + lift)
+    const R0 = at(r0, midT, ridgeY + 0.14)
+    const R1 = at(r1, midT, ridgeY + 0.14)
+    for (const [a, b] of [[A, B], [B, C], [C, D], [D, A], [A, R0], [D, R0], [B, R1], [C, R1], [R0, R1]] as const) {
+      N.push(bar(a, b, 0.09, L.outline))
     }
   }
 
-  /* -- wheelhouse --------------------------------------------------------- */
-  const wh0 = cab1
-  const wh1 = cab1 + 2.8
-  const whHalf = cabHalf - 0.35
-  const whTop = CABIN_TOP + 0.35
-  S.push(lb(whHalf * 2, whTop - DECK_Y, wh1 - wh0, P.wheelhouse, 0, (DECK_Y + whTop) / 2, (wh0 + wh1) / 2))
-  // Flat roof with a short visor over the raked screen.
-  S.push(lb(whHalf * 2 + 0.3, 0.14, wh1 - wh0 + 0.7, P.wheelhouse, 0, whTop + 0.07, (wh0 + wh1) / 2 + 0.25))
-  // Raked windscreen: its top meets the roof at the front wall, its foot
-  // stands forward on a blue sill, so it leans back like the real one.
-  const rake = 0.42
-  const screenH = 1.25
-  const lean = (screenH / 2) * Math.sin(rake)
-  const rise = (screenH / 2) * Math.cos(rake)
-  const screenY = whTop - 0.05 - rise
-  G.push(lb(whHalf * 2 - 0.2, screenH, 0.08, LIT.window, 0, screenY, wh1 + lean, -rake))
-  const sillTop = screenY - rise
-  S.push(lb(whHalf * 2, sillTop - DECK_Y, 2 * lean + 0.06, P.wheelhouse, 0, (DECK_Y + sillTop) / 2, wh1 + lean))
-  // White stripe under the screen, and the side windows.
-  S.push(lb(whHalf * 2 + 0.02, 0.12, wh1 - wh0 + 0.02, P.cabin, 0, whTop - 1.55, (wh0 + wh1) / 2))
-  for (const side of [-1, 1]) {
-    G.push(lb(0.05, 0.85, 1.8, LIT.window, side * (whHalf + 0.02), whTop - 0.75, (wh0 + wh1) / 2))
+  /* -- backlit frames round both station boards ----------------------------- */
+  for (const board of WM_SIGN_BOARDS) {
+    const s = board.s + board.facing * 0.13
+    const hw = board.width / 2 + 0.1
+    const hh = board.height / 2 + 0.1
+    lit(L.halo, s, board.t, board.y + hh, 0.04, hw * 2 + 0.08, 0.08)
+    lit(L.halo, s, board.t, board.y - hh, 0.04, hw * 2 + 0.08, 0.08)
+    lit(L.halo, s, board.t - hw, board.y, 0.04, 0.08, hh * 2)
+    lit(L.halo, s, board.t + hw, board.y, 0.04, 0.08, hh * 2)
   }
-  // Mast with the masthead and side lights.
-  S.push(tube(0.04, 1.6, P.cabin, 0, whTop + 0.95, wh0 + 0.8, 0, 0, 0, 5))
-  S.push(lb(0.9, 0.05, 0.05, P.cabin, 0, whTop + 1.45, wh0 + 0.8))
-  G.push(lb(0.12, 0.12, 0.12, '#fff6e0', 0, whTop + 1.8, wh0 + 0.8))
-  G.push(lb(0.1, 0.1, 0.1, '#ff3b30', -0.45, whTop + 1.45, wh0 + 0.8))
-  G.push(lb(0.1, 0.1, 0.1, '#2bd96b', 0.45, whTop + 1.45, wh0 + 0.8))
 
-  /* -- open decks, rails, bollards --------------------------------------- */
-  const fore0 = wh1 + 0.3
-  const fore1 = L - 1.0
-  const aft0 = -L + 0.3
-  const aft1 = cab0
-  for (const side of [-1, 1]) {
-    const x = side * (B - 0.3)
-    for (const [z0, z1] of [[fore0, fore1], [aft0, aft1]] as const) {
-      S.push(lb(0.05, 0.05, z1 - z0, P.cabin, x, DECK_Y + 1.0, (z0 + z1) / 2))
-      for (let z = z0 + 0.3; z <= z1; z += 1.2) S.push(tube(0.03, 1.0, P.cabin, x, DECK_Y + 0.5, z, 0, 0, 0, 4))
+  /* -- steel canopies: LED lines along their edges -------------------------- */
+  {
+    // Walkway roof: underside at WALKWAY_ROOF_Y + 0.02, edges at t = +-(w + 0.4).
+    const len = GANGWAY_S0 - HALL_DEPTH
+    const edgeT = WALKWAY_HALF_WIDTH + 0.4
+    for (const side of [-1, 1]) {
+      lit(L.canopy, HALL_DEPTH + len / 2, side * (edgeT - 0.04), WALKWAY_ROOF_Y - 0.01, len + 0.4, 0.06, 0.05)
     }
-    // Bollards fore and aft for the mooring lines.
-    S.push(tube(0.12, 0.35, P.fender, side * (B - 0.75), DECK_Y + 0.18, fore1 - 0.6, 0, 0, 0, 6))
-    S.push(tube(0.12, 0.35, P.fender, side * (B - 0.75), DECK_Y + 0.18, aft0 + 0.6, 0, 0, 0, 6))
+    // Gangway roof: a sloped plate; the bars follow its two long edges.
+    const gEdge = GANGWAY_HALF_WIDTH + 0.5 - 0.04
+    for (const side of [-1, 1]) {
+      N.push(
+        bar(
+          at(GANGWAY_S0 - 0.1, side * gEdge, WALKWAY_ROOF_Y + 0.0),
+          at(PONTOON_S0 + 0.1, side * gEdge, PONTOON_ROOF_Y + 0.0),
+          0.06,
+          L.canopy,
+        ),
+      )
+    }
+    // Pontoon shed: landward eave, both ends, and under the blue seaward beam.
+    const midT = (PONTOON_T0 + PONTOON_T1) / 2
+    const lenT = PONTOON_T1 - PONTOON_T0 + 0.6
+    const sLand = PONTOON_S0 - 0.6 + 0.04
+    const sSea = PONTOON_S1 + 0.6 - 0.04
+    lit(L.canopy, sLand, midT, PONTOON_ROOF_Y - 0.01, 0.06, lenT, 0.05)
+    lit(L.canopy, PONTOON_S1 + 0.55, midT, PONTOON_ROOF_Y - 0.14, 0.08, lenT, 0.05)
+    for (const t of [PONTOON_T0 - 0.3 + 0.04, PONTOON_T1 + 0.3 - 0.04]) {
+      lit(L.canopy, (sLand + sSea) / 2, t, PONTOON_ROOF_Y - 0.01, sSea - sLand, 0.06, 0.05)
+    }
   }
-  S.push(lb(B * 2 - 2.4, 0.05, 0.05, P.cabin, 0, DECK_Y + 1.0, fore1))
-  S.push(lb(B * 2 - 0.6, 0.05, 0.05, P.cabin, 0, DECK_Y + 1.0, aft0))
 
-  return { structure: S, glow: G }
+  /* -- handrail LEDs down the gangway, just under the top rail -------------- */
+  for (const side of [-1, 1]) {
+    const t = side * (GANGWAY_HALF_WIDTH - 0.05)
+    N.push(
+      bar(
+        at(GANGWAY_S0 + 0.1, t, deckAt(GANGWAY_S0 + 0.1, 0) + WM_RAIL_HEIGHT - 0.09),
+        at(PONTOON_S0 - 0.1, t, deckAt(PONTOON_S0 - 0.1, 0) + WM_RAIL_HEIGHT - 0.09),
+        0.04,
+        L.rail,
+      ),
+    )
+  }
+
+  const merged = merge(N)
+
+  /* -- pools of lamplight on the pontoon deck: a fan per pontoon lamp, bright
+   *    at the centre, black at the rim, so additively it is a soft disc. ----- */
+  const pools = WM_LAMPS.filter((lamp) => toWaterMetroFrame(lamp.x, lamp.z)[0] >= PONTOON_S0)
+  const SEG = 12
+  const R = 1.9
+  const poolCentre = new Color(L.pool[0]).multiplyScalar(L.pool[1])
+  const extra = pools.length * SEG * 3
+  const base = merged.getAttribute('position').count
+  const position = new Float32Array((base + extra) * 3)
+  const normal = new Float32Array((base + extra) * 3)
+  const colour = new Float32Array((base + extra) * 3)
+  position.set(merged.getAttribute('position').array as Float32Array)
+  normal.set(merged.getAttribute('normal').array as Float32Array)
+  colour.set(merged.getAttribute('color').array as Float32Array)
+  merged.dispose()
+  let k = base
+  const put = (x: number, y: number, z: number, c: number) => {
+    position.set([x, y, z], k * 3)
+    normal.set([0, 1, 0], k * 3)
+    colour.set([poolCentre.r * c, poolCentre.g * c, poolCentre.b * c], k * 3)
+    k += 1
+  }
+  const deckY = WM_PONTOON_Y + 0.02
+  for (const lamp of pools) {
+    for (let i = 0; i < SEG; i += 1) {
+      const a0 = (i / SEG) * Math.PI * 2
+      const a1 = ((i + 1) / SEG) * Math.PI * 2
+      // Counter-clockwise seen from above: centre, then a1, then a0.
+      put(lamp.x, deckY, lamp.z, 1)
+      put(lamp.x + Math.cos(a1) * R, deckY, lamp.z + Math.sin(a1) * R, 0)
+      put(lamp.x + Math.cos(a0) * R, deckY, lamp.z + Math.sin(a0) * R, 0)
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(position, 3))
+  geometry.setAttribute('normal', new BufferAttribute(normal, 3))
+  geometry.setAttribute('color', new BufferAttribute(colour, 3))
+  geometry.computeBoundingSphere()
+  return geometry
 }
+
+/* --------------------------------------------------------------- night --- */
+
+/**
+ * Every night-driven material value, as plain numbers, for night 0..1. The
+ * terminal, the moored ferry and any other ferry in the same livery read
+ * these, so a boat in the fleet lights exactly like the one at the pontoon.
+ * Only material VALUES change with night (colours, intensities, opacity,
+ * size, visibility): no define or program ever changes, so nothing recompiles.
+ */
+export function waterMetroNightLevels(night: number): {
+  /** `solid` (MeshStandard) emissiveIntensity: the warm fill that keeps white walls readable. */
+  solidEmissive: number
+  /** `glow` (MeshBasic) colour scalar: ceiling, LED strips, lamp heads, gate readers. */
+  glow: number
+  /** `windows` (MeshBasic) colour scalar: ferry nav lights and cabin LEDs. Near-black by day. */
+  windows: number
+  /** `glass` (transparent MeshStandard) opacity: tinted by day, clearer at night so the lit cabin shows. */
+  glassOpacity: number
+  /** `glass` emissiveIntensity: the warm glow of the lit cabin through the panes; 0 by day. */
+  glassEmissive: number
+  /** `sign` emissiveIntensity. */
+  sign: number
+  /** `night` (additive MeshBasic) colour scalar; 0 by day. */
+  nightMesh: number
+  /** Whether the additive night mesh is drawn at all. */
+  nightVisible: boolean
+  /** Lamp Points opacity and size. */
+  lampOpacity: number
+  lampSize: number
+} {
+  const n = night < 0 ? 0 : night > 1 ? 1 : night
+  return {
+    solidEmissive: 0.08 + 0.42 * n,
+    glow: 0.82 + 0.8 * n,
+    windows: 0.035 + 1.2 * n,
+    glassOpacity: 0.62 - 0.14 * n,
+    glassEmissive: 0.55 * n,
+    sign: 0.12 + 1.15 * n,
+    nightMesh: n,
+    nightVisible: n > NIGHT_MESH_MIN,
+    lampOpacity: 0.12 + 0.88 * n,
+    lampSize: 0.4 + 0.6 * n,
+  }
+}
+
+/** The Water Metro's shared materials. Create once; drive with `applyWaterMetroNight`. */
+export type WaterMetroMaterials = {
+  /** Vertex-coloured, lit: the terminal AND every ferry's hull and cabin. */
+  solid: MeshStandardMaterial
+  /** Unlit, vertex-coloured: the terminal's ceilings, strips and lamp heads. */
+  glow: MeshBasicMaterial
+  /** Unlit, vertex-coloured: every ferry's navigation lights and cabin LEDs (`ferryParts().glow`). */
+  windows: MeshBasicMaterial
+  /** Transparent tinted glass, vertex-coloured: every ferry's panes (`ferryParts().glass`). */
+  glass: MeshStandardMaterial
+  /** The station boards. */
+  sign: MeshStandardMaterial
+  /** Additive, night-only: `terminalNightGeometry()`. */
+  night: MeshBasicMaterial
+}
+
+export function createWaterMetroMaterials(board: Texture | null = null): WaterMetroMaterials {
+  const day = waterMetroNightLevels(0)
+  const night = new MeshBasicMaterial({
+    vertexColors: true,
+    toneMapped: false,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  })
+  night.color.setScalar(day.nightMesh)
+  return {
+    solid: new MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.04,
+      emissive: new Color('#4a3a2a'),
+      emissiveIntensity: day.solidEmissive,
+    }),
+    glow: new MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
+    windows: new MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
+    // The cabin's interior shows through it by day and glows through it at night.
+    glass: new MeshStandardMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: day.glassOpacity,
+      depthWrite: false,
+      roughness: 0.12,
+      metalness: 0.35,
+      emissive: new Color('#ffd7a3'),
+      emissiveIntensity: day.glassEmissive,
+    }),
+    sign: new MeshStandardMaterial({
+      map: board,
+      emissiveMap: board,
+      emissive: new Color('#ffffff'),
+      emissiveIntensity: day.sign,
+      roughness: 0.6,
+      toneMapped: false,
+    }),
+    night,
+  }
+}
+
+/**
+ * Writes the night levels into the materials. Values only, so it is safe to
+ * call every time `night` changes. Returns the levels for the caller's Points
+ * and night-mesh visibility.
+ */
+export function applyWaterMetroNight(materials: WaterMetroMaterials, night: number) {
+  const level = waterMetroNightLevels(night)
+  materials.solid.emissiveIntensity = level.solidEmissive
+  // Unlit surfaces: `color` multiplies the vertex colours.
+  materials.glow.color.setScalar(level.glow)
+  // Near-black tinted glass by day (0.14 read as tan once sRGB-encoded), lit after dark.
+  materials.windows.color.setScalar(level.windows)
+  materials.glass.opacity = level.glassOpacity
+  materials.glass.emissiveIntensity = level.glassEmissive
+  materials.sign.emissiveIntensity = level.sign
+  materials.night.color.setScalar(level.nightMesh)
+  return level
+}
+
+/* ----------------------------------------------------------- the ferry --- */
+
+/*
+ * The ferry itself -- shape, livery, interior, lamps -- lives in
+ * `ferryModel.ts`, in its own local frame. Re-exported here so every caller
+ * keeps its imports.
+ */
+export {
+  FERRY_CABIN_FLOOR_Y,
+  FERRY_DECK_Y,
+  FERRY_DOORS,
+  FERRY_DOOR_WIDTH,
+  FERRY_DOOR_Z,
+  FERRY_DRAUGHT,
+  FERRY_DRAW_CALLS,
+  FERRY_LIGHTS,
+  FERRY_PALETTE,
+  FERRY_WALK_AREAS,
+  ferryBudget,
+  ferryDetailStart,
+  ferryGeometries,
+  ferryParts,
+  type FerryParts,
+} from './ferryModel'
 
 /* -------------------------------------------------------------- signs --- */
 
@@ -712,12 +910,18 @@ export function signGeometry(): BufferGeometry {
 
 /* -------------------------------------------------------------- budget --- */
 
-/** Draw calls the terminal submits: see `WaterMetroTerminal.tsx`. */
-export const WATER_METRO_DRAW_CALLS = 6
+/**
+ * Draw calls the terminal submits: see `WaterMetroTerminal.tsx`. Five for the
+ * terminal (one night-only) plus `FERRY_DRAW_CALLS` (3) for the ferry set --
+ * instanced, so the same 3 whatever the fleet's size.
+ */
+export const WATER_METRO_DRAW_CALLS = 8
 
 export function waterMetroBudget(): {
   drawCalls: number
   triangles: number
+  /** Of `triangles`, the additive night-only mesh. */
+  nightTriangles: number
   lamps: number
   bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number }
 } {
@@ -728,13 +932,16 @@ export function waterMetroBudget(): {
     merge(terminal.glow),
     merge(ferry.structure),
     merge(ferry.glow),
+    merge(ferry.glass),
     signGeometry(),
+    terminalNightGeometry(),
   ]
+  const nightTriangles = triangleCount(geometries[6])
   let triangles = 0
   const bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity }
   geometries.forEach((geometry, i) => {
     triangles += geometry.index ? geometry.index.count / 3 : triangleCount(geometry)
-    if (i === 2 || i === 3) return // the ferry is in its own frame
+    if (i >= 2 && i <= 4) return // the ferry is in its own frame
     const position = geometry.getAttribute('position')
     for (let k = 0; k < position.count; k += 1) {
       bounds.minX = Math.min(bounds.minX, position.getX(k))
@@ -746,5 +953,5 @@ export function waterMetroBudget(): {
     }
   })
   for (const geometry of geometries) geometry.dispose()
-  return { drawCalls: WATER_METRO_DRAW_CALLS, triangles, lamps: WM_LAMPS.length, bounds }
+  return { drawCalls: WATER_METRO_DRAW_CALLS, triangles, nightTriangles, lamps: WM_LAMPS.length, bounds }
 }

@@ -15,7 +15,7 @@
  *
  * RULES, enforced here because the client cannot be trusted to:
  *   - one lantern per player per LANTERN_COOLDOWN_MS (with 2 s of slack for
- *     network jitter, so an honest client at exactly 20 s is never refused);
+ *     network jitter, so an honest client at exactly 10 s is never refused);
  *   - at most LANTERN_ROOM_CAP lanterns alive in a room at once;
  *   - released within LANTERN_REACH_M of where this server last saw the player,
  *     and inside the world bounds;
@@ -33,7 +33,7 @@
 import { MSG, WORLD_BOUNDS, dequantPos, quantPos } from './protocol.mjs'
 
 export const LANTERN_LIFE_MS = 150_000
-export const LANTERN_COOLDOWN_MS = 20_000
+export const LANTERN_COOLDOWN_MS = 10_000
 export const LANTERN_COOLDOWN_SLACK_MS = 2_000
 export const LANTERN_ROOM_CAP = 120
 export const LANTERN_REACH_M = 12

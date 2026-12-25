@@ -1,23 +1,22 @@
 /**
- * Buying food at the stalls, and what you are holding.
+ * Getting food at the stalls (all free), and what you are holding.
  *
  *   - Registers one "press E" spot at every food stall's counter
- *     (src/world/interact/registry.ts), e.g. "Buy chai and snacks (from 3 tokens)".
+ *     (src/world/interact/registry.ts), e.g. "Get chai and snacks".
  *   - E (or a tap on the pill) opens that stall's small menu. While it is open
  *     the shared prompt is held, Esc or Close shuts it, and walking away does too.
- *   - Buying spends festival tokens (src/world/tokens/wallet.ts) and puts the
- *     item in your right hand for 40 seconds; a small chip shows what you hold,
- *     how long is left, and a Finish button.
+ *   - Picking something is free and puts it in your right hand for 7-9
+ *     seconds; a small chip shows what you hold, how long is left, and a
+ *     Finish button.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import type { FoodId } from '../../net/protocol'
 import { localPose } from '../../player/localPose'
 import { holdInteractions, registerInteraction } from '../../world/interact/registry'
-import { buyFood, finishFood, heldFood, secondsLeft, subscribeHeld } from '../../world/food/held'
+import { finishFood, heldFood, secondsLeft, subscribeHeld, takeFood } from '../../world/food/held'
 import { FOOD, capitalised, promptLabel } from '../../world/food/menu'
 import { foodSpots, type FoodSpot } from '../../world/food/stallSpots'
-import { subscribeWallet, walletState } from '../../world/tokens/wallet'
 
 /** Metres past the spot's radius before an open menu closes itself. */
 const WALK_AWAY = 1.5
@@ -28,7 +27,9 @@ function HeldChip() {
 
   useEffect(() => {
     if (held.item === null) return
-    const timer = window.setInterval(() => setNow(performance.now()), 1000)
+    // Quarter-second ticks: items last only a few seconds, so the count must
+    // step on time rather than up to a second late.
+    const timer = window.setInterval(() => setNow(performance.now()), 250)
     return () => window.clearInterval(timer)
   }, [held.item])
 
@@ -52,7 +53,6 @@ function HeldChip() {
 }
 
 function Menu({ spot, onClose }: { spot: FoodSpot; onClose: () => void }) {
-  const wallet = useSyncExternalStore(subscribeWallet, walletState, walletState)
   const first = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -75,8 +75,9 @@ function Menu({ spot, onClose }: { spot: FoodSpot; onClose: () => void }) {
     }
   }, [spot, onClose])
 
-  const buy = (id: FoodId) => {
-    if (buyFood(id, performance.now()) === 'bought') onClose()
+  const take = (id: FoodId) => {
+    takeFood(id, performance.now())
+    onClose()
   }
 
   return (
@@ -87,29 +88,25 @@ function Menu({ spot, onClose }: { spot: FoodSpot; onClose: () => void }) {
     >
       <div className="mb-2 flex items-baseline justify-between gap-2 px-1">
         <h2 className="text-sm font-semibold text-amber-200">{spot.menu.title}</h2>
-        <span className="text-[0.7rem] text-stone-300 tabular-nums">{wallet.balance} tokens</span>
+        <span className="text-[0.7rem] text-stone-300">Free</span>
       </div>
       <ul className="flex flex-col gap-1.5">
         {spot.menu.items.map((id, i) => {
           const item = FOOD[id]
-          const short = item.price > wallet.balance
           return (
             <li key={id}>
               <button
                 ref={i === 0 ? first : undefined}
                 type="button"
-                disabled={short}
-                onClick={() => buy(id)}
-                className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-white/5 px-3 py-1.5 text-left transition hover:bg-white/12 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => take(id)}
+                className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-white/5 px-3 py-1.5 text-left transition hover:bg-white/12 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-200"
               >
                 <span className="flex flex-col leading-tight">
                   <span className="text-sm font-medium">{capitalised(item.name)}</span>
-                  <span className="text-[0.68rem] text-stone-300">
-                    {short ? `Need ${item.price - wallet.balance} more tokens` : item.note}
-                  </span>
+                  <span className="text-[0.68rem] text-stone-300">{item.note}</span>
                 </span>
                 <span className="shrink-0 rounded-full bg-amber-300 px-2 py-0.5 text-xs font-semibold text-stone-900 tabular-nums">
-                  {item.price}
+                  {item.seconds} s
                 </span>
               </button>
             </li>
@@ -165,7 +162,7 @@ export default function FoodStalls({ inWorld }: { inWorld: boolean }) {
     return subscribeHeld(() => {
       const now = heldFood().item
       if (now !== null && now !== last) {
-        setSaid(`You bought ${FOOD[now].name} for ${FOOD[now].price} tokens.`)
+        setSaid(`You got ${FOOD[now].name}.`)
       } else if (now === null && last !== null) {
         setSaid(`Finished your ${FOOD[last].name}.`)
       }

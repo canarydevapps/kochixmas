@@ -166,6 +166,8 @@ export const LOCAL_BODY = ':self'
 
 const bodies = new Map<string, PlacedBody>()
 let listener: ((key: string, body: PlacedBody) => void) | null = null
+/** Further listeners (the beach toys carried in hands). Any number. */
+const extraListeners = new Set<(key: string, body: PlacedBody) => void>()
 
 function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
@@ -206,6 +208,7 @@ export function noteBody(
   body.blend = blend
   body.at = now()
   if (listener !== null) listener(key, body)
+  if (extraListeners.size > 0) for (const extra of extraListeners) extra(key, body)
 }
 
 /** The body last noted under `key`, if any. */
@@ -225,6 +228,18 @@ export function onBodyPlaced(next: (key: string, body: PlacedBody) => void): () 
   }
 }
 
+/**
+ * As `onBodyPlaced`, but alongside it rather than instead of it: for a second
+ * thing that rides bodies (a beach ball in somebody's hands). Keep it cheap;
+ * it runs for every body drawn. Returns an unsubscribe.
+ */
+export function addBodyListener(next: (key: string, body: PlacedBody) => void): () => void {
+  extraListeners.add(next)
+  return () => {
+    extraListeners.delete(next)
+  }
+}
+
 /** Forget bodies not placed for `olderThanMs`. Cheap; call now and then. */
 export function pruneBodies(olderThanMs: number): void {
   const cutoff = now() - olderThanMs
@@ -235,6 +250,7 @@ export function pruneBodies(olderThanMs: number): void {
 export function resetBodies(): void {
   bodies.clear()
   listener = null
+  extraListeners.clear()
   standResolver = null
 }
 

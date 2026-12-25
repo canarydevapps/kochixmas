@@ -24,7 +24,15 @@
 
 import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
-import { Color, type DirectionalLight, type Object3D, type Scene, type Vector3 } from 'three'
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  type DirectionalLight,
+  type Object3D,
+  type Scene,
+  type Vector3,
+} from 'three'
 import { strobesAllowed } from '../../flashSafety'
 import { fixDisabled } from '../../perf/switches'
 import { BACKWATERS } from '../survey'
@@ -35,12 +43,15 @@ import {
   reflectorCount,
 } from './datum'
 import { MAX_REFLECTORS, selectReflectors, type Reflector } from './reflections'
+import { WATER_WINDOW, windowPatch, type WaterWindow } from './window'
 import {
   buildWaterGeometry,
+  distanceToShore,
   createWaterMaterial,
   reflectorCapacityFor,
   waterAmplitudeFor,
   waterTimeOffset,
+  HORIZON_SHORE,
   type BankTest,
   type Tessellation,
   type Vec2,
@@ -103,6 +114,24 @@ export type BackwatersProps = {
 
   /** Multiplies the whole swell. 1 is the surveyed-calm default. */
   amplitude?: number
+  /**
+   * Open-water sea swell (SEA_SWELLS), 0..~1.5. 1 is the default: 0.3-0.4 m
+   * crests on open water, nothing in the canal or along the sea wall.
+   */
+  sea?: number
+  /**
+   * Also draw the sea out to the horizon, beyond this mesh, with the SAME
+   * shader -- so there is no seam where the water mesh ends. Replaces the
+   * flat horizon plane city/Terrain used to draw. Default true.
+   */
+  horizon?: boolean
+  /**
+   * A see-through patch (x, z, radius), so the fish in the pen show: the
+   * opaque water drops its pixels there and a small translucent patch with
+   * the same uniforms is drawn instead. Default: the bay round the island.
+   * null for none.
+   */
+  window?: WaterWindow | null
   reflectionStrength?: number
   streakLength?: number
   streakWidth?: number
@@ -112,6 +141,9 @@ export type BackwatersProps = {
   shallowColor?: string
   foamColor?: string
 }
+
+/** `?nofix=banks` puts back the hard-edged window and the whitecapped floor. */
+const seamsFixed = !fixDisabled('banks')
 
 const DAY_SKY = '#6aa9e4'
 const NIGHT_SKY = '#0b1a35'
@@ -135,6 +167,17 @@ function findKeyLight(scene: Scene): DirectionalLight | null {
   return found ?? fallback
 }
 
+/** How far the reflected sky is pulled towards its own grey, 0..1. */
+const SKY_GREY = 0.45
+
+/** In place, no allocation: lerp a colour towards its luminance. */
+function greyTowards(c: Color, k: number): void {
+  const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+  c.r += (l - c.r) * k
+  c.g += (l - c.g) * k
+  c.b += (l - c.b) * k
+}
+
 /** How bright the sun/moon glint is per unit of light intensity. */
 const GLINT_DAY = 0.55
 const GLINT_NIGHT = 0.22
@@ -155,6 +198,9 @@ export default function Backwaters({
   shallowDepth,
   maxStreak,
   amplitude = 1,
+  sea = 1,
+  horizon = true,
+  window: seeWindow = WATER_WINDOW,
   reflectionStrength = 0.3,
   streakLength = 1,
   streakWidth = 1,
@@ -232,6 +278,127 @@ export default function Backwaters({
   }, [material])
 
   useEffect(() => () => material.dispose(), [material])
+
+  /**
+   * The horizon sea: one big quad under the water mesh, shaded by a
+   * reflector-free copy of this shader whose uniforms ARE this material's
+   * (shared objects, so nothing is copied per frame). Its corners carry an
+   * aShore of HORIZON_SHORE, which the vertex shader reads as "no swell
+   * here"; the sea bands, whitecaps, colour and sky are all per pixel, so it
+   * reads exactly like the open water it meets. Replaces Terrain's plain
+   * plane, so the draw count is unchanged.
+   */
+  const horizonSea = useMemo(() => {
+    if (!horizon) return null
+    const box = built.geometry.boundingBox
+    if (!box) return null
+    const cx = (box.min.x + box.max.x) / 2
+    const cz = (box.min.z + box.max.z) / 2
+    const half = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * 4
+    const geometry = new BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float32Array([
+          cx - half, 0, cz - half,
+          cx + half, 0, cz - half,
+          cx + half, 0, cz + half,
+          cx - half, 0, cz + half,
+        ]),
+        3,
+      ),
+    )
+    geometry.setAttribute('aShore', new BufferAttribute(new Float32Array(4).fill(HORIZON_SHORE), 1))
+    geometry.setIndex([0, 2, 1, 0, 3, 2])
+    geometry.computeBoundingSphere()
+    const mat = createWaterMaterial({
+      reflectorCapacity: 0,
+      dayColor,
+      nightColor,
+      shallowColor,
+      foamColor,
+      chop: false,
+      // Under the see-through window it shades as a silt bed, not open sea
+      // with whitecaps (which read as a bright white patch through it).
+      floor: seamsFixed,
+    })
+    // Everything but the window: the horizon is the murky floor seen
+    // through the see-through patch, so it must not open a hole there too.
+    for (const key of Object.keys(mat.uniforms)) {
+      if (key !== 'uWindow' && key !== 'uSeeWindow' && material.uniforms[key]) mat.uniforms[key] = material.uniforms[key]
+    }
+    if (seamsFixed) mat.uniforms.uSeeWindow = material.uniforms.uWindow
+    // Loses to the land fill wherever they overlap at grazing angles, exactly
+    // as Terrain's plane did (its factor 2, OFFSET_GROUND 6 + 4).
+    mat.polygonOffset = true
+    mat.polygonOffsetFactor = 2
+    mat.polygonOffsetUnits = 10
+    mat.name = 'canary-horizon-sea'
+    return { geometry, material: mat }
+  }, [horizon, built, material, dayColor, nightColor, shallowColor, foamColor])
+
+  /**
+   * The see-through patch: a ringed disc over the window, so it carries the
+   * same swell as the water round it (aShore measured to the same banks),
+   * shaded by the see-through variant of this shader with this material's
+   * uniforms. One extra draw call, transparent, after the fish.
+   */
+  const windowX = seeWindow?.x
+  const windowZ = seeWindow?.z
+  const windowR = seeWindow?.r ?? 0
+  const windowMaxZ = seeWindow?.maxZ ?? 1e9
+  const patch = useMemo(() => {
+    if (windowX === undefined || windowZ === undefined || !(windowR > 0)) return null
+    const built2 = windowPatch(
+      { x: windowX, z: windowZ, r: windowR, maxZ: windowMaxZ },
+      (x, z) => distanceToShore(built.banks, x, z),
+    )
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new BufferAttribute(built2.positions, 3))
+    geometry.setAttribute('aShore', new BufferAttribute(built2.shore, 1))
+    geometry.setIndex(built2.index)
+    geometry.computeBoundingSphere()
+    if (geometry.boundingSphere) geometry.boundingSphere.radius += 1
+    const mat = createWaterMaterial({
+      reflectorCapacity: capacity,
+      dayColor,
+      nightColor,
+      shallowColor,
+      foamColor,
+      chop: !fixDisabled('waterchop'),
+      seeThrough: 0.42,
+    })
+    for (const key of Object.keys(mat.uniforms)) {
+      if (key !== 'uWindow' && key !== 'uSeeWindow' && material.uniforms[key]) mat.uniforms[key] = material.uniforms[key]
+    }
+    // Feathered to opaque at its edge, where it meets the opaque water.
+    if (seamsFixed) mat.uniforms.uSeeWindow = material.uniforms.uWindow
+    mat.name = 'canary-water-window'
+    return { geometry, material: mat }
+  }, [windowX, windowZ, windowR, windowMaxZ, built, material, capacity, dayColor, nightColor, shallowColor, foamColor])
+
+  useEffect(() => {
+    const w = material.uniforms.uWindow.value as Vector3
+    if (patch && windowX !== undefined && windowZ !== undefined) w.set(windowX, windowZ, windowR)
+    else w.set(0, 0, 0)
+    material.uniforms.uWindowMaxZ.value = windowMaxZ
+  }, [material, patch, windowX, windowZ, windowR, windowMaxZ])
+
+  useEffect(
+    () => () => {
+      patch?.geometry.dispose()
+      patch?.material.dispose()
+    },
+    [patch],
+  )
+
+  useEffect(
+    () => () => {
+      horizonSea?.geometry.dispose()
+      horizonSea?.material.dispose()
+    },
+    [horizonSea],
+  )
   useEffect(() => () => built.geometry.dispose(), [built])
 
   /**
@@ -250,6 +417,7 @@ export default function Backwaters({
       shoreDamp: scale.damp,
       shape,
       banks: built.banks,
+      sea,
     }),
     // Built once; every field is refreshed in useFrame below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -307,6 +475,8 @@ export default function Backwaters({
     u.uNight.value = n
     u.uAmplitude.value = live
     u.uWaterLevel.value = level
+    u.uSea.value = sea
+    datum.sea = sea
 
     // Everything that floats, moors or passes under the bridge reads this.
     // One object, mutated: it is written every frame and allocating here would
@@ -332,6 +502,10 @@ export default function Backwaters({
     ;(u.uSkyColor.value as Color).copy(scratch.sky)
     if (!skyColor && fog) horizon.copy(fog.color)
     else horizon.copy(scratch.sky)
+    // Sea under haze, not a pool: the water mirrors a GREYED sky. A clear
+    // blue sky reflected at full saturation is exactly the swimming-pool look.
+    greyTowards(u.uSkyColor.value as Color, SKY_GREY)
+    greyTowards(horizon, SKY_GREY)
 
     // The key light, for the glint. Found once; looked for again only if it
     // has left the scene.
@@ -395,14 +569,40 @@ export default function Backwaters({
   })
 
   return (
-    <mesh
-      name="backwaters"
-      position-y={level}
-      geometry={built.geometry}
-      material={material}
-      frustumCulled
-      receiveShadow={false}
-      castShadow={false}
-    />
+    <>
+      <mesh
+        name="backwaters"
+        position-y={level}
+        geometry={built.geometry}
+        material={material}
+        frustumCulled
+        receiveShadow={false}
+        castShadow={false}
+      />
+      {patch && (
+        <mesh
+          name="water-window"
+          position-y={level}
+          geometry={patch.geometry}
+          material={patch.material}
+          renderOrder={2}
+          receiveShadow={false}
+          castShadow={false}
+        />
+      )}
+      {horizonSea && (
+        <mesh
+          name="horizon-sea"
+          // Under the water mesh's deepest trough, so the real water always
+          // wins where both exist: troughs reach about -0.4 m.
+          position-y={level - 0.6}
+          geometry={horizonSea.geometry}
+          material={horizonSea.material}
+          renderOrder={3}
+          receiveShadow={false}
+          castShadow={false}
+        />
+      )}
+    </>
   )
 }

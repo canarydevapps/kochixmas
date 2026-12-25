@@ -10,21 +10,14 @@
  * down private mode), can hold an older build's JSON, and can be edited by
  * hand. Any of that degrades to "nothing found yet", never to an error.
  *
- * REWARDS ONCE ONLY. Tokens are paid when a star is first added to the saved
- * set and the Star Finder bonus when the badge flag is first set, both in the
- * same write; a star already in the set, or a badge already held, pays nothing.
+ * ONCE ONLY. A star counts when it is first added to the saved set and the
+ * Star Finder badge when its flag is first set, both in the same write; a star
+ * already in the set, or a badge already held, fires nothing.
  *
  * No React, no three. The 3D layer calls `collectStar`; the HUD subscribes.
  */
 
-import { earnTokens } from '../tokens/wallet'
-import {
-  FINDER_BONUS_TOKENS,
-  STAR_SPOTS,
-  STAR_TOKENS,
-  STAR_TOTAL,
-  starIndexById,
-} from './spots'
+import { STAR_SPOTS, STAR_TOTAL, starIndexById } from './spots'
 
 export const STARHUNT_KEY = 'kochixmas.starhunt.v1'
 
@@ -50,8 +43,6 @@ export type StarEvent = {
   /** How many found now, 1-based: "Star 4 of 12". */
   count: number
   total: number
-  /** Tokens paid by this pickup, bonus included. */
-  tokens: number
   /** This pickup completed the set and earned the badge. */
   finder: boolean
 }
@@ -213,9 +204,9 @@ export function onStarFound(listener: (event: StarEvent) => void): () => void {
 }
 
 /**
- * Record a star as found by the active player and pay for it.
+ * Record a star as found by the active player.
  * Returns the event, or null when there is no player, the id is unknown, or
- * this player already has it (which pays nothing).
+ * this player already has it.
  */
 export function collectStar(id: string, now = Date.now()): StarEvent | null {
   if (!player) return null
@@ -227,19 +218,16 @@ export function collectStar(id: string, now = Date.now()): StarEvent | null {
 
   entry.found.push(id)
   entry.at = now
-  let tokens = STAR_TOKENS
   let finder = false
   if (entry.found.length >= STAR_TOTAL && !entry.badge) {
     entry.badge = true
     finder = true
-    tokens += FINDER_BONUS_TOKENS
   }
   data.players[player] = entry
   persist()
-  earnTokens(tokens)
   syncFlags()
 
-  const event: StarEvent = { id, count: entry.found.length, total: STAR_TOTAL, tokens, finder }
+  const event: StarEvent = { id, count: entry.found.length, total: STAR_TOTAL, finder }
   for (const listener of starListeners) listener(event)
   return event
 }

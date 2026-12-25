@@ -145,7 +145,7 @@ function walkGangway(dt: number, seconds: number, speed = WALK_SPEED): number[] 
   let t = -5 // jetty frame, down-frame along the gangway
   const frames = Math.round(seconds / dt)
   for (let i = 0; i < frames; i += 1) {
-    const [x, z] = fromJettyFrame(31.2, t)
+    const [x, z] = fromJettyFrame(16.7, t)
     nav.groundAt(x, z, sample)
     if (lastStep > 1e-6) {
       grade = stepGrade(grade, alongGrade(sample.y - lastGroundY, lastStep), dt)

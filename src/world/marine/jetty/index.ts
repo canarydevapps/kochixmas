@@ -47,12 +47,13 @@
  * has to read `allBerths()`. `fleetBerths.ts` is the adapter and explains why
  * the two modules describe different things.
  *
- *   pontoon-south   28.0 m   edge y -1.55 (0.85 m over water)   boarding, ≤8 m beam
- *   pontoon-north   13.6 m   edge y -1.55 (0.85 m over water)   boarding, ≤3 m beam
- *   head-north      18.0 m   edge y  0.00 (2.40 m over water)   MOORING ONLY, unpublished
+ *   pontoon-south   11.0 m   edge y -1.55 (0.85 m over water)   boarding, ≤8 m beam
+ *   pontoon-north    7.6 m   edge y -1.55 (0.85 m over water)   boarding, ≤3 m beam
+ *   head-north      19.5 m   edge y  0.00 (2.40 m over water)   MOORING ONLY, unpublished
  *
- * The pontoon is 28 m because the cruise vessel is 26 m and `berthRefusal`
- * measures her against the face. Only the pontoon berths are published: at
+ * SHORTENED (2026-12-24) from 46 m to 25.5 m so the whole pier ends inside
+ * aerial grid column L (x <= 77.6 with the end rail). The pontoon is sized to
+ * one launch; the cruise vessel never called here. Only the pontoon berths are published: at
  * `head-north` the fleet's own `stepRefusal` would refuse every craft, which is
  * correct, so it is left for whatever wants a yacht lying alongside for show.
  *
@@ -70,7 +71,7 @@
  *
  * ---------------------------------------------------------------------------
  * COST, measured by `jettyPierBudget()` rather than counted by hand: 3 draw
- * calls, 7 408 triangles, 34 lamps, and no per-frame work at all. One merged
+ * calls, 5 580 triangles (since the 2026-12-24 shortening), 22 lamps, and no per-frame work at all. One merged
  * static mesh for the structure, one for the surfaces a bulb falls on, one
  * Points system for the bulbs. No three.js lights, the same rule the other
  * marine modules keep.
@@ -105,10 +106,14 @@ export {
   DECK_FREEBOARD,
   DECK_HALF_WIDTH,
   DECK_Y,
+  GANGWAY_FOOT_T,
+  GANGWAY_S0,
   GANGWAY_WIDTH,
   GATE_SIGN,
   GATE_SIGN_BOARDS,
   GATE_SIGN_LINES,
+  HEAD_S0,
+  HEAD_S1,
   JETTY_AXIS,
   JETTY_BENCHES,
   JETTY_BOLLARDS,
@@ -120,6 +125,8 @@ export {
   KIOSK,
   MAX_STEP,
   PONTOON_FREEBOARD,
+  PONTOON_S0,
+  PONTOON_S1,
   PONTOON_WIDTH,
   PONTOON_Y,
   QUEUE_RAIL,

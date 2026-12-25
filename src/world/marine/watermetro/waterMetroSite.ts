@@ -12,8 +12,8 @@
  *   - ticket counter and automatic fare gates inside the hall;
  *   - a covered steel walkway out over the water, a gangway, and a concrete
  *     FLOATING PONTOON running parallel to the shore under a light roof;
- *   - one 24 m, 100-passenger electric catamaran lying alongside (purple
- *     hulls, white cabin with the blue wave, blue wheelhouse).
+ *   - one 18 m electric catamaran lying alongside (purple hulls, white cabin
+ *     with the blue wave, blue wheelhouse).
  *
  * No three.js, no JSX: navigation, the renderer and the tests all read the same
  * numbers from here, exactly as `jetty/jettySite.ts` does for the luxury pier.
@@ -32,7 +32,10 @@
  *     water to the luxury jetty's launch loop (BOAT_LANES[3], whose hulls run
  *     no further down-frame than z = -69) and ~40 m of clear water to the
  *     luxury pontoon at z = -97.45, so you see water between the two piers;
- *   - out to x ~ 98 at most (the moored boat), 52 m short of the cruise
+ *   - the pier itself ends at x = 77.6 (77.68 with the end rail), inside
+ *     aerial grid column L (x 60..80) -- SHORTENED 2026-12-24 from x = 90.6,
+ *     because the owner found the walk out too long with few people about.
+ *     The moored ferry lies just beyond, to x = 84.2: 66 m short of the cruise
  *     circuit's west end at x = 150, and 113 m down-frame of the canal.
  *
  * Frame (s, t): `s` from the shore root out over the water (due east), `t`
@@ -107,12 +110,18 @@ export type WaterMetroZone = {
 
 /** Half-width of the terminal hall, metres. Also the gate's half-width. */
 export const HALL_HALF_WIDTH = 5
-/** Hall depth, root to its seaward wall, metres. */
-export const HALL_DEPTH = 13
+/** Hall depth, root to its seaward wall, metres. Was 13 before the shortening. */
+export const HALL_DEPTH = 11
 /** Half-width of the covered walkway out over the water. */
 export const WALKWAY_HALF_WIDTH = 1.8
-/** Where the walkway ends and the gangway starts, metres from the root. */
-export const GANGWAY_S0 = 25
+/**
+ * Where the walkway ends and the gangway starts, metres from the root.
+ *
+ * 12: the covered walkway is a 1 m neck now (it was 12 m), the rest of the
+ * walk is the hall and the gangway, which cannot be shorter than 8 m without
+ * going steeper than 1 : 5.
+ */
+export const GANGWAY_S0 = 12
 /** Gangway length (horizontal), metres. 1.55 m of fall over 8 m = 1 : 5.16. */
 export const GANGWAY_RUN = 8
 /** Half the gangway's clear width. */
@@ -123,9 +132,13 @@ export const PONTOON_S0 = GANGWAY_S0 + GANGWAY_RUN
 export const PONTOON_DEPTH = 4
 /** The pontoon's seaward face, where the ferry lies. */
 export const PONTOON_S1 = PONTOON_S0 + PONTOON_DEPTH
-/** Pontoon extent along t: 26 m, for a 24 m ferry with a metre each end. */
-export const PONTOON_T0 = -16
-export const PONTOON_T1 = 10
+/**
+ * Pontoon extent along t: 20 m, for the 18 m ferry with a metre each end. Off
+ * centre so the ferry's boarding door (`FERRY_DOOR_Z` forward of midships)
+ * lies opposite the gangway mouth at t = 0.
+ */
+export const PONTOON_T0 = -11.2
+export const PONTOON_T1 = 8.8
 
 export const WATER_METRO_ZONES: readonly WaterMetroZone[] = [
   { id: 'hall', s0: 0, s1: HALL_DEPTH, t0: -HALL_HALF_WIDTH, t1: HALL_HALF_WIDTH, y: WM_DECK_Y, slope: null },
@@ -292,7 +305,7 @@ export const WM_TICKET_COUNTER: WaterMetroBox = {
 }
 
 /** Where the AFC (automatic fare collection) gates stand, metres from the root. */
-export const AFC_GATE_S = 8.5
+export const AFC_GATE_S = 7.5
 
 /**
  * The fare-gate cabinets: four, with 1.7 m lanes between them and 1.77 m at
@@ -314,11 +327,11 @@ export const WM_AFC_GATES: readonly WaterMetroBox[] = [-3, -1, 1, 3].map((t, i) 
  * on the pontoon facing the ferry. 6.4 m of clear lane between the hall rows.
  */
 export const WM_SEATS: readonly WaterMetroBox[] = [
-  { id: 'seat-hall-s', s: 11, t: -3.9, alongS: 3.2, alongT: 0.6, height: 0.85, tag: 'bench' },
-  { id: 'seat-hall-n', s: 11, t: 3.9, alongS: 3.2, alongT: 0.6, height: 0.85, tag: 'bench' },
+  { id: 'seat-hall-s', s: 9.8, t: -4.25, alongS: 2, alongT: 0.6, height: 0.85, tag: 'bench' },
+  { id: 'seat-hall-n', s: 9.8, t: 4.25, alongS: 2, alongT: 0.6, height: 0.85, tag: 'bench' },
   { id: 'seat-entry-s', s: 3.5, t: -4.1, alongS: 3.2, alongT: 0.6, height: 0.85, tag: 'bench' },
-  { id: 'seat-pontoon-s', s: PONTOON_S0 + 0.55, t: -9, alongS: 0.6, alongT: 4.5, height: 0.85, tag: 'bench' },
-  { id: 'seat-pontoon-n', s: PONTOON_S0 + 0.55, t: 5.5, alongS: 0.6, alongT: 4.5, height: 0.85, tag: 'bench' },
+  { id: 'seat-pontoon-s', s: PONTOON_S0 + 0.55, t: -7.5, alongS: 0.6, alongT: 4.5, height: 0.85, tag: 'bench' },
+  { id: 'seat-pontoon-n', s: PONTOON_S0 + 0.55, t: 5, alongS: 0.6, alongT: 4.5, height: 0.85, tag: 'bench' },
 ]
 
 /** All the deck boxes navigation has to treat as solid. */
@@ -353,7 +366,7 @@ export const WM_POSTS: readonly { x: number; z: number; r: number; y: number }[]
     out.push({ x: p[0], z: p[1], r, y })
   }
   // Hall: four bays down each side wall, and the two seaward corners.
-  for (const s of [0.3, 4.4, 8.6, 12.7]) {
+  for (const s of [0.3, 3.8, 7.3, HALL_DEPTH - 0.3]) {
     push(s, HALL_HALF_WIDTH, 0.14, WM_DECK_Y)
     push(s, -HALL_HALF_WIDTH, 0.14, WM_DECK_Y)
   }
@@ -363,8 +376,8 @@ export const WM_POSTS: readonly { x: number; z: number; r: number; y: number }[]
     push(s, -WALKWAY_HALF_WIDTH, 0.09, WM_DECK_Y)
   }
   // Pontoon shed posts on the landward face, clear of the gangway mouth.
-  for (const t of [-15.6, -10, -4.5, 4.5, 9.6]) push(PONTOON_S0, t, 0.1, WM_PONTOON_Y)
-  for (const t of [-15.6, -10, -4.5, 1, 6, 9.6]) push(PONTOON_S1, t, 0.1, WM_PONTOON_Y)
+  for (const t of [PONTOON_T0 + 0.4, -7, -3.5, 3.5, PONTOON_T1 - 0.4]) push(PONTOON_S0, t, 0.1, WM_PONTOON_Y)
+  for (const t of [PONTOON_T0 + 0.4, -7, -3.5, 1, 5, PONTOON_T1 - 0.4]) push(PONTOON_S1, t, 0.1, WM_PONTOON_Y)
   return out
 })()
 
@@ -378,25 +391,28 @@ export const WM_PILES: readonly { x: number; z: number; r: number }[] = (() => {
     out.push({ x: p[0], z: p[1], r })
   }
   // The hall's seaward half stands on piles; its landward half is on the berm.
-  for (const s of [4, 8.5, 12.5]) for (const t of [-4.6, 0, 4.6]) push(s, t, 0.22)
+  for (const s of [3.5, 7, HALL_DEPTH - 0.5]) for (const t of [-4.6, 0, 4.6]) push(s, t, 0.22)
   for (let s = HALL_DEPTH + 2; s <= GANGWAY_S0; s += 4) for (const t of [-1.5, 1.5]) push(s, t, 0.2)
   // The pontoon floats; three guide piles on its LANDWARD side hold it in
   // plan, clear of the gangway mouth and of the ferry lying on the seaward face.
-  for (const t of [-13, -5, 6]) push(PONTOON_S0 - 0.6, t, 0.26)
+  for (const t of [-9, -4.5, 5]) push(PONTOON_S0 - 0.6, t, 0.26)
   return out
 })()
 
 /* ------------------------------------------------------------- the ferry --- */
 
 /**
- * The moored ferry: Cochin Shipyard's 100-passenger electric-hybrid aluminium
- * catamaran, 24 m long. Lies alongside the pontoon's seaward face, bow north.
- * Beam is not published in anything we could find; 7 m is what the photographs
- * scale to against the 24 m length.
+ * The moored ferry: an electric-hybrid aluminium catamaran in the Kochi Water
+ * Metro livery. Lies alongside the pontoon's seaward face, bow north.
+ *
+ * 18 m by 6 m since the terminal was shortened (2026-12-24; it was the 24 m,
+ * 100-passenger boat at 7 m). The real fleet runs 20-24 m boats; 18 m keeps
+ * the same 3 : 1 length-to-beam the photographs show while sitting with the
+ * smaller pontoon and the shorter walk.
  */
 export const WM_FERRY = (() => {
-  const length = 24
-  const beam = 7
+  const length = 18
+  const beam = 6
   /*
    * Hull side to pontoon face. 0.6 m: the pontoon's own fenders take 0.24 of
    * it and the boat's 0.17, leaving a hand's width of water between them, and
@@ -434,7 +450,7 @@ export const WM_LAMPS: readonly { x: number; z: number; y: number; warm: boolean
     const p = fromWaterMetroFrame(s, t)
     out.push({ x: p[0], z: p[1], y, warm })
   }
-  for (const s of [2, 6.5, 11]) for (const t of [-3, 3]) add(s, t, HALL_ROOF.eaveY - 0.2, true)
+  for (const s of [2, 5.8, 9.6]) for (const t of [-3, 3]) add(s, t, HALL_ROOF.eaveY - 0.2, true)
   for (let s = HALL_DEPTH + 2; s <= GANGWAY_S0; s += 4) add(s, 0, WALKWAY_ROOF_Y - 0.15, false)
   for (let t = PONTOON_T0 + 2; t <= PONTOON_T1 - 1; t += 4) {
     add((PONTOON_S0 + PONTOON_S1) / 2, t, PONTOON_ROOF_Y - 0.15, false)

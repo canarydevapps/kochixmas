@@ -9,7 +9,7 @@
  * WHAT HE IS SHOWN DOING. There is no captured clip of somebody beat-matching,
  * so he does what a DJ does when the track is running and his hands are free:
  *
- *   daylight            `idle` / `idle2`   setting up, not performing
+ *   (the set runs all day, so he is never just setting up any more)
  *   an ordinary phrase  one of the three dances, a new one each phrase
  *   the build           `clap`             over his head, bringing the floor up
  *   the first bars of a drop  `cheer`      the arm the built DJ throws up
@@ -33,8 +33,8 @@ import type { BeatState } from './beat'
 export const DJ_PREFERS: readonly string[] = ['male-17', 'male-20', 'male-12']
 /** His height, metres: the built figure's. */
 const DJ_HEIGHT = 1.72
-/** Below this much night he is setting up rather than playing. */
-const SET_STARTS_AT_NIGHT = 0.3
+/** Below this much night he would be setting up. -1: never; the set runs all day. */
+const SET_STARTS_AT_NIGHT = -1
 
 const DANCES = ['dance', 'dance2', 'dance3'] as const
 
@@ -59,6 +59,8 @@ export function djClip(
   beat: Pick<BeatState, 'drop' | 'build' | 'phrasePhase' | 'phraseIndex'>,
   night: number,
 ): string {
+  // The set runs all day now (djSet.ts), so he performs all day: only a
+  // stage with the lights not yet up AND no set (night < 0) would be idle.
   if (night < SET_STARTS_AT_NIGHT) return beat.phraseIndex % 2 === 0 ? 'idle' : 'idle2'
   if (beat.drop && beat.phrasePhase < 0.3) return 'cheer'
   if (beat.build) return 'clap'

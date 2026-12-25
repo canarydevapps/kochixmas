@@ -296,9 +296,30 @@ function addBarrier(painter: Painter): void {
   }
 }
 
+/**
+ * A ground truss tower behind each side screen, with two arms to its back.
+ * The screens sit outboard of the roof legs now, so nothing else holds them.
+ */
+function addSideScreenTowers(painter: Painter): void {
+  const top = STAGE.sideScreenCentreY + STAGE.sideScreenHeight / 2 + 0.6
+  const f = STAGE.sideScreenForward - 1.1
+  for (const s of [-1, 1]) {
+    const l = s * STAGE.sideScreenLateral
+    addFoot(painter, f, l, 1.5)
+    truss(painter, [f, 0.6, l], [f, top, l], 0.5, 1.5)
+    // Two arms from the tower to the back of the screen, top and bottom.
+    for (const y of [top - 1.2, STAGE.sideScreenCentreY - STAGE.sideScreenHeight / 2 + 1]) {
+      strut(painter, new Vector3(f, y, l), new Vector3(STAGE.sideScreenForward - 0.15, y, l), 0.14, STEEL_DARK)
+    }
+  }
+}
+
 /** Everything above, painted in unscaled rig-local metres. */
 export function addMegaStage(painter: Painter): void {
   addDeck(painter)
+  // BIGGER WALL: the 44 m main wall now fills the span the side screens
+  // stood in, so their towers are retired with them (kept for reference).
+  void addSideScreenTowers
   addSteps(painter)
   addRoof(painter)
   addPaTower(painter, -1)

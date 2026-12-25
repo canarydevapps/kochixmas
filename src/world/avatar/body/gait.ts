@@ -106,12 +106,17 @@ export const SPRINT_SPEED = 5.4
  *   3.20 m/s -> 1.12 m step, 2.86 steps/s (171 spm)
  *   4.30 m/s -> 1.38 m step, 3.12 steps/s (187 spm)
  *   5.40 m/s -> 1.60 m step, 3.38 steps/s (203 spm)
+ *
+ * Past 7 m/s the table runs on into the PLAYER's arcade speeds (up to 13.5,
+ * `avatar/speed.ts` PLAYER_SPEED): the step keeps lengthening (2.8 m at 14,
+ * a bounding stride no person has) so the cadence tops out near 5 steps/s
+ * instead of spinning the legs, with a flight-heavy duty and full sprint style.
  * ------------------------------------------------------------------ */
 
-const SPEEDS = [0, 0.4, 0.9, 1.4, 2.2, 3.2, 4.3, 5.4, 7] as const
+const SPEEDS = [0, 0.4, 0.9, 1.4, 2.2, 3.2, 4.3, 5.4, 7, 9.5, 14] as const
 
 /** Metres covered by ONE step — half a cycle. */
-const STRIDE = [0.22, 0.38, 0.56, 0.72, 0.92, 1.12, 1.38, 1.6, 1.92] as const
+const STRIDE = [0.22, 0.38, 0.56, 0.72, 0.92, 1.12, 1.38, 1.6, 1.92, 2.3, 2.8] as const
 /**
  * Fraction of the cycle a foot is on the ground. Above 0.5 there is double
  * support (a walk); below it there is a flight phase (a run).
@@ -131,21 +136,21 @@ const STRIDE = [0.22, 0.38, 0.56, 0.72, 0.92, 1.12, 1.38, 1.6, 1.92] as const
  * 0.5 the inverted-pendulum argument predicts. Still late, deliberately: see
  * `FROUDE_TRANSITION`.
  */
-const DUTY = [0.7, 0.68, 0.64, 0.6, 0.55, 0.38, 0.345, 0.3, 0.26] as const
+const DUTY = [0.7, 0.68, 0.64, 0.6, 0.55, 0.38, 0.345, 0.3, 0.26, 0.23, 0.2] as const
 /** Metres the hips sit below a locked-knee stand. */
-const CROUCH = [0.012, 0.022, 0.034, 0.055, 0.09, 0.12, 0.17, 0.21, 0.24] as const
+const CROUCH = [0.012, 0.022, 0.034, 0.055, 0.09, 0.12, 0.17, 0.21, 0.24, 0.25, 0.26] as const
 /** Peak extra ankle height during the swing. */
-const SWING_LIFT = [0.03, 0.05, 0.07, 0.09, 0.13, 0.19, 0.25, 0.31, 0.36] as const
+const SWING_LIFT = [0.03, 0.05, 0.07, 0.09, 0.13, 0.19, 0.25, 0.31, 0.36, 0.4, 0.44] as const
 /** Sole angle at touchdown. Positive is toe-up: a walk lands on the heel, a
  *  sprint lands on the forefoot, and the crossover is continuous. */
-const STRIKE_ANGLE = [0.04, 0.16, 0.28, 0.3, 0.26, 0.14, 0.02, -0.08, -0.14] as const
+const STRIKE_ANGLE = [0.04, 0.16, 0.28, 0.3, 0.26, 0.14, 0.02, -0.08, -0.14, -0.16, -0.18] as const
 /** Plantarflexion at toe-off (magnitude; the sole angle is its negative). */
-const TOE_OFF_ANGLE = [0.18, 0.24, 0.32, 0.4, 0.46, 0.52, 0.56, 0.58, 0.6] as const
+const TOE_OFF_ANGLE = [0.18, 0.24, 0.32, 0.4, 0.46, 0.52, 0.56, 0.58, 0.6, 0.62, 0.64] as const
 /** Half the lateral distance between the feet. Runners land near one line. */
-const STANCE_WIDTH = [0.095, 0.092, 0.088, 0.085, 0.078, 0.062, 0.05, 0.042, 0.038] as const
+const STANCE_WIDTH = [0.095, 0.092, 0.088, 0.085, 0.078, 0.062, 0.05, 0.042, 0.038, 0.035, 0.033] as const
 /** Posture blend, 0 = strolling, 1 = flat out. Drives lean, arm swing and
  *  elbow bend only — never the legs. */
-const STYLE = [0, 0, 0, 0.02, 0.22, 0.55, 0.82, 0.96, 1] as const
+const STYLE = [0, 0, 0, 0.02, 0.22, 0.55, 0.82, 0.96, 1, 1, 1] as const
 
 /**
  * The authored half of the gait. NOTE WHAT IS NOT HERE: the flight height and

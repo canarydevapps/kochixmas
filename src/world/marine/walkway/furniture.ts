@@ -72,6 +72,33 @@ const MIN_CLEAR_HALF_WIDTH = 1.5
 /** Half width of the planted bed either side of the hedge, metres. */
 const BED_HALF = 0.95
 
+/**
+ * THE LAND-SIDE HEDGE IS A ROW OF SHORT PLANTERS, not a wall with a few
+ * doors. It used to be 17.5 m runs broken every 24 m, and between the
+ * promenade and the park (with the park's own hedge 4 m further in) that left
+ * three places in 115 m where you could actually step off the paving. The
+ * owner asked for the park and the tree's ground to be enterable "from
+ * everywhere", so: 4 m of clipped box every 12 m, 8 m open between them.
+ *
+ * A STRICT SUBSET of the old planting — every metre that was open before is
+ * still open (the old 17.5..24 gap sits inside the new 17.5..25.5 one), so
+ * the maidan's measured lane openings (`maidan/site.LANE_PROMENADE_Z`,
+ * `FAR_LANE_PROMENADE_Z`) stay openings by construction.
+ *
+ * ONE PREDICATE, read by the renderer here and by `navigation/festivalSolids`,
+ * so the planter you see and the planter you walk into are the same one.
+ */
+export const HEDGE_PITCH = 12
+/** Where along each pitch a planter starts and ends, metres of path arc. */
+export const HEDGE_PLANTED_FROM = 1.5
+export const HEDGE_PLANTED_TO = 5.5
+
+/** Is the land-side hedge planted at this arc length along the path? */
+export function isHedgePlanted(s: number): boolean {
+  const m = ((s % HEDGE_PITCH) + HEDGE_PITCH) % HEDGE_PITCH
+  return m >= HEDGE_PLANTED_FROM && m < HEDGE_PLANTED_TO
+}
+
 /** Lamp pitch, metres. Close -- that is what makes the line of pools read. */
 const LAMP_PITCH = 11
 /** Palms share the water band, offset along the path so they never collide. */
@@ -777,8 +804,9 @@ export function buildFurniture(
   const hedgeOuter = hedgeOffset - waterSign * 0.55
   for (let i = 0; i < stations.length - 1; i++) {
     const station = stations[i]
-    // Break the hedge every 24 m so people can step off towards the road.
-    if (station.s % 24 > 17.5) continue
+    // Short planters with wide gaps, so the land side is open almost
+    // everywhere — see `isHedgePlanted`.
+    if (!isHedgePlanted(station.s)) continue
 
     const a0 = ribbonPoint(ribbon, i, hedgeInner, halfWidth)
     const a1 = ribbonPoint(ribbon, i + 1, hedgeInner, halfWidth)
@@ -793,6 +821,16 @@ export function buildFurniture(
     quad(planting, [a0[0], top, a0[1]], [a1[0], top, a1[1]], [b1[0], top, b1[1]], [b0[0], top, b0[1]], [0, 1, 0], leaf, 1)
     quad(planting, [a0[0], 0.12, a0[1]], [a0[0], top, a0[1]], [a1[0], top, a1[1]], [a1[0], 0.12, a1[1]], [-nx, 0, -nz], leaf, 1)
     quad(planting, [b1[0], 0.12, b1[1]], [b1[0], top, b1[1]], [b0[0], top, b0[1]], [b0[0], 0.12, b0[1]], [nx, 0, nz], leaf, 1)
+    // End faces where a planter starts or stops: with a gap every 12 m the
+    // ends are seen from everywhere, and an open end shows the hedge hollow.
+    const tx = station.tx
+    const tz = station.tz
+    if (i === 0 || !isHedgePlanted(stations[i - 1].s)) {
+      quad(planting, [a0[0], 0.12, a0[1]], [a0[0], top, a0[1]], [b0[0], top, b0[1]], [b0[0], 0.12, b0[1]], [-tx, 0, -tz], leaf, 1)
+    }
+    if (i + 1 >= stations.length - 1 || !isHedgePlanted(stations[i + 1].s)) {
+      quad(planting, [a1[0], 0.12, a1[1]], [a1[0], top, a1[1]], [b1[0], top, b1[1]], [b1[0], 0.12, b1[1]], [tx, 0, tz], leaf, 1)
+    }
 
     // The bed: soil either side of the hedge, 0.12 m proud of the paving.
     const e0 = ribbonPoint(ribbon, i, hedgeOffset - waterSign * BED_HALF, halfWidth)

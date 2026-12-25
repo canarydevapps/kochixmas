@@ -34,7 +34,7 @@ import {
   type PlacedBody,
 } from '../people/handBone'
 import { biteAmount, heldFood, heldSeconds, tickHeld } from './held'
-import { HOLD_SECONDS } from './menu'
+import { BITE_EVERY, holdSeconds } from './menu'
 import { FLAT, GRIP, buildFoodGeometry } from './models'
 import { forEachRemoteFood, remoteFoodSince, remoteFoodVersion } from './foodNet'
 
@@ -43,7 +43,7 @@ import { forEachRemoteFood, remoteFoodSince, remoteFoodVersion } from './foodNet
 export const HOLD_CLIP = 'phone'
 /** A body not drawn for this long has its item hidden, ms. */
 const STALE_MS = 120
-/** Grow in over this long after buying, and shrink away at the end, seconds. */
+/** Grow in over this long after taking it, and shrink away at the end, seconds. */
 const APPEAR_SECONDS = 0.3
 
 type Holder = {
@@ -65,7 +65,7 @@ function phaseOf(key: string): number {
     h ^= key.charCodeAt(i)
     h = Math.imul(h, 16777619)
   }
-  return ((h >>> 0) % 600) / 100
+  return (((h >>> 0) % 1000) / 1000) * BITE_EVERY
 }
 
 export class HeldFoodLayer {
@@ -263,7 +263,7 @@ export class HeldFoodLayer {
 
     // Grow in, shrink away at the end.
     const grow = Math.min(1, seconds / APPEAR_SECONDS)
-    const fade = Math.min(1, Math.max(0, (HOLD_SECONDS - seconds) / APPEAR_SECONDS))
+    const fade = Math.min(1, Math.max(0, (holdSeconds(item) - seconds) / APPEAR_SECONDS))
     const s = Math.max(0.001, Math.min(grow, fade))
 
     // Basis: X = up x forward (the holder's left), Y = up tipped by tilt about

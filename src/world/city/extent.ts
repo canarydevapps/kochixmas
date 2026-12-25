@@ -115,6 +115,7 @@ import { ISLAND_EXTENT } from '../marine/island/islandSite'
 import { JETTY_ZONES, fromJettyFrame } from '../marine/jetty/jettySite'
 import { LIGHTHOUSE_PLOT, LIGHTHOUSE_PLOT_BOUNDS } from '../lighthouse/plot'
 import { GIANT_WHEEL_PLOT, GIANT_WHEEL_PLOT_BOUNDS } from '../giantwheel/plot'
+import { COLUMBUS_PLOT, COLUMBUS_PLOT_BOUNDS } from '../columbus/plot'
 import { WALKWAY_WIDTH } from '../marine/walkway/paving'
 import { stallSites } from '../shops/stallLayout'
 import { PAPPANJI_KEEP_OUT_RADIUS, STAGE_DEPTH, STAGE_WIDTH } from '../stage/audienceZones'
@@ -441,6 +442,7 @@ export const LAND_CORE: Bounds = grow(KEPT_AREA, LAND_MARGIN)
 export const RESERVED_SITES: readonly KeptSite[] = [
   { id: LIGHTHOUSE_PLOT.id, bounds: LIGHTHOUSE_PLOT_BOUNDS },
   { id: GIANT_WHEEL_PLOT.id, bounds: GIANT_WHEEL_PLOT_BOUNDS },
+  { id: COLUMBUS_PLOT.id, bounds: COLUMBUS_PLOT_BOUNDS },
 ]
 
 /** Dry ground kept between a reserved plot and the shoreline, metres. */

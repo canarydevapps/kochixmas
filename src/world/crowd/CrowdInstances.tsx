@@ -800,7 +800,11 @@ export default function CrowdInstances({
       input.seatHeight = agent.seatHeight
       input.lookYaw = agent.lookYaw
       input.lookPitch = agent.lookPitch
-      input.intensity = agent.intensity
+      // The floor follows the music: calmer in a breakdown, wild on a drop.
+      input.intensity = Math.min(
+        1,
+        agent.intensity * (0.55 + 0.6 * beatState.energy) + 0.25 * beatState.dropImpact,
+      )
       input.beatPhase = beatState.beatPhase
       input.punch = beatState.punch
       input.drop = beatState.drop

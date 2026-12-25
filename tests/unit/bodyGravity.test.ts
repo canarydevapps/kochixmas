@@ -528,7 +528,7 @@ describe('gravity/against the real navigation surface', () => {
 
     for (const dt of [1 / 30, 1 / 60, 1 / 144, DT_CAP]) {
       // Start on the head, 1 m up-frame of the gangway mouth, and walk to the
-      // pontoon end. The gangway runs along -t at s = 31.2 (its centre).
+      // pontoon end. The gangway runs along -t at s = 16.7 (its centre).
       const state = createBodyVertical(DECK_Y)
       const perFrame = SPRINT_SPEED * dt
       const frames = Math.ceil(10 / perFrame)
@@ -541,7 +541,7 @@ describe('gravity/against the real navigation surface', () => {
       for (let i = 0; i < frames; i += 1) {
         t -= perFrame
         if (t < -15) break
-        const [x, z] = fromJettyFrame(31.2, t)
+        const [x, z] = fromJettyFrame(16.7, t)
         nav.groundAt(x, z, sample)
         expect(sample.standable).toBe(true)
         const before = state.y
