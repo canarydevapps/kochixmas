@@ -4,7 +4,7 @@
  *
  * ONE BOAT, the sixth of the landing's rotation (`marine/trips/route.ts`:
  * five luxury yachts, then the Water Metro, a boat a minute, 6 min round):
- * dock at the High Court terminal and dwell, run north up the fairway and
+ * dock at the Water Metro terminal and dwell, run north up the fairway and
  * into the canal under the Rainbow Bridge, stop at the Pappanji landing in
  * F7, carry on round the turn at D7/D8 and come back down the canal's other
  * side and home (`marine/trips/route.ts` has the loop and the owner's
@@ -42,6 +42,7 @@
 
 import { WM_FERRY } from './waterMetroSite'
 import { FERRY_DOOR_Z } from './ferryModel'
+import { gateOpenness } from '../yacht/yachtSite'
 import {
   coursePose,
   crabLeg,
@@ -139,13 +140,13 @@ export const FERRY_SLOT = 5
 export const CYCLE = ROTATION
 /** Seconds between her calls at either stop: the whole rotation. */
 export const FERRY_HEADWAY = CYCLE
-export const CRAB_OUT = 8
-export const PIVOT = 8
-export const CRAB_IN = 8
+export const CRAB_OUT = 5
+export const PIVOT = 6
+export const CRAB_IN = 5
 /** The least she lies at the terminal each rotation; her open-water speed is solved to give it. */
 export const TERMINAL_MIN_DWELL = 14
 
-const runOpts = (open: number, canal: number) => ({ radius: 18, vmax: loopSpeed(open, canal), aLat: loopLateral, accel: 0.8, brake: 0.6, smooth: 1.2 })
+const runOpts = (open: number, canal: number) => ({ radius: 18, vmax: loopSpeed(open, canal), aLat: loopLateral, accel: 1.0, brake: 0.8, smooth: 1.2 })
 
 /** OUT: terminal fairway -> M8 -> M7 -> the north lane -> alongside the landing. */
 const runOut = (open: number, canal: number) => {
@@ -159,7 +160,7 @@ const runBack = (open: number, canal: number) => {
   return runLeg([[b.x, b.z], ...turnPoints(b.z), ...FAIRWAY_BACK], runOpts(open, canal))
 }
 
-const MAX_OPEN = 9
+const MAX_OPEN = 12
 
 /** Her canal speed: the loop's. */
 export const FERRY_CANAL_SPEED = CANAL_SPEED
@@ -352,6 +353,21 @@ export function ferryAt(ferry: number, clock: number, out: FerryState): FerrySta
     out.lateral = (out.speed * wrap(ahead.yaw - pose.yaw)) / 0.25
   }
   return out
+}
+
+/**
+ * How far open ferry `ferry`'s sliding side doors are at `clock` (0 shut, 1
+ * open): sliding open over 1.5 s once she is made fast at either stop, shut
+ * again 2 s before she casts off (`yachtSite.gateOpenness`, the same rule as
+ * the yachts' gates). Shut under way.
+ */
+export function ferryGateAt(ferry: number, clock: number): number {
+  const t = mod(mod(clock, CYCLE) - ferryOffset(ferry), CYCLE)
+  if (t >= FERRY_TIMES.arriveTerminal) return gateOpenness(t - FERRY_TIMES.arriveTerminal, CYCLE - t)
+  if (t >= FERRY_TIMES.arriveLanding && t < FERRY_TIMES.departLanding) {
+    return gateOpenness(t - FERRY_TIMES.arriveLanding, FERRY_TIMES.departLanding - t)
+  }
+  return 0
 }
 
 /** Every ferry at `clock` seconds, written into `out` (allocation-free per frame). */

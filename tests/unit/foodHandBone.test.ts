@@ -140,6 +140,23 @@ describe('the real rig', () => {
     expect(hand.fz).toBeCloseTo(0, 5)
   })
 
+  it('follows a body leant over (a swimmer laid flat), about its feet', () => {
+    resetBodies()
+    const { avatar, rows } = realAvatar('male-07')
+    const palm = new Float32Array(6)
+    const row = rows.get('idle')!
+    palmInModel(avatar, row, row, 0, palm)
+    const group = { matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } }
+    // Facing +z, laid flat forward: up the body becomes ahead, ahead becomes down.
+    noteBody('p', avatar, group, 0, 0, 0, 0, 1, row, row, 0, Math.PI / 2)
+    const hand: HandFrame = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, fx: 0, fz: 0 }
+    expect(rightHandFrame(placedBody('p')!, hand)).toBe(true)
+    expect(hand.x).toBeCloseTo(palm[0] * 0.01, 5)
+    expect(hand.y).toBeCloseTo(-palm[2] * 0.01, 5)
+    expect(hand.z).toBeCloseTo(palm[1] * 0.01, 5)
+    expect(hand.fz).toBeCloseTo(1, 5)
+  })
+
   it('asks the installed resolver which clip a standing body plays', () => {
     resetBodies()
     expect(standClipFor('x')).toBeNull()

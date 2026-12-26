@@ -314,15 +314,13 @@ export function maidanApron(): Vec2[] {
 /**
  * How bare a crowd standing on dry December grass wears it.
  *
- * Sits BELOW the dance floor (0.92) and the trunk's root plate (0.90) and above
- * the stall ring's queue band (0.72), which is the right order: people stand
- * here all evening but they do not stand here shoulder to shoulder. At this
- * value the ground bake's plantability curve leaves about a third of the grass
- * tufts standing, which is what "dry December grass over packed earth" looks
- * like and is the same recipe the audio layer names for the maidan around the
- * tree.
+ * Lightly worn: dry grass with patches of earth showing through. It must stay
+ * well below the walking lanes (`LANE_WEAR`). The ground shader boosts wear by
+ * 1.15, adds noise and draws 0.74 up as fully bare, so at the old 0.7 the whole
+ * field was bare earth and the lanes across it could not be seen; 0.5 still
+ * came out about 70% bare.
  */
-export const MAIDAN_WEAR = 0.7
+export const MAIDAN_WEAR = 0.35
 
 /** The apron's wear fades to the surrounding grass over this many metres. */
 export const MAIDAN_WEAR_FEATHER = 3.5
@@ -425,20 +423,44 @@ export function maidanLanes(): Vec2[][] {
     frontageLineAt(Math.min(Math.max(z, FRONTAGE_FROM), FRONTAGE_TO)) -
     LANE_CORE_HALF -
     LANE_CLEAR_HALF
+  /*
+   * THE FRONTAGE BENDS and a straight leg between two points on the walk does
+   * not, so the northern lane's chord cut in to 1.54 m from a stall's keep-out,
+   * inside the lane's own 2 m of bare earth. One bend per leg, where the chord
+   * strays furthest, puts it back on the walk. The stalls do not move.
+   */
+  const bend = (a: Vec2, b: Vec2): Vec2[] => {
+    let worst = 0.5
+    let point: Vec2[] = []
+    for (let i = 1; i < 40; i += 1) {
+      const z = a[1] + ((b[1] - a[1]) * i) / 40
+      const over = a[0] + ((b[0] - a[0]) * i) / 40 - walkX(z)
+      if (over > worst) {
+        worst = over
+        point = [[walkX(z), z]]
+      }
+    }
+    return point
+  }
   return starts.map((startZ) => {
     const at = (t: number) => startZ + (FAR_LANE.north - startZ) * t * t * (3 - 2 * t)
     const midZ = at(0.4)
     const turnZ = at(0.7)
+    // Mid-lane, out on the open ground, still running east.
+    const mid: Vec2 = [(MAIDAN.west + 8 + walkX(midZ) * 2) / 3, midZ]
+    // Onto the walk down the open side of the frontage...
+    const turn: Vec2 = [walkX(turnZ), turnZ]
+    // ...and down it, into the clear lane across the arm's far end.
+    const foot: Vec2 = [walkX(FRONTAGE_TO), FAR_LANE.north + 1.5]
     return [
       // In the bazaar's east aisle, 6 m short of the maidan's west edge.
       [MAIDAN.west - 6, startZ],
       [MAIDAN.west + 8, at(0.12)],
-      // Mid-lane, out on the open ground, still running east.
-      [(MAIDAN.west + 8 + walkX(midZ) * 2) / 3, midZ],
-      // Onto the walk down the open side of the frontage...
-      [walkX(turnZ), turnZ],
-      // ...and down it, into the clear lane across the arm's far end.
-      [walkX(FRONTAGE_TO), FAR_LANE.north + 1.5],
+      mid,
+      ...bend(mid, turn),
+      turn,
+      ...bend(turn, foot),
+      foot,
       // East along the lane, past the park's far hedge corner.
       [MAIDAN.eastAt(MAIDAN.south) - 4, MAIDAN.south - 1],
       // Through the opening in the promenade's hedge, onto its paving.

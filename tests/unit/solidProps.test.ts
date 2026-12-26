@@ -134,8 +134,12 @@ describe('the park planting is solid where it is drawn', () => {
   const footprints = plantingFootprints()
 
   it('publishes a real scatter, and every piece of it is in the solid table', () => {
-    expect(plan.verge.length).toBeGreaterThan(10)
-    expect(plan.lawn.length).toBeGreaterThan(10)
+    // Fewer than there were: the owner had every shrub on or near the play
+    // kit, its approaches, the benches and the ways in taken out ("UX is
+    // important. Remove these things"; see tests/unit/parkClear.test.ts).
+    // The lawn scatter only ever found room in the play arm, so it is empty.
+    expect(plan.verge.length).toBeGreaterThan(4)
+    expect(plan.verge.length + plan.lawn.length).toBeGreaterThan(4)
     console.log(
       `  planting: ${plan.verge.length} verge shrubs, ${plan.lawn.length} lawn shrubs, ${plan.trees.length} trees, ${plan.palms.length} palms`,
     )
@@ -168,10 +172,11 @@ describe('the park planting is solid where it is drawn', () => {
     }
   })
 
-  it('stops a sprint into every lawn shrub at its surface, from four sides', () => {
+  it('stops a sprint into every shrub at its surface, from four sides', () => {
     let tried = 0
     let worst = 0
-    for (const shrub of plan.lawn) {
+    const shrubs = [...plan.lawn, ...plan.verge]
+    for (const shrub of shrubs) {
       const [cx, cz] = veliToWorld(shrub.x, shrub.z)
       for (const [dx, dz] of [
         [1, 0],
@@ -193,8 +198,8 @@ describe('the park planting is solid where it is drawn', () => {
         )
       }
     }
-    console.log(`  ${tried} sprints into ${plan.lawn.length} lawn shrubs: worst overlap ${(worst * 1000).toFixed(2)} mm`)
-    expect(tried).toBeGreaterThan(plan.lawn.length)
+    console.log(`  ${tried} sprints into ${shrubs.length} shrubs: worst overlap ${(worst * 1000).toFixed(2)} mm`)
+    expect(tried).toBeGreaterThan(shrubs.length)
     expect(worst).toBeLessThan(EPS)
   })
 
@@ -238,7 +243,9 @@ describe('the park planting is solid where it is drawn', () => {
       }
     }
     console.log(`  glancing passes: ${progressed}/${tried} slid round and carried on`)
-    expect(tried).toBeGreaterThan(5)
+    // Few: the shrubs that are left are the verge's, against the hedge, and
+    // only a lane with open ground round it is judged. See parkClear.test.ts.
+    expect(tried).toBeGreaterThan(1)
     expect(progressed / tried).toBeGreaterThan(0.9)
   })
 })
@@ -249,10 +256,9 @@ describe('the rest of the park ground', () => {
       const [x, z] = veliToWorld(bx, bz)
       expect(nav.canStand(x, z), `bin at ${x.toFixed(1)}, ${z.toFixed(1)}`).toBe(false)
     }
-    // The posts inside the park. The strays on the maidan are left out on
-    // purpose: see `parkGroundSolids` in festivalSolids.
+    // Every one of them, now that none is left out on the maidan.
     const inPark = FESTOON_POSTS.filter((post) => isInsidePark(post.x, post.z))
-    expect(inPark.length).toBeGreaterThan(0)
+    expect(inPark.length).toBe(FESTOON_POSTS.length)
     for (const post of inPark) {
       const [x, z] = veliToWorld(post.x, post.z)
       expect(nav.canStand(x, z), `festoon post at ${x.toFixed(1)}, ${z.toFixed(1)}`).toBe(false)

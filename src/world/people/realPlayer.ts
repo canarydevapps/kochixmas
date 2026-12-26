@@ -18,6 +18,7 @@ import { ClipBlend, gaitRate, sprintLean } from './clipBlend'
 import { applyBite, carryClipFor, carryFor } from './carryClips'
 import { LOCAL_BODY, noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
+import { playPoseMix, type MixRows, type PoseMixRequest } from './poseMix'
 
 /** The states the controller reports. Kept as a string so this file does not
  *  import from the avatar module (which imports from here). */
@@ -73,9 +74,11 @@ export function resolvePlayerAvatar(
  * these (`BeachPose` satisfies this shape); kept structural so this file does
  * not import the beach.
  */
-export type PoseOverride = {
+export type PoseOverride = PoseMixRequest & {
   clip: string
   rate: number
+  /** Play `clip` at the gait rate for the ground speed instead of `rate` (wading). */
+  gait?: boolean
   /** Lean about the feet, radians: + forward, - back. */
   pitch: number
   heading: number
@@ -89,6 +92,9 @@ export class RealPlayer {
   private readonly people: People
   private readonly avatarIndex: number
   private readonly playhead = new ClipBlend()
+  /** A pose's second clip (treading into the crawl...): poseMix.ts. */
+  private readonly mixHead = new ClipBlend()
+  private readonly rows: MixRows = { rowA: 0, rowB: 0, blend: 0 }
 
   constructor(people: People, avatarIndex: number) {
     this.people = people
@@ -148,8 +154,10 @@ export class RealPlayer {
     // A gait is played at the rate that makes its captured ground speed match
     // the speed the body is really moving at, so the feet do not slide.
     const playhead = this.playhead
-    playhead.play(next, pose !== null ? pose.rate : gaitRate(next, speed, scale), delta)
+    playhead.play(next, pose !== null && pose.gait !== true ? pose.rate : gaitRate(next, speed, scale), delta)
     if (carry > 0) applyBite(avatar.clips, playhead, carry)
+    // A second clip mixed in (treading into swimming, wading into treading).
+    const p = playPoseMix(avatar.clips, playhead, this.mixHead, pose, delta, this.rows)
     if (pose !== null) {
       x = pose.x
       y = pose.y
@@ -162,11 +170,10 @@ export class RealPlayer {
     this.crowd.begin()
     // Slot 0: this crowd was built from the one avatar.
     const lean = pose !== null ? pose.pitch : motion === 'jog' ? sprintLean(speed) : 0
-    this.crowd.add(0, x, y, z, yaw, scale, playhead.rowA, playhead.rowB, playhead.blend, 1, 1, 1, lean)
+    this.crowd.add(0, x, y, z, yaw, scale, p.rowA, p.rowB, p.blend, 1, 1, 1, lean)
     this.crowd.end()
     // For anything held in the hand: handBone.ts.
-    const p = playhead
-    noteBody(LOCAL_BODY, avatar, this.crowd.group, x, y, z, yaw, scale, p.rowA, p.rowB, p.blend)
+    noteBody(LOCAL_BODY, avatar, this.crowd.group, x, y, z, yaw, scale, p.rowA, p.rowB, p.blend, lean)
   }
 
   dispose(): void {

@@ -25,6 +25,8 @@ import {
 import type { BakeClip } from './bake'
 import { BakePool } from './bakeAsync'
 import { asBakeClip, carryClips, type SourceClip } from './carryClips'
+import { rideClips } from './rideClips'
+import { swimClips } from './swimClips'
 
 export type Sex = 'm' | 'f'
 
@@ -192,7 +194,15 @@ async function bakeAvatar(
   }))
   // Plus the carrying and biting versions of the gaits, the idle and the sit:
   // the right arm up holding something, or up at the mouth (carryClips.ts).
-  const all = [...sources, ...carryClips(index.parents, index.bones, sources)]
+  // ...and the sits a ride needs (a swing, a seesaw, a slide: rideClips.ts),
+  // the sit with its legs and arms turned so nothing goes through the ground.
+  const all = [
+    ...sources,
+    ...carryClips(index.parents, index.bones, sources),
+    ...rideClips(meta.sex, index.parents, index.bones, sources),
+    // ...and the water: treading, the crawl, wading (swimClips.ts).
+    ...swimClips(index.parents, index.bones, sources),
+  ]
   const metas = all.map(({ name, frames, duration, speed, leg }) => ({ name, frames, duration, speed, leg }))
   const bakeClips: BakeClip[] = all.map(asBakeClip)
   const baked = await pool.bake({

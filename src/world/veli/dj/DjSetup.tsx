@@ -35,9 +35,11 @@ import {
 } from './rigGeometry'
 import { createVideoWall, WALL_CENTRE_Y, WALL_X } from './videoWall'
 import { createMediaPicture, currentTrack, mediaVersion, requestPlaylist, tickPlaylist } from './djMedia'
+import { trackWallTitle } from './djPlaylist'
 import { createStageFx, dropAgeSeconds } from './stageFx'
 import { createArtWall, setCardStyle, songCardStyle } from './djArt'
 import { setBeatInfo, SET_ARTIST, SET_TRACKS } from './djSet'
+import SpeakerStacks from './SpeakerStacks'
 
 /**
  * Playlist pictures load only while the camera is this close to the wall and
@@ -138,7 +140,7 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
 
   // The manifest is a few hundred bytes; ask for it once the stage mounts.
   useEffect(() => {
-    requestPlaylist()
+    void requestPlaylist()
   }, [])
 
   /**
@@ -260,7 +262,9 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
     // What the wall shows: the playlist song's own pictures/video, or an
     // ORIGINAL "now playing" card (djArt.ts). Lazy: near or in view only.
     const now = state.clock.elapsedTime
-    tickPlaylist(now)
+    // The playlist runs on the WORLD clock (serverNow), so every visitor's wall
+    // shows the same song the PA is playing for everyone.
+    tickPlaylist()
     const track = currentTrack()
     videoWall.mesh.getWorldPosition(scratchWall)
     const dist = state.camera.position.distanceTo(scratchWall)
@@ -275,13 +279,14 @@ export default function DjSetup({ night, phase, clock, seed = DJ_SEED }: DjSetup
     if (track) {
       if (mediaVersion() !== media.current.version) {
         media.current.version = mediaVersion()
-        const name = track.titleMl ? `${track.titleMl}  ·  ${track.titleEn}` : track.titleEn
-        videoWall.setTitle(name, track.artist ?? track.titleEn)
+        const strip = trackWallTitle(track)
+        videoWall.setTitle(strip.title, strip.sub)
       }
       let texture = picture.update(active, beat.beats)
       let aspect = picture.aspect
-      if (!texture && active && !track.video && track.images.length === 0) {
-        // A song with no art of its own gets a generated title card.
+      if (!texture && active && ((!track.video && track.images.length === 0) || picture.broken)) {
+        // A song with no art of its own (or whose cover will not load) gets a
+        // generated title card: Malayalam + English title and the artist.
         const style = songCardStyle(track.titleEn)
         texture = art.show({
           ...style,
@@ -489,6 +494,8 @@ export function VeliDj({
     <>
       <DjSetup night={night} phase={phase} clock={clock} seed={seed} />
       <StageFxLayer clock={clock} phase={phase} seed={seed + 29} />
+      {/* The giant speaker towers either side of the wall, with their wave effects. */}
+      <SpeakerStacks clock={clock} night={night} phase={phase} />
       {/* BIG STAGE: on the life-size booth, centre-front of the deck. */}
       <group position={[STAGE.boothForward + DJ_STAND_X, STAGE.deckTop + DECK, 0]}>
         <Dj night={night} phase={phase} clock={clock} seed={seed + 11} />

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { onLand } from '../../src/world/city/extent'
 import {
+  CANAL_WEST_END,
   CHANNEL,
   CHANNEL_NORTH_BANK_Z,
   CHANNEL_SOUTH_BANK_Z,
@@ -18,8 +19,8 @@ const SHAPE = [OPEN_WATER, CHANNEL] as const
 
 /**
  * The dark lines across open water on the aerial map: the canal's two bank
- * lines drawn on east through the notch in `OPEN_WATER` and west past the end
- * of the land, and the south frontage water's edge running on west of the
+ * lines drawn on east through the notch in `OPEN_WATER` (and, until it was
+ * filled in, west past the end of the land), and the south frontage water's edge running on west of the
  * land. The foam / shallow band is distance to `shoreSegments`; it must be far
  * away wherever there is no land on the other side of the edge.
  */
@@ -35,9 +36,9 @@ describe('water banks stop where the land stops', () => {
     expect(distanceToShore(banks, 210, (CHANNEL_NORTH_BANK_Z + CHANNEL_SOUTH_BANK_Z) / 2)).toBeGreaterThan(10)
   })
 
-  it('has no bank where the canal runs on west past the land', () => {
-    for (const x of [-260, -240]) {
-      expect(onLand(x, CHANNEL_NORTH_BANK_Z - 1)).toBe(false)
+  it('ends the canal in a banked basin, with nothing left of its old run west', () => {
+    expect(distanceToShore(banks, CANAL_WEST_END, (CHANNEL_NORTH_BANK_Z + CHANNEL_SOUTH_BANK_Z) / 2)).toBeLessThan(0.01)
+    for (const x of [-260, -240, -180]) {
       expect(distanceToShore(banks, x, CHANNEL_NORTH_BANK_Z)).toBeGreaterThan(5)
       expect(distanceToShore(banks, x, CHANNEL_SOUTH_BANK_Z)).toBeGreaterThan(5)
     }
@@ -64,7 +65,7 @@ describe('water banks stop where the land stops', () => {
   it('without a land test, only the seams between the polygons are dropped', () => {
     const all = shoreSegments(SHAPE)
     expect(distanceToShore(all, 150, CHANNEL_NORTH_BANK_Z)).toBeGreaterThan(10)
-    expect(distanceToShore(all, -250, CHANNEL_NORTH_BANK_Z)).toBeLessThan(0.01)
+    expect(distanceToShore(all, -140, CHANNEL_NORTH_BANK_Z)).toBeLessThan(0.01)
   })
 
   it('carries the same banks into the mesh: aShore is far from bank on the seam', () => {

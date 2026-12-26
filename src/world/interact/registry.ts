@@ -36,6 +36,12 @@ export type Interaction = {
   z: number
   /** Metres. The prompt shows inside this distance. */
   radius: number
+  /**
+   * Optional: measure `radius` from this world segment [ax, az, bx, bz]
+   * instead of from (x, z), for a long thing you can walk up to anywhere,
+   * like a boat's whole boarding edge.
+   */
+  segment?: readonly [number, number, number, number]
   /** Text on the pill, e.g. "Hang your resolution". */
   label: string | (() => string)
   /** False hides the spot (used up, wrong time of day, panel already open). */
@@ -76,6 +82,18 @@ export function registerInteraction(spot: Interaction): () => void {
   }
 }
 
+/** Metres from (x, z) to a spot: to its point, or to its segment if it has one. */
+export function spotDistance(spot: Pick<Interaction, 'x' | 'z' | 'segment'>, x: number, z: number): number {
+  const seg = spot.segment
+  if (!seg) return Math.hypot(spot.x - x, spot.z - z)
+  const [ax, az, bx, bz] = seg
+  const dx = bx - ax
+  const dz = bz - az
+  const len2 = dx * dx + dz * dz
+  const k = len2 > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / len2)) : 0
+  return Math.hypot(ax + dx * k - x, az + dz * k - z)
+}
+
 function read<T>(value: T | (() => T)): T {
   return typeof value === 'function' ? (value as () => T)() : value
 }
@@ -87,7 +105,7 @@ export function updateInteractions(x: number, z: number): void {
   let bestPriority = -Infinity
   if (blockers === 0) {
     for (const spot of spots.values()) {
-      const distance = Math.hypot(spot.x - x, spot.z - z)
+      const distance = spotDistance(spot, x, z)
       if (distance > spot.radius) continue
       if (spot.enabled !== undefined && !read(spot.enabled)) continue
       const priority = spot.priority ?? 0

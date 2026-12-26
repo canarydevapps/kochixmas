@@ -41,7 +41,7 @@ import {
 } from '../../src/world/navigation/festivalSolids'
 import { buildPlayerNav, createGroundSample } from '../../src/world/navigation/playerNav'
 import { standingSurfaceY } from '../../src/world/crowd/sites'
-import { CANAL_RECT, CHANNEL, OPEN_WATER, TREE } from '../../src/world/marine/composition'
+import { CANAL_FILL, CANAL_RECT, CANAL_WEST_END, CHANNEL, OPEN_WATER, TREE } from '../../src/world/marine/composition'
 import { waterPoints } from '../../src/audio/site'
 import { FIELD_CENTRE, FIELD_HALF, FIELD_SIZE, FIELD_TEXEL } from '../../src/world/detail/groundField'
 import { overlookSite } from '../../src/world/marine/overlook/site'
@@ -328,16 +328,25 @@ describe('the player stops at the edge, and does not fall off it', () => {
   })
 })
 
-describe('the canal still crosses the world', () => {
-  it('spans the land from edge to edge, so a boat can pass under the bridge', () => {
+describe('the canal runs from the backwaters to its basin past the Thoppumpady Bridge', () => {
+  it('is water from the land\'s east edge to the basin, so a boat can pass under the bridge', () => {
     const zs = CANAL_RECT.map((p) => p[1])
     const xs = CANAL_RECT.map((p) => p[0])
-    expect(Math.min(...xs)).toBeLessThanOrEqual(LAND_OUTER.minX)
+    expect(Math.min(...xs)).toBe(CANAL_WEST_END)
+    expect(CANAL_WEST_END).toBeGreaterThan(LAND_OUTER.minX)
     expect(Math.max(...xs)).toBeGreaterThanOrEqual(LAND_OUTER.maxX)
-    // And it is water the whole way across, at the land's own width.
+    // And it is water the whole way between.
     const mid = (Math.min(...zs) + Math.max(...zs)) / 2
-    for (let x = LAND_OUTER.minX; x <= LAND_OUTER.maxX; x += 4) {
+    for (let x = CANAL_WEST_END + 1; x <= LAND_OUTER.maxX; x += 4) {
       expect(inWater(x, mid), `the canal is dry at x = ${x}`).toBe(true)
+    }
+  })
+
+  it('is filled west of the basin (the owner, 2026-12-26: "yes fill land")', () => {
+    for (let x = CANAL_FILL.minX; x < CANAL_FILL.maxX; x += 2) {
+      for (let z = CANAL_FILL.minZ; z <= CANAL_FILL.maxZ; z += 2) {
+        expect(inWater(x, z), `water left at (${x}, ${z})`).toBe(false)
+      }
     }
   })
 })

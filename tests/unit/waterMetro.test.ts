@@ -26,6 +26,8 @@ import {
   HALL_HALF_WIDTH,
   PONTOON_S0,
   PONTOON_S1,
+  WM_BOARDING_HALF,
+  WM_OPEN_EDGES,
   PONTOON_T0,
   PONTOON_T1,
   WATER_METRO_RAILS,
@@ -250,6 +252,7 @@ describe('railings', () => {
         distanceToSegment(x, z, fromWaterMetroFrame(s0, t0), fromWaterMetroFrame(s1, t1)) <= WM_RAIL_RADIUS + 0.05,
       )
     let checked = 0
+    let opened = 0
     for (const zone of WATER_METRO_ZONES) {
       const edges: [number, number, number, number, number, number][] = [
         // s0, t0, s1, t1, outward ds, outward dt
@@ -266,6 +269,13 @@ describe('railings', () => {
           const outside = fromWaterMetroFrame(s + ds * 0.05, t + dt * 0.05)
           if (inWaterMetroFootprint(outside[0], outside[1])) continue // a seam, not an edge
           if (Math.abs(s) < 1e-9 && ds < 0) continue // the shore gate
+          // The boarding opening opposite the ferry's door (2026-12-25): no
+          // rail, but the unseen stop at its lip must be there instead.
+          if (ds > 0 && Math.abs(s - PONTOON_S1) < 1e-9 && Math.abs(t) < WM_BOARDING_HALF) {
+            expect(WM_OPEN_EDGES.some(([a0, b0, a1, b1]) => a0 > PONTOON_S1 && a1 > PONTOON_S1 && Math.min(b0, b1) <= t && Math.max(b0, b1) >= t)).toBe(true)
+            opened += 1
+            continue
+          }
           const at = fromWaterMetroFrame(s, t)
           expect(covered(at[0], at[1]), `open edge at s=${s.toFixed(2)} t=${t.toFixed(2)}`).toBe(true)
           checked += 1
@@ -273,6 +283,7 @@ describe('railings', () => {
       }
     }
     expect(checked).toBeGreaterThan(500)
+    expect(opened).toBeGreaterThan(90)
   })
 })
 

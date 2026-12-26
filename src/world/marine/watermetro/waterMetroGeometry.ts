@@ -28,7 +28,6 @@ import {
 } from 'three'
 import { box, merge, triangleCount, tube, type Part } from '../jetty/jettyGeometry'
 import {
-  AFC_GATE_S,
   GANGWAY_HALF_WIDTH,
   GANGWAY_RUN,
   GANGWAY_S0,
@@ -43,7 +42,6 @@ import {
   WALKWAY_HALF_WIDTH,
   WALKWAY_ROOF_Y,
   WATER_METRO_RAILS,
-  WM_AFC_GATES,
   WM_DECK_Y,
   WM_LAMPS,
   WM_PILES,
@@ -457,7 +455,7 @@ export function terminalParts(): { structure: Part[]; glow: Part[] } {
   /* --- the station boards on the roof, with the blue steel behind ------ */
   for (const board of WM_SIGN_BOARDS) {
     sBox(S, P.fascia, board.s, board.t, board.y, 0.2, board.width + 0.3, board.height + 0.2)
-    // The blue steel frames the real High Court board is braced by.
+    // The blue steel frames the real terminals' boards are braced by.
     for (const t of [-board.width * 0.38, 0, board.width * 0.38]) {
       const back = board.s - board.facing * 0.5
       sBox(S, P.blueSteel, back, t, board.y + 0.5, 0.14, 0.14, board.height + 1.0)
@@ -476,19 +474,7 @@ export function terminalParts(): { structure: Part[]; glow: Part[] } {
     sBox(S, P.seat, k.s, face - 0.2, WM_DECK_Y + 1.05, k.alongS - 0.4, 0.4, 0.06)
   }
 
-  /* --- AFC fare gates ---------------------------------------------------- */
-  for (const gate of WM_AFC_GATES) {
-    sBox(S, P.rail, gate.s, gate.t, WM_DECK_Y + gate.height / 2, gate.alongS, gate.alongT, gate.height)
-    sBox(S, P.purple, gate.s, gate.t, WM_DECK_Y + gate.height + 0.03, gate.alongS, gate.alongT + 0.04, 0.06)
-    // The lit reader and arrow strip on top.
-    sBox(G, LIT.gate, gate.s - 0.4, gate.t, WM_DECK_Y + gate.height + 0.07, 0.3, gate.alongT - 0.04, 0.03)
-  }
-  // Flap paddles in each lane (glass, waist high), as thin slivers off the cabinets.
-  for (const gate of WM_AFC_GATES) {
-    for (const side of [-1, 1]) {
-      sBox(S, P.glass, AFC_GATE_S, gate.t + side * 0.36, WM_DECK_Y + 0.75, 0.04, 0.42, 0.5)
-    }
-  }
+  // No fare gates: the hall is one open floor to the walkway (2026-12-25).
 
   /* --- seats --------------------------------------------------------- */
   for (const seat of WM_SEATS) {

@@ -26,6 +26,9 @@ import {
 } from './islandLighting'
 import { IDLE_T, liveSequenceSeconds } from './midnightSequence'
 
+/** Height of the glow disc over still water, metres: more than the swell and chop together. */
+const GLOW_LIFT = 0.4
+
 /**
  * IslandLights.tsx — the four floodlights, the ring of lamps, and the red glow
  * and reflection on the canal.
@@ -314,12 +317,12 @@ export default function IslandLights({
         The red glow and the reflection, lying flat ON the water.
         Rotated -90 about x so the plane's +y runs along world +z, which is
         across the canal and away from the island -- the direction a reflection
-        seen from either bank runs. Lifted 2 cm so it never z-fights the water
-        mesh, which is the one thing that looks worse than no reflection.
+        seen from either bank runs. Lifted clear of the highest swell: at 2 cm
+        the moving water cut through it and gave the glow hard, straight edges.
       */}
       <mesh
         geometry={glowKit.geometry}
-        position={[ex, REFLECTION_PATCH.y + 0.02, ez]}
+        position={[ex, REFLECTION_PATCH.y + GLOW_LIFT, ez]}
         rotation={[-Math.PI / 2, 0, 0]}
         renderOrder={2}
         frustumCulled={false}

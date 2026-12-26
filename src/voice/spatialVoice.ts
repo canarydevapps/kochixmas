@@ -108,7 +108,8 @@ export class SpatialVoice {
   #localSource: MediaStreamAudioSourceNode | null = null
   #localSamples: ByteBuffer = byteBuffer(1024)
   #localLevel = 0
-  #gestureArmed = false
+  /** The armed "resume on the next gesture" listener, or null. */
+  #gestureResume: (() => void) | null = null
   readonly #voices = new Map<string, RemoteVoice>()
   readonly #panningModel: PanningModelType = pickPanningModel()
   /** Streams that arrived before the context existed; attached on start(). */
@@ -142,31 +143,43 @@ export class SpatialVoice {
       this.#queued.clear()
     }
 
-    if (this.#ctx.state !== 'running') {
+    const ctx = this.#ctx
+    if (ctx.state !== 'running') {
       try {
-        await this.#ctx.resume()
+        await ctx.resume()
       } catch {
         // Autoplay policy still unhappy — try again on the next real gesture.
       }
+      // Left the world while resume() was pending: dispose() closed this one.
+      if (this.#ctx !== ctx) return false
     }
-    if (this.#ctx.state !== 'running') this.#armGestureResume()
-    return this.#ctx.state === 'running'
+    if (ctx.state !== 'running') this.#armGestureResume()
+    return ctx.state === 'running'
   }
 
   #armGestureResume(): void {
-    if (this.#gestureArmed || typeof window === 'undefined') return
-    this.#gestureArmed = true
+    if (this.#gestureResume || typeof window === 'undefined') return
     const resume = () => {
-      void this.#ctx?.resume().finally(() => {
-        if (this.#ctx?.state === 'running') {
-          this.#gestureArmed = false
-          window.removeEventListener('pointerdown', resume)
-          window.removeEventListener('keydown', resume)
-        }
-      })
+      this.#ctx?.resume().then(
+        () => {
+          if (this.running) this.#disarmGestureResume()
+        },
+        () => {
+          // Refused, or closed while pending. Still armed: the next gesture retries.
+        },
+      )
     }
+    this.#gestureResume = resume
     window.addEventListener('pointerdown', resume)
     window.addEventListener('keydown', resume)
+  }
+
+  #disarmGestureResume(): void {
+    const resume = this.#gestureResume
+    if (!resume) return
+    this.#gestureResume = null
+    window.removeEventListener('pointerdown', resume)
+    window.removeEventListener('keydown', resume)
   }
 
   /** Wire a remote peer's stream into the graph. No-op if already attached. */
@@ -373,6 +386,7 @@ export class SpatialVoice {
   }
 
   dispose(): void {
+    this.#disarmGestureResume()
     for (const id of [...this.#voices.keys()]) this.detach(id)
     this.attachLocal(null)
     this.#localAnalyser = null

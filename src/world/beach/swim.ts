@@ -36,12 +36,14 @@
 
 import { putFoodAway } from '../food/held'
 import { surfaceHeightAt } from '../marine/water/datum'
+import { SWIM_CRAWL, SWIM_TREAD, WADE_IDLE, WADE_WALK } from '../people/swimClips'
 import {
   BEACH_WATER_Y,
   FLOAT_DEPTH,
   LOUNGER,
   RING,
   RING_MIN_DEPTH,
+  SHALLOWS_LIFT,
   SWIM_ZONE,
   inSwimZone,
   loungerAt,
@@ -202,6 +204,7 @@ export function resetBeachRide(): void {
   beachRide.request = null
   beachRide.time = 0
   ringStates = null
+  swimStroke.value = 0
 }
 
 /* ------------------------------------------------------------- pose --- */
@@ -214,11 +217,19 @@ export function resetBeachRide(): void {
  * chest (swimming) are where they belong.
  */
 export type BeachPose = {
-  kind: 'tread' | 'swim' | 'ring' | 'lounger'
+  kind: 'wade' | 'tread' | 'swim' | 'ring' | 'lounger'
   /** Baked clip to show. */
   clip: string
   /** Playback rate. */
   rate: number
+  /** Play `clip` at the gait rate for the ground speed instead (wading). */
+  gait?: boolean
+  /** A second clip mixed over `clip` by `mix` (0..1), at `mixRate`: people/poseMix.ts. */
+  mixClip?: string
+  mix?: number
+  mixRate?: number
+  /** The figure stands on the sea bed (wading): the body under it really walks. */
+  onBed?: boolean
   /** Lean, radians: + forward (a swimmer), - back (lying). */
   pitch: number
   /** Facing, radians, as the controller's heading (0 looks -z). */
@@ -231,7 +242,31 @@ export type BeachPose = {
 }
 
 export function createBeachPose(): BeachPose {
-  return { kind: 'tread', clip: 'idle', rate: 1, pitch: 0, heading: 0, x: 0, y: 0, z: 0, focusY: 0 }
+  return {
+    kind: 'tread',
+    clip: 'idle',
+    rate: 1,
+    gait: false,
+    mixClip: undefined,
+    mix: 0,
+    mixRate: 1,
+    onBed: false,
+    pitch: 0,
+    heading: 0,
+    x: 0,
+    y: 0,
+    z: 0,
+    focusY: 0,
+  }
+}
+
+/** Clear what only the water poses set, for a ring or a lounger. */
+function plainPose(out: BeachPose): void {
+  out.gait = false
+  out.mixClip = undefined
+  out.mix = 0
+  out.mixRate = 1
+  out.onBed = false
 }
 
 /** Ring and lounger poses: the figure's sitting/standing clip and how far back it leans. */
@@ -243,16 +278,107 @@ const LOUNGER_HIP_U = 0.16
 const LOUNGER_HIP_Y = 0.09
 /** Hip height of the "sit" clip over the figure's origin, as a share of its height (59-61 cm of ~174). */
 const SIT_HIP = 0.345
-/**
- * Swimming lean, radians (54 degrees). At 64 the whole figure, head and all,
- * leant so far forward that a swimmer's face was under the surface whichever
- * part of the body was held at the waterline.
+/*
+ * IN THE WATER (people/swimClips.ts draws the clips). By the still-water depth
+ * over the sand as a share of the body's own height, so a child and a tall man
+ * each stand up where the water reaches their own chest:
+ *
+ *   under WADE_FROM          walking, nothing to change
+ *   WADE_FROM..CHEST_FROM    wading: the walk with the arms lifted, feet on the bed
+ *   CHEST_FROM..FLOAT_AT     wading eases into treading water as it gets deeper
+ *   FLOAT_AT and deeper      afloat: treading water, and the crawl when moving,
+ *                            which only comes in fully by CRAWL_FROM (a swimmer
+ *                            heading in stands up before the feet touch)
+ *
+ * The figure's feet never go under the sea bed: it stands on it until the
+ * water floats it off (`max(bed, afloat)`), which is the same height on both
+ * sides of the change, so nothing snaps.
  */
-const SWIM_PITCH = 0.95
-/** The chin, as a share of the figure's height up its body. */
-const CHIN = 0.87
-/** How far the chin rides over still water, metres, treading or swimming. */
-const CHIN_CLEAR = 0.12
+/*
+ * THE SURFACE a swimmer is seen at is the beach's shallows sheet, a flat
+ * translucent turquoise plane SHALLOWS_LIFT over still water: inside the rope
+ * nothing else is drawn over the sand. So depths here are measured from it,
+ * and heads are held over it -- or over the swell, wherever a crest rises
+ * higher (`surfaceAt`).
+ */
+/** Depth shares of the body's height where wading starts, treading starts and afloat begins. */
+export const WADE_FROM = 0.3
+export const CHEST_FROM = 0.6
+export const FLOAT_AT = 0.74
+/** The crawl is let in over FLOAT_AT..CRAWL_FROM (about two metres of the shelf, walking out). */
+export const CRAWL_FROM = 0.86
+/**
+ * Swimming lean, radians (70 degrees from upright). The crawl clip holds its
+ * head well back against the trunk, so laid this flat the face looks ahead
+ * and the chin is clear (the old 54-degree lean tipped the standing idle and
+ * put the face in the sea).
+ */
+export const SWIM_PITCH = 1.23
+/** The shoulder joints, as a share of the figure's height up its body. */
+export const SHOULDER = 0.795
+/** Treading: where still water comes up to, as a share of the height (upper chest). */
+export const TREAD_WATERLINE = 0.75
+/** Swimming: the shoulders held this far over the water, metres (the upper back just awash). */
+export const CRAWL_SHOULDER_CLEAR = 0.04
+/** Treading's bob: metres either way, and how often, Hz. */
+export const TREAD_BOB = 0.035
+export const TREAD_BOB_HZ = 0.5
+/** Swimming along, the origin sits back this share of the height so the chest is over the body's position. */
+const SWIM_REACH = 0.55
+/** Speeds (m/s) over which treading turns into swimming. */
+const STROKE_FROM = 0.15
+const STROKE_SPAN = 0.6
+/** Seconds the local swimmer's stroke weight takes to follow the speed (about 0.35 s to settle). */
+export const STROKE_EASE = 0.12
+/** Moving faster than this (m/s) while wading plays the wading walk. */
+const WADE_MOVING = 0.15
+
+const smooth01 = (t: number) => {
+  const c = Math.min(1, Math.max(0, t))
+  return c * c * (3 - 2 * c)
+}
+
+/** The water's surface as a swimmer at (x, z) is seen against it, world y. */
+export function surfaceAt(x: number, z: number, time: number): number {
+  return BEACH_WATER_Y + Math.max(SHALLOWS_LIFT, swellAt(x, z, time))
+}
+
+/** Depth of the water at (x, z) as it is seen (to the sheet), metres; 0 out of the swim zone. */
+export function seenDepthAt(x: number, z: number): number {
+  const depth = swimDepthAt(x, z)
+  return depth > 0 ? depth + SHALLOWS_LIFT : 0
+}
+
+/** 0 treading, 1 swimming, for a ground speed (m/s). */
+export function strokeFor(speed: number): number {
+  return smooth01((speed - STROKE_FROM) / STROKE_SPAN)
+}
+
+/** Wading into treading by depth: 0 wading, 1 treading (depth and height in metres). */
+export function chestWeight(depth: number, height: number): number {
+  return smooth01((depth / height - CHEST_FROM) / (FLOAT_AT - CHEST_FROM))
+}
+
+/** How much of `stroke` the depth lets the crawl show (0 until afloat). */
+export function crawlRoom(depth: number, height: number): number {
+  return smooth01((depth / height - FLOAT_AT) / (CRAWL_FROM - FLOAT_AT))
+}
+
+/** The crawl's playback rate: the stroke rate follows the swimming speed. */
+export function crawlRate(speed: number): number {
+  return Math.min(1.3, Math.max(0.5, speed / SWIM_SPEED))
+}
+
+/**
+ * Where the figure's origin (its soles) goes afloat, world y: the shoulders
+ * held over `water` (the surface here, swell and all), treading or swimming
+ * (`stroke` 0..1) with the lean `pitch`. Treading bobs by `bob`.
+ */
+export function afloatY(water: number, height: number, stroke: number, pitch: number, bob: number): number {
+  const clearTread = (SHOULDER - TREAD_WATERLINE) * height
+  const clear = clearTread + (CRAWL_SHOULDER_CLEAR - clearTread) * stroke
+  return water + bob * (1 - stroke) + clear - SHOULDER * height * Math.cos(pitch)
+}
 
 /**
  * Place a figure whose `hip` point (at `hipUp` metres over its origin, in its
@@ -276,8 +402,9 @@ function placeByHip(out: BeachPose, hx: number, hy: number, hz: number, hipUp: n
 
 /**
  * The pose for a body at (x, z), or false when it is just walking (dry sand,
- * wading). `mode` is what it is doing; `speed` its ground speed; `height` its
- * height in metres.
+ * the shallows). `mode` is what it is doing; `speed` its ground speed;
+ * `height` its height in metres; `stroke` (0 treading .. 1 swimming), when
+ * given, instead of reading it off `speed` (the local player eases it).
  */
 export function beachPoseFor(
   mode: RideMode,
@@ -289,10 +416,12 @@ export function beachPoseFor(
   height: number,
   time: number,
   out: BeachPose,
+  stroke?: number,
 ): boolean {
   if (mode === 'ring') {
     const swell = swellAt(x, z, time)
     const ringY = BEACH_WATER_Y + swell + ringFloatLift()
+    plainPose(out)
     out.kind = 'ring'
     out.clip = 'sit'
     out.rate = 0.6
@@ -305,6 +434,7 @@ export function beachPoseFor(
     const l = beachPlan().loungers[index]
     if (l === undefined) return false
     const lie = loungerLie(l)
+    plainPose(out)
     out.kind = 'lounger'
     out.clip = 'sit'
     out.rate = 0.4
@@ -316,33 +446,59 @@ export function beachPoseFor(
     out.focusY = lie.seatY + 0.4
     return true
   }
-  const depth = swimDepthAt(x, z)
-  if (depth < FLOAT_DEPTH) return false
-  const swell = swellAt(x, z, time)
-  const water = BEACH_WATER_Y + swell
-  // 0 treading water, 1 swimming along: eased in and out with the speed.
-  const stroke = Math.min(1, Math.max(0, (speed - 0.15) / 0.6))
-  const pitch = SWIM_PITCH * stroke
-  out.kind = stroke > 0.5 ? 'swim' : 'tread'
-  out.clip = stroke > 0.5 ? 'walk' : 'idle2'
-  out.rate = stroke > 0.5 ? 0.55 : 0.8
-  // The chin held just out of the water, with a gentle bob: treading, that
-  // puts the shoulders at the surface; swimming, leant forward, it keeps the
-  // whole head out (holding the SHOULDERS at the surface sank the face once
-  // leant). Leant forward, the body reaches ahead of the feet, so the origin
-  // is pulled back to keep the chest over the position.
-  const chin = CHIN * height
-  const bob = Math.sin(time * (stroke > 0.5 ? 3.1 : 1.9) + x * 0.3) * 0.035
+  const still = swimDepthAt(x, z)
+  const depth = seenDepthAt(x, z)
+  if (!(height > 0) || depth < WADE_FROM * height) return false
+  const water = surfaceAt(x, z, time)
+  const bed = BEACH_WATER_Y - still
+  // 0 wading, 1 treading (by depth); 0 treading, 1 swimming (by speed, and
+  // only once afloat).
+  const chest = chestWeight(depth, height)
+  const swim = (stroke ?? strokeFor(speed)) * crawlRoom(depth, height)
+  const pitch = SWIM_PITCH * swim
+  const wadeClip = speed > WADE_MOVING ? WADE_WALK : WADE_IDLE
+  if (chest < 1) {
+    // Wading, the tread mixed in as the water reaches the chest.
+    out.kind = chest > 0.5 ? 'tread' : 'wade'
+    out.clip = wadeClip
+    out.rate = 1
+    out.gait = true
+  } else {
+    // Afloat: the crawl, with treading mixed over it until the swimmer gets going.
+    out.kind = swim > 0.5 ? 'swim' : 'tread'
+    out.clip = SWIM_CRAWL
+    out.rate = crawlRate(speed)
+    out.gait = false
+  }
+  out.mixClip = SWIM_TREAD
+  out.mix = chest < 1 ? chest : 1 - swim
+  out.mixRate = 1
+  // Head and shoulders out, a gentle bob treading; never through the sea bed.
+  const bob = Math.sin(Math.PI * 2 * TREAD_BOB_HZ * time + x * 0.3) * TREAD_BOB
+  const afloat = afloatY(water, height, swim, pitch, bob)
+  out.onBed = afloat <= bed
+  // Leant forward, the body reaches ahead of the feet, so the origin is pulled
+  // back to keep the chest over the position.
   const fx = -Math.sin(heading)
   const fz = -Math.cos(heading)
-  const reach = 0.45 * height * Math.sin(pitch)
+  const reach = SWIM_REACH * height * Math.sin(pitch)
   out.x = x - fx * reach
   out.z = z - fz * reach
-  out.y = water + CHIN_CLEAR + bob - chin * Math.cos(pitch)
+  out.y = Math.max(bed, afloat)
   out.pitch = pitch
   out.heading = heading
   out.focusY = water + 0.35
   return true
+}
+
+/**
+ * Does the wading pose give way to an emote (a wave, a dance) here? Up to
+ * about the waist, feet on the sand, a body standing still can still do one;
+ * the wading idle must not hide it. Deeper (`RING_MIN_DEPTH`) there are none,
+ * and a body the water is lifting treads whatever it was asked.
+ */
+export function wadeYieldsToEmote(pose: BeachPose, x: number, z: number): boolean {
+  return pose.kind === 'wade' && pose.onBed === true && swimDepthAt(x, z) < RING_MIN_DEPTH
 }
 
 /** How high a floating ring's centre rides over the water, metres: about half the tube under. */
@@ -590,9 +746,16 @@ export function stepBeachBody(
   // Not riding: swimming, or deep wading (no emotes, never a run code).
   const depth = swimDepthAt(out.x, out.z)
   if (depth >= RING_MIN_DEPTH) out.wire = speed > 0.12 ? 'walk' : 'idle'
-  out.posed = beachPoseFor('none', -1, out.x, out.z, out.heading, speed, height, time, out.pose)
+  // Treading into swimming and back, eased over about a third of a second
+  // whatever the speed does (a key let go stops the body at once).
+  const target = strokeFor(speed)
+  swimStroke.value += (target - swimStroke.value) * (dt > 0 ? 1 - Math.exp(-dt / STROKE_EASE) : 1)
+  out.posed = beachPoseFor('none', -1, out.x, out.z, out.heading, speed, height, time, out.pose, swimStroke.value)
   return out
 }
+
+/** The local swimmer's eased stroke weight (0 treading .. 1 swimming). */
+const swimStroke = { value: 0 }
 
 function leave(ride: typeof beachRide, rings: RingState[], plan: BeachPlan, x: number, z: number, time: number, out: BeachFrame): void {
   if (ride.mode === 'ring') {

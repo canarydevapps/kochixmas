@@ -1,7 +1,6 @@
 import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import {
-  AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
   Color,
@@ -18,6 +17,8 @@ import {
   type Mesh,
   type ShaderMaterial,
 } from 'three'
+import { serverNow } from '../net/serverClock'
+import { strobesAllowed } from './flashSafety'
 import { createRng } from './layout'
 import { CANOPY_RADIUS, TREE_HEIGHT, buildShellGeometry } from './raintree/crown'
 import { LEAF_SEED, TREE_SEED, bakeFoliage, buildTwigs, planFoliage } from './raintree/foliage'
@@ -29,6 +30,7 @@ import {
   buildHangers,
 } from './raintree/hangers'
 import { LEAF_ALPHA_TEST, buildLeafAtlas } from './raintree/leafTexture'
+import { ICE, createTreeLightMaterial, updateTreeLights } from './raintree/iceLights'
 import { buildLights } from './raintree/lights'
 import {
   buildBellGeometry,
@@ -47,9 +49,10 @@ import { buildWoodGeometry } from './raintree/wood'
  * in `raintree/foliage.ts`; the bipinnate leaf atlas in
  * `raintree/leafTexture.ts`; the bells, stars and the dappled light in
  * `raintree/ornaments.ts`, and what each of them hangs from in
- * `raintree/hangers.ts`; and every bulb in `raintree/lights.ts`, which is the
- * part of the tree people actually come to see. What is left here is the
- * assembly: shaders, themes, the swinging ornaments and the tree itself.
+ * `raintree/hangers.ts`; every bulb in `raintree/lights.ts`, which is the
+ * part of the tree people actually come to see; and this year's ice-blue
+ * colour and light show in `raintree/iceLights.ts`. What is left here is the
+ * assembly: shaders, the swinging ornaments and the tree itself.
  *
  * Decoration follows this season's real plan: ~2,000 string-light sets (the
  * dense curtain field and the drips that fall from it to the ground), 170
@@ -118,8 +121,10 @@ const FOLIAGE_GLOW = 1.4
 const FOLIAGE_TRANSLUCENCY = 0.5
 
 /**
- * The paper the stars are made of. White and red are most of what hangs in
- * Kochi; cream and yellow are the rest. Repeats are the weighting.
+ * The paper the stars are made of. In the 2026 ice-blue year every star in the
+ * crown is warm: white, cream and gold points scattered through the blue, which
+ * is what makes the blue read as cold. Red is out this year. Repeats are the
+ * weighting.
  *
  * These are what a star looks like switched off, in daylight, which is how it
  * spends most of the day and what it never used to have: the old stars were an
@@ -128,15 +133,15 @@ const FOLIAGE_TRANSLUCENCY = 0.5
  */
 const STAR_PAPER = [
   '#f6f2e8',
-  '#d9352e',
+  '#f3dfae',
+  '#f0bd2c',
+  '#f6f2e8',
+  '#ffd36a',
   '#f3dfae',
   '#f6f2e8',
   '#f0bd2c',
-  '#d9352e',
-  '#f6f2e8',
   '#f3dfae',
-  '#d9352e',
-  '#f0bd2c',
+  '#ffd36a',
   '#f6f2e8',
   '#f3dfae',
 ] as const
@@ -157,131 +162,28 @@ const UNDER_RADIUS = 27
 const UNDER_HEIGHT = 15
 
 /**
- * One theme per year, as the tree has actually been decorated — gold first.
+ * The colour of the tree, this year and only this year: 2026 is ICE BLUE.
  *
- * The order is the only thing that decides what a visitor sees when the page
- * opens, and the reference the client is matching is the 2025 gold year: a
- * dense warm-gold mass, not the 2023 red. Sampling the lit canopy out of the
- * five-year strip gives a mid-tone of #fff046 once normalised, which is this
- * hue a stop brighter; the bulbs' own twinkle and the additive stacking of a
- * dense field carry the rest of the way, so the stored colour stays the warm
- * #ffd23c rather than being pushed to white.
+ * The bulbs, their 30 s ice-blue / 5 s multicolour-flicker cycle and their
+ * shader live in `raintree/iceLights.ts`, driven from the shared server clock.
+ * This replaced the five-year theme rotation (2025 gold, 2023 red, 2024 blue,
+ * 2019 green, 2022 white) that cycled on each phone's own clock.
+ *
+ * What is set here is everything ELSE that takes the canopy's colour — the
+ * leaves' baked bulb glow, the ground pool, the crown's shadow — which reads
+ * the tint `updateTreeLights` writes each frame.
  */
-export const TREE_THEMES = [
-  { year: 2025, color: '#ffd23c' },
-  { year: 2023, color: '#ff2740' },
-  { year: 2024, color: '#2f6dff' },
-  { year: 2019, color: '#23d85d' },
-  { year: 2022, color: '#e9f1ff' },
-] as const
+const CANOPY_TINT = ICE.mid
 
 /**
- * THE THEME PIN. Leave it `null` and the tree cycles all five years, which is
- * the point of the thing — each colour is a year the tree was really lit.
- *
- * Set it to an index into TREE_THEMES above and the tree holds that one year
- * forever: `0` pins it to the 2025 gold the client's reference photo shows.
- * Nothing else has to change; the cross-fade simply never starts.
+ * The warm light the tree throws on the crowd, re-tinted ice blue for 2026.
+ * #8fd0ff has the same luminance as the old #ffb978, so the limb-clip tuning
+ * in the comment on the point light below still holds.
  */
-export const PINNED_THEME: number | null = null
+const TREE_LIGHT_COLOR = '#8fd0ff'
 
-const THEME_HOLD = 16
-const THEME_FADE = 3.5
-
-const vertexShader = /* glsl */ `
-  uniform float uTime;
-  uniform float uMix;
-  uniform vec3 uColorA;
-  uniform vec3 uColorB;
-  uniform float uPulse;
-
-  attribute float aSeed;
-  attribute float aSize;
-  attribute float aKind;
-  attribute float aSparkle;
-  attribute float aBob;
-  attribute vec3 aTint;
-
-  varying vec3 vColor;
-  varying float vAlpha;
-
-  void main() {
-    vec3 themed = mix(uColorA, uColorB, uMix) * aTint;
-
-    vec3 base;
-    if (aKind > 3.5) {
-      // The trunk wrap, the limb runs and the knot at the fork: warm gold
-      // white and brighter than the canopy, so the burst radiating out of the
-      // centre of the tree reads from the ground.
-      base = mix(themed, vec3(1.0, 0.93, 0.72), 0.5) * aTint * 1.2;
-    } else if (aKind > 2.5) {
-      base = aTint * 1.25;                                  // dancing balls
-    } else if (aKind > 1.5) {
-      // Free-hanging drips below the rim: theme colour, a touch warmer, the
-      // way the falling strands read slightly amber against the dome.
-      base = mix(themed, vec3(1.0, 0.82, 0.45), 0.3);
-    } else if (aKind > 0.5) {
-      base = vec3(0.17, 0.88, 0.42) * aTint;                // green base motif
-    } else {
-      base = themed;                                        // canopy curtains
-    }
-
-    float twinkle = 0.72 + 0.28 * sin(uTime * 1.7 + aSeed * 31.4);
-    float sparkle = aSparkle * (0.5 + 0.5 * sin(uTime * 6.0 + aSeed * 11.0));
-
-    vColor = base * (twinkle + sparkle * 1.8) * uPulse;
-    vAlpha = 0.85 + sparkle * 0.15;
-
-    // Only the dancing balls and the free-hanging drips move; every other
-    // bulb is tied to something solid and carries aBob = 0.
-    //
-    // A ball bobs up and down. A drip must not: it hangs within a metre of the
-    // ground and of the leaves either side of it, so it only drifts sideways,
-    // by an amplitude the build ramped in along the strand. isBall keeps both
-    // in one branchless expression, and leaves the balls' motion exactly as
-    // it was.
-    float isBall = step(2.5, aKind) * (1.0 - step(3.5, aKind));
-    vec3 displaced = position;
-    displaced.y += aBob * isBall * sin(uTime * 1.6 + aSeed * 19.0);
-    displaced.x += aBob * mix(
-      sin(uTime * 0.6 + aSeed * 7.0),
-      0.5 * cos(uTime * 1.1 + aSeed * 13.0),
-      isBall
-    );
-    displaced.z += aBob * (1.0 - isBall) * 0.6 * cos(uTime * 0.47 + aSeed * 5.0);
-
-    vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
-    gl_Position = projectionMatrix * mvPosition;
-    // Clamped: standing right under the crown a near bulb would otherwise
-    // blow up into a full-screen additive quad and wreck mobile fill rate.
-    // Tighter than it was, because there are now about twice as many bulbs
-    // and the fill they cost up close is what a phone runs out of first.
-    gl_PointSize = clamp(
-      (aSize + aSparkle * 1.4) * (300.0 / max(-mvPosition.z, 0.001)),
-      0.0,
-      17.0
-    );
-  }
-`
-
-const fragmentShader = /* glsl */ `
-  varying vec3 vColor;
-  varying float vAlpha;
-
-  void main() {
-    vec2 offset = gl_PointCoord - vec2(0.5);
-    float dist = length(offset);
-    if (dist > 0.5) discard;
-
-    // NOT smoothstep(0.5, 0.0, dist): a reversed smoothstep, where edge0 is
-    // greater than edge1, is undefined behaviour in the GLSL spec. Desktop
-    // drivers happen to do the sensible thing; a mobile GPU is under no
-    // obligation to. Same curve, defined everywhere.
-    float falloff = 1.0 - smoothstep(0.0, 0.5, dist);
-    float core = pow(falloff, 4.0);
-    gl_FragColor = vec4(vColor * (falloff + core * 2.0), vAlpha * falloff);
-  }
-`
+/** The finial on top: gold, as on the real tree. */
+const FINIAL_COLOR = '#ffcf4a'
 
 /**
  * The wire the bulbs are clipped to.
@@ -362,15 +264,13 @@ type RainTreeProps = {
 
 export default function RainTree({ night }: RainTreeProps) {
   const pointsRef = useRef<Points>(null)
-  const materialRef = useRef<ShaderMaterial>(null)
   const bellsRef = useRef<InstancedMesh>(null)
   const cordsRef = useRef<InstancedMesh>(null)
   const starsRef = useRef<InstancedMesh>(null)
   const foliageRef = useRef<Mesh>(null)
   const dappleRef = useRef<ShaderMaterial>(null)
   const shellRef = useRef<MeshLambertMaterial>(null)
-  /** Scratch colours, so the frame loop allocates nothing. */
-  const themeTint = useRef(new Color())
+  /** Scratch colour, so the frame loop allocates nothing. */
   const shellBase = useRef(new Color(SHELL_COLOR))
 
   const {
@@ -378,7 +278,8 @@ export default function RainTree({ night }: RainTreeProps) {
     shellGeometry,
     woodGeometry,
     wireGeometry,
-    uniforms,
+    lightMaterial,
+    canopyTint,
     wireUniforms,
     dappleUniforms,
     foliageUniforms,
@@ -435,23 +336,17 @@ export default function RainTree({ night }: RainTreeProps) {
     const foliage = bakeFoliage(leafPlan, rig.canopyBulbs)
     const atlas = buildLeafAtlas(leafRng)
 
-    const sharedUniforms = {
-      uTime: { value: 0 },
-      uMix: { value: 0 },
-      uColorA: { value: new Color(TREE_THEMES[PINNED_THEME ?? 0].color) },
-      uColorB: { value: new Color(TREE_THEMES[PINNED_THEME ?? 1].color) },
-      uPulse: { value: 1 },
-    }
-
     /**
-     * The foliage shares the light rig's theme uniforms by reference, so the
-     * leaves cross-fade red -> blue -> gold with the bulbs in the same frame,
-     * from the same two Colors, with no second update path to keep in step.
+     * The colour the canopy washes the leaves with: ice blue, lifting toward
+     * white while the bulbs flicker. `updateTreeLights` writes it every frame.
+     * The leaf shader still takes an A/B pair and a mix (it is unchanged, so
+     * its program is too); both ends are this one Color.
      */
+    const canopyTint = { value: new Color(CANOPY_TINT) }
     const foliageGlow = {
-      uColorA: sharedUniforms.uColorA,
-      uColorB: sharedUniforms.uColorB,
-      uMix: sharedUniforms.uMix,
+      uColorA: canopyTint,
+      uColorB: canopyTint,
+      uMix: { value: 0 },
       uGlow: { value: 0 },
     }
 
@@ -574,13 +469,14 @@ export default function RainTree({ night }: RainTreeProps) {
       shellGeometry: buildShellGeometry(),
       woodGeometry: wood.geometry,
       wireGeometry: wires,
-      uniforms: sharedUniforms,
+      lightMaterial: createTreeLightMaterial(),
+      canopyTint: canopyTint.value,
       wireUniforms: { uColor: { value: new Color('#3a3630') } },
       dappleUniforms: {
         uDapple: { value: buildDappleTexture() },
         uTime: { value: 0 },
         uNight: { value: 0 },
-        uGlow: { value: new Color(TREE_THEMES[PINNED_THEME ?? 0].color) },
+        uGlow: { value: new Color(CANOPY_TINT) },
         uShade: { value: new Color('#101c0d') },
       },
       foliageUniforms: foliageGlow,
@@ -604,8 +500,6 @@ export default function RainTree({ night }: RainTreeProps) {
     }
   }, [])
 
-  const themeIndex = useRef(PINNED_THEME ?? 0)
-  const themeClock = useRef(0)
   /**
    * The foliage's glow strength, held by reference so the frame loop is not
    * writing into a value produced by `useMemo`. It is the very same uniform
@@ -631,16 +525,23 @@ export default function RainTree({ night }: RainTreeProps) {
     [],
   )
 
-  useFrame((state, rawDelta) => {
-    const delta = Math.min(rawDelta, 0.05)
+  useFrame((state) => {
     const time = state.clock.elapsedTime
 
-    // Slow breathing pulse; lights fade out in daylight. Updated before the
-    // bail-out below, so the leaves follow the hour even on a frame where the
-    // bulb material has not been attached yet.
-    const breathe = 0.9 + Math.sin(time * 0.9) * 0.1
-    // The leaves breathe with the bulbs that light them.
-    foliageGlowRef.current.value = breathe * night * FOLIAGE_GLOW
+    // --- The light show ----------------------------------------------------
+    // 30 s ice blue, 5 s flicker, on the server clock so every visitor sees
+    // the same moment. Uniform writes only; the shader does the rest. It also
+    // writes the canopy tint the leaves, the ground pool and the shell take.
+    const show = updateTreeLights(
+      lightMaterial.uniforms,
+      serverNow(),
+      night,
+      strobesAllowed(),
+      canopyTint,
+    )
+    // The leaves glow with the bulbs that light them: at night only, since
+    // their glow is baked bulb light and by day the sun swamps it.
+    foliageGlowRef.current.value = show.breathe * night * FOLIAGE_GLOW
 
     starGlowRef.current.value = night * STAR_GLOW
 
@@ -717,38 +618,9 @@ export default function RainTree({ night }: RainTreeProps) {
       starMesh.instanceMatrix.needsUpdate = true
     }
 
-    const material = materialRef.current
-    if (!material) return
-
-    material.uniforms.uTime.value = time
-
-    // Hold a theme, then cross-fade into the next one — unless PINNED_THEME
-    // has fixed the tree to one year, in which case nothing moves at all.
-    if (PINNED_THEME === null) {
-      themeClock.current += delta
-      if (themeClock.current > THEME_HOLD + THEME_FADE) {
-        themeClock.current = 0
-        themeIndex.current = (themeIndex.current + 1) % TREE_THEMES.length
-        material.uniforms.uColorA.value.set(TREE_THEMES[themeIndex.current].color)
-        material.uniforms.uColorB.value.set(
-          TREE_THEMES[(themeIndex.current + 1) % TREE_THEMES.length].color,
-        )
-      }
-      material.uniforms.uMix.value =
-        themeClock.current <= THEME_HOLD
-          ? 0
-          : (themeClock.current - THEME_HOLD) / THEME_FADE
-    } else {
-      material.uniforms.uMix.value = 0
-    }
-
-    material.uniforms.uPulse.value = breathe * night
-
-    // The colour the canopy is showing this frame, cross-fade included.
+    // The colour the canopy is showing this frame, written by the show above.
     // Everything that has to agree with the leaves reads it from here.
-    const tint = themeTint.current
-      .copy(material.uniforms.uColorA.value)
-      .lerp(material.uniforms.uColorB.value, material.uniforms.uMix.value)
+    const tint = canopyTint
 
     const dapple = dappleRef.current
     if (dapple) {
@@ -840,18 +712,16 @@ export default function RainTree({ night }: RainTreeProps) {
         />
       </lineSegments>
 
-      {/* Every bulb, curtain strand and dancing ball, in one draw call */}
-      <points ref={pointsRef} geometry={geometry} frustumCulled={false}>
-        <shaderMaterial
-          ref={materialRef}
-          vertexShader={vertexShader}
-          fragmentShader={fragmentShader}
-          uniforms={uniforms}
-          transparent
-          depthWrite={false}
-          blending={AdditiveBlending}
-        />
-      </points>
+      {/*
+        Every bulb, curtain strand, limb wrap and glowing ball, in one draw
+        call: the 2026 ice-blue rig and its flicker (raintree/iceLights.ts).
+      */}
+      <points
+        ref={pointsRef}
+        geometry={geometry}
+        material={lightMaterial}
+        frustumCulled={false}
+      />
 
       {/*
         170 paper stars hanging in the tree, and the finial on top of it. The
@@ -870,11 +740,11 @@ export default function RainTree({ night }: RainTreeProps) {
           stars.forEach((star, i) => {
             mesh.setColorAt(i, paper.set(STAR_PAPER[star.tint % STAR_PAPER.length]))
           })
-          // The finial: cream, upright, its lower points down in the top
+          // The finial: gold, upright, its lower points down in the top
           // leaves. The geometry's origin is its top tip, hence the offset.
           const finial = FINIAL_RADIUS / STAR_RADIUS
           for (let face = 0; face < 2; face++) {
-            mesh.setColorAt(stars.length + face, paper.set('#f3dfae'))
+            mesh.setColorAt(stars.length + face, paper.set(FINIAL_COLOR))
             mesh.setMatrixAt(
               stars.length + face,
               new Matrix4().compose(
@@ -950,7 +820,7 @@ export default function RainTree({ night }: RainTreeProps) {
         intensity={480 * night}
         distance={120}
         decay={1.7}
-        color="#ffb978"
+        color={TREE_LIGHT_COLOR}
       />
     </group>
   )

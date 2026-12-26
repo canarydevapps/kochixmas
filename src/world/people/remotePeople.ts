@@ -26,6 +26,7 @@ import { ClipBlend, gaitRate, sprintLean } from './clipBlend'
 import { applyBite, carryClipFor, carryFor } from './carryClips'
 import { noteBody, standClipFor } from './handBone'
 import { PeopleCrowd } from './PeopleCrowd'
+import { playPoseMix, type MixRows } from './poseMix'
 import { resolvePlayerAvatar, type PoseOverride } from './realPlayer'
 
 /** What a remote player is doing, in this file's own words so it does not
@@ -100,6 +101,8 @@ interface Person {
   avatar: number
   person: string | null
   playhead: ClipBlend
+  /** A pose's second clip (treading into swimming...): poseMix.ts. */
+  mixHead: ClipBlend
   clipName: string | null
   x: number
   z: number
@@ -117,6 +120,7 @@ export class RemotePeople {
   private readonly people: People
   private readonly known = new Map<string, Person>()
   private placed = 0
+  private readonly rows: MixRows = { rowA: 0, rowB: 0, blend: 0 }
   private frame = 0
   /**
    * Asked once per placed player for a whole-body pose override (swimming,
@@ -196,6 +200,7 @@ export class RemotePeople {
         avatar: resolvePlayerAvatar(this.people, person, id),
         person,
         playhead: new ClipBlend(),
+        mixHead: new ClipBlend(),
         clipName: null,
         x,
         z,
@@ -211,11 +216,13 @@ export class RemotePeople {
       who.avatar = resolvePlayerAvatar(this.people, person, id)
       who.person = person
       who.playhead.reset()
+      who.mixHead.reset()
       who.clipName = null
     }
 
     if (who.unseen > STALE_SECONDS) {
       who.playhead.reset()
+      who.mixHead.reset()
       who.clipName = null
       who.tracked = false
       who.speed = 0
@@ -260,10 +267,12 @@ export class RemotePeople {
     const clip = (carry >= 0 ? carryClipFor(avatar.clips, plain.name) : undefined) ?? plain
 
     const scale = heightM / avatar.height
-    who.playhead.play(clip, pose !== null ? pose.rate : gaitRate(clip, who.speed, scale), delta)
+    who.playhead.play(clip, pose !== null && pose.gait !== true ? pose.rate : gaitRate(clip, who.speed, scale), delta)
     if (carry > 0) applyBite(avatar.clips, who.playhead, carry)
+    const rows = playPoseMix(avatar.clips, who.playhead, who.mixHead, pose, delta, this.rows)
     if (!draw) return true
 
+    const lean = pose !== null ? pose.pitch : clipName === 'run' ? sprintLean(who.speed) : 0
     // The figure faces +z at yaw 0; a heading of 0 faces -z.
     const ok = this.crowd.add(
       who.avatar,
@@ -272,19 +281,19 @@ export class RemotePeople {
       z,
       heading + Math.PI,
       scale,
-      who.playhead.rowA,
-      who.playhead.rowB,
-      who.playhead.blend,
+      rows.rowA,
+      rows.rowB,
+      rows.blend,
       1,
       1,
       1,
-      pose !== null ? pose.pitch : clipName === 'run' ? sprintLean(who.speed) : 0,
+      lean,
     )
     if (ok) this.placed++
     // For anything held in the hand: handBone.ts.
     if (ok) {
-      const p = who.playhead
-      noteBody(id, avatar, this.crowd.group, x, y, z, heading + Math.PI, scale, p.rowA, p.rowB, p.blend)
+      const p = rows
+      noteBody(id, avatar, this.crowd.group, x, y, z, heading + Math.PI, scale, p.rowA, p.rowB, p.blend, lean)
     }
     return ok
   }

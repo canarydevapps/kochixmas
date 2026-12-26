@@ -91,6 +91,33 @@ export const SOLID_CAMERA_HEIGHT: Record<SolidTag, number> = {
   fence: 1.3,
 }
 
+/**
+ * How far out from his axis the big Pappanji reaches, metres: the fur edge of
+ * his red cloak at the hem, the widest he gets at any height. Mirrors
+ * `pappanji/Pappanji.PAPPANJI_CONTRACT.silhouetteRadius` (a three.js module
+ * this pure table does not import); `tests/unit/pappanjiBoard.test.ts` holds
+ * the two equal.
+ *
+ * WHY. His walking solid is his FOOTING (`EFFIGY_SITE.baseRadius`, 3.6 m),
+ * which is right for a body, but the robe hangs out to 6.9 m and the cloak to
+ * 9.3 m above it. With only the footing in the camera's table, the lens could
+ * swing in under the hem: the owner's screenshot of 2026-12-26 was taken from
+ * there, looking up at his boots. As a camera hull the whole figure is a
+ * cylinder this wide, feet to hat (it also takes in the countdown board at his
+ * toes), so the lens stops outside him. Nobody can stand inside it: it is all
+ * island and bay.
+ */
+export const PAPPANJI_CAMERA_REACH = 9.28
+
+/** The island Pappanji's own solid (not the club effigies or anything else tagged `effigy`). */
+function isIslandPappanji(solid: Solid): boolean {
+  return (
+    solid.kind === 'circle' &&
+    solid.tag === 'effigy' &&
+    Math.hypot(solid.x - EFFIGY_SITE.x, solid.z - EFFIGY_SITE.z) < 0.5
+  )
+}
+
 export type WorldObstacleOptions = {
   /**
    * Inflates every footprint. A small positive value is right: these hulls
@@ -171,7 +198,7 @@ export function buildWorldCameraObstacles(
       cylinders.push({
         x: solid.x,
         z: solid.z,
-        radius: solid.r + clearance,
+        radius: (isIslandPappanji(solid) ? Math.max(solid.r, PAPPANJI_CAMERA_REACH) : solid.r) + clearance,
         bottom: band.bottom,
         top: band.top,
         label,

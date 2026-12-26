@@ -2,6 +2,7 @@ import { EVENT } from '../event'
 import type { Countdown as CountdownValue } from '../hooks/useCountdown'
 import { ControlsHelpButton, ControlsHelpCard, useControlsHelp } from './ControlsHelp'
 import Countdown, { CountdownStrip } from './Countdown'
+import ParadeToast from './parade/ParadeToast'
 import WorldLoading from './WorldLoading'
 
 /**
@@ -111,6 +112,9 @@ export default function Hud({ value, inWorld, canRender3D, coarsePointer }: HudP
           />
         )}
         {canRender3D && <ControlsHelpCard state={help} />}
+        {/* Near the parade route, for a few seconds: "Parade in 1:00". In this
+            column, not centred, so it never covers the view or another control. */}
+        <ParadeToast held={help.open} />
       </div>
     )
   }

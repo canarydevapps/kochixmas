@@ -62,6 +62,7 @@ import {
   inThoppumpadyFootprint,
 } from '../../bridges/thoppumpady/thoppumpadySite'
 import {
+  LANDING_BOX,
   LANDING_RAILS,
   LANDING_SIGN,
   LANDING_SITE,
@@ -268,14 +269,15 @@ const KINDS: Record<OpeningId, DestinationKind> = {
 }
 
 /**
- * The landing's own bank rails (behind its steps and pontoon, and on east of
- * its platform) already close the quay edge there, so the railing gives way
- * to them over their whole length, not just over the platform's mouth.
- * Read from `LANDING_RAILS`: whichever of them lie on the land side of the
- * quay wall.
+ * The landing is open to the bank its whole length (the ghat runs straight
+ * down off the quay wall from its west end to the platform, 2026-12-25) and
+ * its own bank rail closes the quay on east of the platform, so the railing
+ * gives way from the landing's west end to the end of that rail. Read from
+ * `LANDING_BOX` and from `LANDING_RAILS`: whichever of them lie on the land
+ * side of the quay wall.
  */
 function landingBankSpan(): { x0: number; x1: number } {
-  let x0: number = PLATFORM_X0
+  let x0: number = Math.min(PLATFORM_X0, LANDING_BOX.minX)
   let x1: number = PLATFORM_X1
   for (const [ax, az, bx, bz] of LANDING_RAILS) {
     if (az > LANDING_SITE.bankZ + 0.01 || bz > LANDING_SITE.bankZ + 0.01) continue

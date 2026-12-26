@@ -33,6 +33,8 @@ import { BoatPassPrompt } from './world/marine/jetty'
 import InteractPrompt from './world/interact/InteractPrompt'
 import FlashTowerHud from './components/flashtower/FlashTowerHud'
 import ParkPlayHud from './components/park/ParkPlayHud'
+import CarnivalHud from './components/carnival/CarnivalHud'
+import ColumbusHud from './components/columbus/ColumbusHud'
 import ResetButtons from './components/ResetButtons'
 import FoodStalls from './components/food/FoodStalls'
 import DanceGameOverlay from './components/dancegame/DanceGameOverlay'
@@ -400,6 +402,8 @@ export default function App() {
       {/* Riding the Flash Tower: height, auto/manual, up, down, drop, get off. src/world/flashtower. */}
       <FlashTowerHud inWorld={inWorld} />
       <ParkPlayHud inWorld={inWorld} />
+      <CarnivalHud inWorld={inWorld} />
+      <ColumbusHud inWorld={inWorld} />
       {/* Unstuck: centre of this area (R) and back to start (H). src/world/avatar/resetCentre. */}
       <HideInPhotoMode>
         <ResetButtons inWorld={inWorld} />

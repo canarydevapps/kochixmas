@@ -42,6 +42,7 @@ export type SourceId =
   | 'bed_open'
   // Positioned sources.
   | 'dj_stage'
+  | 'band_stage'
   | 'sea_waves'
   | 'water_lap'
   | 'flag_flutter'
@@ -208,6 +209,27 @@ export const SOURCES: Readonly<Record<SourceId, SourceDef>> = {
     bassOnlyBeyond: 45,
     bassHz: 150,
     note: 'SYNTHESISED (djMusic.ts), standing in for a licensed music bed — this one needs a sync licence, not a field recording. The near/far/bass numbers here are read by djMusic, so retuning the PA happens in this row.',
+  },
+  band_stage: {
+    id: 'band_stage',
+    url: null,
+    // Not a buffer: a live synth band on the world clock (stageBand.ts).
+    placeholder: null,
+    /*
+     * THE BAND STAGE (the smaller stage with the singer, drummer, keys and
+     * guitar -- not the big DJ stage). 2026-12-25, the owner: "only hearable
+     * here". Measured from the deck front: full inside 15 m (the barrier and
+     * the first rows), -6 dB per doubling after that, silent by 75 m -- so it
+     * never reaches the DJ's ground (~100 m east) or the rain tree (~150 m).
+     */
+    near: 15,
+    far: 75,
+    loop: true,
+    bus: 'music',
+    gain: 0.8,
+    bassOnlyBeyond: 40,
+    bassHz: 220,
+    note: 'SYNTHESISED (stageBand.ts): an original Kerala-fusion live-band loop, 150 s, on the world clock. The near/far numbers here are read by stageBand, so retuning its reach happens in this row.',
   },
   sea_waves: {
     id: 'sea_waves',
@@ -686,5 +708,6 @@ export function isSilentSource(id: SourceId): boolean {
   // The PA is the one source with no buffer that still makes a sound: it is a
   // live synth graph rather than a sample (djMusic.ts).
   if (id === 'dj_stage') return false
+  if (id === 'band_stage') return false
   return def.url === null && def.placeholder === null
 }

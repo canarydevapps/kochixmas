@@ -120,8 +120,21 @@ export const SWING = {
   /** The pivot is just under the bar. */
   pivotDrop: 0.06,
   legSpread: (size: number) => (size + 0.42) * 0.45,
-  /** The seat's top over the rope's end. */
-  seatTop: 0.03,
+  /**
+   * How far the chains are shortened from the frame's rope length, so the
+   * seat hangs at a height a grown-up can sit on with their feet off the
+   * ground (0.52 m to the top of the seat, both sizes). At the old full rope
+   * it was 0.39 m and a 1.75 m figure's feet were 10-20 cm under the mat.
+   */
+  shorten: (toddler: boolean) => (toddler ? 0.11 : 0.13),
+  /** Pivot to the seat's centre line, metres. */
+  hang: (rope: number, toddler: boolean) => rope - (toddler ? 0.11 : 0.13),
+  /** The seat's top over its centre line (board 0.05 thick; the bucket's floor sits 2 cm up). */
+  seatTop: (toddler: boolean) => (toddler ? 0.045 : 0.025),
+  /** Chains this far either side of the seat's middle (the bucket is wider, for grown-up hips). */
+  chainX: (toddler: boolean) => (toddler ? 0.26 : 0.23),
+  /** The sitter's seat this far behind the board's middle, so the hands at the chains are not in front of them. */
+  sitBack: 0.05,
 } as const
 
 export const SEESAW = {
@@ -378,7 +391,8 @@ for (const piece of EQUIPMENT) {
       const radius = piece.size / 2
       for (let k = 0; k < 3; k += 1) {
         const phi = (k / 3) * Math.PI * 2 + 0.4
-        const r = radius * 0.45
+        // Far enough out that three sat with their legs out to the middle keep their feet apart.
+        const r = radius * 0.6
         add(piece, 'sandpit', k, {
           label: 'Play in the sand',
           title: 'Sand pit',

@@ -533,14 +533,24 @@ export const TICKET_POINT = {
 /* ------------------------------------------------- furniture placements --- */
 
 /**
+ * Half-width of the boarding opening in the head's seaward end, where the
+ * trip yachts lie across it (the flybridge's berth, `yacht/yachtSite`, hull
+ * t -5.5 .. 9.5, her door station near t -3). The end is open over this
+ * width; a metre of rail stays at each corner.
+ */
+export const HEAD_END_OPEN_HALF = 5
+
+/**
  * Railings, as (s, t) runs.
  *
- * EVERY open edge is railed and that is deliberate, including the two quay
- * faces. `playerNav` has no fall: walking off a deck is a hard stop against
- * non-standable ground, which its own comments call out as the one thing
- * nobody should have to debug twice. A rail is a cheaper answer than a drop.
- * The ONLY gaps are the shore gate (no rail at s = 0 at all) and the gangway
- * mouth in the head's down-frame edge.
+ * Every open edge with no berth on it is railed. `playerNav` has no fall:
+ * walking off a deck is a hard stop against non-standable ground, so where an
+ * edge IS a berth it is left open with an unseen stop at its lip instead
+ * (`JETTY_OPEN_EDGES`). The gaps are the shore gate (no rail at s = 0 at
+ * all), the gangway mouth in the head's down-frame edge, and -- since
+ * 2026-12-25, owner: "a direct, easy, straight way" to the boat -- the head's
+ * seaward end across the yacht berth, which you walk straight out to down the
+ * pier's centre line.
  */
 export const JETTY_RAILS: readonly (readonly [number, number, number, number])[] = [
   // Forecourt
@@ -555,7 +565,9 @@ export const JETTY_RAILS: readonly (readonly [number, number, number, number])[]
   [HEAD_S0, DECK_HALF_WIDTH, HEAD_S0, APRON_HALF_WIDTH],
   [HEAD_S0, -APRON_HALF_WIDTH, HEAD_S0, -DECK_HALF_WIDTH],
   [HEAD_S0, APRON_HALF_WIDTH, HEAD_S1, APRON_HALF_WIDTH],
-  [HEAD_S1, -APRON_HALF_WIDTH, HEAD_S1, APRON_HALF_WIDTH],
+  // The head's seaward end: only its two corners (the yacht berth is open).
+  [HEAD_S1, -APRON_HALF_WIDTH, HEAD_S1, -HEAD_END_OPEN_HALF],
+  [HEAD_S1, HEAD_END_OPEN_HALF, HEAD_S1, APRON_HALF_WIDTH],
   [HEAD_S0, -APRON_HALF_WIDTH, GANGWAY_S0, -APRON_HALF_WIDTH],
   [GANGWAY_S0 + GANGWAY_WIDTH, -APRON_HALF_WIDTH, HEAD_S1, -APRON_HALF_WIDTH],
   // Gangway, both sides, so there is no way off it but down
@@ -568,6 +580,21 @@ export const JETTY_RAILS: readonly (readonly [number, number, number, number])[]
   [PONTOON_S0, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_S0, GANGWAY_FOOT_T],
   [PONTOON_S1, GANGWAY_FOOT_T - PONTOON_WIDTH, PONTOON_S1, GANGWAY_FOOT_T],
 ]
+
+/** The open berth edge as an unseen stop just past the head's end, (s, t) runs. */
+export const JETTY_OPEN_EDGES: readonly (readonly [number, number, number, number])[] = [
+  [HEAD_S1 + 0.05, -HEAD_END_OPEN_HALF, HEAD_S1 + 0.05, HEAD_END_OPEN_HALF],
+]
+
+/**
+ * The boarding edge for the yachts' prompt, WORLD [ax, az, bx, bz]: across the
+ * open end of the head, a little in from its lip.
+ */
+export const JETTY_BOARDING_EDGE: readonly [number, number, number, number] = (() => {
+  const a = fromJettyFrame(HEAD_S1 - 0.4, -HEAD_END_OPEN_HALF)
+  const b = fromJettyFrame(HEAD_S1 - 0.4, HEAD_END_OPEN_HALF)
+  return [a[0], a[1], b[0], b[1]] as const
+})()
 
 /** Half-thickness of a railing, metres. Matches the bridge's. */
 export const RAIL_RADIUS = 0.08
@@ -586,13 +613,13 @@ export const KIOSK = {
 } as const
 
 /**
- * The queue rail in front of the kiosk window, as one (s, t) run.
- *
- * Open at its seaward end on purpose: a closed pen 0.8 m deep in front of the
- * window would be a pocket nobody fits in, which is how a ticket booth becomes
- * unusable. People walk round the end and up to the glass.
+ * The queue rail in front of the kiosk window, as (s, t) runs. EMPTY since
+ * 2026-12-25: the 4 m rail at t = +1 stood a metre off the pier's centre
+ * line, in the straight walk from the gate to the boats, and the owner asked
+ * for every barrier on the way to a boat to go. The kiosk itself stands at
+ * the forecourt's side.
  */
-export const QUEUE_RAIL: readonly [number, number, number, number] = [3, 1, 7, 1]
+export const QUEUE_RAILS: readonly (readonly [number, number, number, number])[] = []
 
 /**
  * Benches. The brief's "people can stand and watch the river and the boats" —
@@ -605,7 +632,8 @@ export const JETTY_BENCHES: readonly { s: number; t: number; faceT: number }[] =
   { s: HEAD_S0 + 3, t: 5, faceT: 1 },
   { s: HEAD_S1 - 3.5, t: 5, faceT: 1 },
   { s: GANGWAY_S0 + GANGWAY_WIDTH + 2.5, t: -5, faceT: -1 },
-  { s: HEAD_S1 - 1.5, t: -5, faceT: -1 },
+  // (A bench at s HEAD_S1 - 1.5, t -5 stood in the corner of the boarding
+  // edge, beside the yachts' door station: taken out 2026-12-25.)
 ]
 
 /**

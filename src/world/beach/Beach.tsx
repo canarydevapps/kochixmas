@@ -22,11 +22,15 @@ import {
   createShallowsMaterial,
   disposeAll,
 } from './geometry'
-import { planBeach } from './plan'
+import { setPeopleWater } from '../people/PeopleCrowd'
+import { BEACH_WATER_Y, BEACH_Z0, BEACH_Z1, SHALLOWS_LIFT, SHORE_X, SLOPE_END_D, planBeach } from './plan'
 import BeachToys from './props/BeachToys'
 import { clickLounger } from './rings/click'
 import SwimRings from './rings/SwimRings'
 import { withoutToys } from './props/catalog'
+
+/** Beaches mounted (the world's and the map's): the people's water goes when the last does. */
+let waterMounts = 0
 
 /** Largest swell a floater follows, metres either way. */
 const MAX_HEAVE = 0.35
@@ -65,6 +69,23 @@ function Beach({ night = 0, animate = true }: BeachProps) {
       ]),
     [built],
   )
+
+  // A swimmer's body under the sheet fades into the water with depth instead
+  // of showing through it as a pale cut-out (people/PeopleCrowd.ts). Uniforms.
+  useEffect(() => {
+    setPeopleWater({
+      surface: BEACH_WATER_Y + SHALLOWS_LIFT,
+      minX: SHORE_X,
+      maxX: SHORE_X + SLOPE_END_D + 3,
+      minZ: BEACH_Z0,
+      maxZ: BEACH_Z1,
+    })
+    waterMounts += 1
+    return () => {
+      waterMounts -= 1
+      if (waterMounts === 0) setPeopleWater(null)
+    }
+  }, [])
 
   useEffect(() => {
     const n = Math.min(1, Math.max(0, night))

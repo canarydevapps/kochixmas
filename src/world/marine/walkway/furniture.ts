@@ -719,6 +719,15 @@ export function buildFurniture(
   /* --- benches, facing the water --- */
   for (let s = BENCH_PITCH * 0.5 + 3; s <= benchLine.length; s += BENCH_PITCH) {
     const at = sampleOffsetLine(benchLine, s)
+    // Never in front of a pier's gateway either: a bench 2 m in from the rail
+    // stood square in the walk onto the luxury jetty (owner, 2026-12-25: "it
+    // makes it hard to reach the boat"). Asked at the bench and 2.5 m on
+    // towards the water, where the gate's opening is.
+    if (railGap) {
+      const wx = at.nx * waterSign
+      const wz = at.nz * waterSign
+      if (railGap(at.x, at.z) || railGap(at.x + wx * 2.5, at.z + wz * 2.5)) continue
+    }
     benches.push({
       position: [at.x, 0, at.z],
       // Local -z faces the water, so aim -z down the water normal.

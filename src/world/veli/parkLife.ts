@@ -41,29 +41,18 @@
  */
 
 import {
-  ARM_DEPTH,
   CANAL_ARM_EAST,
   CANAL_ARM_WEST,
-  CANAL_EDGE_Z,
   PARK_GROUND_Y,
-  WALKWAY_ARM_SOUTH,
-  canalArmReport,
   distanceToOutline,
   isInsideOutline,
   parkArea,
   parkNorthEdgeAt,
   parkToWorld,
-  walkwayArmReport,
   worldToPark,
 } from './park/outline'
-import {
-  BENCHES,
-  CANOPIES,
-  ENTRANCES,
-  EQUIPMENT,
-  distanceToFort,
-  faceTowards,
-} from './park/site'
+import { distanceToFort, faceTowards } from './park/site'
+import { LAWNS } from './park/standing'
 import { EFFIGY_SITE } from '../pappanji/islandBurnSite'
 
 export type Vec2 = readonly [number, number]
@@ -134,33 +123,8 @@ export const FAMILY_HEADS = Math.floor(
 /** A family group. Five is the modal group at Veli Ground on the 31st. */
 export const FAMILY_SIZE = 5
 
-/* ------------------------------------------------------------------ *
- * Measuring the L, by asking the outline rather than by algebra
- * ------------------------------------------------------------------ */
-
-/** Step the inside-span scans walk, metres. */
-const SCAN = 0.25
-
 /** How far inside the boundary anybody is allowed to stand, metres. */
 export const EDGE_MARGIN = 1.6
-
-/**
- * Middle of the park's inside span in x at this latitude, or null where the
- * park does not reach it. Scanned off `isInsideOutline` so it cannot disagree
- * with the shape — the arm algebra is Agent 1's and re-deriving it here is the
- * hand-copied-constant failure in a different hat.
- */
-export function midXAt(z: number): number | null {
-  let lo = Number.NaN
-  let hi = Number.NaN
-  for (let x = CANAL_ARM_WEST - 2; x <= CANAL_ARM_EAST + 8; x += SCAN) {
-    if (!isInsideOutline(x, z)) continue
-    if (Number.isNaN(lo)) lo = x
-    hi = x
-  }
-  if (Number.isNaN(lo)) return null
-  return (lo + hi) / 2
-}
 
 /* ------------------------------------------------------------------ *
  * The Pappanji, imported and converted — never typed
@@ -176,108 +140,8 @@ export const PAPPANJI_HEIGHT = EFFIGY_SITE.height
  * Families and children, on the open ground of both arms
  * ------------------------------------------------------------------ */
 
-/**
- * How far a family knot keeps away from anything the park has already put
- * people around, metres.
- *
- * The park's own crowd contract publishes a standing circle at every piece of
- * kit, every bench, every shade canopy and every gate, and the largest of
- * those that falls inside the L has a 2.8 m radius. 2.4 + 2.8 is 5.2, so 6 m
- * leaves the two circles clear of each other with a gap you can walk through.
- * Measured against the SITE's own tables rather than against `PLAY_ZONES`, so
- * that this module has no runtime edge into `playZones.ts` and the two can be
- * wired in either order; the zones are built from these same tables, so the
- * clearance is the same clearance.
- */
-export const CONTENT_CLEAR = 6
-
-/** Everything the park already stands people at or around, PARK frame. */
-const OCCUPIED: readonly Vec2[] = [
-  ...EQUIPMENT.map((e) => [e.x, e.z] as Vec2),
-  ...BENCHES.map((b) => [b.x, b.z] as Vec2),
-  ...CANOPIES.map((c) => [c.x, c.z] as Vec2),
-  ...ENTRANCES.map((e) => [e.x, e.z] as Vec2),
-]
-
-/** Is this a place a family may spread out? */
-function openGroundAt(x: number, z: number): boolean {
-  if (!isInsideOutline(x, z, EDGE_MARGIN)) return false
-  // The fort is an 11 x 10 m solid with two tube slides out of it and
-  // `isInsideOutline` knows nothing about it.
-  if (distanceToFort(x, z) <= 2.6) return false
-  for (const [ox, oz] of OCCUPIED) {
-    if (Math.hypot(x - ox, z - oz) < CONTENT_CLEAR) return false
-  }
-  return true
-}
-
-/**
- * Knot positions down the middle of each arm.
- *
- * `wanted` is spread evenly along the arm's own measured run. A candidate that
- * lands on something is NUDGED ALONG THE ARM to the nearest open ground rather
- * than dropped: dropping leaves a hole in the park that nobody asked for, and
- * the arm is the only axis a knot can move along without leaving the strip.
- */
-function armKnots(prefix: string, wanted: number): { x: number; z: number; id: string }[] {
-  const out: { x: number; z: number; id: string }[] = []
-  if (wanted <= 0) return out
-
-  const canal = canalArmReport()
-  const walkway = walkwayArmReport()
-  const runCanal = canal.length
-  const runWalkway = walkway.length
-  const total = runCanal + runWalkway
-  // Share the knots between the arms in proportion to how long each one is, so
-  // neither arm can end up with none while the other has them all.
-  const nCanal = Math.max(1, Math.round((wanted * runCanal) / total))
-  const nWalkway = Math.max(1, wanted - nCanal)
-
-  // The canal arm runs across x, at half the arm's depth south of the bank.
-  for (let i = 0; i < nCanal; i += 1) {
-    const t = (i + 0.5) / nCanal
-    const at = nudge(canal.from + (canal.to - canal.from) * t, (x) => {
-      const edge = parkNorthEdgeAt(x)
-      return edge === null ? null : [x, edge + ARM_DEPTH / 2]
-    })
-    if (at) out.push({ id: `${prefix}-canal-${i + 1}`, x: at[0], z: at[1] })
-  }
-
-  // The walkway arm runs along z; its middle in x is scanned, not assumed,
-  // because the ground's east boundary slides ~15 m over the park's length.
-  const fromZ = CANAL_EDGE_Z + ARM_DEPTH + 2
-  const toZ = WALKWAY_ARM_SOUTH - 2
-  for (let i = 0; i < nWalkway; i += 1) {
-    const t = (i + 0.5) / nWalkway
-    const at = nudge(fromZ + (toZ - fromZ) * t, (z) => {
-      const x = midXAt(z)
-      return x === null ? null : [x, z]
-    })
-    if (at) out.push({ id: `${prefix}-walkway-${i + 1}`, x: at[0], z: at[1] })
-  }
-
-  return out
-}
-
-/**
- * Walk `along` outwards in both directions until `at` gives open ground.
- *
- * Up to 12 m either way in half-metre steps: beyond that the knot would be
- * nearer its neighbour's place than its own, and returning null — a hole — is
- * the honest answer rather than a knot somewhere it was not asked for.
- */
-function nudge(
-  along: number,
-  at: (v: number) => Vec2 | null,
-): Vec2 | null {
-  for (let d = 0; d <= 12; d += 0.5) {
-    for (const v of d === 0 ? [along] : [along - d, along + d]) {
-      const p = at(v)
-      if (p && openGroundAt(p[0], p[1])) return p
-    }
-  }
-  return null
-}
+/** Lawn a family's rug and bags take up, square metres per person. */
+const RUG_PER_PERSON = 3.2
 
 /**
  * Families with children, on the open ground of the two arms.
@@ -290,8 +154,24 @@ function nudge(
  * sitting on a lawn faces each other.
  */
 export const FAMILY_SPOTS: readonly ParkSpot[] = (() => {
-  const groups = Math.max(1, Math.round(FAMILY_HEADS / FAMILY_SIZE))
-  const knots = armKnots('family', groups)
+  // THE POCKETS OF OPEN GRASS THE PARK HAS, largest first, from the one place
+  // that measures them. This used to spread knots evenly down the arms and ask
+  // for 6 m clear of the centre of everything; on an arm 14 m wide with
+  // something every 7 m there is no such place, so it placed nobody at all.
+  // `standing.LAWNS` is clear of the edges of everything instead, and
+  // `playZones` keeps its own people out of the same pockets.
+  const knots: { x: number; z: number; radius: number; capacity: number }[] = []
+  let heads = 0
+  for (const lawn of LAWNS) {
+    const capacity = Math.min(
+      FAMILY_SIZE,
+      Math.floor((Math.PI * lawn.radius * lawn.radius) / RUG_PER_PERSON),
+      FAMILY_HEADS - heads,
+    )
+    if (capacity < 2) break
+    heads += capacity
+    knots.push({ x: lawn.x, z: lawn.z, radius: lawn.radius, capacity })
+  }
   return knots.map((k, i) => {
     const [wx, wz] = parkToWorld(k.x, k.z)
     // Face the next knot along, or the previous one for the last: a family
@@ -300,16 +180,16 @@ export const FAMILY_SPOTS: readonly ParkSpot[] = (() => {
     const facing =
       neighbour === k ? 0 : faceTowards(k.x, k.z, [neighbour.x, neighbour.z])
     return {
-      id: k.id,
+      id: `family-${i + 1}`,
       x: k.x,
       z: k.z,
       worldX: wx,
       worldZ: wz,
       facing,
-      capacity: FAMILY_SIZE,
-      radius: 2.4,
+      capacity: k.capacity,
+      radius: k.radius,
       what: 'family' as const,
-      why: 'Family with children on the open ground of the arm, between the play kit and the hedge.',
+      why: 'Family with children on the open grass between the play kit and the walks.',
     }
   })
 })()

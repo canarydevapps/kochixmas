@@ -135,6 +135,16 @@ function read(target: Date): Countdown {
 }
 
 /**
+ * The same reading `useCountdown` ticks with, for something that polls in its
+ * own frame loop instead of re-rendering — the Pappanji countdown board
+ * (`world/pappanjiboard`). One function, so the board in the world and the
+ * HUD digits can never disagree: same server clock, same `?seq=` rehearsal.
+ */
+export function readCountdown(target: Date): Countdown {
+  return read(target)
+}
+
+/**
  * How long to wait before redrawing.
  *
  * Ordinarily: land each tick on the next whole second OF THE SERVER'S CLOCK,

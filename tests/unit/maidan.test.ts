@@ -49,6 +49,7 @@
  * seam and it is the navigation layer's own `veliToWorld`, not a copy of it.
  */
 
+import { isOnDanceFloor } from '../../src/world/veli/dj/danceZone'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -59,7 +60,7 @@ import {
 import type { Solid } from '../../src/world/navigation'
 import type { Barrier } from '../../src/world/navigation/walkable'
 import { veliBarriers, veliExtraWays } from '../../src/world/navigation/veliSite'
-import { WALKWAY } from '../../src/world/marine/composition'
+import { RAIN_TREE, WALKWAY } from '../../src/world/marine/composition'
 import { STALL_GAME_BOOTHS } from '../../src/world/navigation/festivalSolids'
 import { flashTowerSolids, inFlashTowerFootprint } from '../../src/world/flashtower/site'
 import { bakeGroundField, sampleField } from '../../src/world/detail/groundField'
@@ -436,14 +437,16 @@ describe('clear walking lanes to the walkway', () => {
       )
       expect(found).toBe(true)
     }
-    // And nothing left pointing at the park's old spine: every way that starts
-    // at the dance floor or the tree has to end on ground this site still owns.
+    // And nothing left pointing at the park's old spine: every way has to end
+    // on ground this site still owns. The dance floor counts: it is on Party
+    // Side now and has its own way, from the bridge's far foot onto the floor.
     for (const way of ways) {
       const last = way.points[way.points.length - 1]
       const onPark = way.points.some((p) => isInsidePark(p[0], p[1]))
       const onMaidan = isOnMaidan(last[0], last[1], -4)
       const onWalkway = distanceToWalkway(...W(last[0], last[1])) <= WALKWAY_HALF
-      expect(onPark || onMaidan || onWalkway).toBe(true)
+      const onFloor = isOnDanceFloor(last[0], last[1])
+      expect(onPark || onMaidan || onWalkway || onFloor).toBe(true)
     }
   })
 
@@ -454,10 +457,15 @@ describe('clear walking lanes to the walkway', () => {
     // edge at the trunk's own latitude; the park's arm stands there now, so the
     // walk has to come out through `FAR_LANE` — which is the whole point of
     // keeping that lane clear, and this is the fill that proves you can.
-    const start = W(TREE.x + 8, TREE.z)
+    //
+    // THE START MOVED WITH THE TREE. `TREE` is the surveyed tree; the rain tree
+    // people stand under is at `RAIN_TREE` now, 66 m further west, and the old
+    // spot is inside the carnival's fenced bumper-car arena. The walk passes
+    // the fair, through the corridor kept free round it.
+    const start: readonly [number, number] = [RAIN_TREE[0] + 8, RAIN_TREE[1]]
     const target = W(MAIDAN.eastAt(FAR_LANE_PROMENADE_Z) + 3, FAR_LANE_PROMENADE_Z)
     const box = {
-      minX: TREE.x - 4,
+      minX: V(RAIN_TREE[0] - 4, RAIN_TREE[1])[0],
       maxX: MAIDAN.eastAt(MAIDAN.south) + 8,
       minZ: MAIDAN.north - 6,
       maxZ: FAR_LANE_PROMENADE_Z + 6,
@@ -670,19 +678,34 @@ describe('flat grass or packed earth matching the ground around the tree', () =>
   it('cuts the walking lanes as bare earth across it', () => {
     // The lanes have to be VISIBLE against the apron or they are not lanes.
     //
-    // Compared against the apron's own interior mean rather than against a
-    // point a fixed distance off the lane: the busiest desire line in the scene
-    // (the tree to the promenade, weight 0.95) crosses this ground, so "9 m
-    // north of the centre lane" is sometimes MORE worn than the lane is, and an
-    // earlier version of this assertion failed on that rather than on anything
-    // being wrong.
-    const apron = interiorSamples().map((p) => wearAt(p[0], p[1]))
+    // Compared against the open ground BETWEEN the worn lines: the lanes and
+    // the tree-to-frontage line cover half of what is left of this field, so a
+    // mean over all of it would be comparing the lanes with themselves.
+    const lines = [...maidanLanes(), [[MAIDAN.west - 4, TREE.z], [MAIDAN.eastAt(TREE.z), TREE.z]] as const]
+    const offLines = (x: number, z: number) =>
+      lines.every((line) =>
+        line.slice(1).every((b, i) => {
+          const a = line[i]
+          const [dx, dz] = [b[0] - a[0], b[1] - a[1]]
+          const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)))
+          return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t) > LANE_CORE_HALF + 3.5
+        }),
+      )
+    const apron = interiorSamples().filter((p) => offLines(p[0], p[1])).map((p) => wearAt(p[0], p[1]))
+    expect(apron.length).toBeGreaterThan(5)
     const apronMean = apron.reduce((a, b) => a + b, 0) / apron.length
+    // As DRAWN, not as baked: `detail/groundShader` paints wear through this
+    // curve, so two values above 0.74 look the same however far apart they are.
+    const drawn = (w: number) => {
+      const t = Math.max(0, Math.min(1, (w * 1.15 - 0.26) / (0.74 - 0.26)))
+      return t * t * (3 - 2 * t)
+    }
     for (const lane of maidanLanes()) {
       // Mid-lane, where nothing else reaches: `lane[2]` is the halfway point.
       const mid = lane[2]
       const on = wearAt(mid[0], mid[1])
       expect(on).toBeGreaterThan(apronMean + 0.15)
+      expect(drawn(on)).toBeGreaterThan(drawn(apronMean) + 0.5)
       expect(on).toBeGreaterThanOrEqual(LANE_WEAR - 0.02)
       // And the lane is a strip, not a wash: 5 m off it the ground is apron
       // again (or the desire line that happens to run there, which is why this

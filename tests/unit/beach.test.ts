@@ -335,8 +335,13 @@ describe('beach: swimming', () => {
     expect(SWIM_SPEED).toBeLessThan(DEEP_WADE_SPEED)
 
     const pose = createBeachPose()
-    // Wading: no override.
-    expect(beachPoseFor('none', -1, SHORE_X + 18, mid, 0, 1, H, 0, pose)).toBe(false)
+    // Shin deep: plain walking, no override.
+    expect(beachPoseFor('none', -1, SHORE_X + 12.5, mid, 0, 1, H, 0, pose)).toBe(false)
+    // Waist deep: wading, upright, feet on the sea bed (swimPoses.test.ts has the rest).
+    expect(beachPoseFor('none', -1, SHORE_X + 18, mid, 0, 1, H, 0, pose)).toBe(true)
+    expect(pose.kind).toBe('wade')
+    expect(pose.pitch).toBe(0)
+    expect(pose.y).toBeCloseTo(BEACH_WATER_Y - waterDepthAt(SHORE_X + 18, mid), 9)
     // Treading water: upright, head and shoulders out.
     expect(beachPoseFor('none', -1, SHORE_X + 30, mid, 0, 0, H, 0, pose)).toBe(true)
     expect(pose.kind).toBe('tread')

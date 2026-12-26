@@ -543,8 +543,9 @@ function buildSite(nav: BridgeDeckContract): OverlookSite {
           z1: cz + 0.5,
         }
         // The I ❤ KOCHI sign took the Tree Side west plaza (the owner,
-        // 2026-12-25: "here place I love Kochi"); a planter that would stand
-        // on its letters or in its photo space is left out, solid and all.
+        // 2026-12-25: "here place I love Kochi"), and its twin the north bank's
+        // west plaza; a planter that would stand on either's letters or in its
+        // photo space is left out, solid and all.
         if (touchesKochiSign(planter)) continue
         planters.push(planter)
       }

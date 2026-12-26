@@ -42,6 +42,8 @@ import {
   type Solid,
 } from '../../src/world/navigation/festivalSolids'
 import { PLAYER_RADIUS, buildPlayerNav, createPlayerMove } from '../../src/world/navigation/playerNav'
+import { carnivalSolids } from '../../src/world/carnival/site'
+import { columbusSolids } from '../../src/world/columbus/site'
 import { createCrowd, stepCrowd } from '../../src/world/crowd/behaviours'
 import { overlookDeckHeightAt } from '../../src/world/marine/overlook/site'
 import { stallKeepOut, stallSites } from '../../src/world/shops/stallLayout'
@@ -51,7 +53,9 @@ import { TREE as PARK_TREE } from '../../src/world/veli/park/site'
 type P = readonly [number, number]
 
 const solids = buildFestivalSolids()
-const others = solids.filter((s) => s.tag !== 'fence' && s.tag !== 'shore')
+/** The boundary fence's own solids. The carnival and the Columbus ride have safety fences too, same tag. */
+const boundary = new Set(fenceSolids().map((s) => JSON.stringify(s)))
+const others = solids.filter((s) => !boundary.has(JSON.stringify(s)) && s.tag !== 'shore')
 
 function distanceTo(s: Solid, x: number, z: number): number {
   if (s.kind === 'circle') return Math.hypot(x - s.x, z - s.z) - s.r
@@ -221,8 +225,11 @@ describe('closed except at the gates', () => {
 
   it('hands navigation a solid for every bay and both end reaches, and none across a gate', () => {
     const fence = fenceSolids()
-    const inTable = solids.filter((s) => s.tag === 'fence')
-    expect(inTable.length).toBe(fence.length)
+    // Every 'fence' solid but the two rides' own safety fences, so a stray or
+    // left-over run of the boundary still fails here.
+    const rides = new Set([...carnivalSolids(), ...columbusSolids()].map((s) => JSON.stringify(s)))
+    const inTable = solids.filter((s) => s.tag === 'fence' && !rides.has(JSON.stringify(s)))
+    expect(inTable).toEqual(fence)
     for (const land of FENCE_LANDS) {
       for (const gate of land.gates) {
         const c = gate.centre

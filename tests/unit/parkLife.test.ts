@@ -391,24 +391,25 @@ describe('the old position is clear — and the rest of the world is not', () =>
     expect(strays, `still on the old footprint: ${strays.join(', ')}`).toEqual([])
   })
 
-  it('NEGATIVE CONTROL: the same check catches a spot put back at the old centre', () => {
+  it('NEGATIVE CONTROL: the same check catches a spot put back on the vacated ground', () => {
     /*
-     * The old emitter's exact position: the centre of `PARK_BOUNDS`, which is
-     * what `PLACES.park` still is. If this ever stops being caught, the check
-     * above has stopped being able to see the thing it exists to see.
+     * This used to take `PLACES.park`, the middle of the park's bounding box,
+     * as its bad point. The L is back on Tree Side and its walkway arm now runs
+     * over that middle, so it is not a bad point any more: it has to read as
+     * INSIDE, or this check would call half the park a stray.
      */
     const [px, pz] = worldToPark(PLACES.park.x, PLACES.park.z)
-    expect(isInsideOutline(px, pz), 'the bbox centre is inside the L now?').toBe(false)
-    expect(onVacatedGround(px, pz)).toBe(true)
-    // eslint-disable-next-line no-console
-    console.log(
-      `[old position] PLACES.park = world (${PLACES.park.x.toFixed(1)}, ${PLACES.park.z.toFixed(1)}) ` +
-        `= park (${px.toFixed(1)}, ${pz.toFixed(1)}), ${distanceToOutline(px, pz).toFixed(2)} m outside the outline`,
-    )
-    // Two more points on the vacated ground, so the control is not one lucky
-    // sample: the old rectangle's west strip and its south end.
-    expect(onVacatedGround(319, 1600)).toBe(true)
-    expect(onVacatedGround(330, 1658)).toBe(true)
+    expect(isInsideOutline(px, pz)).toBe(true)
+    expect(onVacatedGround(px, pz)).toBe(false)
+    // What the check must still see: the middle of the old rectangle, its west
+    // strip and its south end, all of it festival ground now.
+    const oldMiddle: [number, number] = [
+      (OLD_FOOTPRINT.west + OLD_FOOTPRINT.east) / 2,
+      (OLD_FOOTPRINT.north + OLD_FOOTPRINT.south) / 2,
+    ]
+    for (const [x, z] of [oldMiddle, [319, 1600], [330, 1658]]) {
+      expect(onVacatedGround(x, z), `(${x}, ${z}) should read as vacated`).toBe(true)
+    }
   })
 
   it('removes the park emitter from its old position in the hook, and keeps every other one', () => {
@@ -495,7 +496,7 @@ describe('what a frame costs', () => {
   })
 })
 
-describe('findings that are not fixed here, pinned so they cannot be lost', () => {
+describe('findings, pinned so they cannot be lost', () => {
   it('COUNTS the gait integrations: consumePlants has no callers', () => {
     /*
      * `audio/footsteps.ts` documents that its stand-alone `update` steps a gait
@@ -546,23 +547,12 @@ describe('findings that are not fixed here, pinned so they cannot be lost', () =
     expect(axes.sort()).toEqual([':', ':'].length ? ['x', 'z'] : [])
   })
 
-  it('COUNTS the play zones still on the old footprint — Agent 2\'s contents, not this agent\'s', () => {
-    /*
-     * The park's own crowd contract still places people at the equipment, the
-     * benches and the gates, and most of those are still laid out on the
-     * pre-L footprint. They are the park's CONTENTS and they are being re-laid
-     * by another agent this cycle; `park-water.test.ts` already pins it with
-     * "puts every zone centre inside the park", which is red today. Counted
-     * here so the number is in this agent's report rather than inferred.
-     */
+  it('keeps every play zone on the L: none is left on the old footprint', () => {
+    // This was a COUNT of a known fault: 17 of 55 zones, 124 heads, were still
+    // standing on the pre-L rectangle. They are laid out from the L now, so the
+    // count is a limit.
     const outside = PLAY_ZONES.filter((z) => !isInsideOutline(z.center[0], z.center[2]))
-    const heads = outside.reduce((n, z) => n + z.capacity, 0)
-    // eslint-disable-next-line no-console
-    console.log(
-      `[not mine] ${outside.length}/${PLAY_ZONES.length} PLAY_ZONES centres are outside the L, ` +
-        `${heads} heads: ${outside.slice(0, 6).map((z) => z.id).join(', ')}...`,
-    )
-    expect(outside.length).toBeGreaterThan(0)
+    expect(outside.map((z) => z.id)).toEqual([])
   })
 
   it('PARK_LIFE_ZONES is a PlayZone and is not wired yet', () => {

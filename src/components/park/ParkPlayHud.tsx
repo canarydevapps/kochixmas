@@ -148,8 +148,9 @@ export default function ParkPlayHud({ inWorld }: { inWorld: boolean }) {
 
   const info = PLAY_SLOTS[slot]
   const fill = Math.max(0, Math.min(1, left / RIDE_S))
+  // On a desktop the chip sits bottom left: in the middle it covered the rider at the foot of a slide.
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 sm:bottom-28">
+    <div className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 sm:bottom-28 pointer-fine:min-[900px]:bottom-12 pointer-fine:min-[900px]:justify-start pointer-fine:min-[900px]:px-3">
       <div
         className="pointer-events-auto flex items-center gap-3 rounded-full bg-stone-900/85 py-1.5 pl-4 pr-1.5 text-amber-100 shadow-xl ring-2 ring-amber-400/70"
         role="status"

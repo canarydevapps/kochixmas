@@ -27,7 +27,7 @@ import { planTetrapods } from '../../src/world/marine/breakwater/breakwaterPlan'
 import { buildRibbon } from '../../src/world/marine/walkway/paving'
 import { overlookSite } from '../../src/world/marine/overlook/site'
 import { inThoppumpadyFootprint } from '../../src/world/bridges/thoppumpady/thoppumpadySite'
-import { LANDING_RAILS, LANDING_SITE, PLATFORM_X0, PLATFORM_X1 } from '../../src/world/marine/trips/landingSite'
+import { LANDING_BOX, LANDING_RAILS, LANDING_SITE, PLATFORM_X0, PLATFORM_X1 } from '../../src/world/marine/trips/landingSite'
 import { inJettyFootprint } from '../../src/world/marine/jetty/jettySite'
 import { inWaterMetroFootprint } from '../../src/world/marine/watermetro/waterMetroSite'
 import { inBeachFootprint } from '../../src/world/beach/plan'
@@ -143,7 +143,8 @@ function verdict(ex: number, ez: number, lx: number, lz: number): Verdict | null
   for (const [ax, az, bx, bz] of LANDING_RAILS) {
     if (az <= LANDING_SITE.bankZ && bz <= LANDING_SITE.bankZ && segDist(lx, lz, ax, az, bx, bz) < 0.6) return 'landing'
   }
-  if (lx >= PLATFORM_X0 - 0.5 && lx <= PLATFORM_X1 + 0.5 && Math.abs(lz - LANDING_SITE.bankZ) < 2.5) return 'landing'
+  // ...and the whole quay it opens onto: the ghat from its west end to the platform.
+  if (lx >= Math.min(PLATFORM_X0, LANDING_BOX.minX) - 0.5 && lx <= PLATFORM_X1 + 0.5 && Math.abs(lz - LANDING_SITE.bankZ) < 2.5) return 'landing'
   if (inJettyFootprint(lx, lz, 1)) return 'jetty'
   if (inWaterMetroFootprint(lx, lz, 1)) return 'watermetro'
   if (inBeachFootprint(lx, lz, 1)) return 'beach'

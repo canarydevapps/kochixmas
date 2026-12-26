@@ -16,7 +16,9 @@ import {
   STAGE_WIDTH,
 } from './audienceZones'
 import { STAGE_SITE, STAGE_SITE_YAW } from './site'
-import { advanceBeatClock } from './beatClock'
+import { advanceBeatClock, alignBeatClock } from './beatClock'
+import { STAGE_BAND_BPM, stageBandBeatsAt } from '../../audio/stageBandScore'
+import { serverNow } from '../../net/serverClock'
 import { createLedWall } from './ledWall'
 import {
   GREETING_ENGLISH,
@@ -313,6 +315,10 @@ export default function Stage({
   message,
   seed = 20261231,
 }: StageProps) {
+  // The programme's `bpm` is the act's nominal tempo; what is audible is the
+  // band stage's live band, so that is what everything moves to.
+  void bpm
+  const bandBpm = STAGE_BAND_BPM
   const structure = useMemo(() => buildStructure(), [])
   const boxes = useMemo(() => buildBoxes(createRng(seed)), [seed])
   const barrier = useMemo(() => buildBarrier(12), [])
@@ -340,7 +346,14 @@ export default function Stage({
   }, [ledWall, message])
 
   useFrame((state) => {
-    const beat = advanceBeatClock(state.clock.elapsedTime, bpm, energy)
+    /*
+     * The band plays to the music you HEAR (2026-12-25). The band stage has
+     * its own live band now (audio/stageBand.ts) at a fixed tempo on the world
+     * clock, so the rig, the wall and the performers follow that tempo and
+     * phase rather than the programme's nominal bpm, which nothing plays.
+     */
+    alignBeatClock(stageBandBeatsAt(serverNow()))
+    const beat = advanceBeatClock(state.clock.elapsedTime, bandBpm, energy)
     const lights = lightRig.update({ beat, night, preset })
     ledWall.update({ beat, night, preset, strobe: lights.strobe })
 
@@ -466,7 +479,7 @@ export default function Stage({
       {/* Beams, fixture bodies, blinders and the rig's two real lights. */}
       <primitive object={lightRig.group} />
 
-      <Performers night={night} cast={cast} bpm={bpm} energy={energy} seed={seed} />
+      <Performers night={night} cast={cast} bpm={bandBpm} energy={energy} seed={seed} />
     </group>
   )
 }

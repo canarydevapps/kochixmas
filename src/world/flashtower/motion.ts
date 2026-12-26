@@ -8,14 +8,14 @@
  * (0 .. LIFT_MAX). It moves in one of three modes:
  *
  *   auto    the ride cycle, from an anchor time: a rest at the bottom, a slow
- *           lift to the top, a hang, a free fall, hard braking, a gentle
+ *           lift to the top, a hang, a free fall, hard braking, a quick
  *           settle back onto the deck, and round again. Deterministic.
  *   manual  the rider holds up / down (smooth, speed-limited, slowing to stop
  *           at either end). A DROP from wherever the seat is is a free fall
  *           with the same braking as the cycle, stopping at BRAKE_STOP, and is
  *           deterministic from where it started.
- *   lower   going down to let the rider off: a steady descent to the deck.
- *           Deterministic from where it started.
+ *   lower   going down to let the rider off: a quick, smooth descent to the
+ *           deck. Deterministic from where (and how fast) it started.
  *
  * Remote seats in manual are dead-reckoned from the last sample (sent at
  * 8 Hz while moving), and the drawn height is smoothed over that.
@@ -37,18 +37,38 @@ export const BRAKE_STOP = 3
 /** The lowest a drop may start from, metres: below this there is nothing to fall. */
 export const DROP_MIN = BRAKE_STOP + 3
 
-/** Auto cycle, seconds. */
+/** Auto cycle, seconds. (The settle's length is worked out from the descent below: SETTLE_S.) */
 export const REST_S = 6
 export const LIFT_S = 16
 export const HANG_S = 4
-export const SETTLE_S = 2.5
 
-/** Manual: top speeds up and down, and the acceleration, m/s and m/s^2. */
+/*
+ * GOING UP IS SLOW, COMING DOWN IS NOT. Every controlled descent (getting
+ * off, the cycle's settle, manual down) runs at three times its first speed;
+ * the climb is as it always was. The descents stay inside the ride's own
+ * envelope: never speeding up downward harder than gravity (the seat never
+ * pulls away from its rider), never slowing harder than the drop's brakes.
+ */
+
+/** Manual: top speeds up and down, and the climb's acceleration, m/s and m/s^2. */
 export const MANUAL_UP = 5
-export const MANUAL_DOWN = 6
+/** 3 x 6 m/s. */
+export const MANUAL_DOWN = 18
 export const MANUAL_ACCEL = 3
-/** Lowering to let the rider off, m/s. */
-export const LOWER_SPEED = 3.5
+/** Manual: picking up speed downward, m/s^2 (3 x the climb's, so top speed comes as soon as ever). */
+export const MANUAL_DOWN_ACCEL = 3 * MANUAL_ACCEL
+/**
+ * Manual: slowing a descent, m/s^2: on letting go, and near the deck. 2/pi of
+ * the brakes, so that a rider who asks to get off at full speed can always be
+ * stopped by the lowering (`descentProfile`) within the brakes' peak.
+ */
+export const MANUAL_BRAKE = (2 * BRAKE) / Math.PI
+/** Lowering to let the rider off, cruise speed, m/s (3 x 3.5). */
+export const LOWER_SPEED = 10.5
+/** Lowering and settling: peak acceleration downward, m/s^2 (raised-cosine ramps, so smooth at both ends). */
+export const DESCENT_ACCEL = G
+/** Lowering and settling: peak deceleration, m/s^2: the drop's brakes, never harder. */
+export const DESCENT_BRAKE = BRAKE
 
 /* --------------------------------------------------------------- drop --- */
 
@@ -123,9 +143,122 @@ export function dropAt(p: DropProfile, t: number, out: LiftSample): boolean {
   return true
 }
 
+/* ------------------------------------------------------------ descent --- */
+
+/**
+ * A controlled descent onto the deck from lift `l0` moving at `v0` (+ up):
+ * a raised-cosine ramp to the cruise speed (peak DESCENT_ACCEL), a cruise at
+ * LOWER_SPEED, a raised-cosine ramp to a stop exactly on the deck (peak
+ * DESCENT_BRAKE). Raised cosines start and end with no acceleration, so there
+ * is no jolt anywhere, touchdown included. Too short to reach the cruise
+ * speed, the two ramps meet at a lower peak. Speeds are kept as `u`, metres a
+ * second DOWNWARD.
+ *
+ * A ramp from speed a to b over T, peak acceleration P, has T = pi |b - a| / (2P)
+ * and covers (a + b) T / 2.
+ */
+export type DescentProfile = {
+  l0: number
+  u0: number
+  /** The peak (cruise) speed, m/s down. */
+  up: number
+  /** The first ramp's length, s, and its distance, m. */
+  t1: number
+  d1: number
+  /** The cruise's length, s. */
+  tc: number
+  /** The last ramp's length, s, and its distance, m (from its start to the deck). */
+  t2: number
+  d2: number
+  tEnd: number
+}
+
+/** Distance down a raised-cosine ramp from speed `a` to `b` over `T`, `t` seconds in. */
+function rampDist(a: number, b: number, T: number, t: number): number {
+  if (T <= 0) return 0
+  const w = Math.PI / T
+  return a * t + ((b - a) / 2) * (t - Math.sin(w * t) / w)
+}
+
+function rampSpeed(a: number, b: number, T: number, t: number): number {
+  if (T <= 0) return b
+  return a + ((b - a) * (1 - Math.cos((Math.PI * t) / T))) / 2
+}
+
+/** Distance a raised-cosine stop from `u` (m/s down) at DESCENT_BRAKE takes, m. */
+export function descentStopDistance(u: number): number {
+  return (Math.PI * u * u) / (4 * DESCENT_BRAKE)
+}
+
+export function descentProfile(l0: number, v0: number): DescentProfile {
+  const l = Math.max(0, l0)
+  const u0 = -v0
+  const A = DESCENT_ACCEL
+  const B = DESCENT_BRAKE
+  const V = LOWER_SPEED
+  // Already coming down too fast to stop within the brakes' peak (only from a
+  // rounded-off record): one ramp straight to the deck, a touch firmer.
+  if (u0 > 0 && descentStopDistance(u0) >= l) {
+    const t2 = l > 0 ? (2 * l) / u0 : 0
+    return { l0: l, u0, up: u0, t1: 0, d1: 0, tc: 0, t2, d2: l, tEnd: t2 }
+  }
+  const quarter = Math.PI / 4
+  // Ramp to V (speeding up at A, or slowing at B when faster than V), then stop.
+  const toV = V >= u0 ? (quarter * (V * V - u0 * u0)) / A : (quarter * (u0 * u0 - V * V)) / B
+  const full = toV + descentStopDistance(V)
+  let up = V
+  let cruise = l - full
+  if (cruise < 0) {
+    // Short (so u0 < V): the two ramps meet at `up`, from
+    // pi (up^2 - u0^2) / 4A + pi up^2 / 4B = l.
+    up = Math.sqrt((l + (quarter * u0 * u0) / A) / (quarter * (1 / A + 1 / B)))
+    cruise = 0
+  }
+  const t1 = (Math.PI * Math.abs(up - u0)) / (2 * (up >= u0 ? A : B))
+  const d1 = ((u0 + up) / 2) * t1
+  const tc = up > 0 ? cruise / up : 0
+  const t2 = (Math.PI * up) / (2 * B)
+  const d2 = (up / 2) * t2
+  return { l0: l, u0, up, t1, d1, tc, t2, d2, tEnd: t1 + tc + t2 }
+}
+
+/** A descent `t` seconds after it began. Writes `out` (phase left to the caller); `done` when on the deck. */
+export function descentAt(p: DescentProfile, t: number, out: LiftSample): boolean {
+  if (t >= p.tEnd) {
+    out.l = 0
+    out.v = 0
+    return true
+  }
+  if (t <= 0) {
+    out.l = p.l0
+    out.v = -p.u0
+    return false
+  }
+  if (t < p.t1) {
+    out.l = p.l0 - rampDist(p.u0, p.up, p.t1, t)
+    out.v = -rampSpeed(p.u0, p.up, p.t1, t)
+    return false
+  }
+  if (t < p.t1 + p.tc) {
+    // The cruise ends where the last ramp starts, d2 above the deck.
+    out.l = p.d2 + p.up * (p.t1 + p.tc - t)
+    out.v = -p.up
+    return false
+  }
+  // Measured from the deck, so it lands exactly on it and never under.
+  const s = t - p.t1 - p.tc
+  out.l = Math.max(0, p.d2 - rampDist(p.up, 0, p.t2, s))
+  out.v = -rampSpeed(p.up, 0, p.t2, s)
+  return false
+}
+
 /* --------------------------------------------------------- auto cycle --- */
 
 const AUTO_DROP = dropProfile(LIFT_MAX, 0)
+/** The cycle's settle: from the brake stop onto the deck, as a descent. */
+const SETTLE = descentProfile(BRAKE_STOP, 0)
+/** The settle's length, seconds. */
+export const SETTLE_S = SETTLE.tEnd
 /** One whole auto cycle, seconds. */
 export const CYCLE_S = REST_S + LIFT_S + HANG_S + AUTO_DROP.tEnd + SETTLE_S
 
@@ -178,9 +311,7 @@ export function autoAt(t: number, out: LiftSample): LiftSample {
     return out
   }
   s -= AUTO_DROP.tEnd
-  const k = Math.min(1, s / SETTLE_S)
-  out.l = BRAKE_STOP * (1 - smooth(k))
-  out.v = (-BRAKE_STOP * 6 * k * (1 - k)) / SETTLE_S
+  descentAt(SETTLE, s, out)
   out.phase = 'settle'
   return out
 }
@@ -199,19 +330,25 @@ export function autoAnchorFor(l: number, now: number, restLeft = 2): number {
 
 /**
  * One manual step: `input` +1 up, -1 down, 0 coast to a stop. Speed eases
- * toward the asked-for speed at MANUAL_ACCEL, and is capped near each end so
- * the seat can always stop in the room left. Writes `out`.
+ * toward the asked-for speed: anything to do with climbing at MANUAL_ACCEL
+ * (as it always was), picking up speed downward at MANUAL_DOWN_ACCEL, slowing
+ * a descent at MANUAL_BRAKE. It is capped near each end so the seat can
+ * always stop in the room left. Writes `out`.
  */
 export function manualStep(l: number, v: number, input: number, dt: number, out: LiftSample): LiftSample {
   const want = input > 0 ? MANUAL_UP : input < 0 ? -MANUAL_DOWN : 0
   const dv = want - v
-  const step = MANUAL_ACCEL * dt
+  const climbing = v > 0 || (v === 0 && want > 0)
+  const rate = climbing ? MANUAL_ACCEL : dv < 0 ? MANUAL_DOWN_ACCEL : MANUAL_BRAKE
+  const step = rate * dt
   let nv = Math.abs(dv) <= step ? want : v + Math.sign(dv) * step
+  // A descent brakes to a stop; the climb after it starts at the climb's own pace.
+  if (v < 0 && nv > 0) nv = 0
   // Never faster than can stop before the end it is heading for.
   const upRoom = Math.max(0, LIFT_MAX - l)
   const downRoom = Math.max(0, l)
   const upCap = Math.sqrt(2 * MANUAL_ACCEL * upRoom)
-  const downCap = Math.sqrt(2 * MANUAL_ACCEL * downRoom)
+  const downCap = Math.sqrt(2 * MANUAL_BRAKE * downRoom)
   if (nv > upCap) nv = upCap
   if (nv < -downCap) nv = -downCap
   let nl = l + ((v + nv) / 2) * dt
@@ -231,29 +368,15 @@ export function manualStep(l: number, v: number, input: number, dt: number, out:
 
 /* -------------------------------------------------------------- lower --- */
 
-/** Lowering from `l0` (speed `v0`), `t` seconds on: eases to LOWER_SPEED, then onto the deck. Writes `out`. */
-export function lowerAt(l0: number, t: number, out: LiftSample): boolean {
-  // Down at LOWER_SPEED, easing in over the last 2 m. Starting speed is not
-  // carried: the seat was coasting or held when the rider asked to get off.
-  const ease = 2
-  const straight = Math.max(0, l0 - ease)
-  const tStraight = straight / LOWER_SPEED
-  // The eased tail: l = ease * (1 - smooth(k)), whose peak speed is 1.5 ease / T.
-  // Matching LOWER_SPEED at its start would need a different curve; this tail
-  // is short enough that the kink does not read.
-  const tTail = (1.5 * Math.min(ease, l0)) / LOWER_SPEED
-  if (t < tStraight) {
-    out.l = l0 - LOWER_SPEED * t
-    out.v = -LOWER_SPEED
-    out.phase = 'lower'
-    return false
-  }
-  const tail = Math.min(ease, l0)
-  const k = tTail > 0 ? Math.min(1, (t - tStraight) / tTail) : 1
-  out.l = tail * (1 - smooth(k))
-  out.v = tTail > 0 ? (-tail * 6 * k * (1 - k)) / tTail : 0
-  out.phase = k >= 1 ? 'rest' : 'lower'
-  return k >= 1
+/**
+ * Lowering from `l0` moving at `v0` (+ up), `t` seconds on: the descent
+ * (`descentProfile`), carrying the speed the seat had so it never jerks.
+ * Writes `out`; `done` on the deck.
+ */
+export function lowerAt(l0: number, t: number, out: LiftSample, v0 = 0): boolean {
+  const done = descentAt(descentProfile(l0, v0), t, out)
+  out.phase = done ? 'rest' : 'lower'
+  return done
 }
 
 /* ------------------------------------------------------------- record --- */
@@ -292,7 +415,7 @@ export function seatAt(rec: SeatRecord, nowMs: number, out: LiftSample): LiftSam
   const t = (nowMs - rec.n) / 1000
   if (rec.m === 'auto') return autoAt((nowMs - rec.a) / 1000, out)
   if (rec.m === 'lower') {
-    lowerAt(rec.l, t, out)
+    lowerAt(rec.l, t, out, rec.v)
     return out
   }
   if (rec.d) {

@@ -63,6 +63,9 @@ import {
   maidanLanes,
 } from '../veli/maidan/site'
 import { EQUIPMENT, PATHS, TREE as PARK_TREE } from '../veli/park/site'
+import { overlookSite } from '../marine/overlook/site'
+import { BRIDGE_NAV } from '../navigation/festivalSolids'
+import { distanceToCarnivalZone } from '../carnival/zone'
 import { LAND_CENTRE, LAND_OUTER } from '../city/extent'
 
 export type Vec2 = readonly [number, number]
@@ -369,6 +372,16 @@ function hardRuns(): DesireLine[] {
       weight: 1,
     })
   }
+  // The stone aprons at both ends of the Rainbow Bridge, in strips: one wide run
+  // would round its ends off a whole half width out into the grass.
+  for (const apron of overlookSite(BRIDGE_NAV).aprons) {
+    const strips = Math.max(1, Math.ceil((apron.x1 - apron.x0) / 1.6))
+    const half = (apron.x1 - apron.x0) / strips / 2
+    for (let k = 0; k < strips; k += 1) {
+      const x = apron.x0 + half * (2 * k + 1)
+      runs.push({ points: [[x, apron.z0 + half], [x, apron.z1 - half]], core: half + 0.25, weight: 1 })
+    }
+  }
   // Rubber safety matting under every piece of play equipment.
   for (const piece of EQUIPMENT) {
     const at = toWorld([piece.x, piece.z])
@@ -571,6 +584,8 @@ export function bakeGroundField(): GroundFieldData {
           if (plantable <= 0) break
         }
       }
+      // Nor through the carnival's fairground floor (carnival/zone.ts).
+      if (plantable > 0) plantable *= smoothstep(0, 1.5, distanceToCarnivalZone(x, z))
       // Nothing grows on a floor three hundred people are dancing on, and
       // nothing grows in the last two metres of beach before the water.
       plantable *= 1 - 0.95 * smoothstep(0.55, 0.9, wear)

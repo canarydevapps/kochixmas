@@ -40,6 +40,7 @@ import type { RideState } from '../marine/trips/ride'
 import { THOPPUMPADY_CENTRE, THOPPUMPADY_NAME } from '../bridges/thoppumpady/thoppumpadySite'
 import { BEACH_Z0, BEACH_Z1, SHORE_X, beachHeightAt, beachIsWet, onBeachSand } from '../beach/plan'
 import { fencedLandAt } from '../fence/plan'
+import { QUEUE as COLUMBUS_QUEUE, toWorld as columbusToWorld } from '../columbus/site'
 import { MAP_LABELS } from '../map/labels'
 
 /* ------------------------------------------------------------ requests --- */
@@ -210,8 +211,16 @@ function deckCentroid(pier: Pier): Vec2 {
  */
 const NOT_A_ZONE = new Set([
   'jetty', 'watermetro', 'landing', 'canal', 'bridge', 'thoppumpady', 'town',
-  'lighthouse', 'giantwheel', 'columbus',
+  'lighthouse', 'giantwheel',
 ])
+
+/**
+ * Places whose label sits where nobody may stand. The Columbus's is under the
+ * swinging boat, inside its fence: its centre is the queue by the entry steps.
+ */
+const ZONE_START: Readonly<Record<string, Vec2>> = {
+  columbus: columbusToWorld((COLUMBUS_QUEUE.u0 + COLUMBUS_QUEUE.u1) / 2, (COLUMBUS_QUEUE.v0 + COLUMBUS_QUEUE.v1) / 2),
+}
 
 type Zone = { id: string; name: string; x: number; z: number; land: string | null }
 
@@ -233,7 +242,8 @@ function centresFor(nav: PlayerNav): Centres {
   for (const label of MAP_LABELS) {
     if (label.kind !== 'place' && label.kind !== 'land') continue
     if (NOT_A_ZONE.has(label.id)) continue
-    const at = snapSafe(nav, label.x, label.z, (x, z) => pierAt(x, z, 0) === null && bridgeHeightAt(x, z) === null)
+    const [sx, sz] = ZONE_START[label.id] ?? [label.x, label.z]
+    const at = snapSafe(nav, sx, sz, (x, z) => pierAt(x, z, 0) === null && bridgeHeightAt(x, z) === null)
     if (!at) continue
     zones.push({ id: label.id, name: label.text, x: at.x, z: at.z, land: fencedLandAt(label.x, label.z) })
   }

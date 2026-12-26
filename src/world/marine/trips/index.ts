@@ -12,5 +12,5 @@
  */
 
 export { default, default as BoatTrips } from './BoatTrips'
-export { withBoatRides, activeRideNav, remoteGroundHeight, tripClock } from './runtime'
+export { withBoatRides, activeRideNav, remoteGroundHeight, settleRemoteRiders, tripClock } from './runtime'
 export { LANDING_SITE, landingHeightAt, inLandingFootprint, LANDING_DRAW_CALLS } from './landingSite'

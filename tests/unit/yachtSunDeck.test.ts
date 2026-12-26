@@ -201,7 +201,7 @@ describe('riding the yacht on her sun deck', () => {
     expect(areaAt(YACHT_TRIP.areas, l.x, l.z, 0.01)).toBe(YACHT_TRIP.areas[0])
     rn.groundAt(x, z, g)
     expect(g.standable).toBe(true)
-    expect(g.y).toBeCloseTo(TRIP_WATER_Y + SUN.y, 6)
+    expect(Math.abs(g.y - (TRIP_WATER_Y + SUN.y))).toBeLessThan(0.03) // her slow sway (`posedTrim`)
 
     // Ride the whole way to the far stop, pushing hard in every direction.
     let arrived = false
@@ -217,13 +217,13 @@ describe('riding the yacht on her sun deck', () => {
         rn.move(x, z, Math.cos(push) * 0.12, Math.sin(push * 1.3) * 0.12, 0.3, m)
         x = m.x
         z = m.z
-        expect(m.y).toBeCloseTo(TRIP_WATER_Y + SUN.y, 6)
+        expect(Math.abs(m.y - (TRIP_WATER_Y + SUN.y))).toBeLessThan(0.03)
       }
       expect(rn.ride.boat, `still aboard at ${clock.toFixed(2)}`).toBe(YACHT_TRIP)
       toLocal(p, x, z, l)
       expect(areaAt(YACHT_TRIP.areas, l.x, l.z, 0.01), `on the sun deck at ${clock.toFixed(2)}`).not.toBeNull()
       rn.groundAt(x, z, g)
-      expect(g.y).toBeCloseTo(TRIP_WATER_Y + SUN.y, 6)
+      expect(Math.abs(g.y - (TRIP_WATER_Y + SUN.y))).toBeLessThan(0.03) // her slow sway (`posedTrim`)
       if (p.docked === 1) {
         arrived = true
         break

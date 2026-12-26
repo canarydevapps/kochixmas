@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { buildTerrainBanks, bankPieces, courses, BELOW_WATER } from '../../src/world/city/bankWalls'
 import { LAND_EDGE, LAND_OUTER, onLand } from '../../src/world/city/extent'
 import { clipPolygonToBounds } from '../../src/world/city/layoutData'
-import { CHANNEL, CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z, OPEN_WATER } from '../../src/world/marine/composition'
+import { CANAL_WEST_END, CHANNEL, CHANNEL_NORTH_BANK_Z, CHANNEL_SOUTH_BANK_Z, OPEN_WATER } from '../../src/world/marine/composition'
 import { WINDOW_FEATHER, createWaterMaterial, distanceToSegment, windowAlpha } from '../../src/world/marine/water/waterSurface'
 import { WATER_WINDOW } from '../../src/world/marine/water/window'
 
@@ -34,7 +34,7 @@ describe('bank walls', () => {
 
   it('walls both canal banks wherever there is land behind them', () => {
     let checked = 0
-    for (let x = -280; x <= 40; x += 7) {
+    for (let x = CANAL_WEST_END + 3; x <= 40; x += 7) {
       for (const [z, landZ] of [
         [CHANNEL_SOUTH_BANK_Z, CHANNEL_SOUTH_BANK_Z + 0.5],
         [CHANNEL_NORTH_BANK_Z, CHANNEL_NORTH_BANK_Z - 0.5],
@@ -47,6 +47,12 @@ describe('bank walls', () => {
       }
     }
     expect(checked).toBeGreaterThan(40)
+  })
+
+  it('closes the canal\'s west end with a wall, bank to bank', () => {
+    for (let z = CHANNEL_NORTH_BANK_Z + 3; z <= CHANNEL_SOUTH_BANK_Z - 3; z += 1) {
+      expect(nearestWall(CANAL_WEST_END, z), `end wall at z ${z}`).toBeLessThan(0.05)
+    }
   })
 
   it('goes below the water and the horizon sea', () => {

@@ -113,6 +113,18 @@ export function parsePlaylist(json: unknown, base = `/${PLAYLIST_FOLDER}`): DjTr
   return out
 }
 
+/**
+ * The LED wall's "now playing" strip for a song: the Malayalam and English
+ * titles on one line (each drawn whole, see src/lib/malayalamText.ts), and
+ * the artist under it.
+ */
+export function trackWallTitle(track: DjTrack): { title: string; sub: string } {
+  return {
+    title: track.titleMl ? `${track.titleMl}  ·  ${track.titleEn}` : track.titleEn,
+    sub: track.artist ?? track.titleEn,
+  }
+}
+
 /** Which still of a track is up at `beats`: a new one every eight bars. */
 export function imageIndexAt(track: DjTrack, beats: number): number {
   const n = track.images.length
@@ -125,4 +137,61 @@ export function imageIndexAt(track: DjTrack, beats: number): number {
 export function trackBeats(track: DjTrack, seconds: number): number | null {
   if (track.bpm === null) return null
   return ((seconds - track.offset) * track.bpm) / 60
+}
+
+/* ------------------------------------------------- the shared schedule --- */
+
+/** Seconds a playlist song crossfades into the next. */
+export const PLAYLIST_CROSSFADE = 3
+/** The shortest turn a track gets, seconds, however short the file. */
+const MIN_SLOT = 4
+
+export type PlaylistPosition = {
+  /** Index into the track list. */
+  readonly index: number
+  /** Seconds into that track's file. */
+  readonly seconds: number
+  /**
+   * Which turn this is, counted from the epoch: changes at every hand-over,
+   * even when the list is one song looping, so the PA knows to crossfade.
+   */
+  readonly slot: number
+}
+
+/**
+ * WHERE THE PLAYLIST IS at world time `nowMs` (serverNow()). The list loops
+ * forever from the Unix epoch on the WORLD clock, each track holding the floor
+ * for its length less the crossfade, so the same files and the same clock put
+ * every visitor on the same song at the same second, however late they arrive.
+ * Like a radio station: joining mid-song plays from the middle.
+ *
+ * `durations[i]` is track i's length in seconds; anything that is not a
+ * positive finite number (a missing or broken file) is skipped. Null when
+ * nothing is playable, which means the original set.
+ */
+export function playlistPositionAt(
+  durations: readonly (number | null | undefined)[],
+  nowMs: number,
+  crossfade = PLAYLIST_CROSSFADE,
+): PlaylistPosition | null {
+  const slots = durations.map((d) =>
+    typeof d === 'number' && Number.isFinite(d) && d > 0 ? Math.max(MIN_SLOT, d - crossfade) : 0,
+  )
+  const playable = slots.filter((s) => s > 0).length
+  const total = slots.reduce((a, b) => a + b, 0)
+  if (playable === 0 || !(total > 0) || !Number.isFinite(nowMs)) return null
+  const now = nowMs / 1000
+  const cycle = Math.floor(now / total)
+  let t = now - cycle * total
+  let turn = 0
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i] ?? 0
+    if (s <= 0) continue
+    if (t < s || turn === playable - 1) {
+      return { index: i, seconds: Math.max(0, Math.min(t, s)), slot: cycle * playable + turn }
+    }
+    t -= s
+    turn++
+  }
+  return null
 }

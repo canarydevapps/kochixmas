@@ -11,9 +11,12 @@ import { PROMENADE_HEIGHT } from './layout'
 import { loadPeople, type People } from './people/assets'
 import { pinToWorld } from './people/pinToWorld'
 import { RemotePeople, type RemoteMotion } from './people/remotePeople'
-import { beginRemoteRiders, createBeachPose, noteRemoteRider, remoteBeachPose } from './beach/swim'
+import { beginRemoteRiders, createBeachPose, noteRemoteRider, remoteBeachPose, wadeYieldsToEmote } from './beach/swim'
 import { createSeatPose, flashRemotePose } from './flashtower/nav'
 import { parkRemotePose } from './veli/park/play/nav'
+import { carnivalRemotePose } from './carnival/nav'
+import { columbusRemotePose } from './columbus/nav'
+import { settleRemoteRiders } from './marine/trips/runtime'
 
 /** The frame clock, for the beach poses (the swell they bob on is a function of it). */
 const beachClock = { time: 0 }
@@ -213,8 +216,15 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
       if (flashRemotePose(x, z, heightM, seated)) return seated
       // On a park swing, seesaw, slide ...: the ride's pose (`veli/park/play/nav.ts`).
       if (parkRemotePose(x, z, heightM, seated)) return seated
+      // On the carousel, the train or driving a bumper car (`carnival/nav.ts`).
+      if (carnivalRemotePose(x, z, heading, heightM, seated)) return seated
+      // In a Columbus seat (its anchor is inside the fence): on the swinging boat (`columbus/nav.ts`).
+      if (columbusRemotePose(x, z, heightM, seated)) return seated
       const code = motion === 'run' ? STATE.RUN : motion === 'walk' ? STATE.WALK : STATE.IDLE
       if (!remoteBeachPose(x, z, code, heading, speed, heightM, beachClock.time, pose)) return null
+      // Standing in the shallows waving or dancing: the emote shows, not the wading idle.
+      const emoting = motion === 'wave' || motion === 'cheer' || motion === 'dance'
+      if (emoting && speed < 0.3 && wadeYieldsToEmote(pose, x, z)) return null
       if (pose.kind === 'ring') noteRemoteRider(x, z, pose.heading)
       return pose
     }
@@ -327,6 +337,8 @@ export default function RemotePlayers({ room, groundHeight, blockedIds }: Remote
     const count = room.sample(views.current)
     // Clamped: a backgrounded tab must not fast-forward everyone's stride.
     const delta = Math.min(rawDelta, 0.1)
+    // Riders on a moving trip boat: held to her deck as she is drawn this frame (`marine/trips/runtime`).
+    settleRemoteRiders(views.current, count, delta)
     if (bodies.current !== null) pinToWorld(bodies.current)
     beachClock.time = clock.elapsedTime
     beginRemoteRiders()

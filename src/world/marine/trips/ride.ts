@@ -88,6 +88,30 @@ export type RideState = {
   faceHeading: number
 }
 
+/** A gate (or ferry door) this far open lets people through on foot. */
+export const GATE_PASSABLE = 0.9
+
+/** How far open `boat`'s gate is at `clock` (0..1); a boat without gates is open whenever alongside. */
+export function gateOpenAt(boat: TripBoat, clock: number, docked: number): number {
+  if (docked < 0) return 0
+  return boat.gateAt ? boat.gateAt(clock) : 1
+}
+
+/**
+ * The deck area under a local point that a body may stand in now: a door's
+ * area (`DeckArea.gate`) only while the doors are open.
+ */
+export function walkAreaAt(areas: readonly DeckArea[], lx: number, lz: number, gateOpen: number, pad = 0): DeckArea | null {
+  let best: DeckArea | null = null
+  for (const a of areas) {
+    if (a.gate && gateOpen < GATE_PASSABLE) continue
+    if (lx >= a.x0 - pad && lx <= a.x1 + pad && lz >= a.z0 - pad && lz <= a.z1 + pad) {
+      if (!best || a.y > best.y) best = a
+    }
+  }
+  return best
+}
+
 const TAU = Math.PI * 2
 /** `b - a` wrapped into (-pi, pi]. */
 function turnBetween(a: number, b: number): number {
@@ -211,8 +235,11 @@ export function createRideNav(base: PlayerNav, clock: () => number, ride: RideSt
     },
 
     board(boat) {
-      boat.poseAt(clock(), other)
+      const now = clock()
+      boat.poseAt(now, other)
       if (other.docked < 0) return false
+      // Not through a shut gate: only once it has begun to open.
+      if (gateOpenAt(boat, now, other.docked) <= 0) return false
       ride.pending = 'board'
       ride.pendingBoat = boat
       ride.pendingStop = other.docked
@@ -221,8 +248,10 @@ export function createRideNav(base: PlayerNav, clock: () => number, ride: RideSt
 
     getOff() {
       if (!ride.boat) return false
-      ride.boat.poseAt(clock(), other)
+      const now = clock()
+      ride.boat.poseAt(now, other)
       if (other.docked < 0) return false
+      if (gateOpenAt(ride.boat, now, other.docked) <= 0) return false
       ride.pending = 'off'
       return true
     },
@@ -304,8 +333,10 @@ export function createRideNav(base: PlayerNav, clock: () => number, ride: RideSt
         dirToLocal(pose.yaw, dx, dz, d)
         const tx = ride.lx + d.x
         const tz = ride.lz + d.z
-        // Stepping ashore: out through the door on the pier side, at a stop.
-        if (pose.docked >= 0) {
+        const gate = gateOpenAt(boat, now, pose.docked)
+        // Stepping ashore: out through the door on the pier side, at a stop,
+        // once her gate there is open (shut, it blocks like the rail).
+        if (pose.docked >= 0 && gate >= GATE_PASSABLE) {
           const stop = boat.stops[pose.docked]
           if (tx * stop.side > boat.sheer - 0.05 && Math.abs(tz - stop.door[1]) < DOOR_HALF && d.x * stop.side > 0) {
             ashore(boat, pose.docked)
@@ -333,13 +364,13 @@ export function createRideNav(base: PlayerNav, clock: () => number, ride: RideSt
         let nx = ride.lx
         let nz = ride.lz
         let hit = false
-        if (areaAt(boat.areas, tx, tz)) {
+        if (walkAreaAt(boat.areas, tx, tz, gate)) {
           nx = tx
           nz = tz
-        } else if (areaAt(boat.areas, tx, ride.lz)) {
+        } else if (walkAreaAt(boat.areas, tx, ride.lz, gate)) {
           nx = tx
           hit = true
-        } else if (areaAt(boat.areas, ride.lx, tz)) {
+        } else if (walkAreaAt(boat.areas, ride.lx, tz, gate)) {
           nz = tz
           hit = true
         } else {
@@ -372,6 +403,8 @@ export function createRideNav(base: PlayerNav, clock: () => number, ride: RideSt
         for (const candidate of TRIP_BOATS) {
           candidate.poseAt(now, other)
           if (other.docked < 0) continue
+          // Only through an open gate.
+          if (gateOpenAt(candidate, now, other.docked) < GATE_PASSABLE) continue
           const stop = candidate.stops[other.docked]
           const sx = stop.stepOff[0]
           const sz = stop.stepOff[1]

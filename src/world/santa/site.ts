@@ -8,7 +8,7 @@
  * "E9 x -72.0 · z -132.2": "put this static decor in the area here, facing to
  * this view, visible". "This view" is the opening camera (`openingView.ts`).
  *
- * WHERE. The pin, nudged 5.2 m east-south-east to (-67, -134), still in E9 on
+ * WHERE (AT THE OLD SIZE; see MOVED WHEN IT GREW below). The pin, nudged 5.2 m east-south-east to (-67, -134), still in E9 on
  * Tree Side (land 1), on the grass between the rain tree's stall ring
  * (z ~ -125, x -82 and west) and the canal's south bank (z -145), across the
  * water from the Pappanji. On the pin itself Santa sat 29.6 m from the rain
@@ -25,6 +25,30 @@
  * runners and the reindeer's hooves stand straight on the grass at y 0, with a
  * few darker trampled tufts round them; only the sleigh and the reindeer are
  * solid.
+ *
+ * MOVED WHEN IT GREW (2026-12-25). At 2.7x the display's plan is about
+ * 32 x 28 m. On the old spot (-67, -134) that ran into the rain tree's crown
+ * (31 m round the trunk, rim 9 m up: Santa is now 21.7 m tall), the canal
+ * railing, the wish box and the Pappanji photo spot's camera line. The
+ * nearest place on the same Tree Side lawn where all of it is clear is 24 m
+ * east-south-east, at (-48, -119): every tall part beyond the crown's rim, the
+ * plan 1.3 m or more off every other solid and off the photo spot's line.
+ * `tests/unit/santaSleigh.test.ts` holds that.
+ *
+ * SHRUNK AND MOVED LEFT (2026-12-26). The owner, on a ground view with Santa
+ * in front and the blue Pappanji behind him: "reduce the red pappanji size
+ * because the blue pappanji is not visible", then "red pappanji move some
+ * left". At 2.7x Santa's hat (21.7 m) came up to the Pappanji's head (32.8 m,
+ * 59 m further back), and Santa's shoulders hid his chest. At 2.0x Santa's hat
+ * is 16.1 m, under half the Pappanji (`SANTA_PAPPANJI_RATIO`), and the display
+ * moved 1.6 m to the viewer's left (model -x) to (-49.4, -118.3). Left here is
+ * straight toward the rain tree, and the sleigh's left side then meets the
+ * crown's light curtains, which hang from the lit rim (32-33 m out on this
+ * bearing, not the nominal 31) almost to the ground. 1.6 m keeps the sleigh's
+ * plan 0.7 m clear of that rim; the shrink takes its left edge in another
+ * 2.1 m. Together Santa's right shoulder sits about 3.3 m further left than
+ * before, so from the approach his head is left of the Pappanji's chest and
+ * the Pappanji stands in the gap between Santa and the reindeer.
  *
  * WHICH WAY. The model is built facing +z (Santa's front) and turned by
  * `bearingToOpeningCamera`, so Santa looks straight down the opening shot.
@@ -45,8 +69,9 @@ type Vec2 = readonly [number, number]
 
 /** The owner's pin was (-72, -132.2); see WHERE above for the nudge. */
 export const SANTA_PIN: Vec2 = [-72, -132.2]
-const X = -67
-const Z = -134
+/** 1.6 m left of the 2.7x spot (-48, -119) as seen from the front; see SHRUNK AND MOVED LEFT. */
+const X = -49.4
+const Z = -118.3
 
 export const SANTA_DISPLAY = {
   id: 'santaSleigh',
@@ -56,7 +81,7 @@ export const SANTA_DISPLAY = {
   /** Rotation about +y of a model built facing +z (`stage/site.ts` convention). */
   yaw: bearingToOpeningCamera(X, Z),
   /** Map cell (see `map/grid.ts`). */
-  cell: 'E9',
+  cell: 'F10',
 } as const
 
 export const SANTA_LABEL = 'Santa & sleigh'
@@ -65,37 +90,60 @@ export const SANTA_LABEL = 'Santa & sleigh'
 // Model-frame layout. `geometry.ts` builds to these; the solids are read off
 // them, so the two cannot disagree.
 
-/** The sleigh's plan box, runners and curls included: centre and half sizes. */
-export const SLEIGH_BOX = { x: 0, z: -0.25, hx: 2.75, hz: 3.75 } as const
+/**
+ * GROWN 2026-12-25 (the owner: "double its height, and more, very much more").
+ * `geometry.ts` draws the display at its old size, Santa's hat about 8 m (the
+ * DESIGN UNIT), and scales the whole by this. Everything below is in real
+ * metres, already scaled.
+ *
+ * SHRUNK 2026-12-26 from 2.7 (hat 21.7 m) to 2.0 (hat 16.1 m): the owner,
+ * "reduce the red pappanji size because the blue pappanji is not visible".
+ * Still twice the old 8 m display. Must keep `SANTA_HEIGHT` at or under
+ * `SANTA_PAPPANJI_RATIO` of the Pappanji's height (the tests hold that).
+ */
+export const SANTA_SCALE = 2.0
 
-/** Santa's seat line (the front of his torso is at about z = 0.2). */
-export const SANTA_Z = -1.0
+/**
+ * The most Santa's hat may be, as a share of the Pappanji's full height
+ * (`EFFIGY_HEIGHT`, 32.8 m), so the Pappanji reads as the taller figure.
+ */
+export const SANTA_PAPPANJI_RATIO = 0.55
 
-/** Height of the top of Santa's hat, metres, as built. */
-export const SANTA_HEIGHT = 8.0
+/** The old display's height, for the record (and the tests): Santa's hat, metres. */
+export const OLD_SANTA_HEIGHT = 8.0
 
-/** The reindeer: where its body centre stands, and its own yaw in the model frame. */
+const S = SANTA_SCALE
+
+/** The sleigh's plan box, runners, scrolls and bulbs included: centre and half sizes. */
+export const SLEIGH_BOX = { x: 0, z: 0.07 * S, hx: 3.0 * S, hz: 3.72 * S } as const
+
+/** Santa's seat line (the front of his belly is about 1.8 design units ahead). */
+export const SANTA_Z = -1.0 * S
+
+/** Height of the top of Santa's hat (its pompom's bend), metres, as built. */
+export const SANTA_HEIGHT = 8.03 * S
+
+/**
+ * The reindeer pair, Rudolph leading on the near side: the pair's centre and
+ * its yaw in the model frame, and the plan box round both deer's legs and
+ * barrels in the pair's own frame (heads, antlers and reins are overhead).
+ */
 export const REINDEER = {
-  x: 5.4,
-  z: 2.2,
-  /** Facing (sin, cos) = front-right: side-on to the camera, head toward it. */
+  x: 5.3 * S,
+  z: 2.4 * S,
+  /** Facing (sin, cos) = front-right: side-on to the camera, heads toward it. */
   yaw: Math.PI / 4,
-  /** Leg stance in its own frame: half spacing across, half spacing along. */
-  legHalfX: 0.45,
-  legHalfZ: 1.25,
-  /** Plan box round the four legs and the barrel above them. */
-  hx: 0.75,
-  hz: 1.75,
+  box: { u: 0, v: -0.08 * S, hu: 1.85 * S, hv: 1.98 * S },
 } as const
 
 /** Antler tips, metres above ground, as built. */
-export const REINDEER_HEIGHT = 6.0
+export const REINDEER_HEIGHT = 6.5 * S
 
 /**
  * The whole display's plan in the model frame -- sleigh, reindeer, antlers and
  * the grass tufts round them -- for keep-outs and tests.
  */
-export const SANTA_FOOTPRINT = { minX: -3.4, maxX: 8.8, minZ: -4.5, maxZ: 6.2 } as const
+export const SANTA_FOOTPRINT = { minX: -3.45 * S, maxX: 8.4 * S, minZ: -3.95 * S, maxZ: 6.25 * S } as const
 
 /* --------------------------------------------------------------- frames --- */
 
@@ -140,6 +188,12 @@ function box(tag: Solid['tag'], x: number, z: number, hx: number, hz: number, tu
 export function santaDisplaySolids(): Solid[] {
   return [
     box('effigy', SLEIGH_BOX.x, SLEIGH_BOX.z, SLEIGH_BOX.hx, SLEIGH_BOX.hz),
-    box('effigy', REINDEER.x, REINDEER.z, REINDEER.hx, REINDEER.hz, REINDEER.yaw),
+    (() => {
+      // The pair's box centre, from its own frame into the model frame.
+      const c = Math.cos(REINDEER.yaw)
+      const s = Math.sin(REINDEER.yaw)
+      const b = REINDEER.box
+      return box('effigy', REINDEER.x + b.u * c + b.v * s, REINDEER.z - b.u * s + b.v * c, b.hu, b.hv, REINDEER.yaw)
+    })(),
   ]
 }

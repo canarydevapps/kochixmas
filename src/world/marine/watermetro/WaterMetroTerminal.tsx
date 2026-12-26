@@ -68,6 +68,7 @@ import {
   toWaterMetroFrame,
 } from './waterMetroSite'
 import FerryFleet, { type FerryFleetPart } from './FerryFleet'
+import { MALAYALAM_FONT_STACK } from '../../../lib/malayalamText'
 
 export type WaterMetroTerminalProps = {
   /** 0 day, 1 night. */
@@ -146,17 +147,13 @@ function signTexture(): Texture | null {
   ctx.font = '700 18px "Segoe UI", "Noto Sans", sans-serif'
   ctx.fillText('WATER METRO', 98, 126)
 
-  ctx.textAlign = 'left'
-  ctx.font = '700 46px "Noto Sans Malayalam", "Manjari", "Nirmala UI", "Segoe UI", sans-serif'
-  ctx.fillText(WM_SIGN.malayalam, 196, 54, 470)
-  ctx.font = '700 50px "Segoe UI", "Noto Sans", sans-serif'
-  ctx.fillText(WM_SIGN.english, 196, 114, 520)
-
-  ctx.textAlign = 'right'
-  ctx.font = '700 34px "Noto Sans Malayalam", "Manjari", "Nirmala UI", "Segoe UI", sans-serif'
-  ctx.fillText(WM_SIGN.stationMalayalam, 1000, 54, 270)
-  ctx.font = '600 32px "Segoe UI", "Noto Sans", sans-serif'
-  ctx.fillText(WM_SIGN.station.toUpperCase(), 1000, 112, 270)
+  // The service's name, centred in the board right of the mark (no station
+  // name: the owner asked for it off).
+  ctx.textAlign = 'center'
+  ctx.font = `700 48px ${MALAYALAM_FONT_STACK}`
+  ctx.fillText(WM_SIGN.malayalam, 600, 54, 780)
+  ctx.font = '700 54px "Segoe UI", "Noto Sans", sans-serif'
+  ctx.fillText(WM_SIGN.english, 600, 114, 780)
 
   const texture = new CanvasTexture(canvas)
   texture.colorSpace = SRGBColorSpace

@@ -8,8 +8,8 @@
  * by hand, and big for now so it can be pulled in later.
  *
  * THE TWO LANDS are the two banks of the canal, which cuts the ground right
- * across from west to east (`composition.CHANNEL` runs x = -300..210, wider
- * than the land itself):
+ * across from the east to just past the fence's west run
+ * (`composition.CHANNEL`, from `CANAL_WEST_END`):
  *
  *   treeSide   down-frame (south) of the canal: the rain tree, the stalls, the
  *              park and maidan, the palm promenade and the jetty. Spawn is

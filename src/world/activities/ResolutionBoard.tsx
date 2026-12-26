@@ -26,6 +26,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { BOARD_ENTRIES, boardKey, layoutBoard, type BoardCard } from './boardLayout'
 import { RESOLUTION_BOARD as BOARD } from './sites'
 import { activityState } from './store'
+import { MALAYALAM_FONTS } from '../../lib/malayalamText'
 
 /** Canvas: the text face on top, a wood strip under it. Same aspect as the
  *  panel (3.6 x 2.7 m) so the type is not stretched. */
@@ -36,7 +37,7 @@ const CH = FACE_H + WOOD_H
 /** v of the line between the face and the wood (texture v runs bottom-up). */
 const V_SPLIT = WOOD_H / CH
 
-const FONT = `system-ui, 'Segoe UI', 'Nirmala UI', 'Noto Sans Malayalam', Roboto, sans-serif`
+const FONT = `system-ui, 'Segoe UI', ${MALAYALAM_FONTS}, Roboto, sans-serif`
 const TEXT_PX = 40
 const NAME_PX = 30
 const LINE_H = 46

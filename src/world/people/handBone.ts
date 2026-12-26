@@ -157,6 +157,8 @@ export type PlacedBody = {
   rowA: number
   rowB: number
   blend: number
+  /** Forward lean about the feet, radians (PeopleCrowd's `lean`): a swimmer laid flat, a sprint. */
+  lean?: number
   /** `performance.now()` when it was placed, ms. */
   at: number
 }
@@ -190,10 +192,11 @@ export function noteBody(
   rowA: number,
   rowB: number,
   blend: number,
+  lean = 0,
 ): void {
   let body = bodies.get(key)
   if (body === undefined) {
-    body = { avatar, frame, x, y, z, yaw, scale, rowA, rowB, blend, at: 0 }
+    body = { avatar, frame, x, y, z, yaw, scale, rowA, rowB, blend, lean, at: 0 }
     bodies.set(key, body)
   }
   body.avatar = avatar
@@ -206,6 +209,7 @@ export function noteBody(
   body.rowA = rowA
   body.rowB = rowB
   body.blend = blend
+  body.lean = lean
   body.at = now()
   if (listener !== null) listener(key, body)
   if (extraListeners.size > 0) for (const extra of extraListeners) extra(key, body)
@@ -388,16 +392,24 @@ export function rightHandFrame(body: PlacedBody, out: HandFrame): boolean {
   const s = body.scale * CM
   const cos = Math.cos(body.yaw)
   const sin = Math.sin(body.yaw)
-  // Model -> instance: rotate about +y by yaw (PeopleCrowd's matrix), scale.
+  // Model -> instance: lean about local x, then rotate about +y by yaw
+  // (PeopleCrowd's matrix), scale. Without the lean, a thing in a swimmer's
+  // hand hung in the air where the hand of a standing body would be.
+  const lean = body.lean ?? 0
+  const cl = Math.cos(lean)
+  const sl = Math.sin(lean)
   const mx = palm[0]
-  const my = palm[1]
-  const mz = palm[2]
+  const my = cl * palm[1] - sl * palm[2]
+  const mz = sl * palm[1] + cl * palm[2]
+  const px = palm[3]
+  const py = cl * palm[4] - sl * palm[5]
+  const pz = sl * palm[4] + cl * palm[5]
   const ix = (cos * mx + sin * mz) * s + body.x
   const iy = my * s + body.y
   const iz = (-sin * mx + cos * mz) * s + body.z
-  const nx = cos * palm[3] + sin * palm[5]
-  const ny = palm[4]
-  const nz = -sin * palm[3] + cos * palm[5]
+  const nx = cos * px + sin * pz
+  const ny = py
+  const nz = -sin * px + cos * pz
 
   // Instance -> world: the crowd group's world matrix (column-major).
   const e = body.frame.matrixWorld.elements

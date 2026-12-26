@@ -685,14 +685,15 @@ describe('the pier moved to the bridge end of the promenade', () => {
     const nearest = Math.min(
       ...corners.filter((c) => c[1] > BRIDGE_FOOT_Z).map((c) => c[1] - BRIDGE_FOOT_Z),
     )
-    expect(nearest).toBeCloseTo(10, 6)
+    // 9.95 and not 10.00: the bridge's deck came out 0.1 m longer when its steps
+    // were rebuilt, so its foot is 5 cm nearer. The jetty itself has not moved.
+    expect(nearest).toBeCloseTo(9.95, 2)
     // The brief asked for 10-15 m from the bridge foot. Read as the gap to the
-    // nearest part of the structure it is 10.00 m; read as the deck axis it is
-    // 16.00 m. Both are pinned so a later nudge cannot quietly leave the band.
-    expect(JETTY_AXIS.rootZ - BRIDGE_FOOT_Z).toBeCloseTo(16, 6)
-    // Floating-point slack only: these two bracket the brief's band, they do
-    // not widen it.
-    expect(nearest).toBeGreaterThan(10 - 1e-6)
+    // nearest part of the structure it is 9.95 m; read as the deck axis it is
+    // 15.95 m. Both are pinned so a later nudge cannot quietly leave the band.
+    expect(JETTY_AXIS.rootZ - BRIDGE_FOOT_Z).toBeCloseTo(15.95, 2)
+    // The brief's band, with those 5 cm and nothing more.
+    expect(nearest).toBeGreaterThan(9.94)
     expect(nearest).toBeLessThan(15 + 1e-6)
 
     // TOUCHES NOTHING. The south-east apron -- the small lit plaza at the foot,
@@ -873,7 +874,15 @@ describe('the promenade the gate was cut into', () => {
      */
     expect(gapped.lampPosts.length).toBe(ungapped.lampPosts.length)
     expect(gapped.palmTrunks.length).toBe(ungapped.palmTrunks.length)
-    expect(gapped.benches.length).toBe(ungapped.benches.length)
+    // Benches are the one exception (owner, 2026-12-25): the promenade bench
+    // that stood square in front of the gate, in the walk onto the pier, is
+    // left out. Exactly that one, and no bench stands in the gateway now.
+    expect(ungapped.benches.length - gapped.benches.length).toBe(1)
+    for (const bench of gapped.benches) {
+      const [x, , z] = bench.position
+      // 2.5 m water-ward of the bench (the promenade's water is due east here).
+      expect(inJettyFootprint(x + 2.5, z, 1), `bench in the gateway at (${x.toFixed(1)}, ${z.toFixed(1)})`).toBe(false)
+    }
     expect(gapped.banners.length).toBe(ungapped.banners.length)
     expect(gapped.lampPosts.length).toBeGreaterThan(10)
     expect(gapped.palmTrunks.length).toBeGreaterThan(10)

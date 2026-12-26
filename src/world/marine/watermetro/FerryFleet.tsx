@@ -33,14 +33,16 @@ import {
   Euler,
   InstancedMesh,
   Matrix4,
+  MeshStandardMaterial,
   Quaternion,
   Vector3,
   type BufferGeometry,
   type Material,
 } from 'three'
-import { serverNow } from '../../../net/serverClock'
+import { tickTripClock, tripClock } from '../trips/frameClock'
 import { surfaceHeightAt, waterDatum } from '../water/datum'
-import { FERRY_COUNT, ferryFleetAt, makeFerryStates, type FerryState } from './ferryTimetable'
+import { FERRY_COUNT, ferryFleetAt, ferryGateAt, makeFerryStates, type FerryState } from './ferryTimetable'
+import { ferryDoorLeaf, FERRY_DOOR_LEAVES, FERRY_DOOR_SLIDE } from './ferryModel'
 import { WM_WATER_Y } from './waterMetroSite'
 import { FERRY_TRIM } from './ferryLive'
 
@@ -71,16 +73,33 @@ const matrix = new Matrix4()
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
 
-/** Timetable clock: the room server's, in seconds. */
-const timetableNow = () => serverNow() / 1000
+/**
+ * Timetable clock: the room server's, in seconds, LATCHED once a frame
+ * (`trips/frameClock`), so the hull drawn here and a rider carried on her
+ * deck by the controller are at the same boat time.
+ */
+const timetableNow = () => tripClock()
+
+/** Under way her heave follows the swell through this low-pass (s^-1): at 10 m/s the raw sample changes faster than a hull could. */
+const HEAVE_FOLLOW = 2.5
+const heaveNow = new Float64Array(8)
+
+/** The doors: one leaf instanced four times a boat, slid by an instance matrix. */
+const leafOffset = new Matrix4()
+const leafMatrix = new Matrix4()
+/** How far a leaf first steps outboard, clear of the cabin wall, before it slides along it. */
+const LEAF_OUT = 0.07
 
 function pose(
   states: FerryState[],
   meshes: InstancedMesh[],
   swellTime: number,
   waterHeightAt: FerryFleetProps['waterHeightAt'],
+  doors: InstancedMesh | null = null,
+  dt = 0,
 ) {
-  ferryFleetAt(timetableNow(), states)
+  const now = timetableNow()
+  ferryFleetAt(now, states)
   for (let i = 0; i < FERRY_COUNT; i += 1) {
     const f = states[i]
     const phase = i * 1.73
@@ -97,6 +116,13 @@ function pose(
       const h = d.level === 0 ? 0 : surfaceHeightAt(f.x, f.z, swellTime) - d.level
       heave = f.moored ? clamp(h * 0.7, -0.25, 0.25) : clamp(h, -0.6, 0.6)
     }
+    // Eased, not sampled: the rider's feet and the chase lens ride this same
+    // number (`FERRY_TRIM`), so a raw sample's frame-to-frame jumps at speed
+    // were a jitter of the whole view.
+    if (dt > 0 && i < heaveNow.length) {
+      heaveNow[i] += (heave - heaveNow[i]) * Math.min(1, dt * HEAVE_FOLLOW)
+      heave = heaveNow[i]
+    } else if (i < heaveNow.length) heaveNow[i] = heave
     // A slight heel out of each turn and a bow-up trim with speed.
     const roll = 0.012 * Math.sin(swellTime * 0.7 + 1.3 + phase) + clamp(-0.02 * f.lateral, -0.05, 0.05)
     const pitch = 0.006 * Math.sin(swellTime * 0.55 + phase) - 0.004 * f.speed
@@ -111,7 +137,20 @@ function pose(
     quaternion.setFromEuler(euler)
     matrix.compose(position, quaternion, scale)
     for (const mesh of meshes) mesh.setMatrixAt(i, matrix)
+    if (doors) {
+      // Her sliding doors, open at a berth by the timetable (both sides: the
+      // pier side and the far side alike, as the real boat's do).
+      const open = ferryGateAt(i, now)
+      const outK = Math.min(1, open * 3)
+      const alongK = Math.max(0, (open - 0.3) / 0.7)
+      FERRY_DOOR_LEAVES.forEach(([x, y, z, dir, side], k) => {
+        leafOffset.makeTranslation(x + side * LEAF_OUT * outK, y, z + dir * FERRY_DOOR_SLIDE * alongK)
+        leafMatrix.multiplyMatrices(matrix, leafOffset)
+        doors.setMatrixAt(i * FERRY_DOOR_LEAVES.length + k, leafMatrix)
+      })
+    }
   }
+  if (doors) doors.instanceMatrix.needsUpdate = true
   for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true
 }
 
@@ -133,12 +172,30 @@ export default function FerryFleet({ parts, waterHeightAt }: FerryFleetProps) {
     [parts],
   )
 
+  // The sliding door leaves: one extra draw call for every leaf of every boat.
+  const doors = useMemo(() => {
+    const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.35 })
+    const mesh = new InstancedMesh(ferryDoorLeaf(), material, FERRY_COUNT * FERRY_DOOR_LEAVES.length)
+    mesh.instanceMatrix.setUsage(DynamicDrawUsage)
+    mesh.frustumCulled = false
+    mesh.name = 'water-metro-doors'
+    return mesh
+  }, [])
+
   // Placed before the first paint, so a static render (the aerial map) is right too.
   useLayoutEffect(() => {
-    pose(states, meshes, 0, waterHeightAt)
-  }, [states, meshes, waterHeightAt])
+    pose(states, meshes, 0, waterHeightAt, doors)
+  }, [states, meshes, waterHeightAt, doors])
 
   useEffect(() => () => meshes.forEach((m) => m.dispose()), [meshes])
+  useEffect(
+    () => () => {
+      doors.geometry.dispose()
+      ;(doors.material as MeshStandardMaterial).dispose()
+      doors.dispose()
+    },
+    [doors],
+  )
 
   // Near-only detail: a draw range on the parts that declare one, flipped with
   // a little hysteresis so a camera on the boundary does not flicker it.
@@ -152,8 +209,12 @@ export default function FerryFleet({ parts, waterHeightAt }: FerryFleetProps) {
   }
   useEffect(() => () => setDetail(true), [parts, meshes]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useFrame((state) => {
-    pose(states, meshes, state.clock.elapsedTime, waterHeightAt)
+  // Priority -1: the frame's boat time is latched first (idempotent with the
+  // trips' own tick), and her trim is published BEFORE the controller (0)
+  // stands a rider on her deck by it -- not a frame late.
+  useFrame((state, delta) => {
+    tickTripClock(state.clock.elapsedTime, delta)
+    pose(states, meshes, state.clock.elapsedTime, waterHeightAt, doors, Math.min(delta, 0.1))
     const cam = state.camera.position
     let nearest = Infinity
     for (let i = 0; i < FERRY_COUNT; i += 1) {
@@ -162,13 +223,14 @@ export default function FerryFleet({ parts, waterHeightAt }: FerryFleetProps) {
     }
     if (detailed.current && nearest > DETAIL_FAR) setDetail(false)
     else if (!detailed.current && nearest < DETAIL_NEAR) setDetail(true)
-  })
+  }, -1)
 
   return (
     <group name="water-metro-fleet">
       {meshes.map((mesh, i) => (
         <primitive key={i} object={mesh} />
       ))}
+      <primitive object={doors} />
     </group>
   )
 }

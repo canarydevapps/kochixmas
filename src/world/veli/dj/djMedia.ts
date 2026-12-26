@@ -1,37 +1,58 @@
 import { LinearFilter, LinearMipmapLinearFilter, Texture, VideoTexture } from 'three'
-import { imageIndexAt, parsePlaylist, PLAYLIST_FILE, PLAYLIST_FOLDER, type DjTrack } from './djPlaylist'
+import { serverNow } from '../../../net/serverClock'
+import {
+  imageIndexAt,
+  parsePlaylist,
+  playlistPositionAt,
+  PLAYLIST_FILE,
+  PLAYLIST_FOLDER,
+  type DjTrack,
+  type PlaylistPosition,
+} from './djPlaylist'
 
 /**
  * The stage's media, shared by the screen (DjSetup, inside the Canvas) and the
  * PA (audio/djMusic, outside it). One module-level store, polled by version
  * number, so neither side subscribes to the other.
  *
- * Who moves the playlist on: the song itself when sound is on and the visitor
- * is in earshot (`ended`); otherwise a timer, so the wall still changes when
- * the world is muted.
+ * WHO DECIDES WHAT PLAYS: the WORLD clock. Once every song's length is known
+ * (a metadata-only probe of each file), `playlistPositionAt(durations,
+ * serverNow())` names the song and the second for everybody at once, muted or
+ * not, near the stage or not. Nobody's playback moves the list on, so two
+ * people standing at the barrier hear the same bar.
+ *
+ * A file that will not load (missing, wrong type, will not decode) has no
+ * length and is skipped. If none loads, `currentTrack()` is null and the
+ * stage plays its original synthesised set.
  */
 
-/** Seconds a track's pictures stay up when no audio is driving the playlist. */
-const SILENT_TRACK_SECONDS = 90
+/** A file's length in seconds, or null if it cannot be loaded. */
+export type DurationProbe = (url: string) => Promise<number | null>
+
+/** Files probed at once, so a long list does not flood the connection. */
+const PROBE_CONCURRENCY = 4
+/** Give up on one file's metadata after this long. */
+const PROBE_TIMEOUT_MS = 30_000
 
 type Store = {
   tracks: DjTrack[]
+  /** Seconds per track; null = will not load; undefined = still probing. */
+  durations: (number | null | undefined)[]
+  ready: boolean
   index: number
+  slot: number
   version: number
   requested: boolean
-  audioDriving: boolean
-  startedAt: number
-  failed: Set<string>
 }
 
 const store: Store = {
   tracks: [],
-  index: 0,
+  durations: [],
+  ready: false,
+  index: -1,
+  slot: -1,
   version: 0,
   requested: false,
-  audioDriving: false,
-  startedAt: -1,
-  failed: new Set(),
 }
 
 function baseUrl(): string {
@@ -40,20 +61,82 @@ function baseUrl(): string {
   return (base.endsWith('/') ? base : `${base}/`) + PLAYLIST_FOLDER
 }
 
-/** Fetch the manifest once, lazily. A missing or broken file is an empty list. */
-export function requestPlaylist(): void {
-  if (store.requested || typeof fetch !== 'function') return
+/** The browser's probe: load only the file's header and read its duration. */
+export const audioDurationProbe: DurationProbe = (url) =>
+  new Promise((resolve) => {
+    if (typeof Audio === 'undefined') {
+      resolve(null)
+      return
+    }
+    const el = new Audio()
+    el.preload = 'metadata'
+    let done = false
+    const finish = (value: number | null): void => {
+      if (done) return
+      done = true
+      window.clearTimeout(timer)
+      el.onloadedmetadata = null
+      el.onerror = null
+      el.removeAttribute('src')
+      el.load()
+      resolve(value)
+    }
+    const timer = window.setTimeout(() => finish(null), PROBE_TIMEOUT_MS)
+    el.onloadedmetadata = () => finish(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null)
+    el.onerror = () => finish(null)
+    el.src = url
+  })
+
+async function probeAll(tracks: readonly DjTrack[], probe: DurationProbe): Promise<(number | null)[]> {
+  const out: (number | null)[] = tracks.map(() => null)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < tracks.length) {
+      const i = next++
+      const track = tracks[i]
+      if (!track) continue
+      try {
+        const d = await probe(track.audio)
+        out[i] = typeof d === 'number' && Number.isFinite(d) && d > 0 ? d : null
+      } catch {
+        out[i] = null
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, tracks.length) }, worker))
+  return out
+}
+
+export type PlaylistRequest = {
+  /** Folder URL holding playlist.json; defaults to the app's media/dj/. */
+  readonly base?: string
+  /** How a file's length is read; defaults to an <audio> metadata load. */
+  readonly probe?: DurationProbe
+}
+
+/**
+ * Fetch the manifest once, lazily, then measure every song. A missing or
+ * broken manifest is an empty list (the original set). Resolves when done.
+ */
+export function requestPlaylist(options: PlaylistRequest = {}): Promise<void> {
+  if (store.requested || typeof fetch !== 'function') return Promise.resolve()
   store.requested = true
-  const base = baseUrl()
-  void fetch(base + PLAYLIST_FILE, { cache: 'no-cache' })
+  const base = options.base ?? baseUrl()
+  const probe = options.probe ?? audioDurationProbe
+  return fetch(base + PLAYLIST_FILE, { cache: 'no-cache' })
     .then((res) => (res.ok ? res.json() : null))
     .catch(() => null)
-    .then((json: unknown) => {
+    .then(async (json: unknown) => {
       const tracks = parsePlaylist(json, base)
       if (tracks.length === 0) return
       store.tracks = tracks
-      store.index = 0
-      store.startedAt = -1
+      store.durations = tracks.map(() => undefined)
+      const durations = await probeAll(tracks, probe)
+      // Keep anything marked failed while we were probing.
+      store.durations = durations.map((d, i) => (store.durations[i] === null ? null : d))
+      store.ready = true
+      store.index = -1
+      store.slot = -1
       store.version++
     })
 }
@@ -63,44 +146,65 @@ export function mediaVersion(): number {
   return store.version
 }
 
-/** The track that is up now, or null: null means the original fallback show. */
-export function currentTrack(): DjTrack | null {
-  if (store.tracks.length === 0 || store.failed.size >= store.tracks.length) return null
-  return store.tracks[store.index % store.tracks.length] ?? null
+/**
+ * Where the shared playlist is now: the track, the second into its file and
+ * the turn. Null means the original fallback set (no list, still measuring,
+ * or nothing in it will load). Also bumps `mediaVersion` on a new track.
+ */
+export function currentPlayback(nowMs: number = serverNow()): (PlaylistPosition & { track: DjTrack }) | null {
+  if (!store.ready || store.tracks.length === 0) return null
+  const pos = playlistPositionAt(store.durations, nowMs)
+  const track = pos ? store.tracks[pos.index] : undefined
+  if (!pos || !track) {
+    if (store.index !== -1) {
+      store.index = -1
+      store.slot = -1
+      store.version++
+    }
+    return null
+  }
+  if (pos.index !== store.index) {
+    store.index = pos.index
+    store.version++
+  }
+  store.slot = pos.slot
+  return { ...pos, track }
 }
 
-/** Next playable track. */
-export function advanceTrack(): void {
-  const n = store.tracks.length
-  if (n === 0) return
-  for (let i = 1; i <= n; i++) {
-    const next = (store.index + i) % n
-    const t = store.tracks[next]
-    if (t && !store.failed.has(t.audio)) {
-      store.index = next
-      break
-    }
-  }
-  store.startedAt = -1
+/** The track that is up now, or null: null means the original fallback show. */
+export function currentTrack(nowMs: number = serverNow()): DjTrack | null {
+  return currentPlayback(nowMs)?.track ?? null
+}
+
+/**
+ * A file that would not load or decode while playing: drop it from this
+ * visitor's schedule. (Every visitor's own probe drops it the same way.)
+ */
+export function markTrackFailed(track: DjTrack): void {
+  const i = store.tracks.indexOf(track)
+  if (i < 0 || store.durations[i] === null) return
+  store.durations[i] = null
   store.version++
 }
 
-/** A file that will not load or decode: skip it for the rest of the visit. */
-export function markTrackFailed(track: DjTrack): void {
-  store.failed.add(track.audio)
-  advanceTrack()
+/**
+ * The screen's frame hook: keeps `mediaVersion` moving with the world clock
+ * when no audio is running (muted, out of earshot). The argument is ignored;
+ * the schedule is on serverNow().
+ */
+export function tickPlaylist(_nowSeconds?: number): void {
+  currentPlayback()
 }
 
-/** Set by the PA while a song is actually playing; stops the silent timer. */
-export function setAudioDriving(on: boolean): void {
-  store.audioDriving = on
-}
-
-/** The silent rotation. Called from the screen's frame loop with seconds. */
-export function tickPlaylist(nowSeconds: number): void {
-  if (store.audioDriving || store.tracks.length < 2) return
-  if (store.startedAt < 0) store.startedAt = nowSeconds
-  if (nowSeconds - store.startedAt > SILENT_TRACK_SECONDS) advanceTrack()
+/** Tests only: forget the manifest so another can be loaded. */
+export function resetPlaylistForTests(): void {
+  store.tracks = []
+  store.durations = []
+  store.ready = false
+  store.index = -1
+  store.slot = -1
+  store.version++
+  store.requested = false
 }
 
 /* ------------------------------------------------------ wall textures --- */
@@ -115,6 +219,11 @@ export type MediaPicture = {
   update(active: boolean, beats: number): Texture | null
   /** Width / height of what `update` returned. */
   readonly aspect: number
+  /**
+   * True when the track HAS pictures but none of them will load (a missing
+   * cover or video): the screen then shows a generated title card instead.
+   */
+  readonly broken: boolean
   dispose(): void
 }
 
@@ -124,11 +233,14 @@ export function createMediaPicture(): MediaPicture {
   let video: HTMLVideoElement | null = null
   let videoTexture: VideoTexture | null = null
   const images = new Map<string, Texture>()
+  /** Files of this track that failed to load: never retried for this track. */
+  const failed = new Set<string>()
   let aspect = 16 / 9
   let wasActive = false
 
   const release = (): void => {
     if (video) {
+      video.onerror = null
       video.pause()
       video.removeAttribute('src')
       video.load()
@@ -154,6 +266,9 @@ export function createMediaPicture(): MediaPicture {
       t.image = img
       t.needsUpdate = true
     }
+    img.onerror = () => {
+      failed.add(url)
+    }
     img.src = url
     images.set(url, t)
     tex = t
@@ -164,12 +279,19 @@ export function createMediaPicture(): MediaPicture {
     get aspect() {
       return aspect
     },
+    get broken() {
+      if (!track) return false
+      if (track.video) return failed.has(track.video) && track.images.every((u) => failed.has(u))
+      return track.images.length > 0 && track.images.every((u) => failed.has(u))
+    },
     update(active, beats) {
       if (typeof document === 'undefined') return null
       if (mediaVersion() !== version) {
-        version = mediaVersion()
+        // Read the track FIRST: reading it can itself bump the version.
         track = currentTrack()
+        version = mediaVersion()
         release()
+        failed.clear()
       }
       if (!active) {
         if (wasActive) release()
@@ -179,7 +301,7 @@ export function createMediaPicture(): MediaPicture {
       wasActive = true
       if (!track) return null
 
-      if (track.video) {
+      if (track.video && !failed.has(track.video)) {
         if (!video) {
           const v = document.createElement('video')
           v.muted = true
@@ -188,7 +310,10 @@ export function createMediaPicture(): MediaPicture {
           v.preload = 'auto'
           v.crossOrigin = 'anonymous'
           v.src = track.video
+          const src = track.video
           v.onerror = () => {
+            // Missing or unplayable: fall back to the stills (or the card).
+            failed.add(src)
             release()
           }
           void v.play().catch(() => {})
@@ -202,13 +327,15 @@ export function createMediaPicture(): MediaPicture {
         return video.readyState >= 2 ? videoTexture : null
       }
 
-      const i = imageIndexAt(track, beats)
+      // Stills that loaded (or have not failed yet): a missing one is skipped.
+      const stills = failed.size === 0 ? track.images : track.images.filter((u) => !failed.has(u))
+      const i = imageIndexAt(stills === track.images ? track : { ...track, images: stills }, beats)
       if (i < 0) return null
-      const url = track.images[i]
+      const url = stills[i]
       if (!url) return null
       const tex = imageTexture(url)
       // Warm the next still a beat early so the cut is clean.
-      const next = track.images[(i + 1) % track.images.length]
+      const next = stills[(i + 1) % stills.length]
       if (next && next !== url && beats % 32 > 28) imageTexture(next)
       const img = tex.image as HTMLImageElement | undefined
       if (!img || !img.naturalWidth) return null

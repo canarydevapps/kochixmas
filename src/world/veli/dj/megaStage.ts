@@ -322,8 +322,10 @@ export function addMegaStage(painter: Painter): void {
   void addSideScreenTowers
   addSteps(painter)
   addRoof(painter)
-  addPaTower(painter, -1)
-  addPaTower(painter, 1)
+  // GIANT SPEAKERS (2026-12-25): the 18 m PA towers in front of the wall's
+  // edges are retired; `speakerTowers.ts` stands a 25 m tower outboard of
+  // each roof leg instead (kept for reference).
+  void addPaTower
   addSubs(painter)
   addBarrier(painter)
 }

@@ -1,4 +1,5 @@
 import { CanvasTexture, LinearFilter, LinearMipmapLinearFilter, type Texture } from 'three'
+import { fillTextWhole, fitFontWhole, strokeTextWhole } from '../../../lib/malayalamText'
 
 /**
  * ORIGINAL "NOW PLAYING" ARTWORK for the big LED wall, drawn procedurally on
@@ -46,8 +47,6 @@ export type ArtCard = {
 /** Canvas size: the wall's picture area (aspect 2.22). */
 export const ART_W = 2048
 export const ART_H = 922
-
-const FONT = '"Noto Sans Malayalam", "Manjari", "Nirmala UI", "Kartika", "Malayalam Sangam MN", "Segoe UI", sans-serif'
 
 /** Deterministic 0..1 from an integer. */
 function rand(seed: number): () => number {
@@ -317,16 +316,16 @@ function drawBoat(c: Ctx, cx: number, cy: number, s: number, t: ArtTheme): void 
 
 /* -------------------------------------------------------------- card --- */
 
+/**
+ * Text on the card. Malayalam must reach the font's shaper as ONE run, so each
+ * string is measured and drawn whole (src/lib/malayalamText.ts), never split.
+ */
 function fit(c: Ctx, text: string, weight: number, size: number, maxWidth: number): number {
-  let px = size
-  c.font = `${weight} ${px}px ${FONT}`
-  const w = c.measureText(text).width
-  if (w > maxWidth) {
-    px = Math.max(24, Math.floor((px * maxWidth) / w))
-    c.font = `${weight} ${px}px ${FONT}`
-  }
-  return px
+  return fitFontWhole(c, text, weight, size, maxWidth, 24)
 }
+
+/** The card's kicker line. */
+export const NOW_PLAYING = 'NOW PLAYING  ·  ഇപ്പോൾ'
 
 /** Paint one card. Pure canvas work, no three.js; safe to call in a test with a canvas. */
 export function paintCard(c: Ctx, card: ArtCard, seed: number): void {
@@ -394,8 +393,8 @@ export function paintCard(c: Ctx, card: ArtCard, seed: number): void {
   c.textAlign = 'left'
   c.textBaseline = 'alphabetic'
   c.fillStyle = t.accent
-  fit(c, 'NOW PLAYING  ·  ഇപ്പോൾ', 700, 46, width)
-  c.fillText('NOW PLAYING  ·  ഇപ്പോൾ', x0, ART_H * 0.24)
+  fit(c, NOW_PLAYING, 700, 46, width)
+  fillTextWhole(c, NOW_PLAYING, x0, ART_H * 0.24)
   let y = ART_H * 0.24
   if (card.titleMl) {
     const px = fit(c, card.titleMl, 800, 150, width)
@@ -403,23 +402,23 @@ export function paintCard(c: Ctx, card: ArtCard, seed: number): void {
     c.lineJoin = 'round'
     c.strokeStyle = 'rgba(0,0,0,0.6)'
     c.lineWidth = 10
-    c.strokeText(card.titleMl, x0, y)
+    strokeTextWhole(c, card.titleMl, x0, y)
     c.fillStyle = t.ink
-    c.fillText(card.titleMl, x0, y)
+    fillTextWhole(c, card.titleMl, x0, y)
   }
   const pxEn = fit(c, card.titleEn.toUpperCase(), 800, card.titleMl ? 96 : 140, width)
   y += pxEn * 1.2
   c.fillStyle = t.glow
-  c.fillText(card.titleEn.toUpperCase(), x0, y)
+  fillTextWhole(c, card.titleEn.toUpperCase(), x0, y)
   if (card.artist) {
     const pxA = fit(c, card.artist, 600, 54, width)
     y += pxA * 1.5
     c.fillStyle = t.ink
-    c.fillText(card.artist, x0, y)
+    fillTextWhole(c, card.artist, x0, y)
   }
   fit(c, card.tag, 700, 40, width)
   c.fillStyle = t.accent
-  c.fillText(card.tag, x0, ART_H * 0.84)
+  fillTextWhole(c, card.tag, x0, ART_H * 0.84)
   c.restore()
 }
 

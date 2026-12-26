@@ -27,6 +27,7 @@ import { MAP_LABELS } from '../../src/world/map/labels'
 import { WALKWAY } from '../../src/world/marine/composition'
 import { WALKWAY_WIDTH } from '../../src/world/marine/walkway/paving'
 import { buildFestivalSolids, inWater } from '../../src/world/navigation/festivalSolids'
+import { columbusSolids } from '../../src/world/columbus/site'
 import { LANDMARKS } from '../../src/world/passport/landmarks'
 import { PHOTO_SPOTS, SPOT_KEEP_RADIUS } from '../../src/world/photospots/sites'
 import { stallSites } from '../../src/world/shops/stallLayout'
@@ -53,8 +54,8 @@ function segmentDistance(px: number, pz: number, a: readonly [number, number], b
 }
 
 describe('Columbus ride plot', () => {
-  it('is a planned, Columbus-sized plot running diagonally from E12 to F13', () => {
-    expect(P.status).toBe('planned')
+  it('is a Columbus-sized plot running diagonally from E12 to F13, now built on', () => {
+    expect(P.status).toBe('built')
     expect(cellAt(P.x, P.z)?.label).toBe(P.cell)
     // In E13, the cell between E12 and F13: its north end in E12, its south end reaching F13.
     expect(P.cell).toBe('E13')
@@ -147,7 +148,10 @@ describe('Columbus ride plot', () => {
       if (k.id === 'djStage' || k.id === 'tree' || k.id === 'stalls' || k.id === 'walkway' || k.id === 'clubEffigies') continue
       for (const [x, z] of samples(k.bounds, 1)) check(`kept site ${k.id}`, x, z)
     }
+    // The ride's own fence, railings and footings are on it, and only those (tests/unit/columbusRide.test.ts).
+    const ride = new Set(columbusSolids().map((s) => JSON.stringify(s)))
     for (const s of buildFestivalSolids()) {
+      if (ride.has(JSON.stringify(s))) continue
       if (s.kind === 'circle') check(`solid ${s.tag}`, s.x, s.z, s.r)
       else if (s.kind === 'capsule') {
         for (let t = 0; t <= 1; t += 0.05) check(`solid ${s.tag}`, s.ax + (s.bx - s.ax) * t, s.az + (s.bz - s.az) * t, s.r)
@@ -176,9 +180,9 @@ describe('Columbus ride plot', () => {
     }
   })
 
-  it('is labelled on the map, in progress', () => {
+  it('is labelled on the map as the built ride', () => {
     const label = MAP_LABELS.find((l) => l.id === 'columbus')
-    expect(label?.text).toBe('Columbus ride (in progress)')
+    expect(label?.text).toBe('Columbus ride')
     expect(label?.text).toBe(COLUMBUS_LABEL)
     expect(label?.x).toBe(P.x)
     expect(label?.z).toBe(P.z)

@@ -1,9 +1,12 @@
 /**
- * The "I ❤ KOCHI" sign on the Rainbow Bridge's Tree Side plaza. STATIC:
- * nothing moves, nothing is computed per frame.
+ * The "I ❤ KOCHI" signs: one on the Rainbow Bridge's Tree Side plaza, its
+ * twin on the north bank's plaza across the channel, and a very small one on
+ * the bridge's west rail. STATIC: nothing moves, nothing is computed per frame.
  *
- * Draw calls: two, the letters (plus their shadow pass) and the pink pool of
- * light on the paving, which is invisible (opacity 0) by day. Night is colour only: the
+ * Draw calls: two for ALL of them. They are the same model merged at their
+ * transforms (`geometry.ts`' `buildKochiLettersWorld`), so the letters are one
+ * mesh (plus its shadow pass) and the pink pools of light on the paving under
+ * the two big ones are one more, invisible (opacity 0) by day. Night is colour only: the
  * letters' emissive rises in each letter's own red, pinked a little, past the
  * night grade's bloom threshold, and the glow disc's opacity follows. No light
  * is added and no program is recompiled when the evening comes; the pattern
@@ -15,8 +18,8 @@
 import { memo, useEffect, useMemo } from 'react'
 import { AdditiveBlending, Color, MeshBasicMaterial, MeshStandardMaterial } from 'three'
 
-import { buildKochiGlow, buildKochiLetters } from './geometry'
-import { KOCHI_SIGN } from './site'
+import { buildKochiGlowWorld, buildKochiLettersWorld } from './geometry'
+import { KOCHI_SIGNS, KOCHI_SIGNS_DRAWN } from './site'
 
 /** The tint the letters glow with after dark: their own red, pushed pink. */
 const NIGHT_GLOW = new Color('#ff5a8c')
@@ -28,7 +31,10 @@ const DAY_GLOW_LEVEL = 0.06
 const POOL_LEVEL = 0.55
 
 function KochiSign({ night }: { night: number }) {
-  const geometry = useMemo(() => ({ letters: buildKochiLetters(), glow: buildKochiGlow() }), [])
+  const geometry = useMemo(
+    () => ({ letters: buildKochiLettersWorld(KOCHI_SIGNS_DRAWN), glow: buildKochiGlowWorld(KOCHI_SIGNS) }),
+    [],
+  )
 
   const letters = useMemo(() => {
     const m = new MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.05 })
@@ -71,7 +77,8 @@ function KochiSign({ night }: { night: number }) {
   )
 
   return (
-    <group name="i-love-kochi" position={[KOCHI_SIGN.x, 0, KOCHI_SIGN.z]} rotation={[0, KOCHI_SIGN.yaw, 0]}>
+    // World frame: the geometry already stands each sign at its own place.
+    <group name="i-love-kochi">
       <mesh geometry={geometry.letters} material={letters} castShadow receiveShadow />
       {/* Always mounted, at opacity 0 by day: so its program compiles with the
           world at load, not in the frame the evening arrives. Additive, so a

@@ -35,6 +35,7 @@ import { createRideState } from '../../src/world/marine/trips/ride'
 import { BRIDGE_NAV } from '../../src/world/navigation/festivalSolids'
 import { BEACH_Z0, BEACH_Z1, SHORE_X, beachIsWet, onBeachSand } from '../../src/world/beach/plan'
 import { inSwimmingWater } from '../../src/world/beach/swim'
+import { FENCE as COLUMBUS_FENCE, toLocal as columbusToLocal } from '../../src/world/columbus/site'
 import { CHANNEL_CENTRE_Z, RAIN_TREE } from '../../src/world/marine/composition'
 
 const nav = buildPlayerNav()
@@ -80,6 +81,17 @@ describe('land', () => {
     expect(t.name).toMatch(/^Centre of /)
     expectSafe(t.x, t.z)
     expect(t.y).toBeCloseTo(nav.groundAt(t.x, t.z, g).y, 6)
+  })
+
+  it('centres on the Columbus ride by its entry, never inside the swing fence', () => {
+    const zone = landZones(nav).find((z) => z.id === 'columbus')
+    expect(zone).toBeDefined()
+    const { u, v } = columbusToLocal(zone!.x, zone!.z)
+    expect(Math.abs(u) > COLUMBUS_FENCE.hu || Math.abs(v) > COLUMBUS_FENCE.hv).toBe(true)
+    expect(v).toBeLessThan(0) // the grass side, where the steps are
+    const t = centreTarget(nav, zone!.x + 1, zone!.z)
+    expect(t.name).toBe('Centre of Columbus ride')
+    expectSafe(t.x, t.z)
   })
 
   it('gets a body out of the inside of a solid', () => {

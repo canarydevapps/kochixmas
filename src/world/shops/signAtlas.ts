@@ -23,6 +23,7 @@ import {
   SRGBColorSpace,
   Vector4,
 } from 'three'
+import { MALAYALAM_FONT_STACK } from '../../lib/malayalamText'
 
 export type SignRequest = {
   /** First line — usually the name. */
@@ -78,7 +79,7 @@ export type SignLayout = {
  * and still read as a painted board rather than as broken glyphs, because the
  * English line carries the name either way.
  */
-const FONT_STACK = '"Noto Sans Malayalam", "Manjari", "Nirmala UI", "Segoe UI", sans-serif'
+const FONT_STACK = MALAYALAM_FONT_STACK
 
 function fitText(
   context: CanvasRenderingContext2D,

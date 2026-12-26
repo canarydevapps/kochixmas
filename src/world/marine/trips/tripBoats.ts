@@ -9,7 +9,7 @@
  *          timetable is the fleet module's (`watermetro/ferryTimetable`); this
  *          file only reads it.
  *
- * They run as one rotation at the landing, a boat leaving it every minute:
+ * They run as one rotation at the landing, a boat leaving it every `route.SLOT` seconds:
  * yacht, yacht, yacht, yacht, yacht, Water Metro (`./route.ts`).
  *
  * For each: where the boat is at a clock time, where people stand on it (its
@@ -31,17 +31,20 @@ import {
   makeFerryStates,
   nextDepartureAt as ferryNextDepartureAt,
   ferryNextArrivalAt,
+  ferryGateAt,
 } from '../watermetro/ferryTimetable'
 import { FERRY_DOOR_Z, FERRY_DOOR_WIDTH, FERRY_WALK_AREAS } from '../watermetro/ferryModel'
-import { WM_FERRY } from '../watermetro/waterMetroSite'
+import { WM_BOARDING_EDGE, WM_BOARDING_HALF, WM_FERRY } from '../watermetro/waterMetroSite'
 import { ferryDeckLift } from '../watermetro/ferryLive'
-import { FLYBRIDGE_DECK, luxuryBoat, TRIP_BOAT_ID, type LuxuryBoat, type LuxuryBoatId } from '../yacht/yachtSite'
-import { LANDING_WATER_Y } from './landingSite'
+import { FLYBRIDGE_DECK, luxuryBoat, posedDeckLift, TRIP_BOAT_ID, type LuxuryBoat, type LuxuryBoatId } from '../yacht/yachtSite'
+import { LANDING_BOARDING_EDGE, LANDING_WATER_Y } from './landingSite'
+import { JETTY_BOARDING_EDGE } from '../jetty/jettySite'
 import {
   TRIP_YACHTS,
   YACHT_FENDER,
   makeYachtTripState,
   tripYachtAt,
+  tripYachtGateAt,
   tripYachtNextArrivalAt,
   tripYachtNextDepartureAt,
   type TripYacht,
@@ -52,7 +55,15 @@ export type Vec2 = readonly [number, number]
 export type TripBoatId = 'ferry' | 'ferry-2' | 'yacht' | 'yacht-2' | 'yacht-3' | 'yacht-4' | 'yacht-5'
 
 /** A walkable rectangle on deck, boat-local, `y` over the waterline. */
-export type DeckArea = { readonly x0: number; readonly x1: number; readonly z0: number; readonly z1: number; readonly y: number }
+export type DeckArea = {
+  readonly x0: number
+  readonly x1: number
+  readonly z0: number
+  readonly z1: number
+  readonly y: number
+  /** A doorway: walkable only while the boat's doors are open (`TripBoat.gateAt`). */
+  readonly gate?: boolean
+}
 
 export type TripStop = {
   readonly id: 'terminal' | 'landing' | 'jetty'
@@ -113,6 +124,13 @@ export type TripBoat = {
    * height right now, as the boat is drawn heaving and rolling. Absent: 0.
    */
   deckLift?(lx: number, lz: number): number
+  /**
+   * Optional: how far open her boarding gate / side doors are at `clock`
+   * (0 shut, 1 open), on the timetable: open only while she lies alongside.
+   * People step off (and walk on) only through an open gate. Absent: open
+   * whenever she is alongside.
+   */
+  gateAt?(clock: number): number
 }
 
 /**
@@ -201,9 +219,9 @@ const FERRY_AREAS: readonly DeckArea[] = (() => {
     w.aftDeck,
     w.sideDeckPort,
     w.sideDeckStarboard,
-    // Port and starboard doors through the cabin wall.
-    { x0: w.vestibule.x1 - 0.05, x1: w.sideDeckPort.x0 + 0.05, z0: d0, z1: d1, y: floorY },
-    { x0: w.sideDeckStarboard.x1 - 0.05, x1: w.vestibule.x0 + 0.05, z0: d0, z1: d1, y: floorY },
+    // Port and starboard doors through the cabin wall: sliding doors, open only at a berth.
+    { x0: w.vestibule.x1 - 0.05, x1: w.sideDeckPort.x0 + 0.05, z0: d0, z1: d1, y: floorY, gate: true },
+    { x0: w.sideDeckStarboard.x1 - 0.05, x1: w.vestibule.x0 + 0.05, z0: d0, z1: d1, y: floorY, gate: true },
     // The stern door, aisle to aft deck.
     { x0: -0.5, x1: 0.5, z0: w.aftDeck.z1 - 0.05, z1: w.aisle.z0 + 0.05, y: floorY },
   ]
@@ -287,6 +305,7 @@ function makeFerryTrip(index: number): TripBoat {
     seat: FERRY_SEAT,
     camera: FERRY_CAMERA,
     deckLift: (lx, lz) => ferryDeckLift(index, lx, lz),
+    gateAt: (clock) => ferryGateAt(index, clock),
   }
 }
 
@@ -396,6 +415,8 @@ function makeYachtTrip(yacht: TripYacht): TripBoat {
   const state = makeYachtTripState(yacht)
   const b = yacht.boat
   const { areas, board, seat, camera } = yachtDeck(b)
+  const deckY = areas[0].y
+  let poseClock = 0
   /** Stepped-off spot: 1 m onto the pier past the fender gap, at her door station (opposite the landing's yacht gate and the jetty head's end). */
   const reach = b.beam / 2 + YACHT_FENDER + 1.0
   // At the jetty her PORT side lies against the head's end (yachtSite: quaySide
@@ -429,6 +450,7 @@ function makeYachtTrip(yacht: TripYacht): TripBoat {
     halfBeam: b.beam / 2,
     sheer: areas[0].x1,
     poseAt(clock, out) {
+      poseClock = clock
       tripYachtAt(yacht, clock, state)
       out.x = state.x
       out.z = state.z
@@ -441,6 +463,10 @@ function makeYachtTrip(yacht: TripYacht): TripBoat {
     nextArrivalAt: (stop, clock) => tripYachtNextArrivalAt(yacht, stop, clock),
     seat,
     camera,
+    // Her deck as drawn: the renderer sways her by `posedTrim` on the same
+    // boat time her pose was last asked for (the ride always asks first).
+    deckLift: (lx, lz) => posedDeckLift(b, poseClock, lx, deckY, lz),
+    gateAt: (clock) => tripYachtGateAt(yacht, clock),
   }
 }
 
@@ -493,7 +519,29 @@ export type BoardingPlace = {
   x: number
   z: number
   radius: number
+  /**
+   * The open boarding edge, world [ax, az, bx, bz]: where it has one, the
+   * prompt shows within `radius` of ANY point of it, so walking up to the
+   * boat anywhere along the edge is enough (owner, 2026-12-25: "directly
+   * enter the boat easily").
+   */
+  segment?: readonly [number, number, number, number]
   calls: { boat: TripBoat; stop: number }[]
+}
+
+/** Metres from a place's boarding edge inside which its prompt shows. */
+export const BOARDING_EDGE_REACH = 3.5
+
+/**
+ * Each place's open boarding edge and how far from it the prompt reaches, by
+ * stop id (`*Site` modules publish the edges). The terminal's edge runs down
+ * the lane's centre line from the gangway's top to the boat, so it reaches
+ * the full width of the opening in the pontoon's face either side of it.
+ */
+const BOARDING_EDGES: Record<string, { edge: readonly [number, number, number, number]; reach: number }> = {
+  landing: { edge: LANDING_BOARDING_EDGE, reach: BOARDING_EDGE_REACH },
+  terminal: { edge: WM_BOARDING_EDGE, reach: Math.max(BOARDING_EDGE_REACH, WM_BOARDING_HALF + 0.5) },
+  jetty: { edge: JETTY_BOARDING_EDGE, reach: BOARDING_EDGE_REACH },
 }
 
 export function boardingPlaces(): BoardingPlace[] {
@@ -514,6 +562,11 @@ export function boardingPlaces(): BoardingPlace[] {
     p.x = spots.reduce((s, q) => s + q[0], 0) / spots.length
     p.z = spots.reduce((s, q) => s + q[1], 0) / spots.length
     p.radius = BOARDING_RADIUS + Math.max(...spots.map((q) => Math.hypot(q[0] - p.x, q[1] - p.z)))
+    const open = BOARDING_EDGES[p.id]
+    if (open) {
+      p.segment = open.edge
+      p.radius = open.reach
+    }
   }
   return places
 }

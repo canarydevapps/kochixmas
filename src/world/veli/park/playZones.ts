@@ -14,15 +14,20 @@
  *   rotation-y use `-heading` (see `yawForHeading` in ./site).
  */
 
+import { distanceToPlayApproach } from './playClearance'
 import {
   BENCHES,
+  CANAL_WALK,
   CANOPIES,
   ENTRANCES,
   EQUIPMENT,
+  PATH_ROUTES,
+  WALKWAY_SPINE,
   faceTowards,
   isInsidePark,
   placePoint,
 } from './site'
+import { nearestFree } from './standing'
 
 export type Vec2 = readonly [number, number]
 
@@ -34,9 +39,9 @@ export type PlayZoneKind =
   /** A bench: people arrive, sit, and stay a long time. */
   | 'seat'
   /**
-   * A way in. One of them — `gate-main-gate` — now really is a gate: masonry
+   * A way in. One of them — `gate-gate-corner` — now really is a gate: masonry
    * piers, a lintel and a "Park" sign, facing the bridge. The other nine are
-   * open gaps in the boundary hedge where a path reaches the edge. `gate` is
+   * open gaps in the boundary hedge. `gate` is
    * the string `crowd/behaviours` keys its behaviour record by and `crowdFlow`
    * branches on to build its entry ring, so the name covers both.
    */
@@ -75,82 +80,74 @@ export type PlayZone = {
 }
 
 /* ------------------------------------------------------------------ *
- * Queue points — one per piece of equipment, placed on the approach
- * side so the waiting group never stands inside the moving parts.
+ * Where people wait and watch, MEASURED
+ *
+ * RE-LAID FOR THE L (2026-12-26). These were two tables of coordinates drawn
+ * for the old 42 m wide rectangle, and when the park became a 14 m wide L they
+ * stayed behind: 17 zones, 124 people, were centred outside it. So nothing
+ * below is a coordinate. Each zone names the piece it belongs to and
+ * `standing.nearestFree` finds the nearest ground that is not matting, paving,
+ * planting, furniture or one of the walk-in lanes to the play places.
+ *
+ * THE COUNTS ARE THE L'S TOO. It is 1 722 m2 against the old 4 571, and
+ * `parkLife.CROWDING_CEILING` holds everybody in it to one head per 14 m2.
  * ------------------------------------------------------------------ */
 
-type QueueSpec = {
+type StandingSpec = {
+  id: string
   equipment: string
   at: Vec2
   radius: number
   capacity: number
 }
 
-/**
- * IN THE PARK'S LAYOUT FRAME, like every table in `./site`, and placed by
- * `placePoint` where they are read. The park has moved across the canal; its
- * layout has not changed, and neither have these.
- */
-const QUEUES_LAYOUT: readonly QueueSpec[] = [
-  { equipment: 'swings-main', at: [345, 1639], radius: 1.7, capacity: 6 },
-  { equipment: 'slide-big', at: [341.2, 1533.2], radius: 1.4, capacity: 5 },
-  // At the foot of the fort's ladder, on the end of the approach path. The
-  // fort is three times the size of anything else here, so it queues like it.
-  { equipment: 'play-fort', at: [330.6, 1541.4], radius: 1.9, capacity: 9 },
-  { equipment: 'climber', at: [328.2, 1613], radius: 1.8, capacity: 5 },
-  { equipment: 'roundabout', at: [339.6, 1559.8], radius: 1.5, capacity: 5 },
-  { equipment: 'seesaw-north', at: [330.2, 1552.4], radius: 1.2, capacity: 3 },
-  { equipment: 'seesaw-south', at: [330.3, 1563.8], radius: 1.2, capacity: 3 },
-  { equipment: 'rockers', at: [336.4, 1575.6], radius: 1.6, capacity: 4 },
-  { equipment: 'swings-tots', at: [327.6, 1598.8], radius: 1.5, capacity: 5 },
-  { equipment: 'slide-tots', at: [344.2, 1601.8], radius: 1.3, capacity: 4 },
-  { equipment: 'rockers-lawn', at: [328.4, 1628.4], radius: 1.3, capacity: 3 },
-  { equipment: 'sandpit', at: [333, 1633.6], radius: 1.7, capacity: 4 },
+/** Standing circles tried in turn, roomiest first: [radius, people it holds]. */
+const CIRCLES: readonly (readonly [number, number])[] = [
+  [1, 2],
+  [0.75, 2],
+  [0.5, 1],
+]
+/** Further than this and nobody would call it waiting for that piece, metres. */
+const QUEUE_REACH = 6
+/** Parents stand further back. */
+const WATCH_REACH = 10
+
+/** Pieces with a watching spot of their own, besides the benches and gazebos. */
+const WATCHED: readonly string[] = [
+  'slide-big',
+  'swings-main',
+  'roundabout',
+  'climber',
+  'play-fort',
+  'slide-tots',
+  'sandpit',
 ]
 
-const QUEUES: readonly QueueSpec[] = QUEUES_LAYOUT.map((queue) => ({
-  ...queue,
-  at: placePoint(queue.at[0], queue.at[1]),
-}))
-
-/* ------------------------------------------------------------------ *
- * Watching areas — the ring of adults around each court.
- * ------------------------------------------------------------------ */
-
-type WatchSpec = {
-  id: string
-  at: Vec2
-  lookAt: Vec2
-  radius: number
-  capacity: number
-}
-
-/** Also layout-frame; placed below. */
-const WATCHES_LAYOUT: readonly WatchSpec[] = [
-  /* The north court is now a 10 m band between the channel bank and the fort's
-   * matting, so its two watching areas are smaller and both face the one piece
-   * left in it. `watch-north-court` stands on the riverside walk. */
-  { id: 'watch-north-court', at: [334, 1530.3], lookAt: [343.5, 1533], radius: 2.8, capacity: 9 },
-  { id: 'watch-slide', at: [346.5, 1537], lookAt: [343.5, 1533], radius: 2.2, capacity: 6 },
-  // And the big swings took their watchers with them to the south-east lawn.
-  { id: 'watch-big-swings', at: [340, 1644.5], lookAt: [345, 1644], radius: 2.6, capacity: 9 },
-  // Three sides of the fort: the ladder end, and the mouth of each tube slide,
-  // where a parent stands to catch whoever comes out of it.
-  { id: 'watch-fort-west', at: [327.5, 1538], lookAt: [332, 1539], radius: 2.4, capacity: 7 },
-  { id: 'watch-fort-north', at: [336, 1533], lookAt: [336.5, 1537], radius: 2.6, capacity: 8 },
-  { id: 'watch-fort-south', at: [338, 1549], lookAt: [338, 1544], radius: 2.6, capacity: 8 },
-  { id: 'watch-central-court', at: [336.5, 1552], lookAt: [340.5, 1558], radius: 5, capacity: 16 },
-  { id: 'watch-seesaws', at: [324.5, 1558], lookAt: [327.5, 1558], radius: 2.6, capacity: 7 },
-  { id: 'watch-toddler', at: [341, 1577.5], lookAt: [338.6, 1573], radius: 4.5, capacity: 14 },
-  { id: 'watch-tot-swings', at: [333.5, 1592.5], lookAt: [330, 1596], radius: 4, capacity: 10 },
-  { id: 'watch-lawn', at: [340, 1627], lookAt: [336, 1631], radius: 5, capacity: 12 },
-]
-
-const WATCHES: readonly WatchSpec[] = WATCHES_LAYOUT.map((watch) => ({
-  ...watch,
-  at: placePoint(watch.at[0], watch.at[1]),
-  lookAt: placePoint(watch.lookAt[0], watch.lookAt[1]),
-}))
+const STANDING: { queues: StandingSpec[]; watches: StandingSpec[] } = (() => {
+  const taken: [number, number, number][] = []
+  const find = (id: string, equipment: string, reach: number): StandingSpec | null => {
+    const piece = EQUIPMENT.find((item) => item.id === equipment)
+    if (!piece) return null
+    for (const [radius, capacity] of CIRCLES) {
+      const at = nearestFree([piece.x, piece.z], radius, taken)
+      if (!at || Math.hypot(at[0] - piece.x, at[1] - piece.z) > reach) continue
+      taken.push([at[0], at[1], radius])
+      return { id, equipment, at, radius, capacity }
+    }
+    return null
+  }
+  const queues: StandingSpec[] = []
+  for (const piece of EQUIPMENT) {
+    const queue = find(`queue-${piece.id}`, piece.id, QUEUE_REACH)
+    if (queue) queues.push(queue)
+  }
+  const watches: StandingSpec[] = []
+  for (const id of WATCHED) {
+    const watch = find(`watch-${id}`, id, WATCH_REACH)
+    if (watch) watches.push(watch)
+  }
+  return { queues, watches }
+})()
 
 /* ------------------------------------------------------------------ *
  * The published zone list
@@ -159,30 +156,34 @@ const WATCHES: readonly WatchSpec[] = WATCHES_LAYOUT.map((watch) => ({
 function buildZones(): PlayZone[] {
   const zones: PlayZone[] = []
 
-  for (const queue of QUEUES) {
-    const piece = EQUIPMENT.find((item) => item.id === queue.equipment)
-    if (!piece) continue
+  const facingPiece = (spec: StandingSpec): number => {
+    const piece = EQUIPMENT.find((item) => item.id === spec.equipment)
+    return piece ? faceTowards(spec.at[0], spec.at[1], [piece.x, piece.z]) : 0
+  }
+
+  for (const queue of STANDING.queues) {
+    const toddler = EQUIPMENT.some((item) => item.id === queue.equipment && item.toddler)
     zones.push({
-      id: `queue-${piece.id}`,
+      id: queue.id,
       kind: 'queue',
-      equipment: piece.id,
+      equipment: queue.equipment,
       center: [queue.at[0], 0, queue.at[1]],
       radius: queue.radius,
-      facing: faceTowards(queue.at[0], queue.at[1], [piece.x, piece.z]),
+      facing: facingPiece(queue),
       capacity: queue.capacity,
       // Toddler kit empties first: the little ones go home before ten.
-      lateNight: piece.toddler ? 0.08 : 0.2,
+      lateNight: toddler ? 0.08 : 0.2,
     })
   }
 
-  for (const watch of WATCHES) {
+  for (const watch of STANDING.watches) {
     zones.push({
       id: watch.id,
       kind: 'watch',
       equipment: null,
       center: [watch.at[0], 0, watch.at[1]],
       radius: watch.radius,
-      facing: faceTowards(watch.at[0], watch.at[1], watch.lookAt),
+      facing: facingPiece(watch),
       capacity: watch.capacity,
       lateNight: 0.3,
     })
@@ -201,10 +202,14 @@ function buildZones(): PlayZone[] {
       kind: 'watch',
       equipment: null,
       center: [canopy.x, 0, canopy.z],
-      // Inside the posts, so nobody stands with a column through their chest.
-      radius: Math.max(0.8, canopy.radius - 1.1),
+      // Inside the posts, so nobody stands with a column through their chest,
+      // and off the middle of a walk-in lane where one runs under the eaves.
+      radius: Math.max(
+        0.8,
+        Math.min(canopy.radius - 1.1, distanceToPlayApproach(canopy.x, canopy.z) - 0.4),
+      ),
       facing: faceTowards(canopy.x, canopy.z, canopy.lookAt),
-      capacity: Math.round(canopy.radius * 2.4),
+      capacity: 2,
       // A roof is worth more as the night cools and the dew comes down.
       lateNight: 0.55,
     })
@@ -219,7 +224,8 @@ function buildZones(): PlayZone[] {
       // Tight: people sit on the bench, they do not mill about it.
       radius: 0.9,
       facing: faceTowards(bench.x, bench.z, bench.lookAt),
-      capacity: 3,
+      // A bench holds three; two is what the L has room for (see above).
+      capacity: 2,
       // Benches fill up rather than empty — the adults stay for midnight.
       lateNight: 0.95,
     })
@@ -234,7 +240,7 @@ function buildZones(): PlayZone[] {
       radius: entrance.width / 2,
       // Into the park, whichever side of it this one is on.
       facing: entrance.into,
-      capacity: entrance.main ? 8 : 3,
+      capacity: entrance.main ? 3 : 1,
       lateNight: 0.6,
     })
   }
@@ -295,76 +301,29 @@ export function parkPopulation(phase: number): number {
 /**
  * Ordered polylines of paved route, world metres. Agents may walk along these
  * freely; they are 2 m or wider, so a 0.8 m corridor either side of the line
- * is safe. The first is the north-south spine every visitor uses.
+ * is safe.
+ *
+ * READ OFF `site.PATH_ROUTES`, which is the paving itself, so agents walk on
+ * paving that exists: the canal walk, the spine down the walkway arm (which
+ * starts on the canal walk), then the gate aprons.
+ * The paving's own first three routes overlap round the corner, to lay one
+ * unbroken surface; walked as three lanes they would put three patrols on one
+ * path, so the walk and the spine are published once each instead.
  */
-const PARK_WALKWAYS_LAYOUT: readonly (readonly Vec2[])[] = [
-  [
-    [322.3, 1529],
-    [322.3, 1577],
-    [322.3, 1656],
-  ],
-  /* FIXED: the third point used to be (338, 1575), which is 0.795 m off the
-   * centre line of the single straight PATH run it mirrors — only 0.505 m of
-   * paving was left on the near side, so the 0.8 m corridor this file promises
-   * overhung the grass for about 6 m. z = 1575.8 is where that centre line
-   * actually passes at x = 338, which makes all four points collinear with it. */
-  [
-    [318.6, 1577],
-    [327.5, 1577],
-    [338, 1575.8],
-    [345, 1575],
-  ],
-  // The riverside walk along the channel bank.
-  [
-    [322.3, 1530],
-    [351, 1529.8],
-  ],
-  // The fort blocks the old straight spur at z = 1541: the approach now dead
-  // ends at its matting and the walkers go round, north or south. These three
-  // mirror PATHS in ./site exactly — agents walk on paving that exists.
-  [
-    [322.3, 1541],
-    [328.8, 1541],
-  ],
-  [
-    [322.3, 1533.2],
-    [340, 1532.8],
-  ],
-  [
-    [322.3, 1550],
-    [345, 1549],
-  ],
-  [
-    [322.3, 1558],
-    [346, 1558],
-  ],
-  [
-    [322.3, 1598],
-    [345, 1600],
-  ],
-  [
-    [322.3, 1630],
-    [342, 1632],
-    [349, 1637],
-  ],
-  [
-    [351, 1529.8],
-    [352, 1580],
-    [356, 1650],
-    [330, 1654],
-  ],
-  /* The main gate's apron, from the gate line out to the spine. Mirrors the
-   * `PATHS` run of the same name exactly — agents walk on paving that exists. */
-  [
-    [318.8, 1650],
-    [322.3, 1650],
-  ],
+const PAVING_OVERLAPS = 3
+/** The gates' aprons, next in the list. The spur after them ends at the seesaw, so nobody patrols it. */
+const GATE_APRONS = 3
+/**
+ * How far to the tree side of the spine's centre line people walk, metres. The
+ * paving's straight run between two vertices comes 0.63 m from the end of the
+ * fort's slide; this keeps the 0.8 m corridor off it, still well on the 3 m walk.
+ */
+const SPINE_KEEP_OFF_FORT = 0.25
+export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = [
+  CANAL_WALK.map((p) => placePoint(p[0], p[1])),
+  WALKWAY_SPINE.map((p) => placePoint(p[0] - SPINE_KEEP_OFF_FORT, p[1])),
+  ...PATH_ROUTES.slice(PAVING_OVERLAPS, PAVING_OVERLAPS + GATE_APRONS).map((route) => route.line),
 ]
-
-/** The walkways, placed. */
-export const PARK_WALKWAYS: readonly (readonly Vec2[])[] = PARK_WALKWAYS_LAYOUT.map((line) =>
-  line.map((p) => placePoint(p[0], p[1])),
-)
 
 /**
  * Where crowd agents should enter and leave.

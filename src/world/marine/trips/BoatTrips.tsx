@@ -18,7 +18,7 @@ import { registerInteraction } from '../../interact/registry'
 import { setLuxuryBoatPose, TRIP_BOAT_ID, type LuxuryBoatPose } from '../yacht/yachtSite'
 import { buildLandingGeometry, landingSignCanvas } from './landingGeometry'
 import { LANDING_SIGN } from './landingSite'
-import { activeRideNav, tripClock } from './runtime'
+import { activeRideNav, tickTripClock, tripClock } from './runtime'
 import { aboardLabel, boardingPlaces, placePrompt, YACHT_TRIPS, type TripPose } from './tripBoats'
 
 type BoatTripsProps = {
@@ -59,24 +59,29 @@ export default function BoatTrips({ night, live = true }: BoatTripsProps) {
   const handed = useMemo<LuxuryBoatPose[]>(() => YACHT_TRIPS.map(() => ({ x: 0, z: 0, yaw: 0 })), [])
   const aboardSpot = useRef<{ x: number; z: number } | null>(null)
 
-  useFrame(() => {
+  useFrame((state, delta) => {
+    // The frame's ONE boat time (`./frameClock`): the hulls drawn here, the
+    // rider the controller carries and its lens all read this same number.
+    tickTripClock(state.clock.elapsedTime, delta)
     if (!live) return
     const now = tripClock()
     YACHT_TRIPS.forEach((yacht, i) => {
       const id = yacht.luxuryId ?? TRIP_BOAT_ID
       yacht.poseAt(now, yachtPose)
-      if (yachtPose.docked === 0 && id === TRIP_BOAT_ID) {
-        // Alongside at the jetty: the flybridge's own berth, bobbing on her lines.
-        // (The other four are always posed: they all work the rotation from
-        // this one berth, so their own old berths stand empty.)
-        setLuxuryBoatPose(id, null)
-      } else {
-        const h = handed[i]
-        h.x = yachtPose.x
-        h.z = yachtPose.z
-        h.yaw = yachtPose.yaw
-        setLuxuryBoatPose(id, h)
-      }
+      // ALWAYS posed, at the jetty too: a boat left to bob on the swell at
+      // her berth heaved 10 cm under a rider who stands at a fixed height.
+      // Her mooring lines show only where they were drawn to reach: the
+      // flybridge, at her own berth.
+      const h = handed[i]
+      h.x = yachtPose.x
+      h.z = yachtPose.z
+      h.yaw = yachtPose.yaw
+      h.moored = yachtPose.docked === 0 && id === TRIP_BOAT_ID
+      // Her boarding gates, on the side she lies alongside (port at the
+      // jetty, starboard at the landing: `tripBoats` stops' `side`).
+      h.gate = yacht.gateAt ? yacht.gateAt(now) : 0
+      h.gateSide = yachtPose.docked >= 0 ? yacht.stops[yachtPose.docked].side : 1
+      setLuxuryBoatPose(id, h)
     })
     const ride = activeRideNav()?.ride
     const spot = aboardSpot.current
@@ -84,10 +89,11 @@ export default function BoatTrips({ night, live = true }: BoatTripsProps) {
       spot.x = ride.wx
       spot.z = ride.wz
     }
-    // -1: before every default (0) frame callback, so the yacht's renderer
-    // (`LuxuryYacht`) draws her at THIS frame's pose, the same one the ride
-    // carries the rider and the lens by -- never a frame behind them.
-  }, -1)
+    // -2: before the yachts' renderer (`LuxuryYacht`, -1) and every default
+    // (0) callback -- the controller among them -- so she is drawn at THIS
+    // frame's pose, at the same boat time the ride carries the rider and the
+    // lens by: never a frame (or a few milliseconds) away from them.
+  }, -2)
 
   // Hand them back to their berths when the trips go away.
   useEffect(() => {
@@ -110,6 +116,7 @@ export default function BoatTrips({ night, live = true }: BoatTripsProps) {
           x: place.x,
           z: place.z,
           radius: place.radius,
+          segment: place.segment,
           priority: 2,
           enabled: () => !activeRideNav()?.ride.boat,
           label: () => placePrompt(place, tripClock(), scratch).label,

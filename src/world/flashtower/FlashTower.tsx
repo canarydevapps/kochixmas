@@ -39,10 +39,18 @@ import { loadPeople } from '../people/assets'
 import { RemotePeople } from '../people/remotePeople'
 import {
   ATLAS,
-  COLUMN_PX,
+  BLOCK_BOLTS,
+  BLOCK_PX,
+  BOLT_SHAPE,
   DIGITS_PX,
   HINGE,
+  NAME_BOLTS,
   NAME_PX,
+  SIGN_FONT,
+  blockLayout,
+  nameLayout,
+  type LetterCell,
+  type PxBox,
   RESTRAINT_OPEN,
   buildGlowGeometry,
   buildLampGeometry,
@@ -69,8 +77,9 @@ import {
 /** Strip and sign brightness by day, and at full night (bloom). */
 const GLOW_DAY = 0.85
 const GLOW_NIGHT = 2.1
-const SIGN_DAY = 0.25
-const SIGN_NIGHT = 1.7
+const SIGN_DAY = 0.2
+// 1.7 until 2026-12-25: the arch glared up close ("blown out"); 1.2 keeps the letters crisp and still over bloom.
+const SIGN_NIGHT = 1.2
 /** The tower's own riders: how tall they are drawn. */
 const NPC_HEIGHT = 1.68
 
@@ -78,7 +87,7 @@ const LAMP_FREE = new Color('#36e06a')
 const LAMP_TAKEN = new Color('#ff3b2e')
 const LAMP_RIDING = new Color('#ffb21a')
 
-/** Paint the sign atlas: the name, the stacked name, and the bay numbers. */
+/** Paint the sign atlas: the one-line name, the two-line FLASH / TOWER, and the bay numbers. */
 function paintAtlas(): CanvasTexture | null {
   if (typeof document === 'undefined') return null
   const canvas = document.createElement('canvas')
@@ -88,18 +97,52 @@ function paintAtlas(): CanvasTexture | null {
   if (g === null) return null
   g.fillStyle = '#1c1712'
   g.fillRect(0, 0, ATLAS, ATLAS)
-  const letters = (text: string, x: number, y: number, size: number) => {
-    g.font = `900 ${size}px "Arial Black", "Segoe UI Black", Impact, sans-serif`
-    g.textAlign = 'center'
-    g.textBaseline = 'middle'
+  // Each letter centred in its cell (geometry.ts lays them out), its outline
+  // included, squeezed only if this font's glyph is bigger than the cell.
+  const paintCells = (cells: readonly LetterCell[], font: number) => {
+    const stroke = font * SIGN_FONT.strokeEm
+    g.font = `900 ${font}px "Arial Black", "Segoe UI Black", Impact, sans-serif`
+    g.textAlign = 'left'
+    g.textBaseline = 'alphabetic'
     g.lineJoin = 'round'
-    g.lineWidth = size * 0.14
-    g.strokeStyle = '#ff6a00'
-    g.strokeText(text, x, y)
-    g.fillStyle = '#ffd21f'
-    g.fillText(text, x, y)
+    for (const c of cells) {
+      const m = g.measureText(c.ch)
+      const left = m.actualBoundingBoxLeft
+      const right = m.actualBoundingBoxRight
+      const sx = Math.min(1, c.w / (right + left + stroke))
+      const sy = Math.min(1, c.h / (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent + stroke))
+      g.save()
+      g.translate(c.x + c.w / 2, c.y + c.h / 2)
+      g.scale(sx, sy)
+      const x = -(right - left) / 2
+      const y = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2
+      g.lineWidth = stroke
+      g.strokeStyle = '#ff6a00'
+      g.strokeText(c.ch, x, y)
+      g.fillStyle = '#ffd21f'
+      g.fillText(c.ch, x, y)
+      g.restore()
+    }
   }
-  // The name, with a lightning flash either side.
+  // The lightning-bolt logo, filled into its box: orange edge, yellow face.
+  const paintBolt = (box: PxBox) => {
+    const edge = Math.max(4, box.w * 0.08)
+    g.beginPath()
+    BOLT_SHAPE.forEach(([u, v], k) => {
+      const px = box.x + edge / 2 + u * (box.w - edge)
+      const py = box.y + edge / 2 + v * (box.h - edge)
+      if (k === 0) g.moveTo(px, py)
+      else g.lineTo(px, py)
+    })
+    g.closePath()
+    g.lineJoin = 'round'
+    g.lineWidth = edge
+    g.strokeStyle = '#ff6a00'
+    g.stroke()
+    g.fillStyle = '#ffd21f'
+    g.fill()
+  }
+  // The name, with a bolt either side (crown and arch).
   {
     const { x, y, w, h } = NAME_PX
     g.fillStyle = '#231b12'
@@ -107,30 +150,21 @@ function paintAtlas(): CanvasTexture | null {
     g.strokeStyle = '#ffb000'
     g.lineWidth = 10
     g.strokeRect(x + 8, y + 8, w - 16, h - 16)
-    letters('FLASH TOWER', x + w / 2, y + h / 2 + 6, 150)
-    g.fillStyle = '#ff8a00'
-    for (const cx of [x + 60, x + w - 60]) {
-      g.beginPath()
-      g.moveTo(cx + 12, y + 40)
-      g.lineTo(cx - 22, y + 134)
-      g.lineTo(cx + 2, y + 134)
-      g.lineTo(cx - 14, y + 216)
-      g.lineTo(cx + 26, y + 112)
-      g.lineTo(cx + 2, y + 112)
-      g.closePath()
-      g.fill()
-    }
+    const { font, cells } = nameLayout()
+    paintCells(cells, font)
+    for (const box of NAME_BOLTS) paintBolt(box)
   }
-  // Stacked, for the back of the tower.
+  // FLASH over TOWER between two big bolts, for the board on the back of the tower.
   {
-    const { x, y, w, h } = COLUMN_PX
-    g.fillStyle = '#231b12'
+    const { x, y, w, h } = BLOCK_PX
+    g.fillStyle = '#17110c'
     g.fillRect(x, y, w, h)
-    const text = 'FLASH TOWER'.split('')
-    const step = h / text.length
-    text.forEach((ch, k) => {
-      if (ch !== ' ') letters(ch, x + w / 2, y + step * (k + 0.5) + 4, 64)
-    })
+    g.strokeStyle = '#ffb000'
+    g.lineWidth = 8
+    g.strokeRect(x + 6, y + 6, w - 12, h - 12)
+    const { font, cells } = blockLayout()
+    paintCells(cells, font)
+    for (const box of BLOCK_BOLTS) paintBolt(box)
   }
   // Bay numbers.
   {

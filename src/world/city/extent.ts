@@ -35,13 +35,13 @@
  * the module that owns it.
  *
  * THE CANAL IS NOT IN THE LIST, and that is deliberate rather than an
- * oversight. `composition.CHANNEL` runs from x = -300 to x = 210 and
+ * oversight. `composition.CHANNEL` runs from `CANAL_WEST_END` to x = 210 and
  * `OPEN_WATER` out to x = 560: they are WATER, drawn as holes cut in the land
  * and clipped to whatever land exists, so a union that included them would
  * demand a kilometre of ground to hold a thing that is not ground. The canal
- * still crosses the whole world because the hole is clipped to the land, and
- * `tests/unit/landExtent.test.ts` asserts that it still spans the land from
- * edge to edge so a boat can pass under the bridge.
+ * runs from the land's east edge to a walled basin just past the Thoppumpady
+ * Bridge, and `tests/unit/landExtent.test.ts` asserts that it is water all
+ * that way so a boat can pass under the Rainbow Bridge.
  *
  * THE PARADE GROUND IS NOT IN THE LIST EITHER. `stage/audienceZones.ts`
  * publishes `PARADE_GROUND_OUTLINE`, `STAGE_POSITION` and `PAPPANJI_POSITION`,
@@ -110,7 +110,7 @@ import {
   DEFAULT_SPAN,
   deckLength,
 } from '../marine/bridge/bridgeGeometry'
-import { BRIDGE, CHANNEL, JETTY, OPEN_WATER, RAIN_TREE, TREE, WALKWAY } from '../marine/composition'
+import { BRIDGE, CANAL_FILL, CHANNEL, JETTY, OPEN_WATER, RAIN_TREE, TREE, WALKWAY } from '../marine/composition'
 import { ISLAND_EXTENT } from '../marine/island/islandSite'
 import { JETTY_ZONES, fromJettyFrame } from '../marine/jetty/jettySite'
 import { LIGHTHOUSE_PLOT, LIGHTHOUSE_PLOT_BOUNDS } from '../lighthouse/plot'
@@ -522,8 +522,14 @@ function inPolygon(ring: readonly Vec2[], x: number, z: number): boolean {
  * Used for one thing only: deciding which parts of the boundary are worth
  * shaping. See `LAND_EDGE`. It is not navigation's `inWater`, which answers the
  * same question for the player and has its own reasons.
+ *
+ * The filled west end of the canal (`CANAL_FILL`) still counts: it is ground
+ * now, but the far land runs straight on from the shoreline there, so there is
+ * no coast to shape, and holding the edge where it was keeps the fence and the
+ * town along it exactly where they stood.
  */
 function underComposedWater(x: number, z: number): boolean {
+  if (x >= CANAL_FILL.minX && x <= CANAL_FILL.maxX && z >= CANAL_FILL.minZ && z <= CANAL_FILL.maxZ) return true
   return inPolygon(OPEN_WATER, x, z) || inPolygon(CHANNEL, x, z)
 }
 
@@ -551,7 +557,7 @@ const WANDER_RAMP = 2
  * `city/Terrain.tsx` lays the ground on THIS ring and cuts the composed water
  * out of it as holes. `ShapeUtils.triangulateShape` requires every hole to lie
  * inside its contour, and `OPEN_WATER` runs east to x = 560 and `CHANNEL` from
- * x = -300 to 210, so both are clipped to `LAND_OUTER` on the way in -- which
+ * `CANAL_WEST_END` to 210, so both are clipped to `LAND_OUTER` on the way in -- which
  * leaves their clipped boundary running along `LAND_OUTER`'s own edges. Wander
  * the ring inward anywhere those runs touch it and the hole is outside the
  * contour: the triangulator hands back a knot or nothing, under the one mesh in

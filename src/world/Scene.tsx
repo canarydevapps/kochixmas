@@ -30,10 +30,15 @@ import BoundaryFence from './fence/BoundaryFence'
 import LighthousePlot from './lighthouse/LighthousePlot'
 import Beach from './beach'
 import GiantWheelPlot from './giantwheel/GiantWheelPlot'
-import ColumbusPlot from './columbus/ColumbusPlot'
+import ColumbusRide from './columbus/ColumbusRide'
+import { withColumbus, withColumbusGround } from './columbus/nav'
 import SantaSleigh from './santa/SantaSleigh'
 import KochiSign from './kochisign/KochiSign'
 import FlashTower from './flashtower/FlashTower'
+import CarnivalParade from './parade/CarnivalParade'
+import Carnival from './carnival/Carnival'
+import { withCarnival } from './carnival/nav'
+import PappanjiBoard from './pappanjiboard/PappanjiBoard'
 import { withFlashGround, withFlashTower } from './flashtower/nav'
 import { withParkPlay } from './veli/park/play/nav'
 import { Boats } from './marine/boats'
@@ -65,6 +70,7 @@ import { DanceGameRig } from './dancegame'
 import { surfaceSpeedFactor } from './avatar/speed'
 import FortKochiCity from './city'
 import BackdropTown from './city/TownBackdrop'
+import FarLand from './backdrop'
 import Pappanji, { IslandLights } from './pappanji'
 import Stalls from './shops/Stalls'
 import HeldFood from './food/HeldFood'
@@ -140,9 +146,9 @@ import { OPENING_CAMERA_POSITION, OPENING_CAMERA_TARGET } from './openingView'
  *  per countdown tick on an Intel UHD laptop (1.7 FPS), measured. */
 const WATER_HOLES = [OPEN_WATER, CHANNEL] as const
 /** Other players' feet: on a trip boat, the landing, the Flash Tower's platform, or in one of its seats. */
-const REMOTE_GROUND = withFlashGround(remoteGroundHeight)
+const REMOTE_GROUND = withColumbusGround(withFlashGround(remoteGroundHeight))
 /** The social layer's ground: 0 everywhere, but a Flash Tower rider's tags ride up with the seat. */
-const SOCIAL_GROUND = withFlashGround(() => 0)
+const SOCIAL_GROUND = withColumbusGround(withFlashGround(() => 0))
 
 /*
  * Scene re-renders once a second, because the countdown lives in App. These
@@ -425,7 +431,7 @@ function Scene({
   // solids during the build (star hunt, greetings) still build them there.
   // And ride the Flash Tower's seats (`flashtower/nav.ts`).
   // Park play (swings, seesaws, slides ...): `veli/park/play/nav.ts`.
-  const nav = useMemo(() => (inWorld ? withParkPlay(withFlashTower(withBoatRides(getPlayerNav()))) : null), [inWorld])
+  const nav = useMemo(() => (inWorld ? withColumbus(withCarnival(withParkPlay(withFlashTower(withBoatRides(getPlayerNav()))))) : null), [inWorld])
 
   /*
    * Hand the PA the SAME beat clock the rig's lights run on. Without this the
@@ -544,6 +550,8 @@ function Scene({
       />
       {/* Backdrop town edge west of Tree Side's fence, rows 9-15: src/world/city/backdropTownPlan. */}
       <BackdropTown night={night} />
+      {/* The far land past the festival's edge, every side but the jetty's and the Flash Tower's: src/world/backdrop. */}
+      <FarLand night={night} />
 
       {/* The hero landmark, on its real spot at the centre of Veli Ground. */}
       <group position={[RAIN_TREE[0], 0, RAIN_TREE[1]]}>
@@ -833,14 +841,20 @@ function Scene({
       <Beach night={night} />
       {/* Reserved ground for a future giant wheel: survey lines only. See giantwheel/plot.ts. */}
       <GiantWheelPlot />
-      {/* Reserved ground for a future Columbus (swinging boat) ride: survey paint only. See columbus/plot.ts. */}
-      <ColumbusPlot />
+      {/* The Columbus pirate-ship swing ride on its E13 plot, on the shared clock. World metres. See columbus/site.ts. */}
+      <ColumbusRide night={night} />
       {/* The Santa sleigh display on Tree Side, turned to the opening view. World metres. See santa/site.ts. */}
       <SantaSleigh night={night} />
       {/* The I ❤ KOCHI letters on the Rainbow Bridge's Tree Side plaza. World metres. See kochisign/site.ts. */}
       <KochiSign night={night} />
       {/* The Flash Tower drop ride in I14, eight seats in a row: src/world/flashtower. */}
       <FlashTower night={night} />
+      {/* The Fort Kochi carnival parade round the maidan, at set times on the shared clock. World metres. See src/world/parade. */}
+      <CarnivalParade night={night} />
+      {/* The carnival rides west of the maidan: carousel, bumper cars, mini train. See carnival/zone.ts. */}
+      <Carnival night={night} />
+      {/* The Pappanji countdown board, a big screen against his toes on the island's front. World metres. See pappanjiboard/site.ts. */}
+      <PappanjiBoard night={night} />
 
       {/*
         THE SECOND JETTY IS GONE. `marine/boatjetty`, the small landing that

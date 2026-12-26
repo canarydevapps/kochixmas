@@ -18,6 +18,7 @@ import {
   RIG_MAX_HEIGHT,
   SPEAKER_STACKS,
 } from '../../veli/dj/danceZone'
+import { SPEAKER_TOWER_OBBS, SPEAKER_TOWER_TOP } from '../../veli/dj/speakerSite'
 import type { CameraBox, CameraCylinder, CameraPrism, ObstacleSet } from './obstacles'
 import { rotatedRectBounds } from './obstacles'
 
@@ -143,6 +144,21 @@ export function buildVeliCameraObstacles(clearance = 0.2): ObstacleSet {
       label: `speaker-stack-${i}`,
     })
   }
+
+  // The two 25 m speaker towers either side of the wall (veli/dj/speakerSite.ts).
+  SPEAKER_TOWER_OBBS.forEach((tower, i) => {
+    prisms.push({
+      x: tower.x,
+      z: tower.z,
+      hu: tower.hu + clearance,
+      hv: tower.hv + clearance,
+      cu: tower.cu,
+      su: tower.su,
+      bottom: 0,
+      top: SPEAKER_TOWER_TOP + clearance,
+      label: `speaker-tower-${i}`,
+    })
+  })
 
   // No prisms: every footprint in the park is either on the grid or a circle.
   // The runs that are not — the bridge parapets, the jetty rails — come from

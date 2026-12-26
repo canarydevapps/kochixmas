@@ -139,12 +139,25 @@ const KIT_IN_PARK = EQUIPMENT.filter((piece) => isInsideOutline(piece.x, piece.z
 const SWINGS_IN_PARK = KIT_IN_PARK.filter((piece) => piece.kind === 'swings')
 
 /**
- * Children's voices, one emitter per piece of kit in the park.
+ * Children's voices, one emitter per pair of neighbouring pieces of kit.
  *
  * Not one loop over the whole park: a playground is a set of places children
  * are, and walking from the slide to the sandpit should pan.
  */
-export const CHILDREN_EMITTERS: readonly ParkEmitter[] = KIT_IN_PARK.map((piece) => {
+const CHILDREN_AT = (() => {
+  // ONE VOICE PER NEIGHBOURING PAIR, at the busier piece of the two. The twelve
+  // pieces stand about 8 m apart, well inside the voice's own reach, and twelve
+  // of these left no room for the families in the 12 pushes a tick allowed.
+  const along = [...KIT_IN_PARK].sort((a, b) => a.z - b.z)
+  return along
+    .filter((_, i) => i % 2 === 0)
+    .map((piece, i) => {
+      const next = along[i * 2 + 1]
+      return next && piece.toddler && !next.toddler ? next : piece
+    })
+})()
+
+export const CHILDREN_EMITTERS: readonly ParkEmitter[] = CHILDREN_AT.map((piece) => {
   const [x, z] = parkToWorld(piece.x, piece.z)
   return {
     key: `park-children:${piece.id}`,

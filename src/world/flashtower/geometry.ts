@@ -6,9 +6,10 @@
  *              its gates, railings, stair and entrance arch: ONE mesh
  *   glow       the night's light strips (an attribute `aChase` runs a light
  *              up them): ONE mesh
- *   signs      the name, on the crown (front and back), down the back of the
- *              tower and over the stair, and the bay numbers: ONE mesh, UVs
- *              into one canvas atlas (`FlashTower.tsx` paints it)
+ *   signs      the name, on the crown (front and back), the big two-line
+ *              FLASH / TOWER board on the back of the body, over the stair,
+ *              and the bay numbers: ONE mesh, UVs into one canvas atlas
+ *              (`FlashTower.tsx` paints it)
  *   seat       one seat on its carriage, origin at the seat's base under the
  *              middle of the seat, for the 8-instance mesh
  *   restraint  one over-shoulder restraint, origin at its hinge, LOWERED,
@@ -164,6 +165,21 @@ const X = (u: number) => -u
 /** Girder levels, metres apart. */
 const LEVEL = 4
 
+/**
+ * The big name board on the back of the body (the side that faces the
+ * maidan), 2026-12-25. The owner: "in the tower too, I can't see the F of
+ * FLASH TOWER ... show the TOWER text below FLASH". It was a 1.8 m strip of
+ * stacked letters, 0.3 m off the lattice; now it is a dark board standing
+ * 0.55 m proud of the lattice on brackets, FLASH on the top line and TOWER
+ * under it, 11.2 m by 5.25 m (letters about 1.6 m tall), framed in chase
+ * lights. The sign plane is 6 cm in front of the board's face, and nothing of
+ * the tower or its light strips is between it and anyone looking at it
+ * (`flashTower.test.ts` holds that). Faces -z (model frame): the back.
+ */
+export const BACK_SIGN = { y: 31, w: 11.2, h: 5.25, z: BODY.v0 - 0.81 } as const
+/** Its board: front face, back face (z), and the border round the sign. */
+export const BACK_BOARD = { z0: BODY.v0 - 0.75, z1: BODY.v0 - 0.55, pad: 0.32 } as const
+
 export function buildTowerGeometry(): BufferGeometry {
   const b = new Builder()
   const x0 = X(BODY.u1)
@@ -294,9 +310,25 @@ export function buildTowerGeometry(): BufferGeometry {
     b.beam([x, DECK_Y + 1.05, STAIR.v0], [x, 0.95, STAIR.v1], 0.08, ORANGE)
     b.box(x - 0.05, 0, STAIR.v1 - 0.1, x + 0.05, 0.95, STAIR.v1, YELLOW)
   }
-  // The entrance arch over the stair's foot: two posts and a header (the sign is on it).
-  for (const x of [sx0 - 0.35, sx1 + 0.35]) b.box(x - 0.18, 0, STAIR.v1 - 0.25, x + 0.18, ARCH.y1 + 0.15, STAIR.v1 + 0.11, ORANGE)
-  b.box(sx0 - 0.55, ARCH.y0 - 0.12, STAIR.v1 - 0.2, sx1 + 0.55, ARCH.y1 + 0.12, STAIR.v1 + 0.02, DARK)
+  // The entrance arch over the stair's foot: a header (the sign is on it) and
+  // two posts OUTSIDE its ends, so neither stands in front of a letter.
+  const ax0 = sx0 - ARCH.overhang
+  const ax1 = sx1 + ARCH.overhang
+  for (const x of archPostsX()) b.box(x - 0.18, 0, STAIR.v1 - 0.25, x + 0.18, ARCH.y1 + 0.15, STAIR.v1 + 0.11, ORANGE)
+  b.box(ax0 - 0.02, ARCH.y0 - 0.12, STAIR.v1 - 0.2, ax1 + 0.02, ARCH.y1 + 0.12, STAIR.v1 + 0.02, DARK)
+
+  // The name board on the back, on brackets off the back girders (see BACK_SIGN).
+  {
+    const hw = BACK_SIGN.w / 2 + BACK_BOARD.pad
+    const hh = BACK_SIGN.h / 2 + BACK_BOARD.pad
+    b.box(-hw, BACK_SIGN.y - hh, BACK_BOARD.z0, hw, BACK_SIGN.y + hh, BACK_BOARD.z1, DARK, 0, false)
+    for (let y = LEVEL; y <= top - 0.5; y += LEVEL) {
+      if (y < BACK_SIGN.y - hh || y > BACK_SIGN.y + hh) continue
+      for (const x of [-hw + 0.8, legXs[1], legXs[2], hw - 0.8]) {
+        b.box(x - 0.09, y - 0.12, BACK_BOARD.z1 - 0.01, x + 0.09, y + 0.12, z0 - 0.1, ORANGE)
+      }
+    }
+  }
 
   // A little control booth on the ground at the platform's left end.
   const bx = X(PLATFORM.u0 - 1.4)
@@ -308,8 +340,17 @@ export function buildTowerGeometry(): BufferGeometry {
   return appendBall(tower)
 }
 
-/** The entrance arch's sign board, y. */
-export const ARCH = { y0: 3.05, y1: 4.05 } as const
+/**
+ * The entrance arch's sign board: its y, and how far it runs past the stair
+ * either side. 1.3 m tall by 5.7 m wide, near the name atlas's own 4:1, so the
+ * letters are not squashed.
+ */
+export const ARCH = { y0: 3.0, y1: 4.3, overhang: 0.65 } as const
+
+/** The arch posts' centres, model x: just outside the board's ends (0.36 m square). */
+export function archPostsX(): [number, number] {
+  return [X(STAIR.u1) - ARCH.overhang - 0.2, X(STAIR.u0) + ARCH.overhang + 0.2]
+}
 
 function appendBall(tower: BufferGeometry): BufferGeometry {
   const ball = new IcosahedronGeometry(BALL.r, 1).toNonIndexed()
@@ -396,9 +437,46 @@ export function buildGlowGeometry(): BufferGeometry {
     const r = BALL.r + 0.12
     b.beam([Math.cos(a0) * r, BALL.y, bz + Math.sin(a0) * r], [Math.cos(a1) * r, BALL.y, bz + Math.sin(a1) * r], 0.12, ORANGE, 1)
   }
-  const ax0 = X(STAIR.u1) - 0.55
-  const ax1 = X(STAIR.u0) + 0.55
+  const ax0 = X(STAIR.u1) - ARCH.overhang
+  const ax1 = X(STAIR.u0) + ARCH.overhang
   for (const y of [ARCH.y0 - 0.16, ARCH.y1 + 0.16]) b.box(ax0, y - 0.04, STAIR.v1 + 0.02, ax1, y + 0.04, STAIR.v1 + 0.06, YELLOW, 0)
+  // Chase lights round the back name board, in its border: a light runs round
+  // it after dark (aChase is the distance round, 0 to 1).
+  {
+    const hw = BACK_SIGN.w / 2 + BACK_BOARD.pad / 2
+    const hh = BACK_SIGN.h / 2 + BACK_BOARD.pad / 2
+    const y0 = BACK_SIGN.y - hh
+    const y1 = BACK_SIGN.y + hh
+    const corners: [number, number][] = [
+      [hw, y0],
+      [-hw, y0],
+      [-hw, y1],
+      [hw, y1],
+      [hw, y0],
+    ]
+    const perimeter = 4 * hw + 4 * hh
+    const t = 0.07
+    const z0 = BACK_BOARD.z0 - 0.07
+    const z1 = BACK_BOARD.z0
+    let run = 0
+    for (let k = 0; k < 4; k += 1) {
+      const [ax, ay] = corners[k]
+      const [bx, by] = corners[k + 1]
+      const len = Math.hypot(bx - ax, by - ay)
+      const n = Math.max(1, Math.round(len / 0.55))
+      for (let j = 0; j < n; j += 1) {
+        const s0 = (j / n) * len + 0.05
+        const s1 = ((j + 1) / n) * len - 0.05
+        const px0 = ax + ((bx - ax) * s0) / len
+        const py0 = ay + ((by - ay) * s0) / len
+        const px1 = ax + ((bx - ax) * s1) / len
+        const py1 = ay + ((by - ay) * s1) / len
+        const chase = (run + (s0 + s1) / 2) / perimeter
+        b.box(Math.min(px0, px1) - t, Math.min(py0, py1) - t, z0, Math.max(px0, px1) + t, Math.max(py0, py1) + t, z1, j % 2 === 0 ? YELLOW : ORANGE, chase, false)
+      }
+      run += len
+    }
+  }
   return b.build(false, true)
 }
 
@@ -406,18 +484,120 @@ export function buildGlowGeometry(): BufferGeometry {
 
 /**
  * The atlas the signs read (painted by `FlashTower.tsx`, 1024 x 1024):
- *   NAME     the horizontal "FLASH TOWER", the top quarter
- *   COLUMN   the stacked F-L-A-S-H T-O-W-E-R, a 160 px column down the left
- *   DIGITS   1-8, eight cells in a row beside the column
+ *   NAME     the one-line "FLASH TOWER", the top quarter (crown and arch)
+ *   BLOCK    the two-line FLASH / TOWER for the back board, 1024 x 480
+ *   DIGITS   1-8, eight 128 px cells in a row under it
  * UV v runs up from the bottom of the canvas (three's flipY), so the regions
  * are given in canvas pixels and converted here.
+ *
+ * WHY THE F WENT MISSING (2026-12-25). The name was painted at 150 px Arial
+ * Black, centred, with no fit: "FLASH TOWER" is 1200 px wide at that size,
+ * so on a 1024 px atlas the F (and the R) ran off the canvas's left (right)
+ * edge, under the border and the lightning bolts; the crown and the arch read
+ * "LASH TOWE". The arch's posts also stood in front of both ends of its board.
+ * Now every letter is laid out here, in its own cell inside its region, and
+ * the painter fits each glyph (stroke and all) into its cell.
  */
 export const ATLAS = 1024
 export const NAME_PX = { x: 0, y: 0, w: 1024, h: 256 } as const
-export const COLUMN_PX = { x: 0, y: 256, w: 160, h: 768 } as const
-export const DIGITS_PX = { x: 160, y: 256, w: 864, h: 120 } as const
+export const BLOCK_PX = { x: 0, y: 256, w: 1024, h: 480 } as const
+export const DIGITS_PX = { x: 0, y: 736, w: 1024, h: 128 } as const
 
-function uvOf(px: { x: number; y: number; w: number; h: number }): [number, number, number, number] {
+/** A box in atlas pixels (x right, y down). */
+export interface PxBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** One letter's cell, atlas pixels: its glyph, stroke and all, is painted inside it. */
+export interface LetterCell extends PxBox {
+  ch: string
+  /** 0 for the top line, 1 for the next. */
+  line: number
+}
+
+/** Arial Black's advance widths (em), measured in Chrome; other fonts are fitted to the same cells. */
+const ADVANCE_EM: Readonly<Record<string, number>> = {
+  ' ': 0.333,
+  A: 0.778,
+  E: 0.722,
+  F: 0.667,
+  H: 0.833,
+  L: 0.667,
+  O: 0.833,
+  R: 0.778,
+  S: 0.722,
+  T: 0.722,
+  W: 1.0,
+}
+/** Cap height (em), the outline's width (em), and the gap between letters (em). */
+export const SIGN_FONT = { capEm: 0.719, strokeEm: 0.1, trackEm: 0.05 } as const
+
+/**
+ * Lay out `lines` in `box`: one font size for every line (the widest line
+ * fits the width, every line fits its share of the height), each line
+ * centred, each letter in a cell `advance + stroke` wide and `cap + stroke`
+ * tall. Spaces take room but get no cell.
+ */
+export function layoutLetters(
+  lines: readonly string[],
+  box: PxBox,
+  margin: { x: number; y: number; gap: number },
+  fill = 0.9,
+): { font: number; cells: LetterCell[] } {
+  const { capEm, strokeEm, trackEm } = SIGN_FONT
+  const em = (line: string) =>
+    [...line].reduce((sum, ch) => sum + (ADVANCE_EM[ch] ?? 0.8) + strokeEm, 0) + (line.length - 1) * trackEm
+  const widest = Math.max(...lines.map(em))
+  const rowH = (box.h - 2 * margin.y - (lines.length - 1) * margin.gap) / lines.length
+  const font = Math.floor(Math.min((box.w - 2 * margin.x) / widest, (rowH * fill) / (capEm + strokeEm)))
+  const cells: LetterCell[] = []
+  lines.forEach((line, row) => {
+    let x = box.x + (box.w - em(line) * font) / 2
+    const h = (capEm + strokeEm) * font
+    const y = box.y + margin.y + row * (rowH + margin.gap) + (rowH - h) / 2
+    for (const ch of line) {
+      const w = ((ADVANCE_EM[ch] ?? 0.8) + strokeEm) * font
+      if (ch !== ' ') cells.push({ ch, line: row, x, y, w, h })
+      x += w + trackEm * font
+    }
+  })
+  return { font, cells }
+}
+
+/**
+ * The tower's logo, a zig-zag lightning bolt (the "flash"), as a filled
+ * polygon in a unit box (x right, y down), painted into the atlas: the same
+ * everywhere, no emoji font. The owner, 2026-12-25: "use the symbol of flash".
+ */
+export const BOLT_SHAPE: readonly (readonly [number, number])[] = [
+  [0.708, 0],
+  [0, 0.534],
+  [0.5, 0.534],
+  [0.167, 1],
+  [1, 0.409],
+  [0.5, 0.409],
+]
+
+/** The back board's words, top line first. */
+export const BLOCK_LINES = ['FLASH', 'TOWER'] as const
+/** A big bolt either side of the two lines, the full height of the board. */
+export const BLOCK_BOLTS: readonly PxBox[] = [
+  { x: BLOCK_PX.x + 16, y: BLOCK_PX.y + 40, w: 112, h: BLOCK_PX.h - 80 },
+  { x: BLOCK_PX.x + BLOCK_PX.w - 128, y: BLOCK_PX.y + 40, w: 112, h: BLOCK_PX.h - 80 },
+]
+export const blockLayout = () => layoutLetters(BLOCK_LINES, BLOCK_PX, { x: 136, y: 36, gap: 30 })
+
+/** The one-line name (crown, arch), with a bolt either side, inside the border. */
+export const NAME_BOLTS: readonly PxBox[] = [
+  { x: NAME_PX.x + 26, y: NAME_PX.y + 36, w: 56, h: NAME_PX.h - 72 },
+  { x: NAME_PX.x + NAME_PX.w - 82, y: NAME_PX.y + 36, w: 56, h: NAME_PX.h - 72 },
+]
+export const nameLayout = () => layoutLetters(['FLASH TOWER'], NAME_PX, { x: 96, y: 34, gap: 0 }, 0.82)
+
+export function uvOf(px: PxBox): [number, number, number, number] {
   return [px.x / ATLAS, 1 - (px.y + px.h) / ATLAS, (px.x + px.w) / ATLAS, 1 - px.y / ATLAS]
 }
 
@@ -438,21 +618,42 @@ function plane(b: Builder, x: number, y: number, z: number, w: number, h: number
   }
 }
 
+/**
+ * Every name sign, model frame: centre, size, which way it faces (+1 = +z,
+ * -1 = -z) and its atlas region. Each stands 6 cm off what it is mounted on
+ * (no z-fighting at 300 m with a 0.1 m near plane).
+ */
+export interface SignPlane {
+  id: string
+  x: number
+  y: number
+  z: number
+  w: number
+  h: number
+  facing: 1 | -1
+  px: PxBox
+}
+
+export function namePlanes(): SignPlane[] {
+  const w = BODY.u1 - BODY.u0 + 0.4
+  // 3.2 m of the crown's 4 m: clear of its light outline and the track stops.
+  const h = 3.2
+  const y = (CROWN.y0 + CROWN.y1) / 2
+  const aw = STAIR.u1 - STAIR.u0 + 2 * ARCH.overhang - 0.1
+  const ay = (ARCH.y0 + ARCH.y1) / 2
+  const ah = ARCH.y1 - ARCH.y0
+  return [
+    { id: 'crown-front', x: 0, y, z: -0.85 + 0.06, w, h, facing: 1, px: NAME_PX },
+    { id: 'crown-back', x: 0, y, z: BODY.v0 - 0.2 - 0.06, w, h, facing: -1, px: NAME_PX },
+    { id: 'back-board', x: 0, y: BACK_SIGN.y, z: BACK_SIGN.z, w: BACK_SIGN.w, h: BACK_SIGN.h, facing: -1, px: BLOCK_PX },
+    { id: 'arch-front', x: 0, y: ay, z: STAIR.v1 + 0.02 + 0.06, w: aw, h: ah, facing: 1, px: NAME_PX },
+    { id: 'arch-back', x: 0, y: ay, z: STAIR.v1 - 0.2 - 0.06, w: aw, h: ah, facing: -1, px: NAME_PX },
+  ]
+}
+
 export function buildSignGeometry(): BufferGeometry {
   const b = new Builder()
-  const name = uvOf(NAME_PX)
-  const w = BODY.u1 - BODY.u0 + 0.4
-  const h = CROWN.y1 - CROWN.y0 - 0.5
-  const y = (CROWN.y0 + CROWN.y1) / 2
-  // On the crown, front and back.
-  plane(b, 0, y, -0.83, w, h, false, name)
-  plane(b, 0, y, BODY.v0 - 0.22, w, h, true, name)
-  // Down the back of the body, for the opening view: 1.8 m wide, 20 m tall.
-  plane(b, 0, 24, BODY.v0 - 0.32, 1.8, 20, true, uvOf(COLUMN_PX))
-  // Over the stair, both sides of the arch's board.
-  const aw = STAIR.u1 - STAIR.u0 + 0.9
-  plane(b, 0, (ARCH.y0 + ARCH.y1) / 2, STAIR.v1 + 0.03, aw, ARCH.y1 - ARCH.y0, false, name)
-  plane(b, 0, (ARCH.y0 + ARCH.y1) / 2, STAIR.v1 - 0.21, aw, ARCH.y1 - ARCH.y0, true, name)
+  for (const s of namePlanes()) plane(b, s.x, s.y, s.z, s.w, s.h, s.facing < 0, uvOf(s.px))
   // Bay numbers on the gate rail, facing the walkway.
   for (let i = 0; i < SEAT_COUNT; i += 1) {
     plane(b, X(SEAT_U[i]), DECK_Y + 1.32, GATE_V + 0.075, 0.42, 0.42, false, digitUv(i))

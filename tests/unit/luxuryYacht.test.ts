@@ -254,8 +254,8 @@ describe('luxury yachts at the jetty', () => {
         max = Math.max(max, index.getX(i))
         expect(weight.getX(i)).toBe(1)
       }
-      // One bone per boat, and one per boat's mooring gear.
-      expect(max).toBeLessThan(LUXURY_BOATS.length * 2)
+      // One bone per boat, one per boat's mooring gear, and one per boarding gate (port, starboard).
+      expect(max).toBeLessThan(LUXURY_BOATS.length * 4)
     }
     const src = read('src/world/marine/yacht/LuxuryYacht.tsx')
     expect(src.match(/new SkinnedMesh\(/g)).toHaveLength(1)

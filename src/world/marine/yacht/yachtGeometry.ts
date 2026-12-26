@@ -450,16 +450,71 @@ const PAINT = {
   navRed: '#ff3a2e',
   navGreen: '#3cff6e',
   mast: '#ffffff',
+  /* --- the premium decks (owner, 2026-12-26: "make all the yachts premium") --- */
+  /** Teak planks in three tones, black caulk seams between them. */
+  teakLight: '#c18a55',
+  teakMid: '#a56f3e',
+  caulk: '#2b2119',
+  /** White leather and its piped seams / shaded plinths. */
+  leather: '#f6f3ee',
+  leatherShade: '#dcd6cc',
+  /** Scatter cushions: deep sea blue and sand. */
+  pillowBlue: '#2c4d63',
+  pillowSand: '#cfb48a',
+  /** Polished stainless: brighter than the fittings' chrome. */
+  steel: '#eef2f5',
+  /** Warm LED strip, as it reads by day (the additive `courtesy` twin glows over it at night). */
+  ledDay: '#ffe7c4',
+  /** Clear windscreen glass, faintly blue-green. */
+  screenGlass: '#5f8a96',
 } as const
 
 /** `moor` is the fenders and lines: their own bone, so they can be hidden when a boat casts off. */
-type BoatParts = { body: Part[]; glass: Part[]; lights: Part[]; moor: Part[] }
+type BoatParts = { body: Part[]; glass: Part[]; lights: Part[]; moor: Part[]; gatePort: Part[]; gateStbd: Part[] }
 
 /** The size a design is modelled at; a boat of another size is scaled from it. */
 type Dims = { length: number; beam: number; draught: number }
 
+const DESIGN_DIMS: Record<LuxuryDesign, Dims> = {
+  main: { length: 18, beam: 4.4, draught: 1.1 },
+  fly: { length: 15, beam: 4, draught: 1.05 },
+  modern: { length: 10, beam: 3.4, draught: 0.85 },
+}
+
 /** What a design builder returns, in DESIGN metres: parts, its hull, fender stations. */
-type DesignParts = { body: Part[]; glass: Part[]; lights: Part[]; hull: HullSpec; fenderZ: readonly number[] }
+type DesignParts = {
+  body: Part[]
+  glass: Part[]
+  lights: Part[]
+  hull: HullSpec
+  fenderZ: readonly number[]
+  /** Her boarding gates (`yachtSite` "THE BOARDING GATES"), closed, port and starboard: each drawn on its own bone. */
+  gates?: { port: Part[]; stbd: Part[] }
+}
+
+/**
+ * How each design's gates open, DESIGN metres: `out` outboard first, to clear
+ * the fixed bulwark, then `slide` along the boat (+ forward) past it. The
+ * renderer scales them with the boat (`luxuryGateTravel`).
+ */
+export const GATE_TRAVEL: Record<LuxuryDesign, { readonly slide: number; readonly out: number }> = {
+  fly: { slide: 1.75, out: 0.12 },
+  main: { slide: -1.5, out: 0.13 },
+  modern: { slide: -1.5, out: 0.13 },
+}
+
+/** A boat's gate travel in her own metres. */
+export function luxuryGateTravel(id: LuxuryBoatId): { slide: number; out: number } {
+  const b = LUXURY_BOATS.find((x) => x.id === id)!
+  const d = DESIGN_DIMS[b.design]
+  const t = GATE_TRAVEL[b.design]
+  return { slide: t.slide * (b.length / d.length), out: t.out * (b.beam / d.beam) }
+}
+
+/** The gates' parts, port and starboard, filled by each design. */
+function newGates(): { port: Part[]; stbd: Part[] } {
+  return { port: [], stbd: [] }
+}
 
 /** Cyan glow strip low on the transom and the aft quarters, plus a pool on the water astern. */
 function underwaterLights(hull: Hull, lights: Part[], poolLength: number): void {
@@ -501,6 +556,156 @@ function bowRail(hull: Hull, u0: number, u1: number, height: number): Part[] {
   return parts
 }
 
+/* ===================================================== premium fit-out === */
+
+const UP_V: V3 = [0, 1, 0]
+
+/**
+ * Teak laid fore and aft over x0..x1, z0..z1 at height `y`: planks in three
+ * tones with thin black caulk seams between them, as vertex colours only (one
+ * quad a plank, one a seam). It lies a few millimetres over the deck it
+ * covers, so the floor a rider stands on does not move.
+ */
+function teakDeck(x0: number, x1: number, z0: number, z1: number, y: number, plank = 0.13): Part[] {
+  const parts: Part[] = []
+  const n = Math.max(2, Math.round((x1 - x0) / plank))
+  const w = (x1 - x0) / n
+  const seam = 0.014
+  const tones = [PAINT.teakLight, PAINT.teak, PAINT.teakMid, PAINT.teak]
+  for (let i = 0; i < n; i++) {
+    const a = x0 + i * w
+    const b = a + w
+    const s = i < n - 1 ? b - seam : b
+    parts.push(quad([a, y, z0], [s, y, z0], [s, y, z1], [a, y, z1], tones[i % tones.length], UP_V))
+    if (s < b) parts.push(quad([s, y, z0], [b, y, z0], [b, y, z1], [s, y, z1], PAINT.caulk, UP_V))
+  }
+  return parts
+}
+
+/** A warm LED strip: a pale-warm strip on the body by day, its additive twin glowing over it at night. */
+function ledStrip(body: Part[], lights: Part[], w: number, h: number, d: number, x: number, y: number, z: number): void {
+  body.push(box(w, h, d, PAINT.ledDay, x, y, z))
+  lights.push(box(w + 0.01, h + 0.01, d + 0.01, PAINT.courtesy, x, y, z))
+}
+
+/**
+ * A white leather settee on its plinth: `length` along `along`, `depth`
+ * across, its FRONT (where knees go) toward `front` on the other axis. Seat
+ * cushions split in `cushions` with piped seams, an optional row of back
+ * cushions `back` tall at its rear edge, scatter cushions, and a warm LED
+ * toe-kick under the front of the plinth. The footprint is exactly the old
+ * block's, so the rider rects inset from it stay right.
+ */
+type SetteeSpec = {
+  x: number
+  z: number
+  floor: number
+  /** Top of the seat cushions. */
+  seat: number
+  length: number
+  depth: number
+  along: 'x' | 'z'
+  front: 1 | -1
+  back?: number
+  cushions?: number
+  pillows?: number
+}
+
+function settee(s: SetteeSpec, body: Part[], lights: Part[]): void {
+  const n = s.cushions ?? Math.max(1, Math.round(s.length / 0.75))
+  const put = (u: number, v: number, lu: number, lv: number, y0: number, y1: number, color: string, into: Part[] = body) => {
+    const x = s.along === 'x' ? s.x + u : s.x + v * s.front
+    const z = s.along === 'x' ? s.z + v * s.front : s.z + u
+    const w = s.along === 'x' ? lu : lv
+    const d = s.along === 'x' ? lv : lu
+    into.push(box(w, y1 - y0, d, color, x, (y0 + y1) / 2, z))
+  }
+  const cushion = Math.min(0.14, (s.seat - s.floor) * 0.45)
+  // Plinth, its toe recessed 8 cm under the cushions.
+  put(0, -0.04, s.length - 0.04, s.depth - 0.08, s.floor, s.seat - cushion, PAINT.leatherShade)
+  const gap = 0.03
+  const cw = (s.length - gap * (n - 1)) / n
+  for (let i = 0; i < n; i++) {
+    const u = -s.length / 2 + cw / 2 + i * (cw + gap)
+    put(u, 0, cw, s.depth, s.seat - cushion, s.seat, PAINT.leather)
+    if (s.back) put(u, -s.depth / 2 + 0.08, cw, 0.16, s.seat, s.seat + s.back, PAINT.leather)
+  }
+  // Scatter cushions against the back, alternating blue and sand.
+  for (let i = 0; i < (s.pillows ?? 0); i++) {
+    const u = -s.length / 2 + ((i + 0.5) * s.length) / (s.pillows ?? 1)
+    put(u, -s.depth / 2 + 0.24, 0.34, 0.1, s.seat, s.seat + 0.3, i % 2 ? PAINT.pillowSand : PAINT.pillowBlue)
+  }
+  // Toe-kick LED along the plinth's front foot.
+  const toe = s.depth / 2 - 0.08
+  const ux = s.along === 'x'
+  ledStrip(
+    body,
+    lights,
+    ux ? s.length - 0.12 : 0.02,
+    0.03,
+    ux ? 0.02 : s.length - 0.12,
+    ux ? s.x : s.x + toe * s.front,
+    s.floor + 0.05,
+    ux ? s.z + toe * s.front : s.z,
+  )
+}
+
+/** A small table: polished teak top with a stainless edge, on a stainless pedestal and foot. */
+function cocktailTable(body: Part[], x: number, z: number, floor: number, top: number, w: number, d: number): void {
+  body.push(box(w, 0.04, d, PAINT.teakDark, x, top - 0.02, z))
+  body.push(box(w + 0.03, 0.02, d + 0.03, PAINT.steel, x, top - 0.05, z))
+  body.push(tube(0.05, top - floor - 0.06, PAINT.steel, x, (floor + top - 0.06) / 2, z, 0, 0, 0, 8))
+  body.push(tube(0.2, 0.03, PAINT.steel, x, floor + 0.015, z, 0, 0, 0, 10))
+}
+
+/**
+ * Stairs at x: `n` teak treads climbing from `y0` to `y1` toward the bow,
+ * the lowest at `zLow`, each tread `run` deep and `width` wide, with a white
+ * riser under each nose and a warm LED strip along the riser's top.
+ */
+function stairs(body: Part[], lights: Part[], x: number, zLow: number, y0: number, y1: number, n: number, width: number, run: number): void {
+  const rise = (y1 - y0) / (n + 1)
+  for (let k = 1; k <= n; k++) {
+    const y = y0 + rise * k
+    const z = zLow + (k - 1) * run
+    body.push(box(width, 0.05, run + 0.04, PAINT.teak, x, y - 0.025, z))
+    body.push(box(width - 0.02, rise - 0.05, 0.03, PAINT.white, x, y - 0.05 - (rise - 0.05) / 2, z - run / 2 + 0.02))
+    ledStrip(body, lights, width - 0.1, 0.02, 0.012, x, y - 0.075, z - run / 2 + 0.003)
+  }
+}
+
+/** A polished stainless rail on posts along a bulwark top at |x| = `x`, z0..z1, with a gap round each `gaps` z. */
+function bulwarkRail(body: Part[], x: number, base: number, top: number, z0: number, z1: number, gaps: readonly number[] = [], gap = 0.7): void {
+  // Split the run at the gaps (boarding stations, where the gates are).
+  let runs: [number, number][] = [[z0, z1]]
+  for (const g of gaps) {
+    runs = runs.flatMap(([a, b]): [number, number][] => {
+      if (g + gap <= a || g - gap >= b) return [[a, b]]
+      const out: [number, number][] = []
+      if (g - gap - a > 0.3) out.push([a, g - gap])
+      if (b - (g + gap) > 0.3) out.push([g + gap, b])
+      return out
+    })
+  }
+  for (const side of [1, -1] as const) {
+    for (const [a, b] of runs) {
+      body.push(rod([side * x, top, a], [side * x, top, b], 0.024, PAINT.steel, 6))
+      const posts = Math.max(2, Math.round((b - a) / 1.1) + 1)
+      for (let i = 0; i < posts; i++) {
+        const z = a + ((b - a) * i) / (posts - 1)
+        body.push(rod([side * x, base, z], [side * x, top, z], 0.018, PAINT.steel, 4))
+      }
+    }
+  }
+}
+
+/** A raked glass windscreen over x -w..w, from (y0, z0) at its foot to (y1, z1) at its head, with a stainless capping. */
+function windscreen(body: Part[], glass: Part[], w: number, y0: number, z0: number, y1: number, z1: number): void {
+  glass.push(quad([-w, y0, z0], [w, y0, z0], [w * 0.97, y1, z1], [-w * 0.97, y1, z1], PAINT.screenGlass, [0, 0.4, 1]))
+  glass.push(quad([-w, y0, z0], [w, y0, z0], [w * 0.97, y1, z1], [-w * 0.97, y1, z1], PAINT.screenGlass, [0, -0.4, -1]))
+  body.push(rod([-w * 0.97, y1, z1], [w * 0.97, y1, z1], 0.02, PAINT.steel, 5))
+}
+
 /* ========================================================= the main 18 === */
 
 /**
@@ -508,8 +713,10 @@ function bowRail(hull: Hull, u0: number, u1: number, height: number): Part[] {
  * flybridge yacht. Sharp raked bow, three long dark oval hull windows over a
  * thin dark rub line, a white superstructure wrapped in a dark window band
  * with a raked screen, cream sunpads on the foredeck behind a rail, a raised
- * flybridge whose white hardtop stands on slim posts, a radar arch aft with two
- * white domes and a mast, and an orange lifebuoy on the fly's aft rail.
+ * flybridge whose white hardtop stands on slim posts over the helm, a radar
+ * arch on it with two white domes and a mast, and an orange lifebuoy on the
+ * fly's aft rail. The fly ends at the saloon's aft wall, so the teak cockpit
+ * where trip riders stand is open to the sky.
  */
 function mainYacht(d: Dims, _paint: LuxuryPaint): DesignParts {
   const hull = new Hull({
@@ -549,15 +756,29 @@ function mainYacht(d: Dims, _paint: LuxuryPaint): DesignParts {
   const tw = hull.halfBeam(-1)
   const deckAft = hull.sheerAt(-1)
   body.push(box(tw * 2 - 0.1, 0.12, 1.4, PAINT.teak, 0, 0.4, -H - 0.7))
-  for (const side of [1, -1] as const) {
-    for (let k = 0; k < 3; k++) body.push(box(0.6, 0.08, 0.3, PAINT.teak, side * (tw - 0.4), 0.66 + k * 0.38, -H - 0.14))
-  }
   body.push(box(tw * 2 - 0.3, 0.05, 3.6, PAINT.teak, 0, deckAft + 0.025, -H + 1.8))
-  body.push(box(2.8, 0.42, 0.6, PAINT.cream, 0, deckAft + 0.23, -H + 0.6))
-  body.push(box(2.8, 0.5, 0.14, PAINT.creamShade, 0, deckAft + 0.55, -H + 0.34))
-  body.push(box(1.0, 0.05, 0.8, PAINT.teakDark, 0, deckAft + 0.7, -H + 1.6))
-  body.push(tube(0.05, 0.68, PAINT.chrome, 0, deckAft + 0.36, -H + 1.6))
-  for (const side of [1, -1] as const) body.push(box(0.12, 0.8, 3.6, PAINT.white, side * (tw - 0.1), deckAft + 0.4, -H + 1.8))
+  // Premium fit-out (owner, 2026-12-26): planked teak platform and cockpit,
+  // lit transom stairs either side, a white leather settee with scatter
+  // cushions, a pedestal table, stainless rails, warm LED along the deck
+  // edges. The fly deck no longer reaches aft over the cockpit (see below),
+  // so the trip riders standing here are under open sky.
+  body.push(...teakDeck(-(tw - 0.1), tw - 0.1, -H - 1.38, -H - 0.02, 0.463))
+  body.push(...teakDeck(-(tw - 0.16), tw - 0.16, -H + 0.02, -H + 3.58, deckAft + 0.053))
+  for (const side of [1, -1] as const) {
+    stairs(body, lights, side * (tw - 0.4), -H - 0.9, 0.46, deckAft + 0.05, 3, 0.6, 0.26)
+    ledStrip(body, lights, 0.02, 0.03, 3.5, side * (tw - 0.175), deckAft + 0.08, -H + 1.8)
+  }
+  body.push(box(2.8, 0.5, 0.14, PAINT.leatherShade, 0, deckAft + 0.55, -H + 0.34))
+  settee({ x: 0, z: -H + 0.6, floor: deckAft + 0.05, seat: deckAft + 0.44, length: 2.8, depth: 0.6, along: 'x', front: 1, back: 0.34, cushions: 3, pillows: 4 }, body, lights)
+  cocktailTable(body, 0, -H + 1.6, deckAft + 0.05, deckAft + 0.72, 1.0, 0.8)
+  bulwarkRail(body, tw - 0.1, deckAft + 0.8, deckAft + 1.12, -H + 0.1, -H + 2.1)
+  // Cockpit bulwarks, the forward part of each (by the aft deck's boarding
+  // station) a gate that slides aft outboard of the rest (`GATE_TRAVEL`).
+  const gates = newGates()
+  for (const side of [1, -1] as const) {
+    body.push(box(0.12, 0.8, 2.16, PAINT.white, side * (tw - 0.1), deckAft + 0.4, -H + 1.08))
+    gates[side > 0 ? 'port' : 'stbd'].push(box(0.12, 0.8, 1.45, PAINT.white, side * (tw - 0.1), deckAft + 0.4, -H + 2.875))
+  }
 
   /* --- the saloon, wrapped in a dark window band ----------------------- */
   const y0 = hull.sheerAt(-0.4)
@@ -590,53 +811,65 @@ function mainYacht(d: Dims, _paint: LuxuryPaint): DesignParts {
 
   /* --- the flybridge ---------------------------------------------------- */
   const FLY = 3.55
-  // Fly deck slab, reaching aft over the cockpit as its roof.
-  body.push(block({ y0: FLY, y1: FLY + 0.16, wb: 1.95, wt: 1.95, wbF: 1.5, wtF: 1.45, zb0: -H + 1.2, zf0: 2.4, zb1: -H + 1.2, zf1: 2.2 }, PAINT.white))
-  // White bulwark round the fly's forward half, a low dark screen on its nose.
+  // Fly deck slab over the saloon. It used to reach 4.2 m aft over the
+  // cockpit as its roof, 1.75 m over the sole: the trip riders' heads were in
+  // it and the chase camera looked through it (owner, 2026-12-26: "top
+  // portion remove ... can't see anything and head is missing"). Now it
+  // stops at the saloon's aft wall, and the cockpit is under open sky.
+  const FLY_AFT = -H + 3.6
+  body.push(block({ y0: FLY, y1: FLY + 0.16, wb: 1.95, wt: 1.95, wbF: 1.5, wtF: 1.45, zb0: FLY_AFT, zf0: 2.4, zb1: FLY_AFT, zf1: 2.2 }, PAINT.white))
+  // White bulwark round the fly's forward half, a low dark screen on its
+  // nose and a raked glass windscreen over that.
   const cowl: BlockSpec = { y0: FLY + 0.16, y1: FLY + 0.85, wb: 1.9, wt: 1.82, wbF: 1.45, wtF: 1.2, zb0: -2.2, zf0: 2.2, zb1: -2.2, zf1: 1.2 }
   body.push(block(cowl, PAINT.white))
   body.push(rectPanel(cowl, 'front', 0.1, 0.9, 0.6, 0.98, PAINT.screen))
+  windscreen(body, glass, 1.12, FLY + 0.85, 1.15, FLY + 1.17, 0.85)
   body.push(box(1.0, 0.45, 0.7, PAINT.offWhite, 0.6, FLY + 1.08, -0.5))
-  body.push(box(1.8, 0.38, 0.6, PAINT.cream, -0.2, FLY + 1.04, -1.6))
-  // Aft fly: teak sole, cream L-settee, table.
-  body.push(box(3.5, 0.03, 4.8, PAINT.teak, 0, FLY + 0.175, -H + 3.7))
-  body.push(box(3.3, 0.4, 0.6, PAINT.cream, 0, FLY + 0.36, -H + 1.6))
-  body.push(box(0.6, 0.4, 2.4, PAINT.cream, -1.45, FLY + 0.36, -H + 3.0))
-  body.push(box(1.0, 0.05, 0.9, PAINT.teakDark, 0, FLY + 0.7, -H + 3.0))
-  // Aft and side rails, the orange lifebuoy on the aft rail.
+  settee({ x: -0.2, z: -1.6, floor: FLY + 0.85, seat: FLY + 1.23, length: 1.8, depth: 0.6, along: 'x', front: 1, back: 0.35, cushions: 2 }, body, lights)
+  // Aft fly, over the saloon: planked teak, a white leather L-settee with
+  // scatter cushions, a pedestal table.
+  body.push(...teakDeck(-1.72, 1.72, FLY_AFT + 0.08, -2.22, FLY + 0.163))
+  settee({ x: 0, z: FLY_AFT + 0.4, floor: FLY + 0.16, seat: FLY + 0.56, length: 3.3, depth: 0.6, along: 'x', front: 1, back: 0.34, cushions: 4, pillows: 4 }, body, lights)
+  settee({ x: -1.45, z: (FLY_AFT + 1.0 - 2.3) / 2, floor: FLY + 0.16, seat: FLY + 0.56, length: -2.3 - FLY_AFT - 1.0, depth: 0.6, along: 'z', front: 1, back: 0.3, cushions: 2 }, body, lights)
+  cocktailTable(body, 0.1, -3.6, FLY + 0.16, FLY + 0.72, 1.0, 0.8)
+  // Aft and side rails in polished stainless, the orange lifebuoy on the aft rail.
   const RAIL = FLY + 1.0
-  for (const side of [1, -1] as const) body.push(rod([side * 1.9, RAIL, -H + 1.25], [side * 1.9, RAIL, -2.2], 0.025, PAINT.chrome, 4))
-  body.push(rod([-1.9, RAIL, -H + 1.25], [1.9, RAIL, -H + 1.25], 0.025, PAINT.chrome, 4))
-  for (const x of [-1.9, -0.6, 0.6, 1.9]) body.push(rod([x, FLY + 0.16, -H + 1.25], [x, RAIL, -H + 1.25], 0.02, PAINT.chrome, 3))
-  for (const side of [1, -1] as const) body.push(rod([side * 1.9, FLY + 0.16, -H + 4.2], [side * 1.9, RAIL, -H + 4.2], 0.02, PAINT.chrome, 3))
-  body.push(place(new TorusGeometry(0.32, 0.075, 4, 10), PAINT.lifebuoy, 1.15, FLY + 0.6, -H + 1.17))
-  // Hardtop: a white roof on slim posts over the helm and the settee.
+  const RAIL_AFT = FLY_AFT + 0.05
+  for (const side of [1, -1] as const) body.push(rod([side * 1.9, RAIL, RAIL_AFT], [side * 1.9, RAIL, -2.2], 0.025, PAINT.steel, 6))
+  body.push(rod([-1.9, RAIL, RAIL_AFT], [1.9, RAIL, RAIL_AFT], 0.025, PAINT.steel, 6))
+  for (const x of [-1.9, -0.6, 0.6, 1.9]) body.push(rod([x, FLY + 0.16, RAIL_AFT], [x, RAIL, RAIL_AFT], 0.02, PAINT.steel, 4))
+  for (const side of [1, -1] as const) body.push(rod([side * 1.9, FLY + 0.16, -3.7], [side * 1.9, RAIL, -3.7], 0.02, PAINT.steel, 4))
+  body.push(place(new TorusGeometry(0.32, 0.075, 4, 10), PAINT.lifebuoy, 1.15, FLY + 0.6, RAIL_AFT + 0.08))
+  // Hardtop: a white roof on slim posts over the helm only (it used to run
+  // aft over the whole fly too).
   const TOP = FLY + 2.25
-  body.push(block({ y0: TOP, y1: TOP + 0.12, wb: 1.78, wt: 1.74, wbF: 1.6, wtF: 1.55, zb0: -H + 2.3, zf0: 0.6, zb1: -H + 2.4, zf1: 0.4 }, PAINT.white))
+  body.push(block({ y0: TOP, y1: TOP + 0.12, wb: 1.78, wt: 1.74, wbF: 1.6, wtF: 1.55, zb0: -2.3, zf0: 0.6, zb1: -2.2, zf1: 0.4 }, PAINT.white))
   for (const side of [1, -1] as const) {
     body.push(rod([side * 1.82, FLY + 0.85, 0.4], [side * 1.6, TOP, 0.2], 0.035, PAINT.white, 4))
     body.push(rod([side * 1.85, FLY + 0.85, -1.9], [side * 1.68, TOP, -2.0], 0.035, PAINT.white, 4))
   }
   // Radar arch at the hardtop's aft end: two white domes and a mast.
   const ARCH = TOP + 0.12
-  body.push(block({ y0: ARCH, y1: ARCH + 0.35, wb: 1.1, wt: 0.85, zb0: -H + 2.6, zf0: -H + 3.8, zb1: -H + 2.8, zf1: -H + 3.5 }, PAINT.white))
+  const AZ = -2.2
+  body.push(block({ y0: ARCH, y1: ARCH + 0.35, wb: 1.1, wt: 0.85, zb0: AZ + 0.05, zf0: AZ + 1.25, zb1: AZ + 0.25, zf1: AZ + 0.95 }, PAINT.white))
   for (const x of [-0.55, 0.55]) {
-    body.push(tube(0.07, 0.2, PAINT.white, x, ARCH + 0.45, -H + 3.15))
-    body.push(blob(0.3, PAINT.white, x, ARCH + 0.65, -H + 3.15, 1, 0.75, 1, 8, 5))
+    body.push(tube(0.07, 0.2, PAINT.white, x, ARCH + 0.45, AZ + 0.6))
+    body.push(blob(0.3, PAINT.white, x, ARCH + 0.65, AZ + 0.6, 1, 0.75, 1, 8, 5))
   }
-  body.push(rod([0, ARCH + 0.35, -H + 3.0], [0, ARCH + 1.15, -H + 3.1], 0.04, PAINT.white, 4))
-  body.push(box(0.9, 0.04, 0.04, PAINT.white, 0, ARCH + 1.0, -H + 3.08))
-  for (const x of [-0.9, 0.9]) body.push(tube(0.016, 0.8, PAINT.chrome, x, ARCH + 0.8, -H + 2.9))
+  body.push(rod([0, ARCH + 0.35, AZ + 0.45], [0, ARCH + 1.15, AZ + 0.55], 0.04, PAINT.white, 4))
+  body.push(box(0.9, 0.04, 0.04, PAINT.white, 0, ARCH + 1.0, AZ + 0.53))
+  for (const x of [-0.9, 0.9]) body.push(tube(0.016, 0.8, PAINT.chrome, x, ARCH + 0.8, AZ + 0.35))
 
   /* --- night accents ---------------------------------------------------- */
   underwaterLights(hull, lights, 3.2)
-  lights.push(box(3.6, 0.03, 0.05, PAINT.courtesy, 0, FLY - 0.02, -H + 1.25))
-  lights.push(box(2.8, 0.02, 2.8, PAINT.courtesy, 0, TOP - 0.012, -H + 4.6))
+  // A warm strip along the top of the saloon's aft wall, over the cockpit.
+  ledStrip(body, lights, 3.4, 0.03, 0.03, 0, FLY - 0.04, FLY_AFT - 0.02)
+  lights.push(box(2.8, 0.02, 2.6, PAINT.courtesy, 0, TOP - 0.012, -0.85))
   lights.push(box(tw * 2 - 0.3, 0.03, 0.04, PAINT.courtesy, 0, 0.33, -H - 1.4))
   for (const side of [1, -1] as const) lights.push(box(0.03, 0.04, 3.2, PAINT.courtesy, side * (tw - 0.17), deckAft + 0.6, -H + 1.8))
-  navLights(lights, 2.0, FLY + 0.9, 1.75, [0, ARCH + 1.2, -H + 3.1])
+  navLights(lights, 2.0, FLY + 0.9, 1.75, [0, ARCH + 1.2, AZ + 0.55])
 
-  return { body, glass, lights, hull: hull.spec, fenderZ: [-5.2, -0.5, 4.2] }
+  return { body, glass, lights, hull: hull.spec, fenderZ: [-5.2, -0.5, 4.2], gates }
 }
 
 /* ===================================================== the flybridge 15 === */
@@ -644,7 +877,8 @@ function mainYacht(d: Dims, _paint: LuxuryPaint): DesignParts {
 /**
  * After the owner's first photo (38): a white flybridge motor yacht -- long
  * white hull, a dark window band along it, saloon glazing, and a raised
- * flybridge under a bimini top on stainless poles.
+ * flybridge open to the sky (its bimini came off on 2026-12-26: the trip
+ * riders up there were under it), teak-planked, in white leather.
  */
 function flybridgeYacht(d: Dims, paint: LuxuryPaint): DesignParts {
   const hull = new Hull({
@@ -677,9 +911,25 @@ function flybridgeYacht(d: Dims, paint: LuxuryPaint): DesignParts {
   const deckAft = hull.sheerAt(-1)
   body.push(box(tw * 2 - 0.2, 0.1, 1.2, PAINT.teak, 0, 0.36, -H - 0.6))
   body.push(box(tw * 2 - 0.3, 0.05, 3.6, PAINT.teak, 0, deckAft + 0.025, -H + 1.8))
-  body.push(box(2.8, 0.4, 0.55, PAINT.cream, 0, deckAft + 0.22, -H + 0.5))
-  body.push(box(2.8, 0.45, 0.14, PAINT.creamShade, 0, deckAft + 0.52, -H + 0.25))
-  for (const side of [1, -1] as const) body.push(box(0.12, 0.75, 3.6, PAINT.white, side * (tw - 0.1), deckAft + 0.37, -H + 1.8))
+  // Premium fit-out (owner, 2026-12-26): planked teak, lit transom stairs, a
+  // white leather settee and a pedestal table in the cockpit, warm LED along
+  // the deck edges.
+  body.push(...teakDeck(-(tw - 0.15), tw - 0.15, -H - 1.18, -H - 0.02, 0.413))
+  body.push(...teakDeck(-(tw - 0.16), tw - 0.16, -H + 0.02, -H + 3.58, deckAft + 0.053))
+  for (const side of [1, -1] as const) {
+    stairs(body, lights, side * (tw - 0.4), -H - 0.85, 0.41, deckAft + 0.05, 3, 0.55, 0.25)
+    ledStrip(body, lights, 0.02, 0.03, 3.5, side * (tw - 0.175), deckAft + 0.08, -H + 1.8)
+  }
+  body.push(box(2.8, 0.45, 0.14, PAINT.leatherShade, 0, deckAft + 0.52, -H + 0.25))
+  settee({ x: 0, z: -H + 0.5, floor: deckAft + 0.05, seat: deckAft + 0.42, length: 2.8, depth: 0.55, along: 'x', front: 1, back: 0.3, cushions: 3, pillows: 3 }, body, lights)
+  cocktailTable(body, 0, -H + 1.9, deckAft + 0.05, deckAft + 0.72, 0.9, 0.7)
+  // Cockpit bulwarks: the aft part of each a gate that slides forward,
+  // outboard of the fixed part (`GATE_TRAVEL`).
+  const gates = newGates()
+  for (const side of [1, -1] as const) {
+    body.push(box(0.12, 0.75, 1.7, PAINT.white, side * (tw - 0.1), deckAft + 0.37, -H + 2.75))
+    gates[side > 0 ? 'port' : 'stbd'].push(box(0.12, 0.75, 1.9, PAINT.white, side * (tw - 0.1), deckAft + 0.37, -H + 0.95))
+  }
 
   const y0 = hull.sheerAt(-0.4)
   const saloon: BlockSpec = { y0, y1: 3.45, wb: 1.85, wt: 1.72, wbF: 1.75, wtF: 1.5, zb0: -H + 3.6, zf0: 3.0, zb1: -H + 3.6, zf1: 1.7 }
@@ -706,47 +956,71 @@ function flybridgeYacht(d: Dims, paint: LuxuryPaint): DesignParts {
   body.push(box(0.26, 0.18, 0.45, PAINT.chrome, 0, hull.sheerAt(0.95) - 0.1, H * 0.95))
 
   // Flybridge: deck slab over the saloon reaching back over the cockpit, a
-  // white console with a small black screen, a helm seat and a companion bench
-  // under a short bimini, and aft of them an OPEN SUN DECK under the sky with a
-  // settee across its aft rail. Trip riders ride up here (`yachtSite`
+  // white console with a small black screen behind a glass windscreen, a helm
+  // seat and a companion bench, and aft of them an OPEN SUN DECK under the sky
+  // with a settee across its aft rail. Trip riders ride up here (`yachtSite`
   // `FLYBRIDGE_DECK.sunDeck`): the deck between the settee and the bench is
-  // kept clear of furniture, and the bimini stops short of it so the sky -- and
-  // a follow camera behind the rider -- is never under canvas.
+  // kept clear of furniture, and nothing at all stands over it or its
+  // walkways, so the sky -- and a follow camera behind the rider -- is never
+  // under canvas.
   // 1.9 m of headroom over the cockpit sole (1.55) below.
   const FLY = 3.45
-  body.push(block({ y0: FLY, y1: FLY + 0.15, wb: 1.9, wt: 1.9, wbF: 1.6, wtF: 1.55, zb0: -H + 1.4, zf0: 1.9, zb1: -H + 1.4, zf1: 1.6 }, PAINT.white))
+  // The fly slab: straight-sided (half-beam 1.9) the length of the sun deck,
+  // so its bulwarks stand ON its edge with no daylight under them (the one
+  // tapered slab left them overhanging open air by up to 0.25 m forward),
+  // then tapering forward round the console. The blocks share their joint.
+  body.push(block({ y0: FLY, y1: FLY + 0.15, wb: 1.9, wt: 1.9, zb0: -H + 1.4, zf0: -0.3, zb1: -H + 1.4, zf1: -0.3 }, PAINT.white))
+  body.push(block({ y0: FLY, y1: FLY + 0.15, wb: 1.9, wt: 1.9, wbF: 1.6, wtF: 1.55, zb0: -0.3, zf0: 1.9, zb1: -0.3, zf1: 1.6 }, PAINT.white))
   const cowl: BlockSpec = { y0: FLY + 0.15, y1: FLY + 0.75, wb: 1.75, wt: 1.6, wbF: 1.5, wtF: 1.2, zb0: -0.6, zf0: 1.6, zb1: -0.4, zf1: 0.6 }
   body.push(block(cowl, PAINT.white))
   body.push(rectPanel(cowl, 'front', 0.1, 0.9, 0.55, 0.98, PAINT.screen))
   body.push(box(0.9, 0.5, 0.7, PAINT.offWhite, 0.55, FLY + 0.4, -1.0))
-  // Companion bench behind the helm, narrow enough to walk past either end.
-  body.push(box(1.2, 0.36, 0.6, PAINT.cream, -0.2, FLY + 0.33, -2.0))
-  // Aft settee across the rail, facing forward over the sun deck.
-  body.push(box(3.0, 0.4, 0.6, PAINT.cream, 0, FLY + 0.35, -H + 2.3))
-  body.push(box(3.0, 0.32, 0.12, PAINT.creamShade, 0, FLY + 0.71, -H + 2.0))
+  // Planked teak over the whole sun deck (3 mm proud: the floor riders stand on).
+  body.push(...teakDeck(-1.8, 1.8, -H + 1.5, -0.62, FLY + 0.153))
+  // Companion bench behind the helm, narrow enough to walk past either end:
+  // white leather, its back to the sun deck.
+  settee({ x: -0.2, z: -2.0, floor: FLY + 0.15, seat: FLY + 0.51, length: 1.2, depth: 0.6, along: 'x', front: 1, back: 0.3, cushions: 2 }, body, lights)
+  // Aft settee across the rail, facing forward over the sun deck: white
+  // leather with scatter cushions.
+  body.push(box(3.0, 0.32, 0.12, PAINT.leatherShade, 0, FLY + 0.71, -H + 2.0))
+  settee({ x: 0, z: -H + 2.3, floor: FLY + 0.15, seat: FLY + 0.55, length: 3.0, depth: 0.6, along: 'x', front: 1, back: 0.3, cushions: 4, pillows: 4 }, body, lights)
+  // Warm LED along the foot of the sun deck's bulwarks.
+  for (const side of [1, -1] as const) ledStrip(body, lights, 0.015, 0.02, H - 2.0, side * 1.8, FLY + 0.17, (-H + 1.5 - 0.5) / 2)
+  // A raked glass windscreen over the console's dark screen.
+  windscreen(body, glass, 1.15, FLY + 0.75, 0.55, FLY + 1.05, 0.3)
+  // Sun-deck bulwarks ON the slab's edge (their foot 5 cm into it: no crack),
+  // a chrome rail over them on stanchions (it used to float with none), and
+  // in each side the BOARDING GATE: the run beside the boarding station
+  // (z -4.9..-3.1) -- bulwark, rail and two posts -- on its own bone, which
+  // steps out and slides it forward along the fixed run.
+  const RAIL_Y = FLY + 0.95
+  const bulwark = (side: 1 | -1, z0: number, z1: number) => box(0.08, 0.5, z1 - z0, PAINT.white, side * 1.86, FLY + 0.35, (z0 + z1) / 2)
   for (const side of [1, -1] as const) {
-    body.push(box(0.08, 0.45, 5.8, PAINT.white, side * 1.86, FLY + 0.37, -H + 4.3))
-    body.push(rod([side * 1.86, FLY + 0.95, -H + 1.45], [side * 1.86, FLY + 0.95, -H + 7.2], 0.025, PAINT.chrome, 4))
+    body.push(bulwark(side, -H + 1.4, -4.88), bulwark(side, -3.12, -0.3))
+    body.push(rod([side * 1.86, RAIL_Y, -H + 1.45], [side * 1.86, RAIL_Y, -4.9], 0.025, PAINT.chrome, 4))
+    body.push(rod([side * 1.86, RAIL_Y, -3.1], [side * 1.86, RAIL_Y, -0.3], 0.025, PAINT.chrome, 4))
+    for (const z of [-H + 1.45, -5.0, -3.0, -1.65, -0.35]) body.push(rod([side * 1.86, FLY + 0.55, z], [side * 1.86, RAIL_Y, z], 0.02, PAINT.chrome, 3))
+    const g = gates[side > 0 ? 'port' : 'stbd']
+    g.push(bulwark(side, -4.9, -3.1))
+    g.push(rod([side * 1.86, RAIL_Y, -4.88], [side * 1.86, RAIL_Y, -3.12], 0.025, PAINT.chrome, 4))
+    for (const z of [-4.8, -3.2]) g.push(rod([side * 1.86, FLY + 0.55, z], [side * 1.86, RAIL_Y, z], 0.02, PAINT.chrome, 3))
   }
-  body.push(rod([-1.86, FLY + 0.95, -H + 1.45], [1.86, FLY + 0.95, -H + 1.45], 0.025, PAINT.chrome, 4))
-  // Bimini over the helm and bench only: canvas on four raked stainless poles,
-  // a small radar mast ahead.
-  const BIM = FLY + 2.05
-  body.push(block({ y0: BIM, y1: BIM + 0.08, wb: 1.7, wt: 1.68, zb0: -2.7, zf0: 0.3, zb1: -2.6, zf1: 0.2 }, PAINT.canvas))
-  for (const side of [1, -1] as const) {
-    body.push(rod([side * 1.8, FLY + 0.15, -3.2], [side * 1.7, BIM, -2.6], 0.03, PAINT.chrome, 4))
-    body.push(rod([side * 1.65, FLY + 0.75, 0.2], [side * 1.6, BIM, 0.0], 0.03, PAINT.chrome, 4))
-  }
-  body.push(rod([0, FLY + 0.75, 0.3], [0, BIM + 0.5, 0.1], 0.05, PAINT.white, 5))
-  body.push(blob(0.22, PAINT.white, 0, BIM + 0.58, 0.1, 1, 0.5, 1, 8, 4))
+  // The aft rail across the fly's stern, on three posts from the deck.
+  body.push(rod([-1.86, RAIL_Y, -H + 1.45], [1.86, RAIL_Y, -H + 1.45], 0.025, PAINT.chrome, 4))
+  for (const x of [-0.9, 0, 0.9]) body.push(rod([x, FLY + 0.1, -H + 1.45], [x, RAIL_Y, -H + 1.45], 0.02, PAINT.chrome, 3))
+  // No bimini any more (owner, 2026-12-26: "top portion remove"): nothing
+  // stands over the sun deck or its walkways, only a slim radar mast on the
+  // console, forward of them all.
+  const MAST = FLY + 2.55
+  body.push(rod([0, FLY + 0.75, -0.15], [0, MAST, -0.3], 0.05, PAINT.white, 5))
+  body.push(blob(0.22, PAINT.white, 0, MAST + 0.08, -0.3, 1, 0.5, 1, 8, 4))
 
   underwaterLights(hull, lights, 2.6)
   lights.push(box(3.4, 0.03, 0.05, PAINT.courtesy, 0, FLY - 0.02, -H + 1.45))
-  lights.push(box(3.0, 0.02, 2.6, PAINT.courtesy, 0, BIM - 0.012, -1.2))
   lights.push(box(tw * 2 - 0.3, 0.03, 0.04, PAINT.courtesy, 0, 0.29, -H - 1.2))
-  navLights(lights, 1.9, FLY + 0.8, 1.6, [0, BIM + 0.9, 0.1])
+  navLights(lights, 1.9, FLY + 0.8, 1.6, [0, MAST + 0.4, -0.3])
 
-  return { body, glass, lights, hull: hull.spec, fenderZ: [-4.5, 0, 3.6] }
+  return { body, glass, lights, hull: hull.spec, fenderZ: [-4.5, 0, 3.6], gates }
 }
 
 /* ========================================================= the sport 10 === */
@@ -754,7 +1028,10 @@ function flybridgeYacht(d: Dims, paint: LuxuryPaint): DesignParts {
 /**
  * After the owner's second photo (39), at 10 m: an angular light-grey hull
  * with dark window strips, black glazing on a low deckhouse, a teak swim
- * platform and aft deck, cream pads and a dark hardtop arch.
+ * platform and aft deck, white leather pads round a pedestal table. Her dark
+ * hardtop arch came off on 2026-12-26 (owner: "this yacht top portion
+ * remove ... head is missing"): the cockpit, where trip riders stand, is
+ * open to the sky; a glass windscreen and a radar dome sit on the deckhouse.
  */
 function sportYacht(d: Dims, paint: LuxuryPaint): DesignParts {
   const hull = new Hull({
@@ -788,16 +1065,36 @@ function sportYacht(d: Dims, paint: LuxuryPaint): DesignParts {
   const deckAft = hull.sheerAt(-1)
   body.push(box(tw * 2 - 0.1, 0.1, 1.2, PAINT.teak, 0, 0.34, -H - 0.6))
   body.push(box(tw * 2 - 0.3, 0.05, 4.4, PAINT.teak, 0, deckAft + 0.025, -H + 2.2))
-  // Sunpad aft, U-lounge ahead of it, helm seats under the hardtop.
-  body.push(box(2.5, 0.24, 1.3, PAINT.cream, 0, deckAft + 0.17, -H + 0.75))
-  body.push(box(2.5, 0.36, 0.5, PAINT.cream, 0, deckAft + 0.2, -H + 1.75))
-  body.push(box(2.5, 0.4, 0.12, PAINT.creamShade, 0, deckAft + 0.55, -H + 1.95))
+  // Premium fit-out (owner, 2026-12-26): planked teak on the swim platform and
+  // the cockpit sole, white leather sunpad and U-lounge round a pedestal table,
+  // leather helm chairs, stainless rails, a glass windscreen, warm LED strips
+  // along the toe-kicks, the deck edges and the transom stair risers -- and
+  // NO hardtop: the cockpit is open to the sky, so a rider's head and the
+  // chase camera behind them never meet a roof (owner: "this yacht top
+  // portion remove ... can't see anything and head is missing").
+  body.push(...teakDeck(-(tw - 0.1), tw - 0.1, -H - 1.18, -H - 0.02, 0.393))
+  body.push(...teakDeck(-(tw - 0.16), tw - 0.16, -H + 0.02, -H + 4.38, deckAft + 0.053))
   for (const side of [1, -1] as const) {
-    body.push(box(0.5, 0.36, 1.3, PAINT.cream, side * 1.1, deckAft + 0.2, -H + 2.65))
-    body.push(box(0.12, 0.5, 4.4, PAINT.greyLight, side * (tw - 0.08), deckAft + 0.25, -H + 2.2))
+    stairs(body, lights, side * (tw - 0.36), -H - 0.95, 0.39, deckAft + 0.05, 3, 0.55, 0.25)
+    ledStrip(body, lights, 0.02, 0.03, 4.3, side * (tw - 0.155), deckAft + 0.08, -H + 2.2)
   }
-  body.push(box(0.8, 0.05, 0.7, PAINT.teakDark, 0, deckAft + 0.6, -H + 2.65))
-  for (const x of [-0.55, 0.55]) body.push(box(0.6, 0.45, 0.6, PAINT.cream, x, deckAft + 0.3, -0.5))
+  bulwarkRail(body, tw - 0.08, deckAft + 0.5, deckAft + 0.86, -H + 0.08, -H + 2.9)
+  const gates = newGates()
+  // Leather sunpad aft, a U-lounge ahead of it round the table (the cross
+  // seat's back to the sunpad), leather helm chairs before the deckhouse.
+  // Footprints are the old cream blocks'.
+  settee({ x: 0, z: -H + 0.75, floor: deckAft + 0.05, seat: deckAft + 0.29, length: 2.5, depth: 1.3, along: 'x', front: -1, cushions: 2 }, body, lights)
+  settee({ x: 0, z: -H + 1.75, floor: deckAft + 0.05, seat: deckAft + 0.38, length: 2.5, depth: 0.5, along: 'x', front: 1, back: 0.37, cushions: 3, pillows: 3 }, body, lights)
+  for (const side of [1, -1] as const) {
+    settee({ x: side * 1.1, z: -H + 2.65, floor: deckAft + 0.05, seat: deckAft + 0.38, length: 1.3, depth: 0.5, along: 'z', front: side > 0 ? -1 : 1, back: 0.32, cushions: 2 }, body, lights)
+    // Side bulwark; its forward part (by the cockpit's boarding station) a gate that slides aft outboard of the rest.
+    body.push(box(0.12, 0.5, 2.95, PAINT.greyLight, side * (tw - 0.08), deckAft + 0.25, -H + 1.475))
+    gates[side > 0 ? 'port' : 'stbd'].push(box(0.12, 0.5, 1.45, PAINT.greyLight, side * (tw - 0.08), deckAft + 0.25, -H + 3.675))
+  }
+  cocktailTable(body, 0, -H + 2.65, deckAft + 0.05, deckAft + 0.625, 0.8, 0.7)
+  for (const x of [-0.55, 0.55]) {
+    settee({ x, z: -0.5, floor: deckAft + 0.05, seat: deckAft + 0.525, length: 0.6, depth: 0.6, along: 'x', front: 1, back: 0.42, cushions: 1 }, body, lights)
+  }
 
   // Angular deckhouse with big black glazing and a raked black screen.
   const y0 = hull.sheerAt(-0.1)
@@ -805,47 +1102,33 @@ function sportYacht(d: Dims, paint: LuxuryPaint): DesignParts {
   body.push(block(house, PAINT.offWhite))
   glass.push(...sidePanels(house, [[0.05, 0.2], [0.8, 0.2], [0.95, 0.85], [0.05, 0.85]], PAINT.glass))
   body.push(rectPanel(house, 'front', 0.05, 0.95, 0.15, 0.92, PAINT.screen))
+  // Glass doors from the cockpit into the deckhouse.
+  glass.push(rectPanel(house, 'back', 0.2, 0.8, 0.05, 0.9, PAINT.glassBlue))
   const fore: BlockSpec = { y0: hull.sheerAt(0.4), y1: hull.sheerAt(0.4) + 0.2, wb: 1.1, wt: 1.0, wbF: 0.6, wtF: 0.5, zb0: 2.6, zf0: 4.2, zb1: 2.6, zf1: 4.0 }
   body.push(block(fore, PAINT.offWhite))
   body.push(box(1.6, 0.12, 1.2, PAINT.cream, 0, fore.y1 + 0.06, 3.2))
-  // Dark hardtop arch over the cockpit, from the deckhouse back.
-  const TOP = y0 + 1.55
-  body.push(block({ y0: TOP, y1: TOP + 0.1, wb: 1.5, wt: 1.45, wbF: 1.3, wtF: 1.25, zb0: -2.4, zf0: 0.9, zb1: -2.4, zf1: 0.7 }, PAINT.charcoal))
-  for (const side of [1, -1] as const) {
-    body.push(
-      hexa(
-        [
-          [side * 1.38, deckAft + 0.05, -3.0],
-          [side * 1.5, deckAft + 0.05, -3.0],
-          [side * 1.5, deckAft + 0.05, -2.3],
-          [side * 1.38, deckAft + 0.05, -2.3],
-          [side * 1.3, TOP, -2.4],
-          [side * 1.42, TOP, -2.4],
-          [side * 1.42, TOP, -1.8],
-          [side * 1.3, TOP, -1.8],
-        ],
-        PAINT.charcoal,
-      ),
-    )
-    body.push(rod([side * 1.2, y0 + 0.95, 0.6], [side * 1.2, TOP, 0.6], 0.04, PAINT.charcoal, 4))
-  }
-  body.push(blob(0.2, PAINT.white, 0, TOP + 0.2, -1.0, 1, 0.5, 1, 8, 4))
+  // No hardtop (it roofed the cockpit at head height): a raked glass
+  // windscreen on the deckhouse roof's leading edge instead, and a short
+  // radar mast with its dome on the roof, well forward of the cockpit.
+  const ROOF = y0 + 0.95
+  windscreen(body, glass, 0.84, ROOF, 1.15, ROOF + 0.3, 0.82)
+  body.push(rod([0, ROOF, 0.45], [0, ROOF + 0.45, 0.4], 0.035, PAINT.white, 5))
+  body.push(blob(0.2, PAINT.white, 0, ROOF + 0.52, 0.4, 1, 0.5, 1, 8, 4))
   body.push(...bowRail(hull, 0.45, 0.93, 0.4))
 
   underwaterLights(hull, lights, 2.0)
-  lights.push(box(2.2, 0.02, 2.0, PAINT.courtesy, 0, TOP - 0.012, -1.0))
   lights.push(box(tw * 2 - 0.3, 0.03, 0.04, PAINT.courtesy, 0, 0.27, -H - 1.2))
-  navLights(lights, 1.2, hull.sheerAt(0.25) + 0.1, hull.halfBeam(0.25) - 0.02, [0, TOP + 0.45, -1.0])
+  navLights(lights, 1.2, hull.sheerAt(0.25) + 0.1, hull.halfBeam(0.25) - 0.02, [0, ROOF + 0.68, 0.4])
 
-  return { body, glass, lights, hull: hull.spec, fenderZ: [-2.8, 1.4] }
+  return { body, glass, lights, hull: hull.spec, fenderZ: [-2.8, 1.4], gates }
 }
 
 /* ============================================================ the build === */
 
 const DESIGNS: Record<LuxuryDesign, { dims: Dims; build: (d: Dims, paint: LuxuryPaint) => DesignParts }> = {
-  main: { dims: { length: 18, beam: 4.4, draught: 1.1 }, build: mainYacht },
-  fly: { dims: { length: 15, beam: 4, draught: 1.05 }, build: flybridgeYacht },
-  modern: { dims: { length: 10, beam: 3.4, draught: 0.85 }, build: sportYacht },
+  main: { dims: DESIGN_DIMS.main, build: mainYacht },
+  fly: { dims: DESIGN_DIMS.fly, build: flybridgeYacht },
+  modern: { dims: DESIGN_DIMS.modern, build: sportYacht },
 }
 
 /** Design metres to the boat's own: length and height by one factor, beam by another. */
@@ -937,6 +1220,8 @@ function boatParts(id: LuxuryBoatId): BoatParts {
     glass: scaleParts(built.glass, k, kb),
     lights: scaleParts(built.lights, k, kb),
     moor: b.face === 'buoy' ? buoyMooring(hull) : mooring(hull, b, built.fenderZ.map((z) => z * k)),
+    gatePort: scaleParts(built.gates?.port ?? [], k, kb),
+    gateStbd: scaleParts(built.gates?.stbd ?? [], k, kb),
   }
 }
 
@@ -948,7 +1233,14 @@ export function buildLuxuryFleetGeometry(): LuxuryFleetGeometry {
   const trianglesPerBoat: number[] = []
   LUXURY_BOATS.forEach((b, i) => {
     const parts = boatParts(b.id)
-    const body = concat([skinned(merge(parts.body), i), skinned(merge(parts.moor), LUXURY_BOATS.length + i)])
+    const n = LUXURY_BOATS.length
+    // Bones: the boat (i), her lines (n + i), her port gate (2n + i), her starboard gate (3n + i).
+    const body = concat([
+      skinned(merge(parts.body), i),
+      skinned(merge(parts.moor), n + i),
+      ...(parts.gatePort.length ? [skinned(merge(parts.gatePort), 2 * n + i)] : []),
+      ...(parts.gateStbd.length ? [skinned(merge(parts.gateStbd), 3 * n + i)] : []),
+    ])
     const glass = skinned(merge(parts.glass), i)
     const lights = skinned(merge(parts.lights), i)
     trianglesPerBoat.push(triangleCount(body) + triangleCount(glass) + triangleCount(lights))
@@ -962,7 +1254,7 @@ export function buildLuxuryFleetGeometry(): LuxuryFleetGeometry {
 /** One boat's parts merged, in her local frame (for tests and inspection). */
 export function buildBoatGeometry(id: LuxuryBoatId): { body: BufferGeometry; glass: BufferGeometry; lights: BufferGeometry } {
   const parts = boatParts(id)
-  return { body: merge([...parts.body, ...parts.moor]), glass: merge(parts.glass), lights: merge(parts.lights) }
+  return { body: merge([...parts.body, ...parts.moor, ...parts.gatePort, ...parts.gateStbd]), glass: merge(parts.glass), lights: merge(parts.lights) }
 }
 
 /** The draw calls the whole luxury fleet costs: body, glass, lights. */

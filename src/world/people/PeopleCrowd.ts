@@ -30,6 +30,7 @@ import {
   InstancedMesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
+  Vector4,
   type Texture,
 } from 'three'
 import { CM, type Avatar, type People } from './assets'
@@ -74,6 +75,65 @@ const VERTEX_SKIN = /* glsl */ `
   vec3 objectNormal = normalize(peopleNormal);
 `
 
+/**
+ * UNDER THE WATER. The beach's sea is a flat translucent sheet over the sand
+ * (beach/geometry.ts), so a swimmer's legs and arms under it showed through it
+ * as a pale cut-out at every depth alike: the owner's "ghost legs". Below the
+ * sheet, inside its box, a body is faded into the water's own colour with
+ * depth -- the arms just under the surface still read, the legs a metre down
+ * melt into the sea -- keeping its brightness, so night stays night.
+ *
+ * Uniforms only, shared by every people material: the beach sets them when it
+ * mounts (`setPeopleWater`) and nothing is recompiled. Until then the surface
+ * is a kilometre down and the test never passes.
+ */
+export const PEOPLE_WATER = {
+  /** x: the surface, world y; y: depth (m) at which the fade is full; z: how far towards the water at full depth. */
+  uPeopleWater: { value: new Vector4(-1e6, 1.2, 0.72, 0) },
+  /** The water's box, world metres: minX, maxX, minZ, maxZ. */
+  uPeopleWaterBox: { value: new Vector4(0, 0, 0, 0) },
+  /** The water's colour (linear), what a body fades towards. */
+  uPeopleWaterColor: { value: new Color(0.16, 0.62, 0.66) },
+}
+
+/** Fade bodies below `surface` (world y) inside the box into the water; null switches it off. */
+export function setPeopleWater(
+  water: { surface: number; minX: number; maxX: number; minZ: number; maxZ: number } | null,
+): void {
+  const u = PEOPLE_WATER
+  if (water === null) {
+    u.uPeopleWater.value.x = -1e6
+    return
+  }
+  u.uPeopleWater.value.x = water.surface
+  u.uPeopleWaterBox.value.set(water.minX, water.maxX, water.minZ, water.maxZ)
+}
+
+const VERTEX_WATER = /* glsl */ `
+  varying vec3 vPeopleWorld;
+`
+
+const FRAGMENT_WATER_HEAD = /* glsl */ `
+  uniform vec4 uPeopleWater;
+  uniform vec4 uPeopleWaterBox;
+  uniform vec3 uPeopleWaterColor;
+  varying vec3 vPeopleWorld;
+`
+
+const FRAGMENT_WATER = /* glsl */ `
+  {
+    float under = uPeopleWater.x - vPeopleWorld.y;
+    vec4 box = uPeopleWaterBox;
+    if (under > 0.0 && vPeopleWorld.x > box.x && vPeopleWorld.x < box.y && vPeopleWorld.z > box.z && vPeopleWorld.z < box.w) {
+      float k = smoothstep(0.0, uPeopleWater.y, under);
+      vec3 luma = vec3(0.299, 0.587, 0.114);
+      vec3 water = uPeopleWaterColor * (dot(outgoingLight, luma) / max(dot(uPeopleWaterColor, luma), 1e-3));
+      outgoingLight = mix(outgoingLight, water * (1.0 - 0.3 * k), uPeopleWater.z * k);
+    }
+  }
+  #include <opaque_fragment>
+`
+
 /** The material one avatar type is drawn with. */
 export function createPeopleMaterial(atlas: Texture, anim: Texture): MeshLambertMaterial {
   const material = new MeshLambertMaterial({
@@ -85,10 +145,19 @@ export function createPeopleMaterial(atlas: Texture, anim: Texture): MeshLambert
   })
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uPeopleAnim = { value: anim }
+    shader.uniforms.uPeopleWater = PEOPLE_WATER.uPeopleWater
+    shader.uniforms.uPeopleWaterBox = PEOPLE_WATER.uPeopleWaterBox
+    shader.uniforms.uPeopleWaterColor = PEOPLE_WATER.uPeopleWaterColor
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${VERTEX_HEAD}`)
+      .replace('#include <common>', `#include <common>\n${VERTEX_HEAD}\n${VERTEX_WATER}`)
       .replace('#include <beginnormal_vertex>', VERTEX_SKIN)
-      .replace('#include <begin_vertex>', 'vec3 transformed = peoplePosition;')
+      .replace(
+        '#include <begin_vertex>',
+        'vec3 transformed = peoplePosition;\n#ifdef USE_INSTANCING\n  vPeopleWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\n  vPeopleWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif',
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${FRAGMENT_WATER_HEAD}`)
+      .replace('#include <opaque_fragment>', FRAGMENT_WATER)
   }
   // Each avatar type has its own animation texture bound as a uniform, but the
   // program text is identical, so they can all share one compiled program.

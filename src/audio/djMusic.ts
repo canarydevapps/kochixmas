@@ -1,6 +1,6 @@
 import { createBeatClock, DJ_SEED, type BeatClock } from '../world/veli/dj/beat'
-import { advanceTrack, currentTrack, markTrackFailed, setAudioDriving } from '../world/veli/dj/djMedia'
-import { trackBeats, type DjTrack } from '../world/veli/dj/djPlaylist'
+import { currentPlayback, markTrackFailed } from '../world/veli/dj/djMedia'
+import { PLAYLIST_CROSSFADE, trackBeats, type DjTrack } from '../world/veli/dj/djPlaylist'
 import { createOnsetFollower, writeSongPulse } from '../world/veli/dj/djPulse'
 import { setBeatInfo, SET_TRACKS, type SectionKind, type SetTrack } from '../world/veli/dj/djSet'
 import { serverNow } from '../net/serverClock'
@@ -60,7 +60,9 @@ const LOOKAHEAD = 0.25
 /** Beats of slip before we give up catching the grid up and jump it forward. */
 const MAX_SLIP = 8
 /** Seconds a playlist song crossfades into the next. */
-const CROSSFADE = 3
+const CROSSFADE = PLAYLIST_CROSSFADE
+/** Seconds a song may drift off the world clock before it is re-seeked. */
+const MAX_DRIFT = 0.35
 /** The MC only shouts to people this close to the PA, metres. */
 const MC_RANGE = 75
 
@@ -151,8 +153,14 @@ function noteHz(track: SetTrack, degree: number, octave: number): number {
   return track.rootHz * Math.pow(2, ((track.scale[d] ?? 0) + 12 * oct) / 12)
 }
 
-export function createDjMusic(engine: AudioEngine): DjMusic {
+export type DjMusicOptions = {
+  /** The world clock, ms; serverNow() unless a test drives it. */
+  readonly worldNow?: () => number
+}
+
+export function createDjMusic(engine: AudioEngine, options: DjMusicOptions = {}): DjMusic {
   const def = SOURCES.dj_stage
+  const worldNow = options.worldNow ?? serverNow
 
   let ctx: AudioContext | null = null
   let input: GainNode | null = null
@@ -188,7 +196,7 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
    * occlusion, the water, the music slider and mute all apply. An analyser on
    * the pair measures the kick for songs without a `bpm` (djPulse.ts).
    */
-  type Deck = { el: HTMLAudioElement; fade: GainNode; track: DjTrack | null }
+  type Deck = { el: HTMLAudioElement; fade: GainNode; track: DjTrack | null; slot: number }
   const decks: Deck[] = []
   let liveDeck = -1
   let songBus: GainNode | null = null
@@ -210,10 +218,8 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
     } catch {
       return null
     }
-    const deck: Deck = { el, fade, track: null }
-    el.onended = () => {
-      if (decks[liveDeck] === deck) advanceTrack()
-    }
+    const deck: Deck = { el, fade, track: null, slot: -1 }
+    // No `onended` hand-over: the world clock moves the list on (djMedia).
     el.onerror = () => {
       if (deck.track && decks[liveDeck] === deck) markTrackFailed(deck.track)
     }
@@ -222,17 +228,21 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
 
   function stopSong(): void {
     for (const d of decks) if (!d.el.paused) d.el.pause()
-    setAudioDriving(false)
     clock?.setTempo(null)
   }
 
   /** True while a playlist song is the PA's programme this frame. */
   function driveSong(nowMs: number, dt: number): boolean {
-    const track = currentTrack()
-    if (!track || !ctx || !input) {
+    // WHAT and WHERE come from the world clock, the same for every visitor.
+    const at = currentPlayback(worldNow())
+    const track = at?.track ?? null
+    if (!at || !track || !ctx || !input) {
       if (liveDeck >= 0) {
         stopSong()
-        for (const d of decks) d.track = null
+        for (const d of decks) {
+          d.track = null
+          d.slot = -1
+        }
         liveDeck = -1
       }
       return false
@@ -253,14 +263,17 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
     }
     const now = ctx.currentTime
     const live = decks[liveDeck]
-    if (!live || live.track !== track) {
-      // A new song: load it on the idle deck and crossfade.
+    if (!live || live.track !== track || live.slot !== at.slot) {
+      // A new turn: load it on the idle deck, at the world's second, and
+      // crossfade (a one-song list crossfades into its own start).
       const nextIndex = liveDeck === 0 ? 1 : 0
       const next = decks[nextIndex]
       if (!next) return false
       next.track = track
+      next.slot = at.slot
+      if (!next.el.paused) next.el.pause()
       next.el.src = track.audio
-      next.el.currentTime = 0
+      next.el.currentTime = at.seconds
       next.fade.gain.cancelScheduledValues(now)
       next.fade.gain.setValueAtTime(0.0001, now)
       next.fade.gain.linearRampToValueAtTime(1, now + (live ? CROSSFADE : 0.05))
@@ -277,16 +290,14 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
     }
     const deck = decks[liveDeck]
     if (!deck) return false
-    if (deck.el.paused) void deck.el.play().catch(() => {})
-    // Crossfade early: start the next song CROSSFADE seconds before the end.
-    if (
-      Number.isFinite(deck.el.duration) &&
-      deck.el.duration > CROSSFADE * 3 &&
-      deck.el.currentTime > deck.el.duration - CROSSFADE
-    ) {
-      advanceTrack()
+    if (deck.el.paused) {
+      // Starting, or back in earshot after a pause: rejoin the world's second.
+      if (Math.abs(deck.el.currentTime - at.seconds) > MAX_DRIFT) deck.el.currentTime = at.seconds
+      void deck.el.play().catch(() => {})
+    } else if (deck.el.readyState >= 1 && !deck.el.seeking && Math.abs(deck.el.currentTime - at.seconds) > MAX_DRIFT) {
+      // Drifted (a stall, a backgrounded tab, a clock correction): re-seek.
+      deck.el.currentTime = at.seconds
     }
-    setAudioDriving(!deck.el.paused)
     playing = track.title
     section = 'song'
 
@@ -781,7 +792,7 @@ export function createDjMusic(engine: AudioEngine): DjMusic {
       if (clock) {
         beat = clock.state
       } else {
-        if (!ownClock) ownClock = createBeatClock(DJ_SEED, { timeline: serverNow })
+        if (!ownClock) ownClock = createBeatClock(DJ_SEED, { timeline: worldNow })
         ownElapsed += dt
         beat = ownClock.advance(ownElapsed, phase)
       }

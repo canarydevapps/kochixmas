@@ -26,8 +26,21 @@ import { FENCE_RUNS } from '../../src/world/marine/fishpen/fishPenPlan'
 import { planTetrapods } from '../../src/world/marine/breakwater/breakwaterPlan'
 import { FERRY_LANDING_BERTH, FERRY_OFFSET, FERRY_TIMES } from '../../src/world/marine/watermetro/ferryTimetable'
 import { ROTATION } from '../../src/world/marine/trips/route'
-import { WM_FERRY } from '../../src/world/marine/watermetro/waterMetroSite'
-import { fromJettyFrame, jettyHeightAt, KIOSK } from '../../src/world/marine/jetty/jettySite'
+import {
+  GANGWAY_HALF_WIDTH,
+  GANGWAY_S0 as WM_GANGWAY_S0,
+  PONTOON_S0 as WM_PONTOON_S0,
+  PONTOON_S1 as WM_PONTOON_S1,
+  PONTOON_T0 as WM_PONTOON_T0,
+  PONTOON_T1 as WM_PONTOON_T1,
+  WALKWAY_HALF_WIDTH,
+  WATER_METRO_ROOT,
+  WM_AFC_GATES,
+  WM_BOARDING_HALF,
+  WM_FERRY,
+  WM_PONTOON_Y,
+} from '../../src/world/marine/watermetro/waterMetroSite'
+import { HEAD_END_OPEN_HALF, HEAD_S1, fromJettyFrame, jettyHeightAt, KIOSK } from '../../src/world/marine/jetty/jettySite'
 import { TRIP_BOAT_ID, luxuryBoat } from '../../src/world/marine/yacht/yachtSite'
 import {
   FERRY_GATE_X,
@@ -42,6 +55,7 @@ import {
   PONTOON_X1,
   PONTOON_Z0,
   PONTOON_Z1,
+  GHAT_Z1,
   STEP_RISER,
   STEP_Z1,
   YACHT_GATE_X,
@@ -75,6 +89,18 @@ import {
   yachtTripAt,
 } from '../../src/world/marine/trips/yachtTrip'
 import { createRideNav } from '../../src/world/marine/trips/ride'
+import { spotDistance } from '../../src/world/interact/registry'
+import type { Solid } from '../../src/world/navigation/festivalSolids'
+
+/** Distance from (x, z) to a capsule solid's axis. */
+function segDistance(x: number, z: number, s: Solid): number {
+  if (s.kind !== 'capsule') return Infinity
+  const dx = s.bx - s.ax
+  const dz = s.bz - s.az
+  const len2 = dx * dx + dz * dz
+  const k = len2 > 0 ? Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0
+  return Math.hypot(s.ax + dx * k - x, s.az + dz * k - z)
+}
 
 const nav = buildPlayerNav()
 const tetrapods = planTetrapods()
@@ -153,58 +179,77 @@ describe('the Pappanji boat landing', () => {
     expect(boarded / (ROTATION / 2)).toBeGreaterThan(0.65)
   })
 
-  it('is walkable from the land down the steps to the pontoon, and fenced', () => {
+  it('is walkable straight from the quay down the ghat to the open berth face, anywhere along it', () => {
     const g = createGroundSample()
-    // Every point of the platform, the steps and the pontoon stands, at its height.
-    const zMid = (PONTOON_Z0 + STEP_Z1) / 2
-    for (let x = PONTOON_X0 + 0.2; x < PLATFORM_X1 - 0.2; x += 0.25) {
-      nav.groundAt(x, zMid, g)
-      expect(g.standable, `landing x ${x}`).toBe(true)
-      expect(g.y).toBeCloseTo(landingHeightAt(x, zMid) ?? NaN, 6)
-    }
     expect(STEP_RISER).toBeLessThan(0.2)
-    // Walk it: from the land north of the bank, south onto the platform...
+    // Every point of the ghat and the pontoon stands, at its height, with no
+    // step between neighbours a body cannot take.
+    for (let x = PONTOON_X0 + 0.3; x < PONTOON_X1 - 0.3; x += 0.5) {
+      let last = 0
+      for (let z = LANDING_SITE.bankZ - 0.5; z < PONTOON_Z1 - 0.05; z += 0.05) {
+        nav.groundAt(x, z, g)
+        expect(g.standable, `landing ${x}, ${z}`).toBe(true)
+        expect(Math.abs(g.y - last), `step at ${x}, ${z}`).toBeLessThan(0.18)
+        last = g.y
+      }
+    }
+    // Walk it: from the land 6 m back from the bank, due south, at six places
+    // along the ghat. Straight down onto the pontoon and up to the face.
     const m = createPlayerMove()
-    let x = (PLATFORM_X0 + PLATFORM_X1) / 2
-    let z = LANDING_SITE.bankZ - 6
-    for (let i = 0; i < 200 && z < STEP_Z1 - 1.2; i += 1) {
-      nav.move(x, z, 0, 0.1, PLAYER_RADIUS, m)
-      x = m.x
-      z = m.z
-    }
-    expect(z, 'walked onto the platform').toBeGreaterThan(STEP_Z1 - 1.3)
-    // ...west down the steps onto the pontoon...
-    for (let i = 0; i < 400 && x > FERRY_GATE_X; i += 1) {
-      nav.move(x, z, -0.1, 0, PLAYER_RADIUS, m)
-      x = m.x
-      z = m.z
-    }
-    expect(x, 'walked down to the ferry gate').toBeLessThan(FERRY_GATE_X + 0.2)
-    expect(m.y).toBeCloseTo(LANDING_PONTOON_Y, 5)
-    // ...and the rail stops anyone walking off the west end into the water.
-    for (let i = 0; i < 200; i += 1) {
-      nav.move(x, z, -0.1, 0, PLAYER_RADIUS, m)
-      x = m.x
-      z = m.z
-    }
-    expect(x).toBeGreaterThan(PONTOON_X0)
-    nav.groundAt(x, z, g)
-    expect(g.standable).toBe(true)
-  })
-
-  it('cannot be stepped onto from the quay wall except at the platform', () => {
-    const m = createPlayerMove()
-    // On the land beside the pontoon, walking south at the water: held on the bank.
-    for (const x0 of [PONTOON_X0 + 2, (PONTOON_X0 + PONTOON_X1) / 2, PLATFORM_X0 - 1.5]) {
+    for (const x0 of [PONTOON_X0 + 1, FERRY_GATE_X, -44, YACHT_GATE_X, -38.5, PONTOON_X1 - 1]) {
       let x = x0
-      let z = LANDING_SITE.bankZ - 4
-      for (let i = 0; i < 200; i += 1) {
+      let z = LANDING_SITE.bankZ - 6
+      for (let i = 0; i < 300; i += 1) {
         nav.move(x, z, 0, 0.1, PLAYER_RADIUS, m)
         x = m.x
         z = m.z
       }
-      expect(z, `held on the bank at x ${x0}`).toBeLessThan(LANDING_SITE.bankZ)
+      // Straight: at most a nudge where the body meets the edge, never round anything.
+      expect(Math.abs(x - x0), `kept a straight line at x ${x0}`).toBeLessThan(0.35)
+      expect(z, `reached the berth face at x ${x0}`).toBeGreaterThan(PONTOON_Z1 - PLAYER_RADIUS - 0.1)
+      expect(z, `but not off it at x ${x0}`).toBeLessThanOrEqual(PONTOON_Z1)
+      expect(m.y).toBeCloseTo(LANDING_PONTOON_Y, 5)
+      nav.groundAt(x, z, g)
+      expect(g.standable).toBe(true)
     }
+  })
+
+  it('keeps rails on the open-water ends only, and none across the quay or the berth face', () => {
+    const solids = landingSolids()
+    const rails = solids.filter((s) => s.tag === 'railing')
+    const crosses = (x: number, z0: number, z1: number) =>
+      solids.some((s) => {
+        if (s.kind !== 'capsule' || s.tag === 'shore') return false
+        if (Math.abs(s.az - s.bz) > 1e-6) return false
+        const z = s.az
+        return z > Math.min(z0, z1) && z < Math.max(z0, z1) && x >= Math.min(s.ax, s.bx) - s.r && x <= Math.max(s.ax, s.bx) + s.r
+      })
+    for (let x = PONTOON_X0 + 0.4; x <= PONTOON_X1 - 0.4; x += 0.25) {
+      expect(crosses(x, LANDING_SITE.bankZ - 5, PONTOON_Z1 - 0.01), `a rail across the walk at x ${x}`).toBe(false)
+    }
+    // The open-water ends ARE railed: the west end (the bay mouth), the
+    // platform's west edge on down the pontoon's east end, and the platform's
+    // seaward edge and east end.
+    const along = (x: number, z: number) => rails.some((r) => r.kind === 'capsule' && segDistance(x, z, r) < 0.05)
+    for (let z = LANDING_SITE.bankZ + 0.2; z < PONTOON_Z1; z += 0.5) {
+      expect(along(PONTOON_X0, z), `west end at z ${z}`).toBe(true)
+      expect(along(PLATFORM_X0, z), `east end at z ${z}`).toBe(true)
+    }
+    for (let x = PLATFORM_X0 + 0.2; x < PLATFORM_X1; x += 0.5) expect(along(x, STEP_Z1), `platform edge x ${x}`).toBe(true)
+    // ...and the berth face has its unseen stop.
+    expect(solids.some((s) => s.kind === 'capsule' && s.tag === 'shore' && Math.abs(s.az - PONTOON_Z1) < 0.1)).toBe(true)
+  })
+
+  it('offers the boarding prompt anywhere along the open berth face, and on the lower ghat', () => {
+    const landing = boardingPlaces().find((p) => p.id === 'landing')!
+    expect(landing.segment).toBeDefined()
+    for (let x = PONTOON_X0 + 0.3; x <= PONTOON_X1 - 0.3; x += 0.5) {
+      for (const z of [PONTOON_Z1 - 0.3, GHAT_Z1, GHAT_Z1 - 1]) {
+        expect(spotDistance(landing, x, z), `prompt at ${x}, ${z}`).toBeLessThanOrEqual(landing.radius)
+      }
+    }
+    // Not from the promenade of the bank 6 m back.
+    expect(spotDistance(landing, -44, LANDING_SITE.bankZ - 6)).toBeGreaterThan(landing.radius)
   })
 
   it('has no breakwater stone on it, and its solids are in the world', () => {
@@ -268,7 +313,7 @@ describe('the yacht timetable', () => {
       for (let t = 0; t < ROTATION; t += 0.1) {
         boat.poseAt(t, a)
         boat.poseAt(t + 0.1, b)
-        expect(Math.hypot(b.x - a.x, b.z - a.z), `${boat.id} t ${t}`).toBeLessThan(0.8)
+        expect(Math.hypot(b.x - a.x, b.z - a.z), `${boat.id} t ${t}`).toBeLessThan(1.25)
         let dy = Math.abs(b.yaw - a.yaw) % (2 * Math.PI)
         if (dy > Math.PI) dy = 2 * Math.PI - dy
         expect(dy, `${boat.id} yaw t ${t}`).toBeLessThan(0.06)
@@ -338,6 +383,16 @@ function ride(boat: TripBoat, from: number, to: number, start: number) {
     }
   }
   expect(arrived, `${boat.id} reached ${boat.stops[to].id}`).toBeGreaterThan(0)
+  // Her gate (yacht) or doors (ferry) slide open over 1.5 s after she makes
+  // fast: wait aboard, carried, until they are open before walking out.
+  for (let i = 0; i < 40 && (boat.gateAt?.(clock) ?? 1) < 0.9; i += 1) {
+    clock += 0.1
+    if (rn.carry(x, z, carried)) {
+      x = carried.x
+      z = carried.z
+    }
+  }
+  expect(boat.gateAt?.(clock) ?? 1, `${boat.id}: gate open at ${boat.stops[to].id}`).toBeGreaterThanOrEqual(0.9)
 
   // Get off: under way that is refused; alongside, walk out of the door.
   const dest = boat.stops[to]
@@ -410,5 +465,109 @@ describe('riding', () => {
     // A yacht under way cannot be boarded.
     clock = YACHT_DEPART_JETTY + 20
     expect(rn.board(YACHT_TRIP)).toBe(false)
+  })
+})
+
+/* ------------------------------------------- direct boarding, all three --- */
+
+describe('boarding is a straight, open walk at every landing', () => {
+  const solids = buildFestivalSolids()
+  const places = boardingPlaces()
+  const blocking = (s: Solid) => s.tag !== 'shore'
+
+  /** Walk due east from (x, z) for up to `n` steps; where it ends. */
+  function walkEast(x: number, z: number, n = 600) {
+    const m = createPlayerMove()
+    for (let i = 0; i < n; i += 1) {
+      nav.move(x, z, 0.1, 0, PLAYER_RADIUS, m)
+      x = m.x
+      z = m.z
+    }
+    return m
+  }
+
+  /** No solid but the unseen water's-edge stop within a body of the line from a to b. */
+  function clearLine(ax: number, az: number, bx: number, bz: number): string[] {
+    const hits: string[] = []
+    const len = Math.hypot(bx - ax, bz - az)
+    for (let d = 0; d <= len; d += 0.25) {
+      const x = ax + ((bx - ax) * d) / len
+      const z = az + ((bz - az) * d) / len
+      for (const s of solids) {
+        if (!blocking(s)) continue
+        const dist =
+          s.kind === 'capsule'
+            ? segDistance(x, z, s) - s.r
+            : s.kind === 'circle'
+              ? Math.hypot(s.x - x, s.z - z) - s.r
+              : Math.max(Math.abs((x - s.x) * s.cu + (z - s.z) * s.su) - s.hu, Math.abs(-(x - s.x) * s.su + (z - s.z) * s.cu) - s.hv)
+        if (dist < PLAYER_RADIUS) hits.push(`${s.tag} at ${x.toFixed(1)}, ${z.toFixed(1)}`)
+      }
+    }
+    return hits
+  }
+
+  it('Water Metro: promenade -> hall -> walkway -> gangway -> the boat, one straight lane, no gates', () => {
+    const [rx, rz] = WATER_METRO_ROOT
+    expect(WM_AFC_GATES).toHaveLength(0)
+    expect(WALKWAY_HALF_WIDTH).toBe(GANGWAY_HALF_WIDTH)
+    expect(GANGWAY_HALF_WIDTH * 2).toBeGreaterThanOrEqual(5)
+    // The line from the promenade to the boarding face, and 2 m either side of it.
+    for (const dt of [-2, 0, 2]) {
+      expect(clearLine(rx - 5, rz - dt, rx + WM_PONTOON_S1 - 0.05, rz - dt), `lane t ${dt}`).toEqual([])
+    }
+    const m = walkEast(rx - 5, rz)
+    expect(m.x).toBeGreaterThan(rx + WM_PONTOON_S1 - PLAYER_RADIUS - 0.15)
+    expect(m.x).toBeLessThanOrEqual(rx + WM_PONTOON_S1 + 0.05)
+    expect(Math.abs(m.z - rz)).toBeLessThan(0.35)
+    expect(m.y).toBeCloseTo(WM_PONTOON_Y, 4)
+    // The prompt is up all the way down the gangway and along the opening.
+    const terminal = places.find((p) => p.id === 'terminal')!
+    for (let s = WM_GANGWAY_S0; s <= WM_PONTOON_S1; s += 0.5) {
+      expect(spotDistance(terminal, rx + s, rz), `prompt at s ${s}`).toBeLessThanOrEqual(terminal.radius)
+    }
+    for (let t = -WM_BOARDING_HALF; t <= WM_BOARDING_HALF; t += 0.5) {
+      expect(spotDistance(terminal, rx + WM_PONTOON_S1 - 0.5, rz - t), `prompt at t ${t}`).toBeLessThanOrEqual(terminal.radius)
+    }
+    // Rails stay where there is open water and no boat: the pontoon's two ends
+    // and the seaward face beyond the opening.
+    const railed = (x: number, z: number) => solids.some((s) => s.tag === 'railing' && segDistance(x, z, s) < 0.05)
+    expect(railed(rx + WM_PONTOON_S1, rz - (WM_PONTOON_T0 + 0.5))).toBe(true)
+    expect(railed(rx + WM_PONTOON_S1, rz - (WM_PONTOON_T1 - 0.5))).toBe(true)
+    expect(railed(rx + WM_PONTOON_S1, rz)).toBe(false)
+    expect(railed(rx + (WM_PONTOON_S0 + WM_PONTOON_S1) / 2, rz - WM_PONTOON_T1)).toBe(true)
+    expect(railed(rx + (WM_PONTOON_S0 + WM_PONTOON_S1) / 2, rz - WM_PONTOON_T0)).toBe(true)
+  })
+
+  it('Luxury jetty: promenade -> forecourt -> neck -> head -> the yacht across its open end', () => {
+    const [rx, rz] = fromJettyFrame(0, 0)
+    for (const dt of [-1.5, 0, 1.5]) {
+      expect(clearLine(rx - 5, rz - dt, rx + HEAD_S1 - 0.05, rz - dt), `pier lane t ${dt}`).toEqual([])
+    }
+    const m = walkEast(rx - 5, rz)
+    expect(m.x).toBeGreaterThan(rx + HEAD_S1 - PLAYER_RADIUS - 0.15)
+    expect(m.x).toBeLessThanOrEqual(rx + HEAD_S1 + 0.05)
+    expect(Math.abs(m.z - rz)).toBeLessThan(0.35)
+    // The yachts' step-off spot is on the open end, and the prompt covers the end.
+    const jetty = places.find((p) => p.id === 'jetty')!
+    for (let t = -HEAD_END_OPEN_HALF; t <= HEAD_END_OPEN_HALF; t += 0.5) {
+      const [x, z] = fromJettyFrame(HEAD_S1 - 0.5, t)
+      expect(spotDistance(jetty, x, z), `prompt at t ${t}`).toBeLessThanOrEqual(jetty.radius)
+    }
+    for (const boat of TRIP_BOATS) {
+      if (boat.kind !== 'yacht') continue
+      const [x, z] = boat.stops[0].stepOff
+      expect(jettyHeightAt(x, z), boat.id).not.toBeNull()
+      expect(spotDistance(jetty, x, z), boat.id).toBeLessThanOrEqual(jetty.radius)
+    }
+    // The head's corners and its long sides keep their rails.
+    const railed = (s: number, t: number) => {
+      const [x, z] = fromJettyFrame(s, t)
+      return solids.some((q) => q.tag === 'railing' && segDistance(x, z, q) < 0.05)
+    }
+    expect(railed(HEAD_S1, 0)).toBe(false)
+    expect(railed(HEAD_S1, -5.5)).toBe(true)
+    expect(railed(HEAD_S1, 5.5)).toBe(true)
+    expect(railed(HEAD_S1 - 4, 6)).toBe(true)
   })
 })

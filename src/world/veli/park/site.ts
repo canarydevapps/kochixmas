@@ -942,6 +942,120 @@ export function equipmentById(id: string): EquipmentPiece | undefined {
 }
 
 /* ------------------------------------------------------------------ *
+ * The play areas: every piece's safety surface, and the open ground
+ * kept round it.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Metres of open ground kept round every play area: no shrub, no low crown and
+ * no hedge planter inside it. The owner, stuck behind shrubs at the tall slide:
+ * "UX is important. Remove these things; it's difficult to go here and play."
+ * `park/playClearance.ts` adds the walk-in lanes; `park/planting.ts` and
+ * `isHedgeOpening` below both read this.
+ */
+export const PLAY_CLEAR = 4
+
+/** One play area: a rectangle in a piece's local frame, or a disc. */
+export type PlayArea =
+  | {
+      kind: 'rect'
+      pieceId: string
+      x: number
+      z: number
+      cos: number
+      sin: number
+      x0: number
+      z0: number
+      x1: number
+      z1: number
+    }
+  | { kind: 'circle'; pieceId: string; x: number; z: number; r: number }
+
+function rect(piece: EquipmentPiece, x0: number, z0: number, x1: number, z1: number): PlayArea {
+  return {
+    kind: 'rect',
+    pieceId: piece.id,
+    x: piece.x,
+    z: piece.z,
+    cos: Math.cos(piece.yaw),
+    sin: Math.sin(piece.yaw),
+    x0,
+    z0,
+    x1,
+    z1,
+  }
+}
+
+/** `ParkFurniture.pieceRect`, as local bounds: `length` along local x, slid by `shift`. */
+function centredRect(piece: EquipmentPiece, length: number, width: number, shift = 0): PlayArea {
+  return rect(piece, shift - length / 2, -width / 2, shift + length / 2, width / 2)
+}
+
+/**
+ * Every piece's safety surface. MIRRORS `ParkFurniture`'s matting loop: change
+ * the matting there and change it here (tests/unit/parkClear.test.ts checks
+ * every slot's prompt and seat lands on or beside one of these).
+ */
+function buildPlayAreas(): PlayArea[] {
+  const out: PlayArea[] = []
+  for (const piece of EQUIPMENT) {
+    switch (piece.kind) {
+      case 'structure':
+        for (const [x0, z0, x1, z1] of FORT.obstacles) {
+          out.push(rect(piece, x0 - 0.9, z0 - 0.9, x1 + 0.9, z1 + 0.9))
+        }
+        break
+      case 'swings': {
+        const span = (piece.bays - 1) * (piece.toddler ? 1.45 : 1.8) + 2.4
+        out.push(centredRect(piece, span, piece.size * 2.6))
+        break
+      }
+      case 'slide':
+        out.push(centredRect(piece, piece.size * 1.9 + 3.6, 3.1, 1.1))
+        break
+      case 'seesaw':
+        out.push(centredRect(piece, piece.size * 2 + 1.4, 2.4))
+        break
+      case 'sandpit':
+        // The sand and its kerb of painted blocks.
+        out.push({ kind: 'circle', pieceId: piece.id, x: piece.x, z: piece.z, r: piece.size / 2 + 0.35 })
+        break
+      default:
+        out.push({
+          kind: 'circle',
+          pieceId: piece.id,
+          x: piece.x,
+          z: piece.z,
+          r: piece.kind === 'rockers' ? 3.4 : piece.size + 1.1,
+        })
+    }
+  }
+  return out
+}
+
+export const PLAY_AREAS: readonly PlayArea[] = buildPlayAreas()
+
+/** Plan distance from a point to one play area, 0 inside it. */
+export function distanceToArea(area: PlayArea, x: number, z: number): number {
+  if (area.kind === 'circle') return Math.max(0, Math.hypot(x - area.x, z - area.z) - area.r)
+  const dx = x - area.x
+  const dz = z - area.z
+  // The transpose of `site.toWorld` (x' = x cos + z sin, z' = -x sin + z cos).
+  const lx = dx * area.cos - dz * area.sin
+  const lz = dx * area.sin + dz * area.cos
+  const ox = Math.max(area.x0 - lx, 0, lx - area.x1)
+  const oz = Math.max(area.z0 - lz, 0, lz - area.z1)
+  return Math.hypot(ox, oz)
+}
+
+/** Plan distance, Veli frame, to the nearest play area; 0 on one. */
+export function distanceToPlayArea(x: number, z: number): number {
+  let best = Number.POSITIVE_INFINITY
+  for (const area of PLAY_AREAS) best = Math.min(best, distanceToArea(area, x, z))
+  return best
+}
+
+/* ------------------------------------------------------------------ *
  * Paths — curving runs that follow the L and join both arms through
  * the corner.
  * ------------------------------------------------------------------ */
@@ -1304,7 +1418,10 @@ const BENCHES_LAYOUT: readonly BenchSpec[] = (() => {
   // turned back towards the water so the whole arm faces one way.
   for (let i = 0; i < 4; i += 1) {
     const t = 0.18 + (i / 3) * 0.48
-    const at = onCanalArm(t, 0.52)
+    // The last three stand where typed: on the arm's own line b08 and b09 came
+    // out in the middle of the paving, in the way of the walk to the tree gate.
+    const typed: Record<number, Vec2> = { 1: [337.25, 1540], 2: [337.5, 1542.5], 3: [344.5, 1537.25] }
+    const at: Vec2 = typed[i] ?? onCanalArm(t, 0.52)
     aimAt(
       i === 3 ? 'b10' : `b0${i + 7}`,
       at,
@@ -1312,20 +1429,27 @@ const BENCHES_LAYOUT: readonly BenchSpec[] = (() => {
       1.4,
     )
   }
-  // b11..b16 — the playground, each one aimed at the kit it serves.
-  const watched: readonly (readonly [string, string, number])[] = [
-    ['b11', 'slide-big', 0.1],
-    ['b12', 'swings-main', 0.22],
-    ['b13', 'roundabout', 0.31],
-    ['b14', 'climber', 0.52],
-    ['b15', 'play-fort', 0.7],
-    ['b16', 'sandpit', 0.94],
+  // b10 — the last of the quiet seats, east of the third gazebo. It stood
+  // half a metre off b11, inside it, in the walk in to the tall slide.
+  // b11..b16 — the playground, each one aimed at the kit it serves, on the
+  // open grass BESIDE it: off the rubber matting, off the paving, and clear of
+  // the 4 m walk-in lane to every play place. They used to be strung down one
+  // line of the arm (`across` 0.34) whatever stood on it, which put four of
+  // them on the matting and b15 inside the fort. (tests: park-water, "keeps
+  // the playground benches off the play kit".)
+  const watched: readonly (readonly [string, string, Vec2])[] = [
+    ['b11', 'slide-big', [351.5, 1544.25]],
+    ['b12', 'swings-main', [344.75, 1549.75]],
+    ['b13', 'roundabout', [352.25, 1560.25]],
+    ['b14', 'climber', [354, 1584.75]],
+    ['b15', 'play-fort', [355, 1606.5]],
+    ['b16', 'sandpit', [355, 1636.25]],
   ]
-  for (const [id, target, t] of watched) {
+  for (const [id, target, at] of watched) {
     const piece = EQUIPMENT_LAYOUT.find((item) => item.id === target)
     /* istanbul ignore next -- every id above is in EQUIPMENT_PLAN */
     if (!piece) continue
-    aimAt(id, onWalkwayArm(t, 0.34), [piece.x, piece.z], 1.6)
+    aimAt(id, at, [piece.x, piece.z], 1.3)
   }
   return out
 })()
@@ -1585,6 +1709,9 @@ export function promenadeEdgePlanted(z: number, margin = 0): boolean {
 export function isHedgeOpening(x: number, z: number): boolean {
   // The promenade side first: open everywhere between its planters.
   if (isPromenadeEdge(x, z) && !promenadeEdgePlanted(z)) return true
+  // And wherever the play kit is near the edge: a planter there stood between
+  // the walkway and a slide, and the owner asked for those to go.
+  if (distanceToPlayArea(x, z) < PLAY_CLEAR + HEDGE.thickness / 2) return true
   /*
    * THE THREE GATES OF THE L COME FIRST, and they are the reason this function
    * is the only place the question is asked. The renderer plants from

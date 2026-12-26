@@ -131,7 +131,8 @@ export class Calibration {
     const geometry = new BufferGeometry()
     geometry.setAttribute(
       'position',
-      new BufferAttribute(new Float32Array([-1, -1, 3, -1, -1, 3]), 2),
+      // Three numbers a corner: three's bounding sphere reads z, and NaN without it.
+      new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
     )
     this.material = new RawShaderMaterial({
       vertexShader: VERTEX,

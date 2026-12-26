@@ -48,6 +48,7 @@ import {
   BEACH_Z1,
   FLOAT_SLOTS,
   ROPE_LINE,
+  SHALLOWS_LIFT,
   SHORE_X,
   SLOPE_END_D,
   WATERLINE_D,
@@ -179,8 +180,8 @@ export function createSandMaterial(): MeshLambertMaterial {
 
 /* ========================================================== shallows === */
 
-/** How far over still water the shallows sheet floats, metres. Clears most of the near-shore swell. */
-export const SHALLOWS_LIFT = 0.2
+/** How far over still water the shallows sheet floats, metres. Clears most of the near-shore swell. (plan.ts) */
+export { SHALLOWS_LIFT }
 const SHALLOW_COLUMNS = [8.5, 9.25, 10, 10.5, 11, 12, 13.5, 15, 17, 19, 21, 23, 25, 27.5, 30, 33, 36, 39, 42, SLOPE_END_D, 49]
 
 export function buildShallowsGeometry(): BufferGeometry {

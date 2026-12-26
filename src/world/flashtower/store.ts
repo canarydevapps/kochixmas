@@ -23,6 +23,8 @@ import {
   LIFT_S,
   HANG_S,
   LIFT_MAX,
+  LOWER_SPEED,
+  MANUAL_BRAKE,
   NPC_SEATS,
   REST_S,
   autoAnchorFor,
@@ -360,7 +362,7 @@ function stepLocal(s: SeatView, nowMs: number, dt: number): void {
       emit()
     }
   } else if (local.mode === 'lower') {
-    const done = lowerAt(rec.l, (nowMs - rec.n) / 1000, sample)
+    const done = lowerAt(rec.l, (nowMs - rec.n) / 1000, sample, rec.v)
     if (done && local.leaving) {
       s.l = 0
       s.v = 0
@@ -415,8 +417,10 @@ export function stepFlashTower(nowMs: number, dt: number): void {
       // Empty: rest on the deck. A seat a rider has just left comes down gently.
       s.npc = false
       if (s.l > 0) {
-        s.l = Math.max(0, s.l - 3.5 * dt)
-        s.v = s.l > 0 ? -3.5 : 0
+        // At the lowering's speed, braking (as manual does) to land softly.
+        const speed = Math.min(LOWER_SPEED, Math.sqrt(2 * MANUAL_BRAKE * s.l))
+        s.l = Math.max(0, s.l - speed * dt)
+        s.v = s.l > 0 ? -speed : 0
         s.phase = s.l > 0 ? 'lower' : 'rest'
       } else {
         s.v = 0

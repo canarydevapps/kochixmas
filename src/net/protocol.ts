@@ -71,6 +71,10 @@ export const MSG = {
   FLASH_TOWER: 'ft',
   /** Park play slots; routed raw in useRoom, see src/world/veli/park/play/wire.ts. */
   PARK_PLAY: 'pp',
+  /** Carnival seat claim or release {t:'cv', k, i}. See server/carnival.mjs. */
+  CARNIVAL: 'cv',
+  /** Columbus ride seat claim or release {t:'cb', k, i}. See server/columbus.mjs. */
+  COLUMBUS: 'cb',
 } as const
 
 /** A const object rather than an enum: the project's tsconfig sets

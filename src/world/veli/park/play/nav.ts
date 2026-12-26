@@ -11,8 +11,8 @@
  *               the anchor / down at the slot's walkable exit beside the piece).
  *   groundAt()  playing, the anchor's ground, standable.
  *   move()      playing, nowhere: the ride moves the figure, not the feet.
- *   rideView()  playing, a chase view orbiting the piece from a few metres
- *               back, pitched down so the lens clears the frames and bars.
+ *   rideView()  playing, the slot's fixed SHOW ANGLE (showAngle.ts): the whole
+ *               ride framed from a 3/4 view a little above, clear of roofs.
  *
  * The figure itself is drawn by `parkBodyPose` (yours) and `parkRemotePose`
  * (others, recognised by standing on an anchor of a slot the room says they
@@ -23,7 +23,9 @@ import type { PoseOverride } from '../../../people/realPlayer'
 import { createGroundSample, type GroundSample, type PlayerNav } from '../../../navigation/playerNav'
 import { serverNow } from '../../../../net/serverClock'
 import { createRidePose, ridePose } from './rideMotion'
-import { PLAY_SLOTS, headingToward, slotAtPoint } from './slots'
+import { PHONE_CAMERA, cameraProfileFor, readCameraViewport } from '../../../avatar/camera/phoneCamera'
+import { SHOW_FOV, SHOW_ORBIT, showAngle, showBoom, showDrop } from './showAngle'
+import { PLAY_SLOTS, slotAtPoint, type PlaySlot } from './slots'
 import { SELF, parkSlots, ride, rideLost, slotHeld, stepParkPlay } from './store'
 
 /** If the body is found this far from its anchor, something else moved it: the go ends. */
@@ -78,6 +80,31 @@ export function withParkPlay(base: PlayerNav): PlayerNav {
 
   const exitScratch = { x: 0, z: 0 }
 
+  /**
+   * The way to face on getting off: the slot's own, or the nearest turn from it
+   * that leaves the follow camera room behind the body. The lens goes behind
+   * the body, and off the end baby swing that was a lamp post a metre back: the
+   * view filled with the visitor's own shirt.
+   */
+  function openHeading(x: number, z: number, heading: number): number {
+    let best = heading
+    let bestRoom = -1
+    // A wide lane first: a post just beside the lens's line pulls it in too.
+    for (const width of EXIT_WIDTHS) {
+      for (const turn of EXIT_TURNS) {
+        const h = heading + turn
+        let room = 0.4
+        while (room < EXIT_ROOM && base.canStand(x + Math.sin(h) * room, z + Math.cos(h) * room, width)) room += 0.2
+        if (room >= EXIT_ROOM) return h
+        if (room > bestRoom + 1e-6) {
+          bestRoom = room
+          best = h
+        }
+      }
+    }
+    return best
+  }
+
   function putDown(i: number, out: { x: number; z: number }): void {
     const slot = PLAY_SLOTS[i]
     out.x = slot.exit[0]
@@ -86,7 +113,7 @@ export function withParkPlay(base: PlayerNav): PlayerNav {
       out.x = exitScratch.x
       out.z = exitScratch.z
     }
-    state.leftHeading = slot.exitHeading
+    state.leftHeading = openHeading(out.x, out.z, slot.exitHeading)
   }
 
   const groundScratch: GroundSample = createGroundSample()
@@ -209,23 +236,24 @@ export function withParkPlay(base: PlayerNav): PlayerNav {
       out.boarded = event === 'boarded'
       out.left = false
       out.faceHeading = Number.NaN
-      // Looking at the piece from the side the rider gets off on.
-      out.homeYaw = headingToward(slot.focus[0] - slot.exit[0], slot.focus[2] - slot.exit[1])
+      // The slot's SHOW ANGLE (showAngle.ts): one fixed 3/4 view from a little
+      // above, on the open side, framing the whole ride. Dragging may turn it
+      // SHOW_ORBIT each way; `parkShowLens` springs it back.
+      const show = showAngle(slot)
+      out.homeYaw = show.yaw
       out.fromX = out.toX = slot.anchor[0]
       out.fromZ = out.toZ = slot.anchor[1]
       out.turn = 0
       out.lift = 0
       out.floorY = 0
       const c = out.chaseStore
-      c.aimX = slot.focus[0]
-      c.aimY = slot.focus[1]
-      c.aimZ = slot.focus[2]
-      c.distance = slot.chaseDistance
-      c.minDistance = slot.chaseDistance * 0.7
-      c.maxDistance = slot.chaseDistance * 1.6
-      c.pitch = CHASE_PITCH
-      c.pitchMin = CHASE_PITCH_MIN
-      c.pitchMax = 1.1
+      c.aimX = show.aim[0]
+      c.aimZ = show.aim[2]
+      // A tall, narrow phone screen sees less across: back off to keep it all in.
+      c.aimY = show.aim[1] - screenBoom(slot, c)
+      c.pitch = show.pitch
+      c.pitchMin = show.pitch - SHOW_PITCH_GIVE
+      c.pitchMax = show.pitch + SHOW_PITCH_GIVE
       out.chase = c
       return true
     },
@@ -233,11 +261,59 @@ export function withParkPlay(base: PlayerNav): PlayerNav {
   return nav
 }
 
+/** Clear ground wanted behind a visitor getting off, metres, and the turns tried for it. */
+const EXIT_ROOM = 3.8
+/** Half widths of the clear lane tried, widest first, metres. */
+const EXIT_WIDTHS = [1, 0.45, 0.25]
+const EXIT_TURNS = [0, 30, -30, 60, -60, 90, -90].map((d) => (d * Math.PI) / 180)
+
+/** How far out the wheel or a pinch may push the boom. */
+const SHOW_ZOOM_OUT = 1.5
+/** How far the show angle's pitch may be dragged either way, radians. */
+export const SHOW_PITCH_GIVE = 0.14
+/** Seconds after the last drag before the lens springs back to the show angle, and its rate. */
+export const SHOW_HOLD_S = 0.9
+const SHOW_RETURN = 2.6
+
+/** The boom for this slot on this screen, written as the controller reads it; returns how far to lower the aim. */
+function screenBoom(slot: PlaySlot, c: { distance: number; minDistance: number; maxDistance: number }): number {
+  const view = readCameraViewport()
+  const { width, height } = view
+  const profile = cameraProfileFor(view)
+  const phone = profile !== 'desktop'
+  const fov = profile === 'phone-portrait' ? (PHONE_CAMERA.portrait.fov * Math.PI) / 180 : SHOW_FOV
+  const boom = showBoom(slot, fov, width > 0 && height > 0 ? width / height : 16 / 9, phone)
+  // On a phone the controller lengthens an open chase by `chaseScale`
+  // (`pullBackChase`). The boom above is already the phone's, so hand it over
+  // less that, with a leash long enough that the chase always counts as open.
+  c.distance = phone ? boom / PHONE_CAMERA.chaseScale : boom
+  c.minDistance = c.distance * 0.8
+  c.maxDistance = phone ? Math.max(PHONE_CAMERA.chaseOpenBoom, boom * SHOW_ZOOM_OUT) : boom * SHOW_ZOOM_OUT
+  return showDrop(slot, fov, boom, phone)
+}
+
 /**
- * The ride lens's resting pitch, and the lowest it may be dragged: at 0.3 rad
- * on a 5-8 m boom the lens rides 1.5-2.5 m over the aim point, above every
- * swing bar, seesaw handle and deck rail; at 0.14 it is still over the
- * tallest of them seen from outside the piece's footprint.
+ * Keep a playing visitor's lens on the show angle: a drag may turn it up to
+ * SHOW_ORBIT either side (and tip it SHOW_PITCH_GIVE), and once let go it
+ * springs back. Called by the controller every frame while on a park slot.
  */
-export const CHASE_PITCH = 0.3
-export const CHASE_PITCH_MIN = 0.14
+export function parkShowLens(
+  rig: { orbitYaw: number; orbitPitch: number; lastManualLook: number },
+  homeYaw: number,
+  homePitch: number,
+  time: number,
+  dt: number,
+): void {
+  const off = Math.atan2(Math.sin(rig.orbitYaw - homeYaw), Math.cos(rig.orbitYaw - homeYaw))
+  const clamped = Math.max(-SHOW_ORBIT, Math.min(SHOW_ORBIT, off))
+  let pitch = Math.max(homePitch - SHOW_PITCH_GIVE, Math.min(homePitch + SHOW_PITCH_GIVE, rig.orbitPitch))
+  let next = clamped
+  if (time - rig.lastManualLook > SHOW_HOLD_S) {
+    const k = Math.exp(-SHOW_RETURN * dt)
+    next = clamped * k
+    pitch = homePitch + (pitch - homePitch) * k
+  }
+  // Keep the orbit's own winding: move it by the change only.
+  rig.orbitYaw += next - off
+  rig.orbitPitch = pitch
+}

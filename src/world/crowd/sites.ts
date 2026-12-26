@@ -27,6 +27,8 @@
  */
 
 import { inFlashTowerFootprint } from '../flashtower/site'
+import { inCarnivalRide } from '../carnival/site'
+import { inColumbusRide } from '../columbus/site'
 import { BRIDGE, JETTY, PARK_NORTH_LIMIT, WALKWAY } from '../marine/composition'
 import { walkwayBenches } from '../marine/walkway'
 import { WALKWAY_WIDTH } from './promenade'
@@ -107,6 +109,10 @@ export function standingSurfaceY(x: number, z: number): number | null {
   if (inWater(x, z)) return null
   // The Flash Tower's base, platform and stair (flashtower/site.ts): nobody of the crowd's stands there.
   if (inFlashTowerFootprint(x, z, 0.6)) return null
+  // The carnival's arena, carousel and station (carnival/site.ts): riders only.
+  if (inCarnivalRide(x, z, 0.6)) return null
+  // The Columbus ride's fenced swing, platform, stair and ramp (columbus/site.ts): riders only. The queue apron stays open.
+  if (inColumbusRide(x, z, 0.6)) return null
   return 0
 }
 

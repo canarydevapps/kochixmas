@@ -159,6 +159,10 @@ export const MSG = {
   FLASH_TOWER: 'ft',
   /** Park play slot claim or release {t:'pp', k, i}. See server/parkplay.mjs. */
   PARK_PLAY: 'pp',
+  /** Carnival seat claim or release {t:'cv', k, i}. See server/carnival.mjs. */
+  CARNIVAL: 'cv',
+  /** Columbus ride seat claim or release {t:'cb', k, i}. See server/columbus.mjs. */
+  COLUMBUS: 'cb',
 }
 
 /** Animation/pose hint. A plain object, not an enum, so the client mirror can

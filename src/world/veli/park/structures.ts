@@ -137,16 +137,43 @@ function bridge(
 }
 
 /**
- * One tube slide: closed cylinder segments stepped along a plan bezier, with
- * the same steep-then-flat height profile as the open chutes.
+ * One tube slide: cylinder segments stepped along a plan bezier, with the same
+ * steep-then-flat height profile as the open chutes, and a SLOT along its top.
  *
- * WHY closed and not open-ended: the whole fort merges into one mesh with one
- * single-sided material, so an open-ended tube would show its own inside as
- * nothing at all — you would see the grass through the slide. Capping each
- * segment costs 20 triangles and the caps that end up inside the tube are
- * hidden by their neighbours. The faint ribbing left where segments meet is
- * what a real moulded tube slide looks like anyway.
+ * The slot is what lets anyone see who is going down it. Closed, a rider
+ * vanished for the length of the tube, and the owner's report was exactly
+ * that: "after some time the player is not visible anywhere". It is 150
+ * degrees of the barrel, centred on straight up, so from the park's eye
+ * height and above the rider's head, shoulders and knees show the whole way.
+ *
+ * The fort is one mesh with one single-sided material, so an open barrel
+ * would show nothing where its inside faces the eye. Each segment therefore
+ * carries a second, slightly smaller barrel turned inside out (winding
+ * reversed, normals in), which is what you see looking down into the slot.
+ * Open-ended, so no cap disc stands across the inside where a rider's legs go.
  */
+const TUBE_SLOT = (150 / 180) * Math.PI
+const TUBE_WALL = 0.03
+
+/** A partial barrel turned inside out: reversed winding, normals pointing in. */
+function insideOut(geometry: CylinderGeometry): CylinderGeometry {
+  const index = geometry.index
+  if (index) {
+    const a = index.array as Uint16Array | Uint32Array
+    for (let i = 0; i < a.length; i += 3) {
+      const t = a[i + 1]
+      a[i + 1] = a[i + 2]
+      a[i + 2] = t
+    }
+    index.needsUpdate = true
+  }
+  const normal = geometry.getAttribute('normal')
+  for (let i = 0; i < normal.count; i++) {
+    normal.setXYZ(i, -normal.getX(i), -normal.getY(i), -normal.getZ(i))
+  }
+  return geometry
+}
+
 function tubeSlide(
   local: Parts,
   tube: (typeof FORT.tubes)[number],
@@ -162,6 +189,8 @@ function tubeSlide(
   const axis = new Vector3(0, 1, 0)
   const direction = new Vector3()
   const spin = new Quaternion()
+  const unspin = new Quaternion()
+  const up = new Vector3()
 
   for (let i = 0; i < segments; i++) {
     const a = point(i / segments)
@@ -170,16 +199,29 @@ function tubeSlide(
     const length = direction.length()
     if (length < 1e-4) continue
     direction.divideScalar(length)
+    spin.setFromUnitVectors(axis, direction)
+
+    // Straight up, square to this segment, in the barrel's own frame: the
+    // slot is centred on it (a CylinderGeometry's angle runs from +z to +x).
+    up.set(0, 1, 0).addScaledVector(direction, -direction.y)
+    unspin.copy(spin).invert()
+    up.applyQuaternion(unspin)
+    const upTheta = Math.atan2(up.x, up.z)
+    const start = upTheta + TUBE_SLOT / 2
+    const sweep = Math.PI * 2 - TUBE_SLOT
 
     // Overlap each segment slightly so no gap opens on the outside of a bend.
-    const barrel = new CylinderGeometry(tube.radius, tube.radius, length + 0.06, 10, 1)
-    spin.setFromUnitVectors(axis, direction)
+    const position: Vec3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+    const shade = i % 2 === 0 ? 1 : 0.88
+    const barrel = new CylinderGeometry(tube.radius, tube.radius, length + 0.06, 12, 1, true, start, sweep)
     barrel.applyQuaternion(spin)
-    local.add(barrel, color, {
-      position: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2],
-      // Alternating shade turns the segment joints into visible ribs.
-      shade: i % 2 === 0 ? 1 : 0.88,
-    })
+    // Alternating shade turns the segment joints into visible ribs.
+    local.add(barrel, color, { position, shade })
+    const inner = insideOut(
+      new CylinderGeometry(tube.radius - TUBE_WALL, tube.radius - TUBE_WALL, length + 0.06, 12, 1, true, start, sweep),
+    )
+    inner.applyQuaternion(spin)
+    local.add(inner, color, { position, shade: shade * 0.8 })
   }
 
   // A flared hood at the mouth and a rim at the run-out, so both ends read.

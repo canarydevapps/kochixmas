@@ -1,7 +1,12 @@
 /**
- * THE "I ❤ KOCHI" SIGN: where it stands, which way it faces, how big each
- * letter is, and what of it is solid. No React; the only three.js reached is
+ * THE "I ❤ KOCHI" SIGNS: where they stand, which way they face, how big each
+ * letter is, and what of them is solid. No React; the only three.js reached is
  * through `bridgeGeometry`'s constants.
+ *
+ * TWO SIGNS, ONE MODEL. `KOCHI_SIGN` on the Tree Side plaza (below) and its
+ * twin `KOCHI_SIGN_NORTH` on the north bank's plaza across the channel, the
+ * same letters at a second transform (`KOCHI_SIGNS`). Everything below that is
+ * about the model frame holds for both.
  *
  * The owner, 2026-12-25, with three photos of the city's "I ❤ KOCHI" sign
  * (big chunky red letters, "I" and a red heart on the top row, "KOCHI"
@@ -54,7 +59,15 @@
  */
 
 import { BRIDGE } from '../marine/composition'
-import { BRIDGEHEAD_FOOTPRINT, DEFAULT_SPAN, approachFootX } from '../marine/bridge/bridgeGeometry'
+import {
+  BRIDGEHEAD_FOOTPRINT,
+  DECK_WORLD_Y,
+  DEFAULT_SPAN,
+  WALKWAY_EDGE_CLEARANCE,
+  approachFootX,
+  deckRailZ,
+  postStations,
+} from '../marine/bridge/bridgeGeometry'
 import type { Solid } from '../navigation/festivalSolids'
 
 type Vec2 = readonly [number, number]
@@ -135,6 +148,11 @@ export const FOOTING_GAP = 1.3
 
 /** The bridge's south approach foot, where the plaza meets the promenade. */
 const SOUTH_FOOT_Z = BRIDGE[1] + approachFootX(DEFAULT_SPAN)
+/** The bridge's north approach foot, where the far bank's plaza meets its paving. */
+const NORTH_FOOT_Z = BRIDGE[1] - approachFootX(DEFAULT_SPAN)
+
+/** How far in from its approach foot each sign stands, toward the water. */
+export const FOOT_SETBACK = 6.2
 
 /** Outer face of the stair flight's west wall, world x. */
 export const STAIR_WEST_FACE_X = BRIDGEHEAD_FOOTPRINT.south.walk.minX
@@ -144,40 +162,200 @@ export const BRIDGEHEAD_WEST_X = BRIDGEHEAD_FOOTPRINT.south.whole.minX
 /** The sign's east end, world x. */
 export const SIGN_EAST_X = Math.min(STAIR_WEST_FACE_X - STAIR_CLEARANCE, BRIDGEHEAD_WEST_X - FOOTING_GAP)
 
-const X = SIGN_EAST_X - SIGN_WIDTH / 2
-const Z = SOUTH_FOOT_Z - 6.2
+/** Where one sign stands: centre of the KOCHI row's footprint, world metres, and its turn. */
+export type KochiSignPlace = {
+  readonly id: string
+  readonly x: number
+  readonly z: number
+  /** Rotation about +y of a model built facing +z. */
+  readonly yaw: number
+  /** Map cell (`map/grid.ts`). */
+  readonly cell: string
+  /** World y of the letters' foot. Omitted: the ground, 0. */
+  readonly y?: number
+  /** Uniform scale of the model. Omitted: 1, full size. */
+  readonly scale?: number
+}
 
 export const KOCHI_SIGN = {
   id: 'iLoveKochi',
   /** Centre of the KOCHI row's footprint, world metres. */
-  x: X,
-  z: Z,
+  x: SIGN_EAST_X - SIGN_WIDTH / 2,
+  z: SOUTH_FOOT_Z - FOOT_SETBACK,
   /** Rotation about +y of a model built facing +z. 0: it faces south, down the promenade. */
   yaw: 0,
   /** Map cell (`map/grid.ts`): x 20..40 is J, z -140..-120 is row 9. */
   cell: 'J9',
-} as const
+} as const satisfies KochiSignPlace
+
+/**
+ * THE SECOND SIGN, on the far bank (the owner, 2026-12-25, with a night
+ * screenshot of the north bridgehead's west plaza, the stair on the left, the
+ * three bollard lamps along the water parapet and the canal beyond: "show I
+ * love Kochi, the same exact one, here also, in front, clearly visible").
+ *
+ * The same letters, the same size, drawn from the same merged geometry: the
+ * first sign mirrored across the channel. The north bridgehead is the south
+ * one turned about the deck centre (`BRIDGEHEAD_FOOTPRINT.north` has the same
+ * x faces; only the kiosk is south-only), so every clearance the first sign
+ * keeps it keeps here too:
+ *
+ *   - east end  the same x: 2.0 m+ off the stair flight's west wall and the
+ *               same 1.3 m walking gap to the arch's west footing, the way
+ *               from the north forecourt to the bench that faces the water.
+ *   - z         FOOT_SETBACK in from the north approach foot (z -185.6), so
+ *               the side opening of the north flight (z -184.6..-187.8) is
+ *               5 m in front of it and wide open.
+ *
+ * WHICH WAY. It faces NORTH (yaw PI), toward the plaza's approach: a visitor
+ * coming off the north stair and round onto the plaza, or walking out to the
+ * water from the north bank, reads it head-on, with the canal, the bollard
+ * lamps and the bridge's arch behind it.
+ */
+export const KOCHI_SIGN_NORTH = {
+  id: 'iLoveKochiNorth',
+  x: SIGN_EAST_X - SIGN_WIDTH / 2,
+  z: NORTH_FOOT_Z + FOOT_SETBACK,
+  yaw: Math.PI,
+  /** x 20..40 is J; z -180..-160 is row 7. */
+  cell: 'J7',
+} as const satisfies KochiSignPlace
+
+/** Every I ❤ KOCHI sign, in draw order. Both are the same model at two transforms. */
+export const KOCHI_SIGNS: readonly KochiSignPlace[] = [KOCHI_SIGN, KOCHI_SIGN_NORTH]
+
+/* ------------------------------------------------- the one on the bridge --- */
+
+/**
+ * THE THIRD SIGN: a very small one on the Rainbow Bridge's railing (the owner,
+ * 2026-12-26, with a view from the deck looking west down the canal, Santa on
+ * the left and the Pappanji on the right, and a crop of one railing bay right
+ * of the middle, the bay a scarecrow on the far bank shows through: "I want
+ * small, very small I love Kochi here too, in bridge, this shared exact area").
+ *
+ * WHICH BAY. The WEST rail (the view looks west), in the third bay north of
+ * the mid-span bay: posts 3 and 4 north of the deck centre, local x about
+ * 3.1..4.4, world z about -161.1..-162.4. Read off the screenshot: the post
+ * pitch there is 195 px, the view's centre falls in the mid-span bay, and the
+ * cropped bay is the third one right of it. Taken from `postStations`, never
+ * typed in, so it follows the posts if the deck changes.
+ *
+ * HOW SMALL. The same model at `BRIDGE_SIGN_SCALE`: 1.01 m end to end, 0.56 m
+ * to the top of the heart, the KOCHI letters 25 cm. That is what fits one bay:
+ * the posts stand 1.25 m apart and leave 1.13 m clear between their fins.
+ *
+ * WHERE IN THE BAY. Its foot on the line of the lowest rail tube (0.42 m up
+ * off the deck), its top under the hand rail (1.05 m); centred between the two
+ * posts; its BACK against the rail tubes and its FRONT flush with the edge of
+ * the clear walkway (`deckClearHalfWidthAt`, which is also the inner face of
+ * the deck rail's solid). So it never narrows the walkway, needs no solid of
+ * its own (the railing's own capsule already covers its whole footprint),
+ * and sits above the deck, nowhere near the boats' clearance under it.
+ *
+ * WHICH WAY. Square to the rail, facing in across the deck (about east): read
+ * head-on by people walking on the bridge and by the owner's view from the
+ * deck. Not at the aerial opening camera: from the bridge that bearing runs
+ * along the rail, which would show the letters edge-on.
+ */
+export const BRIDGE_SIGN_SCALE = 0.16
+
+/** Which side of the deck the bridge sign is on: -1, the west rail (bridge-local -z). */
+const BRIDGE_SIGN_SIDE = -1 as const
+/** Which bay north of the mid-span bay: the third. */
+const BRIDGE_SIGN_BAY = 3
+
+/** Bridge-local (x along the deck, z across it) to world (x, z). The bridge is turned PI/2. */
+function bridgeToWorld(x: number, z: number): Vec2 {
+  return [BRIDGE[0] + z, BRIDGE[1] - x]
+}
+
+/** The two posts either side of the bay, bridge-local x, south one first. */
+export const BRIDGE_SIGN_POSTS: readonly [number, number] = (() => {
+  const xs = postStations(DEFAULT_SPAN)
+    .filter(([, side]) => side === BRIDGE_SIGN_SIDE)
+    .map(([x]) => x)
+    .sort((a, b) => a - b)
+  const firstNorth = xs.findIndex((x) => x > 0)
+  return [xs[firstNorth + BRIDGE_SIGN_BAY - 1], xs[firstNorth + BRIDGE_SIGN_BAY]]
+})()
+
+/** Height of the bridge sign's foot above the deck's walking surface: the lowest rail tube. */
+export const BRIDGE_SIGN_FOOT = 0.42
+
+export const KOCHI_SIGN_BRIDGE = (() => {
+  const [a, b] = BRIDGE_SIGN_POSTS
+  const mid = (a + b) / 2
+  // The rail line at the bay's two posts and its middle, world.
+  const pa = bridgeToWorld(a, BRIDGE_SIGN_SIDE * deckRailZ(a))
+  const pb = bridgeToWorld(b, BRIDGE_SIGN_SIDE * deckRailZ(b))
+  const pm = bridgeToWorld(mid, BRIDGE_SIGN_SIDE * deckRailZ(mid))
+  // Inward normal: square to the chord between the posts, toward the deck's axis.
+  const tx = pb[0] - pa[0]
+  const tz = pb[1] - pa[1]
+  const tl = Math.hypot(tx, tz)
+  let nx = -tz / tl
+  let nz = tx / tl
+  if (nx * (BRIDGE[0] - pm[0]) + nz * (BRIDGE[1] - pm[1]) < 0) {
+    nx = -nx
+    nz = -nz
+  }
+  // Front face on the clear walkway's edge, half a rail clearance in from the
+  // rail line; the centre is half the letters' depth behind that.
+  const inset = WALKWAY_EDGE_CLEARANCE / 2 - (SIGN_DEPTH * BRIDGE_SIGN_SCALE) / 2
+  return {
+    id: 'iLoveKochiBridge',
+    x: pm[0] + nx * inset,
+    z: pm[1] + nz * inset,
+    y: DECK_WORLD_Y + BRIDGE_SIGN_FOOT,
+    yaw: Math.atan2(nx, nz),
+    scale: BRIDGE_SIGN_SCALE,
+    /** x 40..60 is K; z -180..-160 is row 7. */
+    cell: 'K7',
+  } as const satisfies KochiSignPlace
+})()
+
+/**
+ * Every sign the letters mesh draws: the two full-size ones and the small one
+ * on the bridge rail. Only the two on the ground get a glow pool and a solid.
+ */
+export const KOCHI_SIGNS_DRAWN: readonly KochiSignPlace[] = [...KOCHI_SIGNS, KOCHI_SIGN_BRIDGE]
 
 export const KOCHI_SIGN_LABEL = 'I ❤ KOCHI'
 
-/** Unit vector the letters face, world (x, z). */
-export const KOCHI_SIGN_FACING: Vec2 = [Math.sin(KOCHI_SIGN.yaw), Math.cos(KOCHI_SIGN.yaw)]
+/** Unit vector a sign's letters face, world (x, z). */
+export function kochiSignFacing(sign: KochiSignPlace): Vec2 {
+  return [Math.sin(sign.yaw), Math.cos(sign.yaw)]
+}
+
+/** Unit vector the (first) sign's letters face, world (x, z). */
+export const KOCHI_SIGN_FACING: Vec2 = kochiSignFacing(KOCHI_SIGN)
 
 /* --------------------------------------------------------------- frames --- */
 
-const COS = Math.cos(KOCHI_SIGN.yaw)
-const SIN = Math.sin(KOCHI_SIGN.yaw)
-
-/** A model-frame point, in world metres. Same as three's rotation.y = yaw. */
-export function kochiSignToWorld(x: number, z: number): Vec2 {
-  return [KOCHI_SIGN.x + x * COS + z * SIN, KOCHI_SIGN.z - x * SIN + z * COS]
+/** A model-frame point of `sign`, in world metres. Same as three's rotation.y = yaw. */
+export function signToWorld(sign: KochiSignPlace, x: number, z: number): Vec2 {
+  const c = Math.cos(sign.yaw)
+  const n = Math.sin(sign.yaw)
+  return [sign.x + x * c + z * n, sign.z - x * n + z * c]
 }
 
-/** A world point, in the model frame. The exact inverse of `kochiSignToWorld`. */
+/** A world point, in `sign`'s model frame. The exact inverse of `signToWorld`. */
+export function worldToSign(sign: KochiSignPlace, x: number, z: number): Vec2 {
+  const c = Math.cos(sign.yaw)
+  const n = Math.sin(sign.yaw)
+  const dx = x - sign.x
+  const dz = z - sign.z
+  return [dx * c - dz * n, dx * n + dz * c]
+}
+
+/** A model-frame point of the first sign, in world metres. */
+export function kochiSignToWorld(x: number, z: number): Vec2 {
+  return signToWorld(KOCHI_SIGN, x, z)
+}
+
+/** A world point, in the first sign's model frame. The exact inverse of `kochiSignToWorld`. */
 export function worldToKochiSign(x: number, z: number): Vec2 {
-  const dx = x - KOCHI_SIGN.x
-  const dz = z - KOCHI_SIGN.z
-  return [dx * COS - dz * SIN, dx * SIN + dz * COS]
+  return worldToSign(KOCHI_SIGN, x, z)
 }
 
 /* ----------------------------------------------------------- keep-outs --- */
@@ -185,58 +363,68 @@ export function worldToKochiSign(x: number, z: number): Vec2 {
 /** Paving kept clear in front of the letters, metres: room to stand for a photo. */
 export const FRONT_CLEAR = 2.5
 
+/** A world rectangle, axis-aligned. */
+export type PlanRect = { readonly x0: number; readonly x1: number; readonly z0: number; readonly z1: number }
+
 /**
- * World rectangle nothing else may furnish: the letters, 0.3 m round them, and
- * FRONT_CLEAR of standing room in front. `overlook/site.ts` drops any planter
- * that touches it. Axis-aligned because the sign is (yaw 0); if it is ever
- * turned, this is the box round the turned footprint.
+ * World rectangle nothing else may furnish round one sign: the letters, 0.3 m
+ * round them, and FRONT_CLEAR of standing room in front. `overlook/site.ts`
+ * drops any planter that touches it. The box round the turned footprint, so
+ * it holds at any yaw (both signs are square to the axes today).
  */
-export const KOCHI_SIGN_CLEAR = (() => {
+export function kochiSignClear(sign: KochiSignPlace): PlanRect {
   const corners = [
-    kochiSignToWorld(-SIGN_WIDTH / 2 - 0.3, -SIGN_DEPTH / 2 - 0.3),
-    kochiSignToWorld(SIGN_WIDTH / 2 + 0.3, -SIGN_DEPTH / 2 - 0.3),
-    kochiSignToWorld(-SIGN_WIDTH / 2 - 0.3, SIGN_DEPTH / 2 + FRONT_CLEAR),
-    kochiSignToWorld(SIGN_WIDTH / 2 + 0.3, SIGN_DEPTH / 2 + FRONT_CLEAR),
+    signToWorld(sign, -SIGN_WIDTH / 2 - 0.3, -SIGN_DEPTH / 2 - 0.3),
+    signToWorld(sign, SIGN_WIDTH / 2 + 0.3, -SIGN_DEPTH / 2 - 0.3),
+    signToWorld(sign, -SIGN_WIDTH / 2 - 0.3, SIGN_DEPTH / 2 + FRONT_CLEAR),
+    signToWorld(sign, SIGN_WIDTH / 2 + 0.3, SIGN_DEPTH / 2 + FRONT_CLEAR),
   ]
   return {
     x0: Math.min(...corners.map((c) => c[0])),
     x1: Math.max(...corners.map((c) => c[0])),
     z0: Math.min(...corners.map((c) => c[1])),
     z1: Math.max(...corners.map((c) => c[1])),
-  } as const
-})()
-
-/** Does a world rectangle touch `KOCHI_SIGN_CLEAR`? */
-export function touchesKochiSign(rect: { x0: number; x1: number; z0: number; z1: number }): boolean {
-  const c = KOCHI_SIGN_CLEAR
-  return rect.x1 > c.x0 && rect.x0 < c.x1 && rect.z1 > c.z0 && rect.z0 < c.z1
+  }
 }
 
-/** Is a world point on the letters' footprint (grown by `pad` metres)? */
-export function inKochiSign(x: number, z: number, pad = 0): boolean {
-  const [u, v] = worldToKochiSign(x, z)
+/** The first sign's keep-out. */
+export const KOCHI_SIGN_CLEAR: PlanRect = kochiSignClear(KOCHI_SIGN)
+/** Every sign's keep-out, in `KOCHI_SIGNS` order. */
+export const KOCHI_SIGN_CLEARS: readonly PlanRect[] = KOCHI_SIGNS.map(kochiSignClear)
+
+/** Does a world rectangle touch any sign's keep-out? */
+export function touchesKochiSign(rect: { x0: number; x1: number; z0: number; z1: number }): boolean {
+  return KOCHI_SIGN_CLEARS.some((c) => rect.x1 > c.x0 && rect.x0 < c.x1 && rect.z1 > c.z0 && rect.z0 < c.z1)
+}
+
+/** Is a world point on one sign's letters' footprint (grown by `pad` metres)? */
+export function onKochiSign(sign: KochiSignPlace, x: number, z: number, pad = 0): boolean {
+  const [u, v] = worldToSign(sign, x, z)
   return Math.abs(u) <= SIGN_WIDTH / 2 + pad && Math.abs(v) <= SIGN_DEPTH / 2 + pad
+}
+
+/** Is a world point on any sign's letters' footprint (grown by `pad` metres)? */
+export function inKochiSign(x: number, z: number, pad = 0): boolean {
+  return KOCHI_SIGNS.some((sign) => onKochiSign(sign, x, z, pad))
 }
 
 /* --------------------------------------------------------------- solids --- */
 
 /**
- * What of the sign stops a player, in `festivalSolids`' convention: one box
- * round the KOCHI row's footprint. The top row stands on the bottom row, so
+ * What of the signs stops a player, in `festivalSolids`' convention: one box
+ * round each KOCHI row's footprint. The top row stands on the bottom row, so
  * it adds nothing to the plan; the 14 cm gaps between letters are too narrow
  * to walk through and are closed.
  */
 export function kochiSignSolids(): Solid[] {
-  return [
-    {
-      kind: 'box',
-      tag: 'wall',
-      x: KOCHI_SIGN.x,
-      z: KOCHI_SIGN.z,
-      hu: SIGN_WIDTH / 2 + 0.02,
-      hv: SIGN_DEPTH / 2 + 0.02,
-      cu: Math.cos(KOCHI_SIGN.yaw),
-      su: -Math.sin(KOCHI_SIGN.yaw),
-    },
-  ]
+  return KOCHI_SIGNS.map((sign) => ({
+    kind: 'box' as const,
+    tag: 'wall' as const,
+    x: sign.x,
+    z: sign.z,
+    hu: SIGN_WIDTH / 2 + 0.02,
+    hv: SIGN_DEPTH / 2 + 0.02,
+    cu: Math.cos(sign.yaw),
+    su: -Math.sin(sign.yaw),
+  }))
 }

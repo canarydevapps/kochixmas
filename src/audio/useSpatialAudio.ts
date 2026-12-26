@@ -5,6 +5,9 @@ import { suggestedCrowdCount } from '../world/veli/dj/danceZone'
 import type { BeatClock } from '../world/veli/dj/beat'
 import { getAudioEngine, type AudioEngine, type EmitterSpec, type EngineStats, type MixState } from './AudioEngine'
 import { createDjMusic, type MusicStats } from './djMusic'
+import { STAGE_BAND_SPEAKER, createStageBand, type StageBandStats } from './stageBand'
+import { createParadeMelam } from './paradeMelam'
+import { createColumbusSound } from './columbusSound'
 import { createFireworkAudio, type Burst } from './fireworkDelay'
 import { createFootsteps, type FootstepStats } from './footsteps'
 import { eachMover } from './movers'
@@ -94,6 +97,8 @@ export interface AudioDebug {
   readonly distanceToPa: number
   readonly footsteps: FootstepStats
   readonly music: MusicStats
+  /** The band stage's live band (stageBand.ts) — not the DJ. */
+  readonly stageBand: StageBandStats
   readonly engine: EngineStats
   /**
    * The proximity ambience at the listener (shore.ts), before the sliders:
@@ -367,6 +372,12 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
     const fireworks = createFireworkAudio(engine)
     const feet = createFootsteps(engine)
     const music = createDjMusic(engine)
+    // The band stage's own live band: a second, separate chain (stageBand.ts).
+    const band = createStageBand(engine)
+    // The carnival parade's chenda melam, moving with the drummers (paradeMelam.ts).
+    const melam = createParadeMelam(engine)
+    // The Columbus ride: creaks, the wind past the hull, the riders' whoa (columbusSound.ts).
+    const columbus = createColumbusSound(engine)
     const shore = createShoreTracker()
     const floorKnots = danceFloorKnots()
     const stallRing = stallKnots()
@@ -875,6 +886,19 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
           music.stop()
         }
 
+        // The band stage's live band. Heard only near that stage (15 m full,
+        // silent at 75 m) and costs nothing out of range; the occlusion probe
+        // only runs when it could be heard at all.
+        {
+          const l = s.listener
+          const near = Math.hypot(l.x - STAGE_BAND_SPEAKER.x, l.z - STAGE_BAND_SPEAKER.z) < SOURCES.band_stage.far
+          band.update(nowMs, l, near ? occlusionBetween(l.x, l.z, STAGE_BAND_SPEAKER.x, STAGE_BAND_SPEAKER.z) : 0)
+        }
+        // The carnival parade's chenda melam: only while a parade is on, silent past 70 m.
+        melam.update(nowMs, s.listener)
+        // The Columbus ride: full within 14 m, silent past 95 m; nothing scheduled out of range.
+        columbus.update(nowMs, s.listener)
+
         // Same cadence as the engine's own tick; rebuilding the emitter list 60
         // times a second is pure waste when nothing can move a metre between.
         if (nowMs - s.lastBuildMs >= 45) {
@@ -895,6 +919,7 @@ export function useSpatialAudio(options: UseSpatialAudioOptions = {}): SpatialAu
           distanceToPa: Math.hypot(l.x - PLACES.pa.x, l.z - PLACES.pa.z),
           footsteps: feet.stats(),
           music: music.stats(),
+          stageBand: band.stats(),
           engine: engine.stats(),
           ambience: (() => {
             const sea = nearestSea(l.x, l.z)

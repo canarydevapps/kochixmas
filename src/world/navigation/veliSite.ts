@@ -7,8 +7,8 @@
  *
  *   - `../veli/dj/danceZone` publishes the dance floor, the rig, the speaker
  *     stacks, the barricade, the crowd-count curve and `danceIntensityAt`.
- *   - `../veli/park` publishes 54 play zones, the walkways, its arrival points
- *     on all four sides and `activityAt`, the one busyness curve the park's
+ *   - `../veli/park` publishes the play zones, the walkways, its arrival points
+ *     and `activityAt`, the one busyness curve the park's
  *     equipment animation and its crowd must share. It publishes a boundary
  *     hedge again, as `hedgeRuns()`, broken at every one of those sides.
  *
@@ -31,6 +31,7 @@
  * floor to stand. Only the trunk and its buttress roots are carved.
  */
 
+import { CARNIVAL_CORRIDOR_BOUNDS } from '../carnival/zone'
 import { createRng } from '../layout'
 import {
   BARRIER_LINE,
@@ -55,6 +56,7 @@ import {
 } from '../veli/dj/danceZone'
 import { stallKeepOut, stallSites } from '../shops'
 import { maidanLanes } from '../veli/maidan/site'
+import { worldToVeli } from '../veli/frame'
 import { APPROACH_PATHS, GATE, PARK, RAIN_TREE_AT, TREE, hedgeRuns } from '../veli/park/site'
 import {
   PARK_WALKWAYS,
@@ -142,14 +144,11 @@ export const VELI_CORE = {
 /**
  * Everything solid at Veli that OSM never surveyed.
  *
- * THE PARK IS NOT HERE ANY MORE, and before that it had no boundary. It has
- * moved across the canal to Land 2 and the ground it stood on is now the open
- * festival maidan, whose only solid thing is the food frontage along its east
- * edge (added at the end of this function). Nothing else on those 5 200 m2 is
- * carved, which is the whole point of the change.
+ * The open festival maidan's only solid thing is the food frontage along its
+ * east edge (added at the end of this function).
  *
- * Its BOUNDARY is carved here again, over on Land 2 — see the note at the end
- * of this function. It is a hedge now, not the 1.5 m compound wall this file
+ * The park, back on Tree Side as an L east of that frontage, has its BOUNDARY
+ * carved here — see the note at the end of this function. It is a hedge now, not the 1.5 m compound wall this file
  * once carved and then stopped carving, and it is taken run by run from
  * `park/site.hedgeRuns()` so that its ten openings are openings in the raster
  * too.
@@ -201,7 +200,7 @@ export function veliBarriers(): Barrier[] {
   }
 
   /*
-   * THE PARK HAS A BOUNDARY AGAIN, over on Land 2, and it is carved here again
+   * THE PARK HAS A BOUNDARY AGAIN, and it is carved here again
    * — but from the park's own `hedgeRuns()`, never from its extent.
    *
    * The history is worth three lines. This file once carved a compound wall,
@@ -234,8 +233,7 @@ export function veliPavedRuns(): PavedRun[] {
       runs.push({ from: line[i], to: line[i + 1], width: 2.4 })
     }
   }
-  // And the walk up from the bridge's Land 2 ramp foot to the gate, which is
-  // the park's only connection to the rest of the site now.
+  // And the walk from the bridge's Tree Side ramp foot to the gate.
   for (const run of APPROACH_PATHS) {
     runs.push({ from: run.from, to: run.to, width: run.width })
   }
@@ -250,7 +248,7 @@ export function veliPavedRuns(): PavedRun[] {
  * miss both, so the paths the park publishes are the paths the crowd gets.
  *
  * THE PARK HAS A GATE AGAIN, so there IS an opening to line a way up with: the
- * approach way at the end of this function runs from the bridge's Land 2 ramp
+ * approach way at the end of this function runs from the bridge's Tree Side ramp
  * foot straight to it. The park's other nine ways in are open gaps in the
  * hedge, and the walkway ends that reach them are stub enough.
  */
@@ -274,12 +272,24 @@ export function veliExtraWays(): { points: Vec2[]; kind: 'footway'; width: numbe
    * to the festival ground's centre walking lane. Party Side gets its own way
    * below, and the two are joined by the bridge, which is where the brief
    * wants everybody to cross.
+   *
+   * ROUND THE TRUNK AND ROUND THE FUN-FAIR. The carnival's fence now stands
+   * between the tree and the ground's middle lane, and the straight line cut
+   * its north-east corner; it also ran through the trunk. North is the only
+   * way past: Columbus and two club effigies close the west and south. So it
+   * takes the corridor the carnival keeps free along its north fence, a metre
+   * inside that corridor's outer edge, and drops to the lane's end east of it.
    */
   const lanes = maidanLanes()
+  const fairNorth = CARNIVAL_CORRIDOR_BOUNDS.z0 + 1
   ways.push({
     points: [
       [RAIN_TREE_AT.x - 12, RAIN_TREE_AT.z],
-      [RAIN_TREE_AT.x + 14, RAIN_TREE_AT.z],
+      [RAIN_TREE_AT.x, RAIN_TREE_AT.z + 8],
+      // South of the shelter that stands 11 m east of the trunk.
+      [RAIN_TREE_AT.x + 14, RAIN_TREE_AT.z + 4],
+      [worldToVeli(CARNIVAL_CORRIDOR_BOUNDS.x0, 0)[0], worldToVeli(0, fairNorth)[1]],
+      [lanes[1][0][0], worldToVeli(0, fairNorth)[1]],
       ...lanes[1].map((p) => [p[0], p[1]] as Vec2),
     ],
     kind: 'footway',
@@ -319,11 +329,9 @@ export function veliExtraWays(): { points: Vec2[]; kind: 'footway'; width: numbe
       width: 4,
     })
   }
-  /* The walk from the bridge's Land 2 ramp foot up to the park gate — the
-   * park's only connection to the rest of the site now that it is across the
-   * water. A real edge, not a lattice: the router otherwise has to find a way
-   * across 22 m of plain ground between the crossing and the gate, and this is
-   * the route the client asked to be walkable end to end. */
+  /* The walk from the bridge's Tree Side ramp foot to the park gate. A real
+   * edge, not a lattice, because this is the route the client asked to be
+   * walkable end to end. */
   ways.push({
     points: [
       ...APPROACH_PATHS.map((run) => [run.from[0], run.from[1]] as Vec2),

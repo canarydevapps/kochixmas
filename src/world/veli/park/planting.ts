@@ -25,6 +25,13 @@
 import { createRng } from '../../layout'
 import { FESTOON_POSTS } from './Lighting'
 import {
+  APPROACH_HALF_WIDTH,
+  LOW_FOLIAGE_CEILING,
+  distanceToPlayApproach,
+  keepsPlayClear,
+} from './playClearance'
+import {
+  APPROACH_PATHS,
   BENCHES,
   EQUIPMENT,
   GATE,
@@ -37,6 +44,7 @@ import {
   PATHS,
   ENTRANCES,
   canopyClearanceAt,
+  faceTowards,
   distanceToCanopy,
   distanceToFort,
   isInsidePark,
@@ -327,8 +335,90 @@ export function parkPlanting(): ParkPlanting {
     })
   }
 
-  cached = { verge, lawn, trees, palms }
+  /*
+   * OPEN GROUND, TESTED LAST. "UX is important. Remove these things; it's
+   * difficult to go here and play" — the owner, at the tall slide, behind a
+   * row of shrubs. Everything above still draws exactly as it did (so the
+   * generator's sequence, and every shrub this keeps, is unchanged); this only
+   * drops what stands where a visitor needs to walk or the lens needs to see.
+   * See `isOpenGround`.
+   */
+  cached = {
+    verge: verge.filter((shrub) => isOpenGround(shrub.x, shrub.z, shrubRadius(shrub))),
+    lawn: lawn.filter((shrub) => isOpenGround(shrub.x, shrub.z, shrubRadius(shrub))),
+    // A tree whose crown is all overhead is no trouble to a body or a lens: it
+    // only has to keep its trunk off the walks in. A low crown is a shrub.
+    trees: trees.filter((tree) =>
+      treeCrownBottom(tree) >= LOW_FOLIAGE_CEILING
+        ? isOpenGround(tree.x, tree.z, 0.16 * Math.max(tree.trunkSX, tree.trunkSZ), false)
+        : isOpenGround(tree.x, tree.z, (tree.crownSX + tree.crownSZ) / 2),
+    ),
+    palms: palms.filter((palm) => isOpenGround(palm.x, palm.z, 0.25, false)),
+  }
   return cached
+}
+
+/** A shrub's widest plan radius. */
+function shrubRadius(shrub: ShrubPlan): number {
+  return Math.max(shrub.sx, shrub.sz)
+}
+
+/** Height of the lowest leaf on a tree: a cone's base, or a round crown's underside. */
+export function treeCrownBottom(tree: TreePlan): number {
+  return tree.column ? tree.crownY - tree.crownSY / 2 : tree.crownY - tree.crownSY
+}
+
+/** Clear ground kept between a planted thing's edge and the edge of any paving. */
+const PATH_MARGIN = 0.5
+/**
+ * Clear ground round a bench, in the bench's own frame: `side` metres beyond
+ * each end of the seat, `front` metres out in front where you walk up and sit,
+ * `back` behind the backrest. A shrub may stand behind a bench; never in front
+ * of it or crowding its ends.
+ */
+const BENCH_CLEAR = { halfSeat: 0.86, side: 1.2, front: 2.6, back: 0.6 } as const
+/** Clear ground beyond an entrance's half-width, to a planted thing's edge. */
+const ENTRANCE_CLEAR = 3
+
+/**
+ * May something of plan radius `radius` be planted at (x, z) without being in
+ * anyone's way? Veli frame.
+ *
+ *  - Not within `PLAY_CLEAR` (4 m) of any play area's matting, nor in the 4 m
+ *    lane from the paving to any play slot's prompt or put-down point
+ *    (`playClearance.ts`). Only the lanes apply when `aroundPlay` is false:
+ *    a trunk with its crown overhead may stand beside a play area, never in
+ *    the way in.
+ *  - Its edge half a metre off every walk, the bridge approach included.
+ *  - Clear of every bench, so a seat can be walked up to and sat on.
+ *  - Clear of every way in, so every entrance is wide open.
+ */
+export function isOpenGround(x: number, z: number, radius: number, aroundPlay = true): boolean {
+  if (aroundPlay) {
+    if (!keepsPlayClear(x, z, radius)) return false
+  } else if (distanceToPlayApproach(x, z) < APPROACH_HALF_WIDTH + radius) {
+    return false
+  }
+  for (const run of [...PATHS, ...APPROACH_PATHS]) {
+    if (distanceToSegment(x, z, run.from, run.to) < run.width / 2 + PATH_MARGIN + radius) return false
+  }
+  for (const bench of BENCHES) {
+    // The sitter faces `lookAt`: v is forward, u along the seat.
+    const heading = faceTowards(bench.x, bench.z, bench.lookAt)
+    const fx = Math.cos(heading)
+    const fz = Math.sin(heading)
+    const v = (x - bench.x) * fx + (z - bench.z) * fz
+    const u = -(x - bench.x) * fz + (z - bench.z) * fx
+    const ou = Math.max(0, Math.abs(u) - (BENCH_CLEAR.halfSeat + BENCH_CLEAR.side))
+    const ov = Math.max(0, -BENCH_CLEAR.back - v, v - BENCH_CLEAR.front)
+    if (Math.hypot(ou, ov) < radius) return false
+  }
+  for (const entrance of ENTRANCES) {
+    if (Math.hypot(x - entrance.x, z - entrance.z) < entrance.width / 2 + ENTRANCE_CLEAR + radius) {
+      return false
+    }
+  }
+  return true
 }
 
 /* ------------------------------------------------------------ collision --- */

@@ -152,7 +152,7 @@ describe('the timetable', () => {
   it('runs a round of one rotation: out, a stop at the landing, round the loop, home, a dwell at the terminal', () => {
     expect(CYCLE).toBe(ROTATION)
     const T = FERRY_TIMES
-    expect(T.departLanding - T.arriveLanding).toBeGreaterThanOrEqual(25)
+    expect(T.departLanding - T.arriveLanding).toBeGreaterThanOrEqual(22)
     expect(TERMINAL_DWELL).toBeGreaterThanOrEqual(14)
     const at = (t: number) => ferryAt(0, EPOCH - (EPOCH % CYCLE) + FERRY_OFFSET + t, makeFerryStates()[0])
     expect(at(T.arriveLanding + 1)).toMatchObject({ moored: true, berth: 1 })
@@ -213,7 +213,7 @@ describe('the timetable', () => {
     const dt = 0.1
     for (let t = dt; t < CYCLE + 1; t += dt) {
       ferryAt(0, EPOCH + t, f)
-      expect(Math.hypot(f.x - last.x, f.z - last.z), `at ${t.toFixed(1)}`).toBeLessThan(9.5 * dt)
+      expect(Math.hypot(f.x - last.x, f.z - last.z), `at ${t.toFixed(1)}`).toBeLessThan(12.5 * dt)
       let dy = Math.abs(f.yaw - last.yaw) % (2 * Math.PI)
       if (dy > Math.PI) dy = 2 * Math.PI - dy
       expect(dy, `yaw at ${t.toFixed(1)}`).toBeLessThan(0.35 * dt)
@@ -221,10 +221,10 @@ describe('the timetable', () => {
     }
   })
 
-  it('cruises briskly (owner: "triple faster"): about 7 m/s, 13-14 knots, at the top', () => {
+  it('cruises briskly (owner: "faster" again): the canal at 10 m/s, about 19 knots, at the top', () => {
     for (const v of cruiseSpeeds()) {
-      expect(v).toBeGreaterThan(6)
-      expect(v).toBeLessThan(9.2)
+      expect(v).toBeGreaterThan(9)
+      expect(v).toBeLessThan(12.2)
     }
   })
 })
@@ -275,9 +275,11 @@ describe('drawing it', () => {
 
   it('instances every ferry part, with no lights, on the shared clock, mounted by the terminal', () => {
     const fleet = read('src/world/marine/watermetro/FerryFleet.tsx')
-    expect(fleet.match(/new InstancedMesh\(/g)?.length).toBe(1)
+    // The parts, and the sliding door leaves (moved by instance matrices on the timetable).
+    expect(fleet.match(/new InstancedMesh\(/g)?.length).toBe(2)
     expect(fleet).toMatch(/parts\.map/)
-    expect(fleet).toMatch(/serverNow\(\)/)
+    // The shared clock, latched once a frame (`trips/frameClock`).
+    expect(fleet).toMatch(/tripClock\(\)/)
     expect(fleet).not.toMatch(/\b(Point|Spot|Directional|Ambient|Hemisphere)Light\b/)
     expect(read('src/world/marine/watermetro/WaterMetroTerminal.tsx')).toMatch(/<FerryFleet\b/)
   })

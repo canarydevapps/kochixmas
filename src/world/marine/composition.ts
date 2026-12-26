@@ -193,6 +193,30 @@ export const BRIDGE: readonly [number, number] = [46, -158]
 export const PARK_NORTH_LIMIT = -139.8
 
 /**
+ * Where the canal ENDS in the west, world x: a walled basin just past the
+ * Thoppumpady Bridge (axis x = -126.5, so 24.6 m of water show beyond its deck).
+ *
+ * It used to run on to x = -300, off the edge of the land. The owner, on the
+ * view from above the rain tree (2026-12-26): "show land also here, not river
+ * in between", then "yes fill land". So everything west of here is ground: the
+ * festival's own fill as far as its shoreline, then the far land
+ * (`backdrop/land.ts`). The boats turn back at x = -92 and never come here.
+ * It has to stay west of both fence ends (x -131.8 and -136.6), because the
+ * water is what closes the fence, and inside the shoreline (x -156.6), so solid
+ * ground stands behind the end wall. The 2.6 m left there is less than the
+ * setback the town's row (`city/backdropTownPlan`) keeps from the water, so no
+ * building or palm moved: end the canal further east and new slots open up
+ * there, and the dice reshuffle the whole skyline.
+ */
+export const CANAL_WEST_END = -154
+
+/** The stretch filled with land: the canal's old run west of `CANAL_WEST_END`. World box. */
+export const CANAL_FILL = { minX: -300, maxX: CANAL_WEST_END, minZ: -171, maxZ: -145 } as const
+
+/** Radius of the basin's two west corners, metres. */
+const BASIN_CORNER = 2.5
+
+/**
  * The canal ITSELF, before the Pappanji's bay is cut into it: the straight
  * "horizontal water passage" the client asked for, running east-west across the
  * frame and opening into the backwaters on the right. 26 m wide to match the
@@ -203,7 +227,7 @@ export const PARK_NORTH_LIMIT = -139.8
 export const CANAL_RECT: readonly (readonly [number, number])[] = [
   // Centred on BRIDGE[1] and 26 m wide to match the 25.9 m span, so the deck
   // clears the water it crosses with the abutments landing on dry bank.
-  [-300, -171], [210, -171], [210, -145], [-300, -145],
+  [CANAL_WEST_END, -171], [210, -171], [210, -145], [CANAL_WEST_END, -145],
 ]
 
 /* ------------------------------------------------------------------------ *
@@ -446,12 +470,27 @@ export const ISLAND_BAY: readonly (readonly [number, number])[] = (() => {
  * `CHANNEL_NORTH_BANK_Z` / `CHANNEL_SOUTH_BANK_Z` for those.
  */
 export const CHANNEL: readonly (readonly [number, number])[] = [
-  CANAL_RECT[0],
+  ...basinCorner(CANAL_RECT[0], 1),
   ...ISLAND_BAY,
   CANAL_RECT[1],
   CANAL_RECT[2],
-  CANAL_RECT[3],
+  ...basinCorner(CANAL_RECT[3], -1),
 ]
+
+/**
+ * A west corner of the basin, rounded, in the ring's own order: up the end
+ * wall and out along the north bank (`into` = 1, the canal's inside is +z), or
+ * in along the south bank and up the end wall (`into` = -1).
+ */
+function basinCorner([x, z]: readonly [number, number], into: 1 | -1): [number, number][] {
+  const r = BASIN_CORNER
+  const arc: [number, number][] = []
+  for (let i = 0; i <= 4; i += 1) {
+    const a = (i / 4) * (Math.PI / 2)
+    arc.push([x + r * (1 - Math.cos(a)), z + into * r * (1 - Math.sin(a))])
+  }
+  return into === 1 ? arc : arc.reverse()
+}
 
 /**
  * How far the island's waterline spans ACROSS the canal, metres.

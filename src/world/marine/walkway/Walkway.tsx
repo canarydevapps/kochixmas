@@ -3,6 +3,8 @@ import { useFrame } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import { AdditiveBlending, Color, DoubleSide, type Group } from 'three'
 import { registerReflectors, releaseReflectors } from '../water/datum'
+import { inJettyFootprint } from '../jetty/jettySite'
+import { inWaterMetroFootprint } from '../watermetro/waterMetroSite'
 import {
   buildFurniture,
   buildGlobeSprite,
@@ -392,6 +394,11 @@ export default function Walkway({
  */
 const buildCache = new Map<string, FurnitureBuild>()
 
+/** The two piers' gateways: the same opening `MapWorld` hands the scene's walkway. */
+function pierGateway(x: number, z: number): boolean {
+  return inJettyFootprint(x, z, 1) || inWaterMetroFootprint(x, z, 1)
+}
+
 function furnitureFor(
   path: readonly (readonly [number, number])[],
   width: number,
@@ -407,7 +414,9 @@ function furnitureFor(
   }|${path[path.length - 1]?.[1]}`
   const hit = buildCache.get(key)
   if (hit) return hit
-  const build = buildFurniture(buildRibbon(path, width, STATION_STEP), width, waterSide, seed)
+  // With the piers' gateways, as the scene's walkway and the solids have them,
+  // so the crowd is never sat on a bench the scene left out of a gateway.
+  const build = buildFurniture(buildRibbon(path, width, STATION_STEP), width, waterSide, seed, pierGateway)
   buildCache.set(key, build)
   return build
 }

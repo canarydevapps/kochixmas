@@ -418,6 +418,8 @@ export function useProximityVoice({
     // first, and keep hearing people either way.
     const graph = spatial()
     await graph.start()
+    // Left the world while the audio was starting: do not ask for a microphone.
+    if (spatialRef.current !== graph) return
 
     const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices
     if (!media?.getUserMedia) {
@@ -442,6 +444,12 @@ export function useProximityVoice({
         },
         video: false,
       })
+      if (spatialRef.current !== graph) {
+        // Left the world while the permission prompt was up: nothing else would
+        // ever switch this microphone off.
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
       micStreamRef.current = stream
       const [track] = stream.getAudioTracks()
       if (!track) {

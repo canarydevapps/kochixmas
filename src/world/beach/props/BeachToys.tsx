@@ -139,11 +139,22 @@ const basis = new Matrix4()
 const v4 = new Vector3()
 const v5 = new Vector3()
 
-function wrapAngle(a: number): number {
-  let x = a
-  while (x > Math.PI) x -= Math.PI * 2
-  while (x < -Math.PI) x += Math.PI * 2
-  return x
+/** The same angle in [-PI, PI]. Arithmetic, not a loop: its cost must not depend on `a`. */
+export function wrapAngle(a: number): number {
+  return a - Math.round(a / (Math.PI * 2)) * Math.PI * 2
+}
+
+/** Longest step the toys are ever drawn for, seconds. */
+const MAX_STEP = 1
+
+/**
+ * The step to draw the toys for. Far away they redraw only now and then, so it
+ * is the time since the last draw. There is no last draw on the first frame
+ * (`lastMs` 0): measuring from 1970 once spun every duck millions of turns.
+ */
+export function toyStep(near: boolean, dt: number, nowMs: number, lastMs: number): number {
+  if (near || lastMs === 0) return dt
+  return Math.min(MAX_STEP, Math.max(dt, (nowMs - lastMs) / 1000))
 }
 
 /** Body -> world through the crowd group's matrix (column-major). */
@@ -410,7 +421,7 @@ export class ToyLayer {
     const near = inBeachFootprint(px, pz, FAR)
     // Far away: keep the clock, redraw now and then.
     if (!near && self === -1 && this.frameNo % 20 !== 0) return
-    const step = !near ? Math.max(dt, (now - this.lastT) / 1000) : dt
+    const step = toyStep(near, dt, now, this.lastT)
     this.lastT = now
 
     // Who holds anything, for the body listener.

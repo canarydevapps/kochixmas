@@ -17,6 +17,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   CircleGeometry,
+  Matrix4,
   Color,
   ExtrudeGeometry,
   Path,
@@ -25,7 +26,7 @@ import {
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
-import { BEVEL, DEPTH, GLYPHS, SIGN_WIDTH, STROKE, type PlacedGlyph } from './site'
+import { BEVEL, DEPTH, GLYPHS, SIGN_WIDTH, STROKE, type KochiSignPlace, type PlacedGlyph } from './site'
 
 /* ------------------------------------------------------------- palette --- */
 
@@ -303,4 +304,40 @@ export function buildKochiGlow(): BufferGeometry {
   disc.translate(0, 0.035, 0.9)
   disc.computeBoundingSphere()
   return disc
+}
+
+/**
+ * One model-frame geometry, copied to every sign's place and merged, in WORLD
+ * metres: every sign is drawn by the one mesh, so a second sign costs
+ * vertices, not a draw call. Each copy is the model rotated by its `yaw`
+ * about +y and moved to its (x, z), exactly as `site.ts`' `signToWorld`.
+ * Disposes `model`.
+ */
+function placeAll(model: BufferGeometry, signs: readonly KochiSignPlace[]): BufferGeometry {
+  const matrix = new Matrix4()
+  const scale = new Matrix4()
+  const copies = signs.map((sign) => {
+    const copy = model.clone()
+    const k = sign.scale ?? 1
+    matrix.makeRotationY(sign.yaw).multiply(scale.makeScale(k, k, k)).setPosition(sign.x, sign.y ?? 0, sign.z)
+    copy.applyMatrix4(matrix)
+    return copy
+  })
+  model.dispose()
+  const merged = mergeGeometries(copies, false)
+  for (const copy of copies) copy.dispose()
+  if (!merged) throw new Error('kochi sign: signs did not merge')
+  merged.computeBoundingBox()
+  merged.computeBoundingSphere()
+  return merged
+}
+
+/** Every sign's letters, in world metres, as ONE geometry: one draw call for all of them. */
+export function buildKochiLettersWorld(signs: readonly KochiSignPlace[]): BufferGeometry {
+  return placeAll(buildKochiLetters(), signs)
+}
+
+/** Every sign's ground glow, in world metres, as ONE geometry: one draw call for all of them. */
+export function buildKochiGlowWorld(signs: readonly KochiSignPlace[]): BufferGeometry {
+  return placeAll(buildKochiGlow(), signs)
 }

@@ -14,6 +14,7 @@ import {
   type BufferGeometry,
   type Texture,
 } from 'three'
+import { fillTextWhole, fitFontWhole, strokeTextWhole } from '../../../lib/malayalamText'
 import type { BeatState } from './beat'
 import type { WallSpill } from './djLights'
 
@@ -94,24 +95,27 @@ const HOT_PEAK = '#ffd4f2'
 const OVERLAY_W = 2048
 const OVERLAY_H = 1024
 const TITLE_Y0 = 896
-const FONT_STACK = '"Noto Sans Malayalam", "Manjari", "Nirmala UI", "Kartika", "Malayalam Sangam MN", "Segoe UI", sans-serif'
 export const GREETING_ML = 'പുതുവത്സരാശംസകൾ'
 export const GREETING_EN = 'KOCHI · HAPPY NEW YEAR'
 const DEFAULT_TITLE = 'KOCHI NEW YEAR · DJ NIGHT'
 
+/**
+ * Malayalam reaches the font's shaper only as a WHOLE run: every string here
+ * is measured and drawn with one call (src/lib/malayalamText.ts), never split
+ * per character, and with no letter spacing.
+ */
 function fitFont(ctx: CanvasRenderingContext2D, text: string, weight: number, size: number, maxWidth: number): void {
-  let px = size
-  ctx.font = `${weight} ${px}px ${FONT_STACK}`
-  const w = ctx.measureText(text).width
-  if (w > maxWidth) {
-    px = Math.floor((px * maxWidth) / w)
-    ctx.font = `${weight} ${px}px ${FONT_STACK}`
-  }
+  fitFontWhole(ctx, text, weight, size, maxWidth, 12)
 }
 
 function drawOverlay(canvas: HTMLCanvasElement, title: string, sub = ''): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
+  paintOverlay(ctx, title, sub)
+}
+
+/** Paint the overlay (greeting + title strip) on a 2048 x 1024 context. */
+export function paintOverlay(ctx: CanvasRenderingContext2D, title: string, sub = ''): void {
   ctx.globalCompositeOperation = 'source-over'
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, OVERLAY_W, OVERLAY_H)
@@ -129,30 +133,30 @@ function drawOverlay(canvas: HTMLCanvasElement, title: string, sub = ''): void {
     fitFont(ctx, text, weight, size, OVERLAY_W - 160)
     ctx.strokeStyle = 'rgb(0,255,0)'
     ctx.lineWidth = 26
-    ctx.strokeText(text, OVERLAY_W / 2, y)
+    strokeTextWhole(ctx, text, OVERLAY_W / 2, y)
   }
   const titleY = sub ? TITLE_Y0 + 46 : TITLE_Y0 + 64
   fitFont(ctx, title, 700, sub ? 72 : 96, OVERLAY_W - 120)
   ctx.strokeStyle = 'rgb(0,255,0)'
   ctx.lineWidth = 14
-  ctx.strokeText(title, OVERLAY_W / 2, titleY)
+  strokeTextWhole(ctx, title, OVERLAY_W / 2, titleY)
   if (sub) {
     fitFont(ctx, sub, 600, 38, OVERLAY_W - 200)
     ctx.lineWidth = 8
-    ctx.strokeText(sub, OVERLAY_W / 2, TITLE_Y0 + 102)
+    strokeTextWhole(ctx, sub, OVERLAY_W / 2, TITLE_Y0 + 102)
   }
 
   ctx.globalCompositeOperation = 'lighter'
   ctx.fillStyle = 'rgb(255,0,0)'
   for (const [text, weight, size, y] of lines) {
     fitFont(ctx, text, weight, size, OVERLAY_W - 160)
-    ctx.fillText(text, OVERLAY_W / 2, y)
+    fillTextWhole(ctx, text, OVERLAY_W / 2, y)
   }
   fitFont(ctx, title, 700, sub ? 72 : 96, OVERLAY_W - 120)
-  ctx.fillText(title, OVERLAY_W / 2, titleY)
+  fillTextWhole(ctx, title, OVERLAY_W / 2, titleY)
   if (sub) {
     fitFont(ctx, sub, 600, 38, OVERLAY_W - 200)
-    ctx.fillText(sub, OVERLAY_W / 2, TITLE_Y0 + 102)
+    fillTextWhole(ctx, sub, OVERLAY_W / 2, TITLE_Y0 + 102)
   }
   ctx.globalCompositeOperation = 'source-over'
 }

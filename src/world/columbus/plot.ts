@@ -1,13 +1,14 @@
 /**
- * THE COLUMBUS RIDE PLOT. Ground reserved for a swinging pirate-ship ride (a
- * "Columbus", as Indian melas call it) that is NOT built yet.
+ * THE COLUMBUS RIDE PLOT. The ground of the swinging pirate-ship ride (a
+ * "Columbus", as Indian melas call it), now built on it.
  *
  * The owner, on the aerial map (2026-12-25): "here in between E12 and F13 put
  * a ride - boat Columbus land ride diagonally between the two land". Then, the
  * same day: "not do the Columbus fully, just the plot area mark for the
- * progress". So, like `giantwheel/plot.ts`, this is a reservation only: where
- * the ride will stand, which way it swings, how much ground it needs, and a
- * status. No three.js, no React. Build the ride ON this constant.
+ * progress". So, like `giantwheel/plot.ts`, this began as a reservation only:
+ * where the ride will stand, which way it swings, how much ground it needs, and
+ * a status. No three.js, no React. The ride is built ON this constant
+ * (2026-12-26, "now build the Columbus"): `./site.ts`, `./ColumbusRide.tsx`.
  *
  * WHERE. "The two land" are the two ground fills that meet in E12/F13: the
  * plain olive ground to the west and the surveyed Veli recreation-ground grass
@@ -23,7 +24,8 @@
  * arms ~11 m long from an A-frame axle ~13 m up, swinging to ~75 degrees. At
  * full swing the boat's centre is R sin 75 = 10.6 m out and its tilted hull
  * reaches another ~2 m, so the swing arc is held clear 13 m either side of
- * the axle along the swing, and 3.5 m either side across it. Round that a
+ * the axle along the swing, and 3.5 m either side across it. (As built the
+ * axle is 12.2 m up, so the boat's floor at rest is level with a 1.2 m deck.) Round that a
  * fence 15 m x 7 m out, and on the grass (east) side a loading platform and a
  * queue/watching apron, so the plot is 34 m along the swing by 20 m across.
  *
@@ -50,7 +52,7 @@ const EDGE_DIR = (() => {
 
 /**
  * Back up the edge from its closest point to the E12/F13 corner, metres: so
- * the plot's south corner clears Club effigy 7, at (-46, -44), by 6 m.
+ * the plot's south corner clears Club effigy 7, at (-43.5, -43), by 8 m.
  */
 const BACK_UP_EDGE = 2.5
 
@@ -89,7 +91,7 @@ export type ColumbusPlot = {
   readonly apronHalfLength: number
   /** The A-frame's four footings, in the plot frame (u, v). */
   readonly footings: readonly (readonly [number, number])[]
-  /** Planned ride, for whoever builds it; nothing reads these yet. */
+  /** The ride's headline numbers (`./site.ts` holds the built ride's own; the tests keep them equal). */
   readonly ride: {
     readonly pivotHeight: number
     readonly armLength: number
@@ -123,17 +125,17 @@ export const COLUMBUS_PLOT: ColumbusPlot = {
     [-4, 5],
     [4, 5],
   ],
-  ride: { pivotHeight: 13, armLength: 11, boatLength: 15, boatBeam: 4.5, maxSwingDeg: 75, seats: 40 },
-  status: 'planned',
+  ride: { pivotHeight: 12.2, armLength: 11, boatLength: 15, boatBeam: 4.5, maxSwingDeg: 75, seats: 40 },
+  status: 'built',
   cell: 'E13',
   cells: ['E12', 'E13', 'F13'],
   note:
-    'Reserved for a future Columbus (swinging boat) ride on Tree Side, on the diagonal ' +
-    'edge between the plain ground and the recreation-ground grass, map cells E12 to F13. ' +
-    'Nothing is built yet; keep this ground clear.',
+    'The Columbus (swinging pirate-ship) ride on Tree Side, on the diagonal edge between the ' +
+    'plain ground and the recreation-ground grass, map cells E12 to F13. Built 2026-12-26: ' +
+    'see ./site.ts and ./ColumbusRide.tsx; keep this ground clear of anything else.',
 }
 
-/** Shown on the map while the ride is not built. */
+/** Its name on the map ("(in progress)" while it was only a plot). */
 export const COLUMBUS_LABEL = COLUMBUS_PLOT.status === 'built' ? 'Columbus ride' : 'Columbus ride (in progress)'
 
 /** A point in the plot's own frame: `u` along the swing, `v` along the axle. */

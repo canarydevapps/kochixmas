@@ -279,6 +279,6 @@ export const CLUB_SITES: readonly (readonly [number, number])[] = [
   fromTree(26, 93), // Party Side bank, further east — world (4, -184)
   fromTree(14, 33), // north-west corner of the park fence
   fromTree(-72, -61), // Tree Side, south-west lawn — world (-94, -30); off the west lawn (2026-12-24), where the moved tree's bazaar now stands
-  fromTree(-24, -47), // south of the tree, outside the stall ring
+  fromTree(-21.5, -48), // south of the tree, outside the stall ring -- world (-43.5, -43); was (-46, -44), 8.9 m from the Columbus ride's safety fence, so it went 2.7 m south-east (2026-12-26) to clear its disc
   fromTree(16, -51), // south-east, by the park entrance
 ]

@@ -7,7 +7,7 @@
  */
 
 import {
-  BRIDGE, CANAL_RECT, ISLAND_CENTRE, JETTY, RAIN_TREE, WALKWAY,
+  BRIDGE, CHANNEL_CENTRE_Z, ISLAND_CENTRE, JETTY, RAIN_TREE, WALKWAY,
 } from '../marine/composition'
 import { EFFIGY_STANCE } from '../marine/island/islandSite'
 import { THOPPUMPADY_CENTRE, THOPPUMPADY_NAME } from '../bridges/thoppumpady/thoppumpadySite'
@@ -24,6 +24,7 @@ import { SANTA_DISPLAY, SANTA_LABEL } from '../santa/site'
 import { KOCHI_SIGN, KOCHI_SIGN_LABEL } from '../kochisign/site'
 import { COLUMBUS_LABEL, COLUMBUS_PLOT } from '../columbus/plot'
 import { FLASH_TOWER_LABEL, FOOTPRINT, toWorld as flashTowerToWorld } from '../flashtower/site'
+import { CARNIVAL_CENTRE, CARNIVAL_LABEL } from '../carnival/zone'
 import { CLUB_SITES, STAGE_WORLD } from '../stage/site'
 import { stallSites } from '../shops/stallLayout'
 import { veliToWorld } from '../veli/frame'
@@ -119,7 +120,8 @@ function build(): MapLabel[] {
   add('landing', 'Pappanji landing (boat stop)', [(LANDING_SITE.eastX + LANDING_SITE.westX) / 2, LANDING_SITE.bankZ - 4], 'minor')
 
   // The water between.
-  add('canal', 'Canal', mean(CANAL_RECT), 'water')
+  // Midway between the two bridges, clear of both their labels.
+  add('canal', 'Canal', [(BRIDGE[0] + THOPPUMPADY_CENTRE[0]) / 2, CHANNEL_CENTRE_Z], 'water')
   add('bridge', 'Rainbow Bridge', BRIDGE)
   add('thoppumpady', THOPPUMPADY_NAME, THOPPUMPADY_CENTRE)
   add('island', 'Pappanji island', ISLAND_CENTRE, 'minor')
@@ -141,14 +143,18 @@ function build(): MapLabel[] {
   add('columbus', COLUMBUS_LABEL, [COLUMBUS_PLOT.x, COLUMBUS_PLOT.z])
   // The Flash Tower drop ride in I14, at its footprint's middle (flashtower/site.ts).
   add('flashtower', FLASH_TOWER_LABEL, flashTowerToWorld(0, (FOOTPRINT.v0 + FOOTPRINT.v1) / 2))
+  // The carnival rides (carousel, bumper cars, mini train) west of the maidan (carnival/zone.ts).
+  add('carnival', CARNIVAL_LABEL, [CARNIVAL_CENTRE[0], CARNIVAL_CENTRE[1]])
 
   // Photo spots, and the fences.
   for (const spot of PHOTO_SPOTS) add(`photo-${spot.id}`, `Photo spot: ${spot.name}`, [spot.x, spot.z], 'minor')
   add('fence-tree', 'Tree Side fence', fenceMiddle('treeSide'), 'fence')
   add('fence-party', 'Party Side fence', fenceMiddle('partySide'), 'fence')
-  if (BACKDROP_TOWN.length > 0) {
-    const mid = BACKDROP_TOWN[Math.floor(BACKDROP_TOWN.length / 2)]
-    add('town', 'Town (backdrop)', [(mid.minX + mid.maxX) / 2, (mid.minZ + mid.maxZ) / 2], 'minor')
+  // Only the town on the festival's own land: the far city is off the map.
+  const nearTown = BACKDROP_TOWN.filter((b) => b.near && b.zone === 'treeSideWest')
+  if (nearTown.length > 0) {
+    const mid = nearTown[Math.floor(nearTown.length / 2)]
+    add('town', 'Town (backdrop)', [mid.x, mid.z], 'minor')
   }
 
   return labels

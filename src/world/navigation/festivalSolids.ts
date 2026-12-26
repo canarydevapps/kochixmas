@@ -69,7 +69,8 @@ import {
   JETTY_RAILS,
   KIOSK,
   PONTOON_Y,
-  QUEUE_RAIL,
+  QUEUE_RAILS,
+  JETTY_OPEN_EDGES,
   RAIL_RADIUS,
   fromJettyFrame,
   inJettyFootprint,
@@ -77,6 +78,7 @@ import {
 } from '../marine/jetty/jettySite'
 import {
   WATER_METRO_RAILS,
+  WM_OPEN_EDGES,
   WM_BOXES,
   WM_POSTS,
   WM_RAIL_RADIUS,
@@ -135,6 +137,10 @@ import { photoSpotSolids } from '../photospots/sites'
 import { santaDisplaySolids } from '../santa/site'
 import { kochiSignSolids } from '../kochisign/site'
 import { flashTowerSolids } from '../flashtower/site'
+import { carnivalSolids } from '../carnival/site'
+import { columbusSolids } from '../columbus/site'
+import { pappanjiBoardSolids } from '../pappanjiboard/site'
+import { SPEAKER_TOWER_OBBS } from '../veli/dj/speakerSite'
 import { LANTERN_STAND } from '../lanterns/config'
 import { FENCE_REACH, fenceSolids } from '../fence/plan'
 import { backdropTownSolids } from '../city/backdropTownPlan'
@@ -981,12 +987,9 @@ function parkGroundSolids(out: Solid[]): void {
   // The festoon posts: 0.07 m steel at the foot, with the wire strung between
   // them overhead (which is not solid: it is 3.6 m up).
   //
-  // ONLY THE ONES IN THE PARK. Eight of the posts in `Lighting`'s list are
-  // still laid out from the park's old rectangle and land on the open maidan
-  // west of the outline, ground the client asked to be "fully clear" and that
-  // `maidan.test.ts` holds to carrying no solid. Those are strays for the park
-  // to remove, not furniture to fence the maidan with; they are left out here
-  // and reported rather than made into eight posts nobody meant to put there.
+  // ONLY THE ONES IN THE PARK, which is all of them since the posts were
+  // re-laid for the L (`park-water.test.ts` holds that). The guard stays: a
+  // stray post must not fence the open maidan.
   for (const post of FESTOON_POSTS) {
     if (!isInsidePark(post.x, post.z)) continue
     const at = veliToWorld(post.x, post.z)
@@ -1135,6 +1138,11 @@ export function buildFestivalSolids(): Solid[] {
   for (const stack of SPEAKER_STACKS) {
     const world = veliToWorld(stack[0], stack[1])
     out.push({ kind: 'circle', tag: 'speaker', x: world[0], z: world[1], r: 1.2 })
+  }
+  // The two 25 m speaker towers either side of the wall (veli/dj/speakerSite.ts).
+  for (const tower of SPEAKER_TOWER_OBBS) {
+    const at = veliToWorld(tower.x, tower.z)
+    out.push({ kind: 'box', tag: 'speaker', x: at[0], z: at[1], hu: tower.hu, hv: tower.hv, cu: tower.cu, su: tower.su })
   }
   {
     const a = veliToWorld(BARRIER_LINE[0][0], BARRIER_LINE[0][1])
@@ -1289,6 +1297,13 @@ export function buildFestivalSolids(): Solid[] {
       const b = fromJettyFrame(s1, t1)
       pushRun(out, 'railing', a[0], a[1], b[0], b[1], RAIL_RADIUS)
     }
+    // The open boarding edge across the head's end (the yacht berth): an
+    // unseen stop at the lip, solid to a body and open sky to the camera.
+    for (const [s0, t0, s1, t1] of JETTY_OPEN_EDGES) {
+      const a = fromJettyFrame(s0, t0)
+      const b = fromJettyFrame(s1, t1)
+      pushRun(out, 'shore', a[0], a[1], b[0], b[1], 0.05)
+    }
 
     // The ticket kiosk. Tagged `stall` because that is what it is: a counter
     // with a person behind it, and it should sound underfoot like the others.
@@ -1310,9 +1325,11 @@ export function buildFestivalSolids(): Solid[] {
 
     // The queue rail in front of the window.
     {
-      const a = fromJettyFrame(QUEUE_RAIL[0], QUEUE_RAIL[1])
-      const b = fromJettyFrame(QUEUE_RAIL[2], QUEUE_RAIL[3])
-      pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.06)
+      for (const [s0, t0, s1, t1] of QUEUE_RAILS) {
+        const a = fromJettyFrame(s0, t0)
+        const b = fromJettyFrame(s1, t1)
+        pushRun(out, 'railing', a[0], a[1], b[0], b[1], 0.06)
+      }
     }
 
     for (const bench of JETTY_BENCHES) {
@@ -1345,6 +1362,12 @@ export function buildFestivalSolids(): Solid[] {
       const a = fromWaterMetroFrame(s0, t0)
       const b = fromWaterMetroFrame(s1, t1)
       pushRun(out, 'railing', a[0], a[1], b[0], b[1], WM_RAIL_RADIUS)
+    }
+    // The boarding opening in the pontoon's seaward face: an unseen stop at the lip.
+    for (const [s0, t0, s1, t1] of WM_OPEN_EDGES) {
+      const a = fromWaterMetroFrame(s0, t0)
+      const b = fromWaterMetroFrame(s1, t1)
+      pushRun(out, 'shore', a[0], a[1], b[0], b[1], 0.05)
     }
     for (const post of WM_POSTS) {
       out.push({ kind: 'circle', tag: 'canopy-post', x: post.x, z: post.z, r: post.r })
@@ -1427,9 +1450,9 @@ export function buildFestivalSolids(): Solid[] {
   for (const solid of beachSolids()) out.push(solid)
 
   /* --- the Pappanji boat landing at F7 (marine/trips) ----------------- */
-  // Rails along the platform and the steps, round the pontoon less the two
-  // boat gates, and along the quay edge behind them; the bollards and the
-  // sign posts.
+  // Rails on the open-water ends only (the platform's three water sides, the
+  // ghat's and the pontoon's two ends, the bank east of the platform), an
+  // unseen stop along the open berth face, the bollards and the sign posts.
   for (const solid of landingSolids()) out.push(solid)
 
   /* --- the wish box on the south bank (src/world/activities) ---------- */
@@ -1449,6 +1472,18 @@ export function buildFestivalSolids(): Solid[] {
   /* --- the Flash Tower drop ride in I14 (src/world/flashtower) -------- */
   // Its lattice, the gate rail in front of the seats, the platform's railings and the stair's sides.
   for (const solid of flashTowerSolids()) out.push(solid)
+
+  /* --- the carnival rides west of the maidan (src/world/carnival) ------ */
+  // Its fence (open at the arch), the arch towers, poles, lamps, the bumper arena and the carousel.
+  for (const solid of carnivalSolids()) out.push(solid)
+
+  /* --- the Columbus pirate-ship swing ride in E13 (src/world/columbus) - */
+  // Its fence, the platform's gate rail and railings, the stair and ramp sides, the A-frame feet.
+  for (const solid of columbusSolids()) out.push(solid)
+
+  /* --- the Pappanji countdown board at his toes, in the bay (src/world/pappanjiboard) - */
+  // One box round its piles, collars, panel and frame.
+  for (const solid of pappanjiBoardSolids()) out.push(solid)
 
   /* --- the backdrop town west of Tree Side's fence (city/backdropTownPlan) - */
   for (const solid of backdropTownSolids()) out.push(solid)

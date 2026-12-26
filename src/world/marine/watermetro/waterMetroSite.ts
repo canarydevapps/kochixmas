@@ -8,7 +8,7 @@
  *
  *   - a white terminal hall under a red Kerala-tile hip roof with a maroon
  *     fascia, the station board on the roof in Malayalam and English
- *     (High Court terminal -- which really is on Marine Drive);
+ *     (the service's name only: no station name on it);
  *   - ticket counter and automatic fare gates inside the hall;
  *   - a covered steel walkway out over the water, a gangway, and a concrete
  *     FLOATING PONTOON running parallel to the shore under a light roof;
@@ -112,8 +112,14 @@ export type WaterMetroZone = {
 export const HALL_HALF_WIDTH = 5
 /** Hall depth, root to its seaward wall, metres. Was 13 before the shortening. */
 export const HALL_DEPTH = 11
-/** Half-width of the covered walkway out over the water. */
-export const WALKWAY_HALF_WIDTH = 1.8
+/**
+ * Half-width of the covered walkway out over the water: the same as the
+ * gangway's, so hall -> walkway -> gangway -> pontoon is one straight, 5.2 m
+ * wide lane with no step-in or turn anywhere (owner, 2026-12-25: "don't make
+ * it complicated to enter the boat, a direct, easy, straight way"). Was 1.8,
+ * narrowing to a 1.2 gangway.
+ */
+export const WALKWAY_HALF_WIDTH = 2.6
 /**
  * Where the walkway ends and the gangway starts, metres from the root.
  *
@@ -124,8 +130,8 @@ export const WALKWAY_HALF_WIDTH = 1.8
 export const GANGWAY_S0 = 12
 /** Gangway length (horizontal), metres. 1.55 m of fall over 8 m = 1 : 5.16. */
 export const GANGWAY_RUN = 8
-/** Half the gangway's clear width. */
-export const GANGWAY_HALF_WIDTH = 1.2
+/** Half the gangway's clear width: as wide as the walkway (was 1.2). */
+export const GANGWAY_HALF_WIDTH = WALKWAY_HALF_WIDTH
 /** The pontoon's landward face, metres from the root. */
 export const PONTOON_S0 = GANGWAY_S0 + GANGWAY_RUN
 /** Pontoon width across s, metres. */
@@ -243,10 +249,21 @@ export const WATER_METRO_GATE = { halfWidth: HALL_HALF_WIDTH, depth: HALL_DEPTH 
 /* ------------------------------------------------------------ railings --- */
 
 /**
- * Every open edge, as (s, t) runs. `playerNav` has no fall, so the only gaps
- * are the shore gate (s = 0) and the mouths where one zone opens into the next.
- * The pontoon's seaward face is railed too: the ferry is moored for show, and a
- * boarding gap would be a step off into the water.
+ * Half-width of the boarding opening in the pontoon's seaward face, centred on
+ * the gangway's line (t = 0), which is where the ferry's door lies at her berth.
+ */
+export const WM_BOARDING_HALF = 5
+
+/**
+ * Every railed edge, as (s, t) runs: the sides of the one straight lane out
+ * (hall, walkway, gangway), the pontoon's landward face either side of the
+ * gangway mouth, its two ends, and its seaward face beyond the boarding
+ * opening. The gaps are the shore gate (s = 0), the lane itself, and -- since
+ * 2026-12-25 -- 10 m of the seaward face opposite the ferry's door, where you
+ * walk straight off the gangway to the boat. (Before: a 3.6 m walkway that
+ * stepped in to a 2.4 m gangway, fare gates across the hall, and the seaward
+ * face railed shut with the ferry behind it.) The opening has an unseen
+ * 'shore' line at its edge instead (`WM_OPEN_EDGES`), as every bank does.
  */
 export const WATER_METRO_RAILS: readonly (readonly [number, number, number, number])[] = [
   // Hall sides and seaward wall, open to the walkway in the middle.
@@ -257,19 +274,34 @@ export const WATER_METRO_RAILS: readonly (readonly [number, number, number, numb
   // Covered walkway.
   [HALL_DEPTH, WALKWAY_HALF_WIDTH, GANGWAY_S0, WALKWAY_HALF_WIDTH],
   [HALL_DEPTH, -WALKWAY_HALF_WIDTH, GANGWAY_S0, -WALKWAY_HALF_WIDTH],
-  // The step-in where the walkway narrows to the gangway.
-  [GANGWAY_S0, GANGWAY_HALF_WIDTH, GANGWAY_S0, WALKWAY_HALF_WIDTH],
-  [GANGWAY_S0, -WALKWAY_HALF_WIDTH, GANGWAY_S0, -GANGWAY_HALF_WIDTH],
-  // Gangway, both sides.
+  // Gangway, both sides: the same line as the walkway's, no step-in.
   [GANGWAY_S0, GANGWAY_HALF_WIDTH, PONTOON_S0, GANGWAY_HALF_WIDTH],
   [GANGWAY_S0, -GANGWAY_HALF_WIDTH, PONTOON_S0, -GANGWAY_HALF_WIDTH],
-  // Pontoon: landward face less the gangway mouth, both ends, the seaward face.
+  // Pontoon: landward face less the gangway mouth, both ends, and the seaward
+  // face either side of the boarding opening.
   [PONTOON_S0, GANGWAY_HALF_WIDTH, PONTOON_S0, PONTOON_T1],
   [PONTOON_S0, PONTOON_T0, PONTOON_S0, -GANGWAY_HALF_WIDTH],
   [PONTOON_S0, PONTOON_T1, PONTOON_S1, PONTOON_T1],
   [PONTOON_S0, PONTOON_T0, PONTOON_S1, PONTOON_T0],
-  [PONTOON_S1, PONTOON_T0, PONTOON_S1, PONTOON_T1],
+  [PONTOON_S1, PONTOON_T0, PONTOON_S1, -WM_BOARDING_HALF],
+  [PONTOON_S1, WM_BOARDING_HALF, PONTOON_S1, PONTOON_T1],
 ]
+
+/** The boarding opening as an unseen stop just past the face, (s, t) runs. */
+export const WM_OPEN_EDGES: readonly (readonly [number, number, number, number])[] = [
+  [PONTOON_S1 + 0.05, -WM_BOARDING_HALF, PONTOON_S1 + 0.05, WM_BOARDING_HALF],
+]
+
+/**
+ * The boarding edge for the prompt, WORLD [ax, az, bx, bz]: down the lane's
+ * centre line from the top of the gangway to the opening, so the prompt is up
+ * from the moment you start down the gangway and all the way to the boat.
+ */
+export const WM_BOARDING_EDGE: readonly [number, number, number, number] = (() => {
+  const a = fromWaterMetroFrame(GANGWAY_S0, 0)
+  const b = fromWaterMetroFrame(PONTOON_S1 - 0.4, 0)
+  return [a[0], a[1], b[0], b[1]] as const
+})()
 
 export const WM_RAIL_RADIUS = 0.08
 export const WM_RAIL_HEIGHT = 1.1
@@ -304,23 +336,13 @@ export const WM_TICKET_COUNTER: WaterMetroBox = {
   tag: 'stall',
 }
 
-/** Where the AFC (automatic fare collection) gates stand, metres from the root. */
-export const AFC_GATE_S = 7.5
-
 /**
- * The fare-gate cabinets: four, with 1.7 m lanes between them and 1.77 m at
- * each wall -- every lane wider than a body (0.7 m) by a metre.
+ * NO FARE GATES. The four AFC cabinets that stood across the hall at s 7.5
+ * were taken out on 2026-12-25 (owner: "don't make it complicated to enter
+ * the boat"): the hall is one open floor from the promenade to the walkway.
+ * Kept as an empty list so anything that walks the deck's boxes still can.
  */
-export const WM_AFC_GATES: readonly WaterMetroBox[] = [-3, -1, 1, 3].map((t, i) => ({
-  id: `afc-${i}`,
-  s: AFC_GATE_S,
-  t,
-  alongS: 1.5,
-  alongT: 0.3,
-  height: 1.05,
-  // Waist high, like a bench back: the camera's band for 'bench' fits it.
-  tag: 'bench' as const,
-}))
+export const WM_AFC_GATES: readonly WaterMetroBox[] = []
 
 /**
  * Waiting seats: steel rows along both hall walls past the gates, and one row
@@ -330,8 +352,9 @@ export const WM_SEATS: readonly WaterMetroBox[] = [
   { id: 'seat-hall-s', s: 9.8, t: -4.25, alongS: 2, alongT: 0.6, height: 0.85, tag: 'bench' },
   { id: 'seat-hall-n', s: 9.8, t: 4.25, alongS: 2, alongT: 0.6, height: 0.85, tag: 'bench' },
   { id: 'seat-entry-s', s: 3.5, t: -4.1, alongS: 3.2, alongT: 0.6, height: 0.85, tag: 'bench' },
-  { id: 'seat-pontoon-s', s: PONTOON_S0 + 0.55, t: -7.5, alongS: 0.6, alongT: 4.5, height: 0.85, tag: 'bench' },
-  { id: 'seat-pontoon-n', s: PONTOON_S0 + 0.55, t: 5, alongS: 0.6, alongT: 4.5, height: 0.85, tag: 'bench' },
+  { id: 'seat-pontoon-s', s: PONTOON_S0 + 0.55, t: -7.6, alongS: 0.6, alongT: 4, height: 0.85, tag: 'bench' },
+  // Clear of the 5.2 m gangway mouth (t +-2.6) by a metre.
+  { id: 'seat-pontoon-n', s: PONTOON_S0 + 0.55, t: 5.8, alongS: 0.6, alongT: 4, height: 0.85, tag: 'bench' },
 ]
 
 /** All the deck boxes navigation has to treat as solid. */
@@ -377,7 +400,8 @@ export const WM_POSTS: readonly { x: number; z: number; r: number; y: number }[]
   }
   // Pontoon shed posts on the landward face, clear of the gangway mouth.
   for (const t of [PONTOON_T0 + 0.4, -7, -3.5, 3.5, PONTOON_T1 - 0.4]) push(PONTOON_S0, t, 0.1, WM_PONTOON_Y)
-  for (const t of [PONTOON_T0 + 0.4, -7, -3.5, 1, 5, PONTOON_T1 - 0.4]) push(PONTOON_S1, t, 0.1, WM_PONTOON_Y)
+  // Seaward face: on its rails either side of the boarding opening, none in it.
+  for (const t of [PONTOON_T0 + 0.4, -WM_BOARDING_HALF - 0.4, WM_BOARDING_HALF + 0.4, PONTOON_T1 - 0.4]) push(PONTOON_S1, t, 0.1, WM_PONTOON_Y)
   return out
 })()
 
@@ -471,12 +495,15 @@ export const WM_SIGN_BOARDS: readonly {
   { s: HALL_ROOF.s1 - 1.1, t: 0, y: HALL_ROOF.eaveY + 0.95, width: 9.6, height: 1.5, facing: 1 },
 ]
 
-/** What the boards say. Malayalam first, the order the real boards use. */
+/**
+ * What the boards say. Malayalam first, the order the real boards use. No
+ * station name (owner, 2026-12-25: "remove this location name from the
+ * station"): the board names the service, and the world's own places are the
+ * Pappanji landing and the Luxury jetty.
+ */
 export const WM_SIGN = {
   malayalam: 'കൊച്ചി വാട്ടർ മെട്രോ',
   english: 'KOCHI WATER METRO',
-  stationMalayalam: 'ഹൈക്കോടതി',
-  station: 'High Court',
 } as const
 
 /** Where the passport stamp is taken: out on the pontoon by the ferry. */

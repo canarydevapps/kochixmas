@@ -13,37 +13,61 @@ every section.
 
 ## Add a song in 3 steps
 
-1. Copy the song and its cover into this folder (`public/media/dj/`). Use
-   simple names without spaces, for example:
+**Step 1. Put the files in this folder.**
+This folder is `public/media/dj/` (the one this README is in). Copy in:
 
-   ```
-   public/media/dj/kochi-nights.mp3        the song
-   public/media/dj/kochi-nights-cover.jpg  its cover image (1920 x 1080 is ideal)
-   public/media/dj/kochi-nights-loop.mp4   optional: a short muted video loop
-   ```
+- the song: an `.mp3`, `.m4a` or `.ogg` file (`.wav`, `.aac` and `.opus` work too);
+- its cover picture: a `.jpg` or `.png` (wide, 1920 x 1080, looks best);
+- optional: a short muted video loop, `.mp4`.
 
-2. List it in `playlist.json` (one `{ ... }` block per song, in play order):
+Give them short names with no spaces, for example `kochi-nights.mp3` and
+`kochi-nights-cover.jpg`. Letters, numbers and `-` are safest.
 
-   ```json
-   {
-     "tracks": [
-       {
-         "title_ml": "കൊച്ചി രാവുകൾ",
-         "title_en": "Kochi Nights",
-         "artist": "Your Band",
-         "audio": "kochi-nights.mp3",
-         "image": "kochi-nights-cover.jpg",
-         "video": "kochi-nights-loop.mp4",
-         "bpm": 128
-       }
-     ]
-   }
-   ```
+**Step 2. Write the song into `playlist.json`.**
+Open `playlist.json` (in this same folder) in Notepad or any text editor. It
+starts out as:
 
-3. Reload the page, press **Turn on sound** (or **Tap to hear the DJ** at the
-   stage) and walk up to the stage. The big wall shows the cover (or video)
-   full screen with a "Now playing" strip: the Malayalam and English title and
-   the artist.
+```json
+{
+  "tracks": []
+}
+```
+
+Replace it with this, changing the words in quotes to your song's details.
+The file names must match the files from step 1 exactly:
+
+```json
+{
+  "tracks": [
+    {
+      "title_ml": "കൊച്ചി രാവുകൾ",
+      "title_en": "Kochi Nights",
+      "artist": "Your Band",
+      "audio": "kochi-nights.mp3",
+      "image": "kochi-nights-cover.jpg"
+    }
+  ]
+}
+```
+
+For more songs, add another `{ ... }` block after the first one, with a comma
+between the blocks. Songs play in the order you list them. Type the Malayalam
+title normally (or paste it from a document); it is shown exactly as typed.
+
+**Step 3. Save, then reload the world.**
+Save `playlist.json`, reload the page in the browser, press **Turn on sound**
+(or **Tap to hear the DJ** at the stage) and walk up to the big stage. The LED
+wall shows the cover full screen with a "now playing" strip: the Malayalam
+title, the English title and the artist.
+
+**If nothing changes:** the stage keeps playing its own original set when it
+cannot use your list. Check that the file name in `"audio"` matches the file
+exactly (including `.mp3` and capital letters), that every quote `"`, comma
+and bracket is in place as in the example above, and reload the page.
+
+Everyone in the world hears the same song at the same moment: the playlist runs
+on the shared world clock, like a radio station, so someone arriving late joins
+mid-song in time with everybody else.
 
 ## Fields
 
@@ -62,7 +86,10 @@ A song with no `image` or `video` gets a generated title card (a Kerala
 festival motif with its title and artist).
 
 Songs play in order, crossfade into each other (3 s) and loop back to the
-start. A file that will not load is skipped. Paths are inside this folder only
+start, on the shared world clock, so every visitor hears the same song at the
+same second. A song file that is missing or will not play is skipped; if none
+of them plays, the stage goes back to its own original set. A missing cover
+shows a generated title card instead. Paths are inside this folder only
 (subfolders are fine); web links are ignored, so everything stays local.
 The music is louder the closer you are to the stage, and the mute button and
 the Music slider apply.

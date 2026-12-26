@@ -27,7 +27,10 @@ import {
   riderSeesawTilt,
   riderSpin,
   riderSwingAngle,
+  swingSeatLocal,
 } from '../../src/world/veli/park/play/rideMotion'
+import { RIDE_SEAT, RIDE_SWING } from '../../src/world/people/rideClips'
+import { occluded, showOccluders } from '../../src/world/veli/park/play/showAngle'
 import {
   PLAY_AREA,
   PLAY_PIECES,
@@ -208,7 +211,8 @@ describe('park play: the body, the exit and the lens', () => {
     expect(view.chase).not.toBeNull()
     // A figure pose.
     const pose = parkBodyPose(1.7)!
-    expect(pose.clip).toBe('sit')
+    // Astride the plank (rideClips.ts), not a chair sit with its shins through the ground.
+    expect(pose.clip).toBe('ride-perch')
     leaveRide()
     expect(wrapped.carry!(out.x, out.z, out)).toBe(true)
     expect([out.x, out.z]).toEqual([slot.exit[0], slot.exit[1]])
@@ -251,7 +255,8 @@ describe('park play: the body, the exit and the lens', () => {
       const lz = c.aimZ - fz * c.distance * Math.cos(c.pitch)
       const ly = c.aimY + c.distance * Math.sin(c.pitch)
       expect(ly, `${s.pieceId}#${s.sub} lens height`).toBeGreaterThan(1.6)
-      const clear = nav.canStand(lx, lz, 0.25) || ly > 6
+      // On open ground, or up over the kit (none of the low kit stands 2.2 m tall) and in nothing tall.
+      const clear = nav.canStand(lx, lz, 0.25) || ly > 6 || (ly > 2.2 && !occluded(lx, ly, lz, showOccluders()))
       expect(clear, `${s.pieceId}#${s.sub} lens at ${lx.toFixed(1)},${lz.toFixed(1)}`).toBe(true)
       leaveRide()
       wrapped.carry!(out.x, out.z, out)
@@ -346,10 +351,12 @@ describe('park play: how the rides move', () => {
     const s = PLAY_SLOTS.find((x) => x.kind === 'swing' && x.p.toddler === 0)!
     const pose = createRidePose()
     ridePose(s, 1e12, 1e12, 1.7, pose)
-    // Seat top ~0.4 m up for a 2.2 m rope under a 2.56 m pivot; the sit clip's origin is a hip-height below.
-    const seatY = s.p.pivotY - s.p.rope
-    expect(pose.y + 0.345 * 1.7).toBeGreaterThan(seatY)
-    expect(pose.y + 0.345 * 1.7).toBeLessThan(seatY + 0.15)
+    // The seat's top, 0.52 m up at rest; the figure's own seat is RIDE_SEAT of its height over its origin
+    // (it was sat by its hip joint, 0.345, and sank 17 cm into the seat: parkPoses.test.ts).
+    const seatY = swingSeatLocal(s.p.rope, false, s.p.pivotY, 0).y
+    const under = pose.y + RIDE_SEAT * 1.7 * Math.cos(pose.pitch)
+    expect(Math.abs(under - seatY)).toBeLessThan(0.01)
+    expect(pose.clip).toBe(RIDE_SWING)
   })
 })
 

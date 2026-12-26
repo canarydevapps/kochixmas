@@ -23,6 +23,8 @@
  */
 
 import { describe, expect, it } from 'vitest'
+import { carnivalSolids } from '../../src/world/carnival/site'
+import { columbusSolids } from '../../src/world/columbus/site'
 
 import {
   BARRIER_LINE,
@@ -752,7 +754,11 @@ describe('Tree Side has no stage solid left on it', () => {
      */
     const solids = buildFestivalSolids()
     const stageTags = new Set(['rig', 'speaker', 'barricade'])
-    const stage = solids.filter((s) => stageTags.has(s.tag))
+    // Two Tree Side rides share the tags: the carnival's bumper-car arena is a
+    // 'barricade' and the Columbus ride's A-frame legs are 'rig'. Only the exact
+    // solids those rides publish are let off; anything else still counts.
+    const rides = new Set([...carnivalSolids(), ...columbusSolids()].map((s) => JSON.stringify(s)))
+    const stage = solids.filter((s) => stageTags.has(s.tag) && !rides.has(JSON.stringify(s)))
     expect(stage.length).toBeGreaterThanOrEqual(4)
 
     const strayed: string[] = []

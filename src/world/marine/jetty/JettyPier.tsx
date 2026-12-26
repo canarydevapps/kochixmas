@@ -75,13 +75,14 @@ import {
   PONTOON_S1,
   PONTOON_WIDTH,
   PONTOON_Y,
-  QUEUE_RAIL,
+  QUEUE_RAILS,
   RAIL_HEIGHT,
   WATER_Y,
   fromJettyFrame,
   jettyHeightAt,
   toJettyFrame,
 } from './jettySite'
+import { MALAYALAM_FONT_STACK } from '../../../lib/malayalamText'
 
 export type JettyPierProps = {
   /** 0 day, 1 night. Required. This component never reads a clock. */
@@ -358,9 +359,8 @@ function platformParts(): { structure: Part[]; glow: Part[] } {
     frameBox(structure, PIER.bench, KIOSK.s, KIOSK.t - KIOSK.depth / 2 - 0.25, DECK_Y + 1.02, KIOSK.length - 0.4, 0.5, 0.08)
   }
 
-  /* --- the queue rail ----------------------------------------------------- */
-  {
-    const [s0, t0, s1, t1] = QUEUE_RAIL
+  /* --- the queue rail (none since 2026-12-25; see QUEUE_RAILS) ------------- */
+  for (const [s0, t0, s1, t1] of QUEUE_RAILS) {
     const length = Math.hypot(s1 - s0, t1 - t0)
     frameBox(structure, PIER.rail, (s0 + s1) / 2, (t0 + t1) / 2, DECK_Y + 0.95, length, 0.06, 0.06)
     const posts = Math.max(2, Math.round(length / 1.4))
@@ -456,8 +456,7 @@ function signTexture(): Texture | null {
   ctx.fillStyle = '#ffeec6'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.font =
-    '700 46px "Noto Sans Malayalam", "Manjari", "Nirmala UI", "Segoe UI", sans-serif'
+  ctx.font = `700 46px ${MALAYALAM_FONT_STACK}`
   ctx.fillText(GATE_SIGN_LINES[0], 256, 42, 460)
   ctx.font = '700 38px "Segoe UI", "Noto Sans", sans-serif'
   ctx.fillText(GATE_SIGN_LINES[1], 256, 92, 460)

@@ -38,7 +38,7 @@ import {
   riderSpin,
   riderSwingAngle,
 } from './play/rideMotion'
-import { slotIndex } from './play/slots'
+import { SWING, slotIndex } from './play/slots'
 import { pieceRidden, slotStart } from './play/store'
 
 /**
@@ -96,34 +96,42 @@ type PivotInstance = {
  * swing really does rotate about the top bar, not about its seat.
  * ------------------------------------------------------------------ */
 
-/** Two chains and a seat, hanging from the origin. */
+/**
+ * Two chains and a seat, hanging from the origin. The chains are a little
+ * shorter than the frame's rope length (`SWING.hang`), so the seat is at a
+ * height a grown-up visitor can sit on with their feet clear of the mat, and
+ * the toddler bucket is wide enough for grown-up hips, open at the front for
+ * the legs. `play/slots.ts` reads the same numbers to sit a rider on it.
+ */
 function buildSwingUnit(rope: number, toddler: boolean): BufferGeometry {
   const parts = createPartList()
   const chainColor = PALETTE.galvanised
+  const hang = SWING.hang(rope, toddler)
+  const chainX = SWING.chainX(toddler)
 
   for (const side of [-1, 1]) {
-    parts.add(pipe(0.016, rope, 5), chainColor, {
-      position: [side * (toddler ? 0.17 : 0.23), -rope / 2, 0],
+    parts.add(pipe(0.016, hang, 5), chainColor, {
+      position: [side * chainX, -hang / 2, 0],
       shade: 0.9,
     })
   }
 
   if (toddler) {
-    // A bucket seat: floor, back and two sides, in moulded plastic.
-    parts.add(new BoxGeometry(0.36, 0.05, 0.3), PALETTE.plasticRed, {
-      position: [0, -rope + 0.02, 0],
+    // A bucket seat: floor, back and two low sides, in moulded plastic.
+    parts.add(new BoxGeometry(0.54, 0.05, 0.36), PALETTE.plasticRed, {
+      position: [0, -hang + 0.02, 0],
     })
-    parts.add(new BoxGeometry(0.36, 0.22, 0.04), PALETTE.plasticRed, {
-      position: [0, -rope + 0.13, -0.13],
+    parts.add(new BoxGeometry(0.54, 0.2, 0.04), PALETTE.plasticRed, {
+      position: [0, -hang + 0.12, -0.16],
     })
     for (const side of [-1, 1]) {
-      parts.add(new BoxGeometry(0.04, 0.2, 0.3), PALETTE.plasticRed, {
-        position: [side * 0.18, -rope + 0.12, 0],
+      parts.add(new BoxGeometry(0.04, 0.12, 0.36), PALETTE.plasticRed, {
+        position: [side * 0.27, -hang + 0.08, 0],
       })
     }
   } else {
-    parts.add(new BoxGeometry(0.46, 0.05, 0.19), PALETTE.plasticBlue, {
-      position: [0, -rope, 0],
+    parts.add(new BoxGeometry(0.5, 0.05, 0.22), PALETTE.plasticBlue, {
+      position: [0, -hang, 0],
     })
   }
 
@@ -887,6 +895,16 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
         />
       </mesh>
 
+      {/*
+        * The moving parts are never frustum culled. An InstancedMesh's bounds
+        * are worked out ONCE, from its instance matrices at the time, and the
+        * first time can be before the first frame has placed them: every
+        * instance then sits at the batch's origin, the Veli frame's (0, 0),
+        * a kilometre and a half away, and the swings, planks, decks and
+        * horses are culled for good. That is why the owner saw a swing frame
+        * with no seat and no chains under them. Fifteen instances; culling
+        * them never saved anything.
+        */}
       {build.swingBatches.map((batch, index) => (
         <instancedMesh
           key={batch.key}
@@ -895,6 +913,7 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
           }}
           args={[undefined, undefined, batch.instances.length]}
           geometry={batch.geometry}
+          frustumCulled={false}
         >
           <meshStandardMaterial
             vertexColors
@@ -910,6 +929,7 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
         ref={seesawRef}
         args={[undefined, undefined, build.seesaws.length]}
         geometry={build.seesawGeometry}
+        frustumCulled={false}
       >
         <meshStandardMaterial
           vertexColors
@@ -924,6 +944,7 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
         ref={roundaboutRef}
         args={[undefined, undefined, build.roundabouts.length]}
         geometry={build.roundaboutGeometry}
+        frustumCulled={false}
       >
         <meshStandardMaterial
           vertexColors
@@ -938,6 +959,7 @@ export default function PlayEquipment({ activity, night }: PlayEquipmentProps) {
         ref={rockerRef}
         args={[undefined, undefined, build.rockers.length]}
         geometry={build.rockerGeometry}
+        frustumCulled={false}
       >
         <meshStandardMaterial
           vertexColors

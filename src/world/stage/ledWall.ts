@@ -27,6 +27,7 @@ import {
 } from 'three'
 import type { BeatState } from './beatClock'
 import type { LightingPreset } from './programme'
+import { MALAYALAM_FONTS } from '../../lib/malayalamText'
 
 /** Physical LED panels are 500 mm square; a 7 × 4 m wall is 14 × 8 of them. */
 const PANELS_X = 14
@@ -36,6 +37,35 @@ const PIXELS_PER_PANEL = 16
 
 const TEXT_CANVAS_WIDTH = 1024
 const TEXT_CANVAS_HEIGHT = 512
+
+/**
+ * Where the wall samples its text texture, as GLSL. Kept beside
+ * `ledTextSampleUv` (its TypeScript twin) so a test can hold the two to the
+ * same rule: the canvas's top-left corner shows at the wall's top-left as the
+ * audience sees it (local +z side, u = 0 on their left), and from behind the
+ * wall the text still reads left to right instead of mirrored.
+ *
+ * The CanvasTexture keeps three's default `flipY = true`, so texture v = 1 is
+ * already the canvas's TOP row: sample at the wall's own v, never 1 - v.
+ */
+export const LED_TEXT_UV_GLSL = 'vec2(gl_FrontFacing ? uvCell.x : 1.0 - uvCell.x, uvCell.y)'
+
+/**
+ * The TypeScript twin of `LED_TEXT_UV_GLSL`: for a point on the wall (its
+ * plane UV, u right / v up as seen from the front) returns the CANVAS point
+ * drawn there, as fractions with x right and y DOWN (canvas convention).
+ */
+export function ledTextSampleUv(
+  u: number,
+  v: number,
+  frontFacing: boolean,
+  textureFlipY = true,
+): { canvasX: number; canvasY: number } {
+  const sampleU = frontFacing ? u : 1 - u
+  const sampleV = v
+  // With flipY, texture v = 1 is the canvas's first (top) row.
+  return { canvasX: sampleU, canvasY: textureFlipY ? 1 - sampleV : sampleV }
+}
 
 const vertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -115,7 +145,13 @@ const fragmentShader = /* glsl */ `
     colour *= 0.9 + 0.1 * step(0.03, panelFlicker);
 
     // --- text, sampled at full resolution then snapped to the pixel grid ---
-    float glyph = texture2D(uText, vec2(uvCell.x, 1.0 - uvCell.y)).a;
+    // UPSIDE-DOWN TEXT, FIXED (2026-12-25, the owner from the band-stage
+    // audience: "write this correctly, not rotated"). This used to sample at
+    // (x, 1 - y), but a CanvasTexture already has flipY on, so v = 1 is the
+    // canvas top: the extra flip stood every message on its head. See
+    // ledTextSampleUv() in this file, which mirrors this line and is tested.
+    // The back face swaps u, so the wall reads from behind too.
+    float glyph = texture2D(uText, ${LED_TEXT_UV_GLSL}).a;
     glyph *= uTextStrength;
     colour = mix(colour * 0.35, uTextColor * 1.6, clamp(glyph, 0.0, 1.0));
 
@@ -201,7 +237,7 @@ function drawMessage(
     // Malayalam first in the stack: Fort Kochi's real boards are bilingual and
     // this wall shows both, so the font must carry the script where the device
     // has it.
-    context.font = `700 ${size}px "Noto Sans Malayalam", "Nirmala UI", "Manjari", Impact, "Arial Black", sans-serif`
+    context.font = `700 ${size}px ${MALAYALAM_FONTS}, Impact, "Arial Black", sans-serif`
     return Math.max(...lines.map((line) => context.measureText(line).width))
   }
   let width = measure(fontSize)
@@ -233,6 +269,8 @@ export function createLedWall(options: LedWallOptions = {}): LedWall {
   texture.minFilter = LinearFilter
   texture.magFilter = LinearFilter
   texture.generateMipmaps = false
+  // Pinned, not left to the default: LED_TEXT_UV_GLSL relies on it.
+  texture.flipY = true
 
   let current = options.message ?? ''
   drawMessage(canvas, texture, current)

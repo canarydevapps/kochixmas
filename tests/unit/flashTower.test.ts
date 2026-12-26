@@ -18,17 +18,26 @@ import {
   BRAKE,
   BRAKE_STOP,
   CYCLE_S,
+  DESCENT_ACCEL,
+  DESCENT_BRAKE,
   DROP_MIN,
   G,
+  HANG_S,
   LIFT_MAX,
+  LIFT_S,
+  LOWER_SPEED,
   MANUAL_ACCEL,
+  MANUAL_BRAKE,
   MANUAL_DOWN,
+  MANUAL_DOWN_ACCEL,
   MANUAL_UP,
   NPC_SEATS,
   REST_S,
+  SETTLE_S,
   autoAnchorFor,
   autoAt,
   createLiftSample,
+  descentProfile,
   dropAt,
   dropProfile,
   lowerAt,
@@ -53,6 +62,7 @@ import {
   toLocal,
   toWorld,
   DECK_Y,
+  PLATFORM,
 } from '../../src/world/flashtower/site'
 import {
   SELF,
@@ -73,7 +83,18 @@ import {
 import { decodeFlashFrame, encodeClaim, encodeRelease, encodeState } from '../../src/world/flashtower/wire'
 import { CHASE, LENS_BACK, LENS_CLEAR, LENS_RAILS, clampFlashCamera, flashBodySeat, withFlashTower, withFlashGround } from '../../src/world/flashtower/nav'
 import {
+  ATLAS,
+  BLOCK_BOLTS,
+  BLOCK_LINES,
+  BLOCK_PX,
+  NAME_BOLTS,
+  NAME_PX,
+  archPostsX,
+  blockLayout,
   buildGlowGeometry,
+  nameLayout,
+  namePlanes,
+  type PxBox,
   buildRestraintGeometry,
   buildSeatGeometry,
   buildSignGeometry,
@@ -318,6 +339,313 @@ describe('flash tower: how a seat moves', () => {
     expect(a).toBe(b)
     const drop: SeatRecord = { m: 'manual', n: 5000, l: 30, v: 0, a: 0, d: true }
     expect(seatAt(drop, 6000, s).l).toBeCloseTo(30 - 0.5 * G, 6)
+  })
+})
+
+/* ------------------------------------------- down 3x faster, up as ever --- */
+
+describe('flash tower: coming down is three times faster, going up is not', () => {
+  // The speeds before the change (the owner: "the down coming 3x faster, going up is slow ok").
+  const OLD_LOWER_SPEED = 3.5
+  const OLD_MANUAL_DOWN = 6
+  const OLD_SETTLE_S = 2.5
+  const OLD_SETTLE_PEAK = (1.5 * BRAKE_STOP) / OLD_SETTLE_S
+  const oldLowerSeconds = (l0: number) => (Math.max(0, l0 - 2) + 1.5 * Math.min(2, l0)) / OLD_LOWER_SPEED
+  const s = createLiftSample()
+
+  /** Runs a descent and checks it: on track, smooth, braking within bounds, landing on the deck. */
+  function traceLowering(l0: number, v0: number) {
+    const p = descentProfile(l0, v0)
+    const dt = 0.002
+    let prevL = l0
+    let prevV = v0
+    let low = Infinity
+    let high = -Infinity
+    let fastest = 0
+    let maxSpeedUp = 0
+    let maxSlow = 0
+    for (let t = dt; t <= p.tEnd + 0.5; t += dt) {
+      lowerAt(l0, t, s, v0)
+      low = Math.min(low, s.l)
+      high = Math.max(high, s.l)
+      fastest = Math.max(fastest, -s.v)
+      const a = (s.v - prevV) / dt
+      // Speeding up downward (or slowing a climb) vs slowing a descent.
+      if (a < 0) maxSpeedUp = Math.max(maxSpeedUp, -a)
+      else if (s.v < 0 || prevV < 0) maxSlow = Math.max(maxSlow, a)
+      // The height follows the speed: no jumps anywhere.
+      expect(Math.abs(s.l - prevL - ((s.v + prevV) / 2) * dt)).toBeLessThan(1e-4)
+      prevL = s.l
+      prevV = s.v
+    }
+    // Just before touchdown it is barely moving; then it is on the deck, stopped.
+    lowerAt(l0, Math.max(0, p.tEnd - 0.02), s, v0)
+    const touchdown = -s.v
+    const done = lowerAt(l0, p.tEnd, s, v0)
+    return { p, low, high, fastest, maxSpeedUp, maxSlow, touchdown, done, end: { l: s.l, v: s.v, phase: s.phase } }
+  }
+
+  it('cruises down at 3x the old speeds; the climb numbers are untouched', () => {
+    expect(LOWER_SPEED).toBeCloseTo(3 * OLD_LOWER_SPEED, 9)
+    expect(MANUAL_DOWN).toBeCloseTo(3 * OLD_MANUAL_DOWN, 9)
+    expect(MANUAL_DOWN_ACCEL).toBeCloseTo(3 * MANUAL_ACCEL, 9)
+    expect(MANUAL_UP).toBe(5)
+    expect(MANUAL_ACCEL).toBe(3)
+    expect(LIFT_S).toBe(16)
+    // The auto lift's peak climb is still 1.5 LIFT_MAX / LIFT_S.
+    let climb = 0
+    for (let t = REST_S; t < REST_S + LIFT_S; t += 0.01) climb = Math.max(climb, autoAt(t, s).v)
+    expect(climb).toBeCloseTo((1.5 * LIFT_MAX) / 16, 3)
+    // Never speeding up downward harder than gravity; never slowing harder than the drop's brakes.
+    expect(DESCENT_ACCEL).toBeLessThanOrEqual(G)
+    expect(DESCENT_BRAKE).toBeLessThanOrEqual(BRAKE)
+    expect(MANUAL_DOWN_ACCEL).toBeLessThanOrEqual(G)
+    expect(MANUAL_BRAKE).toBeLessThanOrEqual(BRAKE)
+  })
+
+  it('get off from the top: 3x the speed, well under half the time, smooth, onto the deck and never under it', () => {
+    const r = traceLowering(LIFT_MAX, 0)
+    expect(r.fastest).toBeCloseTo(3 * OLD_LOWER_SPEED, 6)
+    expect(r.p.tEnd).toBeLessThan(oldLowerSeconds(LIFT_MAX) / 2)
+    expect(r.low).toBeGreaterThanOrEqual(0)
+    expect(r.high).toBeLessThanOrEqual(LIFT_MAX)
+    expect(r.maxSpeedUp).toBeLessThanOrEqual(DESCENT_ACCEL * 1.001)
+    expect(r.maxSlow).toBeLessThanOrEqual(DESCENT_BRAKE * 1.001)
+    expect(r.maxSlow).toBeGreaterThan(DESCENT_BRAKE * 0.9) // it does brake, firmly
+    expect(r.touchdown).toBeLessThan(0.1)
+    expect(r.done).toBe(true)
+    expect(r.end).toEqual({ l: 0, v: 0, phase: 'rest' })
+  })
+
+  it('lowering from anywhere, at any speed it may have, lands cleanly within the bounds', () => {
+    for (const l0 of [0.1, 0.5, 1, BRAKE_STOP, 8, 20, 33, LIFT_MAX]) {
+      // Held; climbing (the auto lift at that height); coming down in manual
+      // (up to its top speed, as fast as its own brake allows there).
+      const lifting = autoAt(REST_S + LIFT_S * 0.5, s).v
+      const manualMax = Math.min(MANUAL_DOWN, Math.sqrt(2 * MANUAL_BRAKE * l0))
+      for (const v0 of [0, l0 < LIFT_MAX - 3 ? lifting : 0, -Math.min(3, manualMax), -manualMax]) {
+        const r = traceLowering(l0, v0)
+        const at = `from ${l0} m at ${v0.toFixed(2)} m/s`
+        expect(r.low, at).toBeGreaterThanOrEqual(0)
+        expect(r.high, at).toBeLessThanOrEqual(LIFT_MAX)
+        expect(r.fastest, at).toBeLessThanOrEqual(Math.max(LOWER_SPEED, -v0) + 1e-6)
+        expect(r.maxSpeedUp, at).toBeLessThanOrEqual(DESCENT_ACCEL * 1.001)
+        expect(r.maxSlow, at).toBeLessThanOrEqual(DESCENT_BRAKE * 1.001)
+        expect(r.touchdown, at).toBeLessThan(0.5)
+        expect(r.end, at).toEqual({ l: 0, v: 0, phase: 'rest' })
+      }
+    }
+  })
+
+  it('a relayed lowering record is the rider’s own lowering, speed carried', () => {
+    const rec: SeatRecord = { m: 'lower', n: 10_000, l: 22.5, v: -7.25, a: 0, d: false }
+    for (const ms of [10_000, 10_400, 11_000, 12_500, 20_000]) {
+      seatAt(rec, ms, s)
+      const theirs = { l: s.l, v: s.v }
+      lowerAt(22.5, (ms - 10_000) / 1000, s, -7.25)
+      expect(theirs).toEqual({ l: s.l, v: s.v })
+    }
+    // Carried, not dropped: it leaves at the speed it had.
+    seatAt(rec, 10_001, s)
+    expect(s.v).toBeCloseTo(-7.25, 1)
+  })
+
+  it('manual down: 3x the top speed, braking within bounds, stops on the deck', () => {
+    let l = LIFT_MAX
+    let v = 0
+    const dt = 1 / 60
+    let fastest = 0
+    let seconds = 0
+    while (l > 0 && seconds < 30) {
+      manualStep(l, v, -1, dt, s)
+      fastest = Math.max(fastest, -s.v)
+      expect(s.l).toBeGreaterThanOrEqual(0)
+      // Each frame's change: picking up at MANUAL_DOWN_ACCEL, braking at MANUAL_BRAKE
+      // (a touch more as it eases onto the deck), never past the drop's brakes;
+      // only the very last frame onto the deck (< 0.5 m/s) is a hard stop.
+      if (s.l > 0) expect(Math.abs(s.v - v)).toBeLessThanOrEqual(BRAKE * dt)
+      else expect(-v).toBeLessThan(0.5)
+      l = s.l
+      v = s.v
+      seconds += dt
+    }
+    expect(fastest).toBeCloseTo(3 * OLD_MANUAL_DOWN, 6)
+    expect(l).toBe(0)
+    // Old: 2 s up to 6 m/s, 28 m at 6, 2 s to stop = 8.67 s.
+    expect(seconds).toBeLessThan(8.67 / 1.9)
+
+    // Let go at full speed: brakes at MANUAL_BRAKE and holds, still above the deck.
+    l = 30
+    v = -MANUAL_DOWN
+    for (let k = 0; k < 60 * 4; k += 1) {
+      manualStep(l, v, 0, dt, s)
+      if (v < 0) expect(s.v - v).toBeLessThanOrEqual(MANUAL_BRAKE * dt * 1.001)
+      l = s.l
+      v = s.v
+    }
+    expect(v).toBe(0)
+    expect(l).toBeGreaterThan(0)
+    expect(30 - l).toBeCloseTo((MANUAL_DOWN * MANUAL_DOWN) / (2 * MANUAL_BRAKE), 0)
+
+    // Up pressed while coming down: brakes to a stop, then climbs at the climb's own pace.
+    l = 20
+    v = -MANUAL_DOWN
+    for (let k = 0; k < 60 * 6; k += 1) {
+      manualStep(l, v, 1, dt, s)
+      if (v >= 0) expect(s.v - v).toBeLessThanOrEqual(MANUAL_ACCEL * dt * 1.001)
+      l = s.l
+      v = s.v
+    }
+    expect(v).toBeCloseTo(MANUAL_UP, 6)
+  })
+
+  it('manual up is exactly what it was', () => {
+    // The climb as it was before the change.
+    const oldUp = (l: number, v: number, dt: number) => {
+      let nv = Math.abs(5 - v) <= 3 * dt ? 5 : v + Math.sign(5 - v) * 3 * dt
+      nv = Math.min(nv, Math.sqrt(2 * 3 * Math.max(0, LIFT_MAX - l)))
+      let nl = l + ((v + nv) / 2) * dt
+      if (nl >= LIFT_MAX) {
+        nl = LIFT_MAX
+        if (nv > 0) nv = 0
+      }
+      return { l: nl, v: nv }
+    }
+    let l = 0
+    let v = 0
+    let ol = 0
+    let ov = 0
+    const dt = 1 / 60
+    for (let k = 0; k < 60 * 20; k += 1) {
+      manualStep(l, v, 1, dt, s)
+      l = s.l
+      v = s.v
+      ;({ l: ol, v: ov } = oldUp(ol, ov, dt))
+      expect(l).toBeCloseTo(ol, 9)
+      expect(v).toBeCloseTo(ov, 9)
+    }
+  })
+
+  it('auto: the settle comes in faster and as smoothly; the rest of the cycle is unchanged', () => {
+    const drop = dropProfile(LIFT_MAX, 0)
+    const settleStart = REST_S + LIFT_S + HANG_S + drop.tEnd
+    expect(CYCLE_S).toBeCloseTo(settleStart + SETTLE_S, 9)
+    expect(SETTLE_S).toBeLessThan(OLD_SETTLE_S / 1.9)
+    let fastest = 0
+    let maxSlow = 0
+    let maxSpeedUp = 0
+    const dt = 0.002
+    let prevV = autoAt(settleStart + 1e-9, s).v
+    expect(s.l).toBeCloseTo(BRAKE_STOP, 6)
+    expect(s.v).toBeCloseTo(0, 6)
+    expect(s.phase).toBe('settle')
+    for (let t = settleStart + dt; t < CYCLE_S; t += dt) {
+      autoAt(t, s)
+      expect(s.l).toBeGreaterThanOrEqual(0)
+      expect(s.l).toBeLessThanOrEqual(BRAKE_STOP)
+      fastest = Math.max(fastest, -s.v)
+      const a = (s.v - prevV) / dt
+      if (a < 0) maxSpeedUp = Math.max(maxSpeedUp, -a)
+      else maxSlow = Math.max(maxSlow, a)
+      prevV = s.v
+    }
+    // The 3 m settle is too short to reach 3x within the bounds, but it gets most of the way.
+    expect(fastest).toBeGreaterThan(2.5 * OLD_SETTLE_PEAK)
+    expect(maxSpeedUp).toBeLessThanOrEqual(DESCENT_ACCEL * 1.001)
+    expect(maxSlow).toBeLessThanOrEqual(DESCENT_BRAKE * 1.001)
+    expect(autoAt(CYCLE_S - 1e-6, s).l).toBeLessThan(1e-6)
+    expect(autoAt(CYCLE_S + 0.5, s).phase).toBe('rest')
+  })
+})
+
+describe('flash tower: getting off, from auto and from manual', () => {
+  beforeEach(() => {
+    resetFlashTower()
+    bindFlashSender(() => true)
+  })
+
+  const ride = (from: number, seconds: number, dt = 1 / 60) => {
+    let t = from
+    let fastest = 0
+    let low = Infinity
+    for (let k = 0; k < seconds / dt && local.seat >= 0; k += 1) {
+      t += dt * 1000
+      stepFlashTower(t, dt)
+      if (local.seat >= 0) {
+        fastest = Math.max(fastest, -flashSeats()[local.seat].v)
+        low = Math.min(low, flashSeats()[local.seat].l)
+      }
+    }
+    return { t, fastest, low }
+  }
+
+  it('E at the top of the auto cycle: down at 3x the old speed, off in well under half the old time', () => {
+    let now = 70_000_000
+    stepFlashTower(now, 0)
+    expect(boardSeat(0, now)).toBe(true)
+    // Boarded with 3 s of rest left; then the 16 s lift; into the hang.
+    now = ride(now, 3 + LIFT_S + 1).t
+    expect(flashSeats()[0].phase).toBe('hang')
+    expect(flashSeats()[0].l).toBeCloseTo(LIFT_MAX, 3)
+    const asked = now
+    requestLeave(now)
+    expect(local.mode).toBe('lower')
+    const r = ride(now, 20)
+    expect(local.seat).toBe(-1)
+    expect(local.pending).toBe('leave')
+    expect(r.fastest).toBeCloseTo(3 * 3.5, 2)
+    expect(r.low).toBeGreaterThanOrEqual(0)
+    const took = (r.t - asked) / 1000
+    expect(took).toBeLessThan(11.7 / 2)
+  })
+
+  it('E part way up the auto lift: carries the climb into the descent, no jolt', () => {
+    let now = 80_000_000
+    stepFlashTower(now, 0)
+    boardSeat(0, now)
+    now = ride(now, 3 + LIFT_S / 2).t
+    const at = flashSeats()[0]
+    expect(at.phase).toBe('lift')
+    const v0 = at.v
+    expect(v0).toBeGreaterThan(1)
+    requestLeave(now)
+    const dt = 1 / 60
+    stepFlashTower(now + dt * 1000, dt)
+    // One frame on: still nearly the climb's speed, not a sudden fall.
+    expect(Math.abs(flashSeats()[0].v - v0)).toBeLessThan(DESCENT_ACCEL * dt * 1.01)
+    const r = ride(now + dt * 1000, 20)
+    expect(local.seat).toBe(-1)
+    expect(r.low).toBeGreaterThanOrEqual(0)
+  })
+
+  it('E while coming down fast in manual: brakes within bounds and lands', () => {
+    let now = 90_000_000
+    stepFlashTower(now, 0)
+    boardSeat(0, now)
+    toggleMode(now)
+    setLocalInput(true, false, now)
+    now = ride(now, 12).t
+    setLocalInput(false, true, now)
+    // 2 s picks up the full 18 m/s; the deck's brake curve is still below.
+    now = ride(now, 2.1).t
+    const v0 = flashSeats()[0].v
+    expect(v0).toBeLessThan(-MANUAL_DOWN + 0.5)
+    requestLeave(now)
+    const dt = 1 / 120
+    let prevV = flashSeats()[0].v
+    let t = now
+    let low = Infinity
+    while (local.seat >= 0 && t < now + 20_000) {
+      t += dt * 1000
+      stepFlashTower(t, dt)
+      if (local.seat < 0) break
+      const seat = flashSeats()[0]
+      expect(Math.abs(seat.v - prevV) / dt).toBeLessThanOrEqual(DESCENT_BRAKE * 1.02)
+      low = Math.min(low, seat.l)
+      prevV = seat.v
+    }
+    expect(local.seat).toBe(-1)
+    expect(low).toBeGreaterThanOrEqual(0)
   })
 })
 
@@ -582,6 +910,21 @@ describe('flash tower: the room server', () => {
     expect(server.FT_LIFT_MAX_CM).toBe(LIFT_MAX * 100)
   })
 
+  it('passes every speed the faster descents send, unclamped (the server never runs the cycle)', () => {
+    // The server's one motion number is its speed clamp: every speed a client
+    // can put in a frame must fit under it, or riders would be seen wrong.
+    const drop = dropProfile(LIFT_MAX, 0)
+    const fastest = Math.max(MANUAL_UP, MANUAL_DOWN, LOWER_SPEED, drop.vb)
+    expect(server.FT_SPEED_MAX_CM).toBeGreaterThanOrEqual(fastest * 100)
+    for (const rec of [
+      { m: 'lower', n: 1000, l: 30, v: -LOWER_SPEED, a: 0, d: false },
+      { m: 'manual', n: 1000, l: 20, v: -MANUAL_DOWN, a: 0, d: false },
+    ] as SeatRecord[]) {
+      const f = frame(encodeState(0, rec)) as { v?: number } | null
+      expect(f?.v).toBe(Math.round(rec.v * 100))
+    }
+  })
+
   it('first claim wins; the second is refused and told who has it', () => {
     const { room, sent, players } = makeRoom()
     expect(server.applyFlashFrame(room, players.get('alice'), frame(encodeClaim(4)), 1000)).toBe('ok')
@@ -659,5 +1002,129 @@ describe('flash tower: meshes', () => {
     expect(tower.boundingBox!.max.y).toBeGreaterThan(52)
     expect(tower.boundingBox!.min.y).toBeGreaterThan(-0.1)
     expect(FLASH_TOWER_DRAW_CALLS).toBe(6)
+  })
+})
+
+/* -------------------------------------------------------------- signs --- */
+
+describe('flash tower: the name signs', () => {
+  const inside = (a: PxBox, b: PxBox) => a.x >= b.x - 1e-6 && a.y >= b.y - 1e-6 && a.x + a.w <= b.x + b.w + 1e-6 && a.y + a.h <= b.y + b.h + 1e-6
+  const overlaps = (a: PxBox, b: PxBox) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+  /** Atlas pixel to world (x, y) on a sign plane, through the mesh's own positions and UVs. */
+  const mapper = (id: string) => {
+    const plane = namePlanes().find((s) => s.id === id)!
+    const signs = buildSignGeometry()
+    const pos = signs.getAttribute('position')
+    const uv = signs.getAttribute('uv')
+    const nor = signs.getAttribute('normal')
+    let quad = -1
+    for (let i = 0; i < pos.count; i += 6) if (Math.abs(pos.getZ(i) - plane.z) < 1e-4 && Math.abs(pos.getY(i) - (plane.y - plane.h / 2)) < 1e-4) quad = i
+    expect(quad, id).toBeGreaterThanOrEqual(0)
+    expect(nor.getZ(quad), `${id} faces its viewers`).toBeCloseTo(plane.facing)
+    // a: (u0, v0), b: (u1, v0), d: (u0, v1)
+    const [a, b, d] = [0, 1, 5].map((k) => ({ x: pos.getX(quad + k), y: pos.getY(quad + k), u: uv.getX(quad + k), v: uv.getY(quad + k) }))
+    expect(a.u).toBeCloseTo(plane.px.x / ATLAS)
+    expect(b.u).toBeCloseTo((plane.px.x + plane.px.w) / ATLAS)
+    expect(a.v).toBeCloseTo(1 - (plane.px.y + plane.px.h) / ATLAS)
+    expect(d.v).toBeCloseTo(1 - plane.px.y / ATLAS)
+    const world = (px: number, py: number) => ({
+      x: a.x + (b.x - a.x) * ((px / ATLAS - a.u) / (b.u - a.u)),
+      y: a.y + (d.y - a.y) * ((1 - py / ATLAS - a.v) / (d.v - a.v)),
+    })
+    return { plane, world }
+  }
+
+  it('nothing of the tower or its light strips stands in front of any name sign', () => {
+    const meshes = [buildTowerGeometry(), buildGlowGeometry()]
+    for (const s of namePlanes()) {
+      let hits = 0
+      for (const g of meshes) {
+        const p = g.getAttribute('position').array as ArrayLike<number>
+        for (let t = 0; t < p.length; t += 9) {
+          const xs = [p[t], p[t + 3], p[t + 6]]
+          const ys = [p[t + 1], p[t + 4], p[t + 7]]
+          const zs = [p[t + 2], p[t + 5], p[t + 8]]
+          // Any of the triangle on the viewer's side of the sign's plane, over the sign?
+          const ahead = s.facing > 0 ? Math.max(...zs) > s.z + 1e-4 : Math.min(...zs) < s.z - 1e-4
+          if (!ahead) continue
+          // The arch's back is read from the deck's front edge, 2.4 m away: the
+          // lattice beyond that is behind whoever reads it.
+          const reach = s.id === 'arch-back' ? s.z - (PLATFORM.v1 - 0.2) : Infinity
+          if (s.facing < 0 && Math.max(...zs) < s.z - reach) continue
+          const overX = Math.min(...xs) < s.x + s.w / 2 && Math.max(...xs) > s.x - s.w / 2
+          const overY = Math.min(...ys) < s.y + s.h / 2 && Math.max(...ys) > s.y - s.h / 2
+          if (overX && overY) hits += 1
+        }
+      }
+      expect(hits, s.id).toBe(0)
+    }
+  })
+
+  it('the back board reads FLASH on top and TOWER under it, left to right as seen, every letter on the panel', () => {
+    const { cells } = blockLayout()
+    expect(BLOCK_LINES).toEqual(['FLASH', 'TOWER'])
+    expect(cells.map((c) => c.ch).join('')).toBe('FLASHTOWER')
+    const flash = cells.filter((c) => c.line === 0)
+    const tower = cells.filter((c) => c.line === 1)
+    expect(flash.map((c) => c.ch).join('')).toBe('FLASH')
+    expect(tower.map((c) => c.ch).join('')).toBe('TOWER')
+    // Atlas y runs down: every FLASH letter ends above where every TOWER letter starts.
+    expect(Math.max(...flash.map((c) => c.y + c.h))).toBeLessThan(Math.min(...tower.map((c) => c.y)))
+    for (const c of cells) {
+      expect(inside(c, BLOCK_PX), c.ch).toBe(true)
+      for (const bolt of BLOCK_BOLTS) expect(overlaps(c, bolt), `${c.ch} clear of the bolt`).toBe(false)
+    }
+    for (const bolt of BLOCK_BOLTS) expect(inside(bolt, BLOCK_PX)).toBe(true)
+
+    const { plane, world } = mapper('back-board')
+    // Letters at least 1.1 m tall on the board.
+    expect((flash[0].h / BLOCK_PX.h) * plane.h).toBeGreaterThan(1.1)
+    for (const c of cells) {
+      for (const [px, py] of [[c.x, c.y], [c.x + c.w, c.y + c.h]]) {
+        const w = world(px, py)
+        expect(Math.abs(w.x - plane.x), `${c.ch} x`).toBeLessThanOrEqual(plane.w / 2 + 1e-6)
+        expect(Math.abs(w.y - plane.y), `${c.ch} y`).toBeLessThanOrEqual(plane.h / 2 + 1e-6)
+      }
+    }
+    const centres = cells.map((c) => world(c.x + c.w / 2, c.y + c.h / 2))
+    // FLASH above TOWER in the world ...
+    expect(Math.min(...centres.slice(0, 5).map((c) => c.y))).toBeGreaterThan(Math.max(...centres.slice(5).map((c) => c.y)))
+    // ... and, facing -z (looking along +z your right is -x), left to right: not mirrored.
+    for (let k = 1; k < 5; k += 1) {
+      expect(centres[k].x).toBeLessThan(centres[k - 1].x)
+      expect(centres[5 + k].x).toBeLessThan(centres[5 + k - 1].x)
+    }
+  })
+
+  it('the one-line name fits whole: the F and the R are on the sign, inside the border, clear of the bolts', () => {
+    const { cells } = nameLayout()
+    expect(cells.map((c) => c.ch).join('')).toBe('FLASHTOWER')
+    const border = { x: NAME_PX.x + 14, y: NAME_PX.y + 14, w: NAME_PX.w - 28, h: NAME_PX.h - 28 }
+    for (const c of cells) {
+      expect(inside(c, border), c.ch).toBe(true)
+      for (const bolt of NAME_BOLTS) expect(overlaps(c, bolt), `${c.ch} clear of the bolt`).toBe(false)
+    }
+  })
+
+  it('on the stair arch every letter and bolt lies inside the clear span between the posts, both faces, read the right way', () => {
+    const [p0, p1] = archPostsX()
+    const clear = [Math.min(p0, p1) + 0.18 + 0.1, Math.max(p0, p1) - 0.18 - 0.1] // the posts' inner faces, less 10 cm
+    const boxes = [...nameLayout().cells, ...NAME_BOLTS]
+    for (const id of ['arch-front', 'arch-back']) {
+      const { plane, world } = mapper(id)
+      for (const c of boxes) {
+        for (const [px, py] of [[c.x, c.y], [c.x + c.w, c.y + c.h]]) {
+          const w = world(px, py)
+          expect(w.x, id).toBeGreaterThan(clear[0])
+          expect(w.x, id).toBeLessThan(clear[1])
+          expect(Math.abs(w.y - plane.y), id).toBeLessThanOrEqual(plane.h / 2 + 1e-6)
+        }
+      }
+      // F before R as its viewers read it: facing +z your right is +x; facing -z it is -x.
+      const cells = nameLayout().cells
+      const f = world(cells[0].x, cells[0].y).x
+      const r = world(cells[cells.length - 1].x, cells[0].y).x
+      expect(Math.sign(r - f), id).toBe(plane.facing)
+    }
   })
 })

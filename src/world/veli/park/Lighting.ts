@@ -14,33 +14,53 @@
 import { BoxGeometry, BufferGeometry, Color, Float32BufferAttribute } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { FESTIVE_COLORS, createRng } from '../../layout'
-import { APPROACH_LAMPS, CANOPIES, LAMPS, placePoint, type Vec3 } from './site'
+import { seat } from './plan'
+import { APPROACH_LAMPS, CANOPIES, ENTRANCES, LAMPS, placePoint, type Vec3 } from './site'
 
 type Post = { x: number; z: number; height: number }
 
 /**
  * Short posts that exist only to carry festoon strings, in the park's LAYOUT
- * frame. `FESTOON_POSTS` below is this list placed on Land 2 — see the two
- * frames described in `site.ts`.
+ * frame, placed below.
+ *
+ * RE-LAID INTO THE L (2026-12-26). These were still the old rectangle's twelve
+ * coordinates: eight of the posts stood out on the maidan with their strings
+ * across the parade's route, and one stood inside the Flash Tower's platform.
+ * They mark the two open lawns and the two gates without piers now, and every
+ * one stands on park grass, off the walks, the matting and the walk-in lanes,
+ * with no string over the play kit (park-water.test.ts).
  */
+const gatePair = (id: string): Post[] => {
+  const gate = ENTRANCES.find((entrance) => entrance.id === id)
+  /* istanbul ignore next -- both ids are PARK_GATES */
+  if (!gate) return []
+  // Either side of the opening, just off the edge of its paving.
+  const out = gate.width / 2 + 0.7
+  return [-1, 1].map((side) => {
+    const [x, z] = seat(
+      gate.x - Math.sin(gate.into) * out * side,
+      gate.z + Math.cos(gate.into) * out * side,
+      0.5,
+    )
+    return { x, z, height: 4.4 }
+  })
+}
+
 const FESTOON_POSTS_LAYOUT: readonly Post[] = [
-  // Ring around the central court.
-  { x: 350, z: 1562, height: 3.6 },
-  { x: 345.5, z: 1571, height: 3.6 },
-  { x: 335, z: 1571.5, height: 3.6 },
-  { x: 331.5, z: 1562, height: 3.6 },
-  { x: 335.5, z: 1553, height: 3.6 },
-  { x: 345, z: 1552.5, height: 3.6 },
-  /* The festoon arch over the main approach, facing the rain tree. It is the
-   * only thing left standing on the park's west edge now that the compound
-   * wall and its gate piers are gone, and it still marks the way in. */
-  { x: 318.6, z: 1574, height: 4.4 },
-  { x: 318.6, z: 1580, height: 4.4 },
-  // South lawn.
-  { x: 330, z: 1618, height: 3.4 },
-  { x: 341, z: 1617, height: 3.4 },
-  { x: 346, z: 1636, height: 3.4 },
-  { x: 332, z: 1642, height: 3.4 },
+  // Round the corner lawn, between the tall slide and the big swings, out of
+  // the ride camera's sight of either (parkPoses.test.ts).
+  { x: 343.6, z: 1545.4, height: 3.6 },
+  { x: 349.75, z: 1545.5, height: 3.6 },
+  { x: 351.25, z: 1547.5, height: 3.6 },
+  { x: 346.6, z: 1549, height: 3.6 },
+  // The arch at the gate facing the rain tree, and the one at the far gate.
+  ...gatePair('gate-tree'),
+  ...gatePair('gate-far'),
+  // Round the far lawn, past the sand pit.
+  { x: 351.4, z: 1641.8, height: 3.6 },
+  { x: 357.2, z: 1641.8, height: 3.6 },
+  { x: 357.2, z: 1646.2, height: 3.6 },
+  { x: 352.6, z: 1646.4, height: 3.6 },
 ]
 
 /** The festoon posts, placed. */
@@ -50,13 +70,12 @@ export const FESTOON_POSTS: readonly Post[] = FESTOON_POSTS_LAYOUT.map((post) =>
 })
 
 /** Spans, as index pairs into FESTOON_POSTS. */
-const POST_SPANS: readonly (readonly [number, number])[] = [
+export const POST_SPANS: readonly (readonly [number, number])[] = [
   [0, 1],
   [1, 2],
   [2, 3],
-  [3, 4],
+  [3, 0],
   [4, 5],
-  [5, 0],
   [6, 7],
   [8, 9],
   [9, 10],

@@ -39,6 +39,7 @@ import { FERRY_TRIP, TRIP_BOATS, YACHT_TRIP, toLocal, toWorld, type TripBoat, ty
 import { JETTY_DWELL, TRIP_YACHT_IDS, YACHT_COURSE } from '../../src/world/marine/trips/yachtTrip'
 import { FERRY_OFFSET, FERRY_TIMES } from '../../src/world/marine/watermetro/ferryTimetable'
 import { LANDING_DWELL, ROTATION, SLOT, slotDeparture } from '../../src/world/marine/trips/route'
+import { boardToWorld, pappanjiBoardSolids, POST_SIZE, POST_X, POST_Z } from '../../src/world/pappanjiboard/site'
 
 const STEP = 0.25
 const pose = (): TripPose => ({ x: 0, z: 0, yaw: 0, docked: -1, heading: 0 })
@@ -204,7 +205,7 @@ describe('the trip loop', () => {
       }
       console.log(`${boat.id}: tightest turn ${tightest.toFixed(2)} m, top speed in the D7/D8 turn ${turnSpeed.toFixed(2)} m/s`)
       expect(tightest).toBeGreaterThan(4)
-      expect(turnSpeed).toBeLessThan(1.35)
+      expect(turnSpeed).toBeLessThan(1.75)
       expect(turnSpeed).toBeGreaterThan(0.6)
     }
     // And the path itself: the smoothed track never curves tighter than 4 m.
@@ -240,7 +241,8 @@ describe('the trip loop', () => {
     // 4 m yacht's sides as they pass. Nothing may come closer than that.
     const poses = TRIP_BOATS.map(() => pose())
     const worst = new Map<string, number>()
-    for (let t = 0; t < ROTATION; t += 0.5) {
+    // Fifth-of-a-second steps: at 10 m/s, half a second hid a near miss.
+    for (let t = 0; t < ROTATION; t += 0.2) {
       TRIP_BOATS.forEach((b, i) => b.poseAt(t, poses[i]))
       for (let i = 0; i < TRIP_BOATS.length; i += 1) {
         for (let j = i + 1; j < TRIP_BOATS.length; j += 1) {
@@ -310,11 +312,90 @@ describe('the trip loop', () => {
   })
 
   it('stops at the landing for a while, then carries on round', () => {
-    expect(FERRY_TIMES.departLanding - FERRY_TIMES.arriveLanding).toBeGreaterThanOrEqual(25)
+    expect(FERRY_TIMES.departLanding - FERRY_TIMES.arriveLanding).toBeGreaterThanOrEqual(22)
     const p = pose()
     FERRY_TRIP.poseAt(FERRY_OFFSET + (FERRY_TIMES.arriveLanding + FERRY_TIMES.departLanding) / 2, p)
     expect(p.docked).toBe(1)
     expect(cell(p.x, p.z)).toBe('F7')
     YACHT_TRIP.poseAt(0, p)
   })
+})
+
+/* ------------------------------------------- the Pappanji countdown board --- */
+
+type Quad = [number, number][]
+
+/** Corners of an oriented box: centre, unit u axis, half-extents along u and v (v = u turned +90 deg). */
+function boxCorners(x: number, z: number, cu: number, su: number, hu: number, hv: number): Quad {
+  const out: Quad = []
+  for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) out.push([x + cu * hu * a - su * hv * b, z + su * hu * a + cu * hv * b])
+  return out
+}
+
+function overlaps(a: Quad, b: Quad): boolean {
+  for (const q of [a, b]) {
+    for (let i = 0; i < 4; i += 1) {
+      const [x0, z0] = q[i]
+      const [x1, z1] = q[(i + 1) % 4]
+      const nx = z0 - z1
+      const nz = x1 - x0
+      const pa = a.map(([x, z]) => x * nx + z * nz)
+      const pb = b.map(([x, z]) => x * nx + z * nz)
+      if (Math.max(...pa) < Math.min(...pb) || Math.max(...pb) < Math.min(...pa)) return false
+    }
+  }
+  return true
+}
+
+/** Least distance between two convex quads (0 when they overlap). */
+function quadGap(a: Quad, b: Quad): number {
+  if (overlaps(a, b)) return 0
+  let best = Infinity
+  for (const [p, q] of [[a, b], [b, a]]) {
+    for (const [x, z] of p) for (let i = 0; i < 4; i += 1) best = Math.min(best, distToPolyline(x, z, [q[i], q[(i + 1) % 4]]))
+  }
+  return best
+}
+
+describe('the Pappanji countdown board in the water off F7', () => {
+  const [solid] = pappanjiBoardSolids()
+  if (solid.kind !== 'box') throw new Error('the board is one box')
+  const board = boxCorners(solid.x, solid.z, solid.cu, solid.su, solid.hu, solid.hv)
+  const piles = [-POST_X, POST_X].map((px) => {
+    const [x, z] = boardToWorld(px, POST_Z)
+    return boxCorners(x, z, solid.cu, solid.su, POST_SIZE / 2, POST_SIZE / 2)
+  })
+
+  it('its box holds both piles', () => {
+    for (const pile of piles) {
+      for (const [x, z] of pile) {
+        const u = (x - solid.x) * solid.cu + (z - solid.z) * solid.su
+        const v = -(x - solid.x) * solid.su + (z - solid.z) * solid.cu
+        expect(Math.abs(u)).toBeLessThanOrEqual(solid.hu)
+        expect(Math.abs(v)).toBeLessThanOrEqual(solid.hv)
+      }
+    }
+  })
+
+  for (const boat of TRIP_BOATS) {
+    it(`${boat.id}: her hull, full beam, keeps >= 1 m off the board and its piles all rotation`, () => {
+      const p = pose()
+      let worst = Infinity
+      let at = 0
+      for (let t = 0; t < ROTATION; t += 0.1) {
+        boat.poseAt(t, p)
+        if (Math.hypot(p.x - solid.x, p.z - solid.z) > boat.halfLength + solid.hu + 6) continue
+        const hull = boxCorners(p.x, p.z, Math.cos(p.yaw), -Math.sin(p.yaw), boat.halfBeam, boat.halfLength)
+        for (const q of [board, ...piles]) {
+          const d = quadGap(hull, q)
+          if (d < worst) {
+            worst = d
+            at = t
+          }
+        }
+      }
+      console.log(`${boat.id}: closest to the Pappanji board ${worst.toFixed(2)} m (t ${at.toFixed(1)})`)
+      expect(worst, `${boat.id} at t ${at.toFixed(1)}`).toBeGreaterThanOrEqual(1)
+    })
+  }
 })

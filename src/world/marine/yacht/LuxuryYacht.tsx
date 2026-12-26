@@ -36,8 +36,9 @@ import {
   type Material,
 } from 'three'
 import { surfaceHeightAt, surfaceSlopeAt, waterDatum } from '../water/datum'
-import { buildLuxuryFleetGeometry } from './yachtGeometry'
-import { LUXURY_BOATS, YACHT_WATERLINE_Y, luxuryBoatPose } from './yachtSite'
+import { tripClock } from '../trips/frameClock'
+import { buildLuxuryFleetGeometry, luxuryGateTravel } from './yachtGeometry'
+import { LUXURY_BOATS, YACHT_WATERLINE_Y, luxuryBoatPose, posedTrim } from './yachtSite'
 
 export type LuxuryYachtProps = {
   /** 0 by day, 1 at night. */
@@ -114,9 +115,20 @@ function LuxuryYacht({ night, bob = true }: LuxuryYachtProps) {
       bone.add(child)
       return child
     })
+    // Her boarding gates, port and starboard: a child bone each, moved
+    // (stepped out, slid along) while she lies alongside with them open.
+    const gateBones = (['port', 'stbd'] as const).map((side) =>
+      bones.map((bone) => {
+        const child = new Bone()
+        child.name = `${bone.name}-gate-${side}`
+        bone.add(child)
+        return child
+      }),
+    )
+    const travel = LUXURY_BOATS.map((b) => luxuryGateTravel(b.id))
     // Bind pose is the identity: the geometry is already in each boat's local
     // frame, so a vertex lands at its bone's world matrix times itself.
-    const all = [...bones, ...lineBones]
+    const all = [...bones, ...lineBones, ...gateBones[0], ...gateBones[1]]
     const skeleton = new Skeleton(all, all.map(() => new Matrix4()))
     const bounds = fleetBounds()
     const mesh = (geometry: BufferGeometry, material: Material, name: string) => {
@@ -133,7 +145,7 @@ function LuxuryYacht({ night, bob = true }: LuxuryYachtProps) {
     const lights = mesh(built.lights, mats.lights, 'canary-luxury-lights')
     body.receiveShadow = true
     lights.renderOrder = 2
-    return { root, bones, lineBones, skeleton, built, lights, meshes: [body, glass, lights] }
+    return { root, bones, lineBones, gateBones, travel, skeleton, built, lights, meshes: [body, glass, lights] }
   }, [mats])
 
   useEffect(
@@ -155,8 +167,12 @@ function LuxuryYacht({ night, bob = true }: LuxuryYachtProps) {
     rig.lights.visible = night > 0.02
   }, [mats, rig, night])
 
+  const trim = useMemo(() => ({ pitch: 0, roll: 0 }), [])
+  // Priority -1: after the trips pose the boats (-2), before the rider and
+  // the lens are carried with them (0), all at the frame's one boat time.
   useFrame(({ clock }) => {
     const t = clock.elapsedTime
+    const boatTime = tripClock()
     const level = waterDatum().level
     let away = false
     for (let i = 0; i < LUXURY_BOATS.length; i++) {
@@ -168,7 +184,18 @@ function LuxuryYacht({ night, bob = true }: LuxuryYachtProps) {
       const z = pose ? pose.z : b.centre[1]
       const yaw = pose ? pose.yaw : b.yaw
       if (pose) away = true
-      rig.lineBones[i].scale.setScalar(pose ? 1e-4 : 1)
+      rig.lineBones[i].scale.setScalar(!pose || pose.moored ? 1 : 1e-4)
+      // The gates: open on the side she lies alongside, by the timetable.
+      const open = pose?.gate ?? 0
+      for (let g = 0; g < 2; g += 1) {
+        const side = g === 0 ? 1 : -1
+        const k = pose && pose.gateSide === side ? open : 0
+        const gb = rig.gateBones[g][i]
+        // Out first (the first third), then along.
+        const outK = Math.min(1, k * 3)
+        const alongK = Math.max(0, (k - 0.3) / 0.7)
+        gb.position.set(side * rig.travel[i].out * outK, 0, rig.travel[i].slide * alongK)
+      }
       bone.position.x = x
       bone.position.z = z
       bone.rotation.y = yaw
@@ -185,7 +212,16 @@ function LuxuryYacht({ night, bob = true }: LuxuryYachtProps) {
         const swell = surfaceHeightAt(x, z, t) - level
         bone.position.y = YACHT_WATERLINE_Y + clamp(swell * 0.7, -b.bob.heave, b.bob.heave)
       }
-      const damp = pose ? 0.25 : 1
+      if (pose) {
+        // Sailed (or lying at the trips' berth): the slow sway of `posedTrim`
+        // on the frame's boat time, the very function the rider's deck
+        // height follows (`trips/tripBoats` deckLift) -- never the swell,
+        // which shook her against the people on her deck at speed.
+        posedTrim(b, boatTime, trim)
+        bone.rotation.x = trim.pitch
+        bone.rotation.z = trim.roll
+        continue
+      }
       const slope = surfaceSlopeAt(x, z, t)
       const fx = Math.sin(yaw)
       const fz = Math.cos(yaw)
@@ -193,13 +229,13 @@ function LuxuryYacht({ night, bob = true }: LuxuryYachtProps) {
       const along = slope[0] * fx + slope[1] * fz
       const port = slope[0] * fz - slope[1] * fx
       // YXZ: x pitches (positive dips the bow), z rolls (positive lifts port).
-      bone.rotation.x = clamp(-along * 0.3, -b.bob.pitch, b.bob.pitch) * damp
-      bone.rotation.z = (clamp(port * 0.3, -b.bob.roll, b.bob.roll) + Math.sin(t * 0.55 + b.phase) * b.bob.roll * 0.35) * damp
+      bone.rotation.x = clamp(-along * 0.3, -b.bob.pitch, b.bob.pitch)
+      bone.rotation.z = clamp(port * 0.3, -b.bob.roll, b.bob.roll) + Math.sin(t * 0.55 + b.phase) * b.bob.roll * 0.35
     }
     // The culling bounds cover the berths only; a boat out on a trip must not
     // be culled with them.
     for (const m of rig.meshes) m.frustumCulled = !away
-  })
+  }, -1)
 
   return <primitive object={rig.root} />
 }

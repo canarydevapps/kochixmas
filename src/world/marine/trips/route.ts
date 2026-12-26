@@ -66,16 +66,26 @@ import type { Vec2 } from './course'
  * (one boat pulling out as the next pulls in behind it) is `SLOT -
  * LANDING_DWELL`, and a yacht's minute at the jetty is what is left once the
  * next has room to crab on (`yachtTrip.ts`).
+ *
+ * Owner, 2026-12-25 again: "move the boat some more faster". The canal is run
+ * at 10 m/s (was 7), the D7/D8 U-turn at ~1.6 m/s (was ~1.1), the boats get
+ * up to speed and brake harder (1.0 / 0.8 m/s^2), and the yachts come home
+ * across the basin at >= 2 m/s (was a 0.6 m/s crawl) round a short hook south
+ * of their berth's line. The rotation is now set by the Water Metro's long
+ * run to its terminal: a boat leaves F7 every 33 s (was 40), 22.5 s alongside
+ * and a 10.5 s hand-over (was 12), 198 s round. The hand-over cannot be
+ * shorter at these accelerations: at 9 s the bow of the yacht coming in was
+ * level with the stern of the one still pulling out.
  */
 
 /** Seconds between departures from the landing. */
-export const SLOT = 40
+export const SLOT = 33
 /** Boats in the rotation (five yachts, then the ferry). */
 export const ROTATION_BOATS = 6
 /** One rotation: every boat's whole cycle, seconds. */
 export const ROTATION = SLOT * ROTATION_BOATS
 /** Seconds each boat lies alongside the landing; the rest of its slot is the hand-over. */
-export const LANDING_DWELL = 28
+export const LANDING_DWELL = 22.5
 /** The landing departure of rotation slot `slot`, t mod ROTATION. */
 export function slotDeparture(slot: number): number {
   return (slot * SLOT) % ROTATION
@@ -98,9 +108,9 @@ export const BASIN_Z = -143
 export const BRIDGE_X = 46
 
 /** Speeds, m/s. */
-export const CANAL_SPEED = 7.0
+export const CANAL_SPEED = 10.0
 /** Lateral acceleration in a turn in the canal, m/s^2: the turn at D7/D8 comes out at ~1 m/s. */
-export const TURN_LATERAL = 0.22
+export const TURN_LATERAL = 0.35
 /** ...and out in the open water, where the fairway's wide bends are taken at speed. */
 export const OPEN_LATERAL = 1.0
 

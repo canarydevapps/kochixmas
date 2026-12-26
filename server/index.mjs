@@ -134,6 +134,8 @@ import { createGroupPhotoLimiter, handleGroupPhoto } from './photospots.mjs'
 import { beachPropBacklog, handleBeachPropMessage } from './beachprops.mjs'
 import { flashBacklog, flashPlayerGone, handleFlashMessage } from './flashtower.mjs'
 import { handleParkMessage, parkBacklog, parkPlayerGone } from './parkplay.mjs'
+import { carnivalBacklog, carnivalPlayerGone, handleCarnivalMessage } from './carnival.mjs'
+import { columbusBacklog, columbusPlayerGone, handleColumbusMessage } from './columbus.mjs'
 
 /** One countdown per photo spot per room, and per player, every 10 s. */
 const groupPhotoLimiter = createGroupPhotoLimiter()
@@ -585,6 +587,10 @@ wss.on('connection', (ws, req, ip) => {
           for (const frame of flashBacklog(claim.room)) send(frame)
           // Park play slots: who is on which swing (server/parkplay.mjs).
           for (const frame of parkBacklog(claim.room, now)) send(frame)
+          // Carnival seats: who rides the carousel, the train, the bumper cars (server/carnival.mjs).
+          for (const frame of carnivalBacklog(claim.room, now)) send(frame)
+          // Columbus ride seats: who sits where on this ride (server/columbus.mjs).
+          for (const frame of columbusBacklog(claim.room, now)) send(frame)
           return
         }
         // An unknown or expired key is not an error worth telling anyone about:
@@ -672,6 +678,10 @@ wss.on('connection', (ws, req, ip) => {
       for (const frame of flashBacklog(room)) send(frame)
       // Park play slots: who is on which swing, seesaw or slide. See server/parkplay.mjs.
       for (const frame of parkBacklog(room, now)) send(frame)
+      // Carnival seats (carousel, train, bumper cars). See server/carnival.mjs.
+      for (const frame of carnivalBacklog(room, now)) send(frame)
+      // Columbus ride seats (the pirate-ship swing). See server/columbus.mjs.
+      for (const frame of columbusBacklog(room, now)) send(frame)
       return
     }
 
@@ -771,6 +781,20 @@ wss.on('connection', (ws, req, ip) => {
       return
     }
 
+    // Carnival rides (carousel, train, bumper cars): claims and limits in carnival.mjs.
+    if (message.t === MSG.CARNIVAL) {
+      if (session === null) return
+      if (!handleCarnivalMessage(session.room, session.player, message, now)) strikes++
+      return
+    }
+
+    // The Columbus ride's seats: claims, the boarding window and limits in columbus.mjs.
+    if (message.t === MSG.COLUMBUS) {
+      if (session === null) return
+      if (!handleColumbusMessage(session.room, session.player, message, now)) strikes++
+      return
+    }
+
     // Beach toys (balls, ducks, balloons, kites): checks and relay in beachprops.mjs.
     if (message.t === MSG.BEACH_PROPS) {
       if (session === null) return
@@ -819,6 +843,10 @@ wss.on('connection', (ws, req, ip) => {
       flashPlayerGone(room, player)
       // And their park swing, seesaw end or slide.
       parkPlayerGone(room, player)
+      // And their carnival seat or bumper car.
+      carnivalPlayerGone(room, player)
+      // And their Columbus seat.
+      columbusPlayerGone(room, player)
       detachPlayer(room, player, Date.now())
     }
   }

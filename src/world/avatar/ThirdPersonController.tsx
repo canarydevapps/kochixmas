@@ -70,11 +70,16 @@ import {
 import { TREE as PARK_TREE } from '../veli/park/site'
 import { TREE as SITE_TREE } from '../marine/composition'
 import { BEACH_WATER_Y } from '../beach/plan'
-import { beachLensFloor, beachSpeedCap, createBeachFrame, stepBeachBody } from '../beach/swim'
+import { beachLensFloor, beachSpeedCap, createBeachFrame, stepBeachBody, wadeYieldsToEmote } from '../beach/swim'
 import { flashBodyPose, flashBodySeat, flashLens } from '../flashtower/nav'
-import { parkBodyPose, parkBodySeated } from '../veli/park/play/nav'
+import { parkBodyPose, parkBodySeated, parkShowLens } from '../veli/park/play/nav'
+import { carnivalBodyPose, carnivalBodySeated, carnivalShowLens, carnivalShowView } from '../carnival/nav'
+import { columbusBodyPose, columbusBodySeated, columbusLens, columbusShowLens } from '../columbus/nav'
+import { columbusCameraObstacles } from '../columbus/camera'
+import { feedCarnivalInput } from '../carnival/runtime'
 import { beachRide, requestLeave as leaveBeachRide } from '../beach/swim'
 import { activeRideNav } from '../marine/trips/runtime'
+import { overSpan, spanLensY, type SpanLens } from '../marine/trips/spanLens'
 import { centreTarget, holdDeckPoint, reportResetDone, requestReset, takeResetRequest } from './resetCentre'
 import {
   clamp,
@@ -540,6 +545,8 @@ export default function ThirdPersonController({
                 // Railings sit on the deck, not on the water.
                 baseAt: groundSurfaceAt,
               }),
+              // The Columbus ride: its swing, A-frame legs, axle, deck (columbus/camera.ts).
+              columbusCameraObstacles(),
             )
           : cameraObstacles
     return createObstacleIndex(source)
@@ -571,6 +578,10 @@ export default function ThirdPersonController({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nav, groundHeightAt])
+
+  // The same for a boat's chase lens, which takes no floor from the bridge it passes under.
+  const chaseGround = useMemo(() => (x: number, z: number) => (overSpan(x, z) ? Number.NEGATIVE_INFINITY : lensGround(x, z)), [lensGround])
+  const spanLens = useRef<SpanLens>({ over: false })
 
   const cameraInput = useMemo<FollowCameraInput>(
     () => ({
@@ -862,8 +873,13 @@ export default function ThirdPersonController({
 
     /* ---------------- the ground underfoot ---------------- */
 
+    // The boat the body is on as the frame starts, to catch it stepping on or
+    // off one this frame (below, at the gravity step).
+    const rideBoatBefore = activeRideNav()?.ride.boat ?? null
     // A moving floor (a boat being ridden, `marine/trips/ride.ts`) carries the
     // body first, standing or walking, so everything below sees where it is now.
+    // In a bumper car WASD / the joystick drive the car (`carnival/runtime.ts`), not the feet.
+    feedCarnivalInput(enabled ? input.forward : 0, enabled ? input.strafe : 0)
     if (nav?.carry && nav.carry(position.x, position.z, carried)) {
       position.x = carried.x
       position.z = carried.z
@@ -889,6 +905,12 @@ export default function ThirdPersonController({
       }
     }
     const chase = riding && rideView.aboard ? rideView.chase : null
+    // On a park ride the lens holds the slot's show angle: a drag turns it 25 degrees at most, then it springs back.
+    if (chase !== null && parkBodySeated()) parkShowLens(rigCamera, rideView.homeYaw, chase.pitch, time, dt)
+    // On the carousel or the train the lens holds the ride's show angle the same way (`carnival/nav.ts`).
+    if (chase !== null && carnivalShowView()) carnivalShowLens(rigCamera, rideView.homeYaw, chase.pitch, time, dt)
+    // On the Columbus the lens holds its side-on view the same way (`columbus/nav.ts`).
+    if (chase !== null && columbusBodySeated()) columbusShowLens(rigCamera, rideView.homeYaw, chase.pitch, time, dt)
 
     /*
      * Sampled BEFORE the body moves, so it describes the ground the feet are
@@ -928,7 +950,7 @@ export default function ThirdPersonController({
 
     // In a Flash Tower seat W/S drive the seat (`flashtower/store.ts`), not the feet.
     // ...and on a park swing, seesaw or slide the ride moves the figure (`veli/park/play`).
-    const seated = flashBodySeat() >= 0 || parkBodySeated()
+    const seated = flashBodySeat() >= 0 || parkBodySeated() || carnivalBodySeated() || columbusBodySeated()
     const forwardInput = enabled && !seated ? input.forward : 0
     const strafeInput = enabled && !seated ? input.strafe : 0
 
@@ -1124,6 +1146,12 @@ export default function ThirdPersonController({
       verticalSeeded.current = true
       resetBodyVertical(vertical, surfaceY)
     }
+    // Stepped on or off a boat this frame (boarding by E, walking through her
+    // open gate, getting off): the body is PUT on its new floor -- the yacht's
+    // sun deck is 3.6 m over the water, the pier under 1 m -- not dropped
+    // through a fall onto it, nor lifted by a 3 m "step up": either read as
+    // the avatar popping between the deck and the ground.
+    if ((activeRideNav()?.ride.boat ?? null) !== rideBoatBefore) resetBodyVertical(vertical, surfaceY)
     stepBodyVertical(vertical, surfaceY, true, dt)
     // Strapped into a Flash Tower seat: the body is AT the seat, climbing or falling with it.
     if (seated) resetBodyVertical(vertical, surfaceY)
@@ -1160,9 +1188,13 @@ export default function ThirdPersonController({
     const moving = speed.current > AVATAR_MOTION.movingThreshold
     const nextState: AvatarAnimState =
       beach.wire ?? (moving || !emote ? movementStateFor(speed.current, input.running) : emote)
+    // Standing in the shallows waving or dancing: the emote shows, not the wading idle.
+    if (beach.posed && emote && nextState === emote && wadeYieldsToEmote(beach.pose, position.x, position.z)) beach.posed = false
     // Swimming or lying down, the built body (audio, props) stands idle: no
-    // footsteps in the water, no jog cycle in a swim ring.
-    const animState: AvatarAnimState = beach.posed || seated ? 'idle' : nextState
+    // footsteps in the water, no jog cycle in a swim ring. Wading (feet on the
+    // sea bed) it still walks: the splashing steps come from it.
+    const stillBody = beach.posed && beach.pose.onBed !== true
+    const animState: AvatarAnimState = stillBody || seated ? 'idle' : nextState
 
     // The same `speed.current` that moved the body above sets the stride
     // cadence — converted to rig-local metres for short or tall avatars.
@@ -1195,7 +1227,7 @@ export default function ThirdPersonController({
     animator.gait.grade = grade.current
 
     const pose = updateAnimator(
-      animator, animState, beach.posed ? 0 : speed.current / rigScale, dt, time, undefined, heading.value,
+      animator, animState, stillBody ? 0 : speed.current / rigScale, dt, time, undefined, heading.value,
       position.x, position.z,
     )
 
@@ -1253,7 +1285,7 @@ export default function ThirdPersonController({
         nextState,
         speed.current,
         dt,
-        beach.posed ? beach.pose : seated ? (flashBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT) ?? parkBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT)) : null,
+        beach.posed ? beach.pose : seated ? (flashBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT) ?? parkBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT) ?? carnivalBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT) ?? columbusBodyPose(appearance?.height ?? AVATAR_BASE_HEIGHT)) : null,
       )
     }
 
@@ -1318,6 +1350,7 @@ export default function ThirdPersonController({
       cameraInput.y = chase.aimY
       cameraInput.z = chase.aimZ
       cameraInput.groundY = rideView.floorY
+      cameraInput.groundAt = chaseGround
       cameraInput.speed = 0
       cameraInput.zoom = zoom.current * CHASE_ZOOM_GAIN
     }
@@ -1431,8 +1464,17 @@ export default function ThirdPersonController({
         rigCamera.x = lens.x
         rigCamera.z = lens.z
       }
+      // On the Columbus: out on the grass side, clear of the A-frame and over the railings (`columbus/nav.ts`).
+      const swingLens = columbusLens(rigCamera.x, rigCamera.y, rigCamera.z)
+      if (swingLens !== null) {
+        rigCamera.x = swingLens.x
+        rigCamera.y = swingLens.y
+        rigCamera.z = swingLens.z
+      }
     }
-    camera.position.set(rigCamera.x, rigCamera.y, rigCamera.z)
+    // On a boat: under the Rainbow Bridge's deck, not up through it (`marine/trips/spanLens.ts`).
+    const lensY = chase ? spanLensY(spanLens.current, rigCamera.x, rigCamera.y, rigCamera.z) : rigCamera.y
+    camera.position.set(rigCamera.x, lensY, rigCamera.z)
     scratchLook.set(rigCamera.lookX, rigCamera.lookY, rigCamera.lookZ)
     camera.lookAt(scratchLook)
 

@@ -21,7 +21,7 @@
  *                     sails her to the beach landing via `setLuxuryBoatPose`.
  *   modern   13.5 m   design `modern` (photo 39): angular light-grey hull,
  *                     black glazing, teak swim platform and aft deck, cream
- *                     pads, dark hardtop arch. On a buoy 3 m off the main.
+ *                     pads, open cockpit (hardtop removed). On a buoy 3 m off the main.
  *   cruiser  12.5 m   design `fly`, navy topsides under a white sheer band. On
  *                     a buoy one row further out.
  *   sport      10 m   design `modern`, navy and white. In the pocket of water
@@ -219,7 +219,7 @@ export const LUXURY_BOATS: readonly LuxuryBoat[] = [
     length: MODERN_LENGTH,
     beam: MODERN_BEAM,
     draught: 1.15,
-    airDraft: 4.6,
+    airDraft: 4.3, // hardtop removed 2026-12-26: radar dome on the deckhouse is her top
     fender: 0,
     // t 13.8 .. 17.8 (2.95 m outside the main yacht's port side), s 5.75 ..
     // 19.25 (x 57.75 .. 71.25), bow seaward to a buoy.
@@ -372,7 +372,77 @@ export function boatBuoy(b: LuxuryBoat): Vec2 | null {
  * (as `LuxuryBoat.yaw`). `y` is the waterline's world y; omitted, the renderer
  * floats her on the swell at (x, z) as it does at the berth.
  */
-export type LuxuryBoatPose = { x: number; z: number; yaw: number; y?: number }
+export type LuxuryBoatPose = {
+  x: number
+  z: number
+  yaw: number
+  y?: number
+  /** Alongside and made fast: her mooring lines and fenders are shown. */
+  moored?: boolean
+  /** Her boarding gates: how far open (0 shut, 1 fully open), and which side (+1 port, -1 starboard). */
+  gate?: number
+  gateSide?: 1 | -1
+}
+
+/**
+ * A boat SAILED by the trips (posed) holds her waterline and only sways a
+ * little, as a pure function of the shared boat time `t` -- never of the
+ * swell under her, which at 10 m/s changes faster than the eye can follow and
+ * shook her a couple of centimetres a frame against the people on her deck.
+ * The rider's deck height (`trips/tripBoats` `deckLift`) is the same function,
+ * so feet and deck move together exactly.
+ */
+export const POSED_PITCH = 0.003
+export const POSED_ROLL = 0.006
+
+/** Her pitch (x, positive dips the bow) and roll (z, positive lifts port) at boat time `t`. */
+export function posedTrim(b: LuxuryBoat, t: number, out: { pitch: number; roll: number }): { pitch: number; roll: number } {
+  out.pitch = POSED_PITCH * Math.sin(t * 0.5 + b.phase)
+  out.roll = POSED_ROLL * Math.sin(t * 0.37 + b.phase * 1.7)
+  return out
+}
+
+const trimScratch = { pitch: 0, roll: 0 }
+
+/**
+ * How far a deck point (boat-local x, y over the waterline, z) stands above
+ * where it would on an even keel at boat time `t`, metres: the bone's YXZ
+ * rotation (yaw, then pitch about x, then roll about z) applied to it.
+ */
+export function posedDeckLift(b: LuxuryBoat, t: number, lx: number, ly: number, lz: number): number {
+  const { pitch, roll } = posedTrim(b, t, trimScratch)
+  return (lx * Math.sin(roll) + ly * Math.cos(roll)) * Math.cos(pitch) - lz * Math.sin(pitch) - ly
+}
+
+/**
+ * THE BOARDING GATES: on each side of every luxury boat, the stretch of
+ * bulwark and rail beside her boarding station is a separate gate that slides
+ * open (along the boat, outboard of the fixed bulwark) when she is made fast,
+ * so the side people step off through is visibly open. Two runs a side on the
+ * flybridges (the sun deck's, where trip riders ride, and the cockpit's), one
+ * on the others. Animated by a bone per side (`LuxuryYacht`): no geometry is
+ * rebuilt, nothing recompiles.
+ *
+ * `slide` is how far the gate travels along the boat when fully open, local
+ * metres (+ forward), and `out` how far it first steps outboard to clear the
+ * fixed bulwark it slides past; the boat's own scale is applied by the caller.
+ */
+export const GATE_OPEN_SECONDS = 1.5
+export const GATE_CLOSE_BEFORE = 2
+
+/**
+ * How far open a boat's gates are, from how long she has lain alongside
+ * (`since`, seconds) and how long until she leaves (`until`): opening over
+ * `GATE_OPEN_SECONDS` once made fast, open through the dwell, shut again
+ * `GATE_CLOSE_BEFORE` s before she casts off. 0 under way.
+ */
+export function gateOpenness(since: number, until: number): number {
+  if (!(since >= 0) || !(until >= 0)) return 0
+  const opening = since / GATE_OPEN_SECONDS
+  const closing = (until - GATE_CLOSE_BEFORE) / GATE_OPEN_SECONDS
+  const k = Math.max(0, Math.min(1, opening, closing))
+  return k * k * (3 - 2 * k)
+}
 
 const poseOverrides = new Map<LuxuryBoatId, LuxuryBoatPose>()
 

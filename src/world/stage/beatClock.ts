@@ -132,6 +132,22 @@ export function advanceBeatClock(elapsed: number, bpm: number, energy: number): 
 }
 
 /** Read the transport without advancing it. */
+/**
+ * Pull the transport's beat toward `targetBeat` (2026-12-25), so the band's
+ * strikes land on the band stage's audible music (audio/stageBand.ts runs on
+ * the world clock; this clock runs on frame time). Only the PHASE within a
+ * four-bar phrase is matched: the difference is wrapped to the nearest phrase,
+ * nudged gently when small and snapped when large. The derived fields catch
+ * up on the next `advanceBeatClock`.
+ */
+export function alignBeatClock(targetBeat: number, rate = 0.08): void {
+  const phrase = BEATS_PER_BAR * BARS_PER_PHRASE
+  let diff = (targetBeat - state.beat) % phrase
+  if (diff >= phrase / 2) diff -= phrase
+  if (diff < -phrase / 2) diff += phrase
+  state.beat += Math.abs(diff) > 0.5 ? diff : diff * rate
+}
+
 export function readBeatClock(): BeatState {
   return state
 }

@@ -1,8 +1,11 @@
 /**
- * The town edge behind Tree Side's west fence: plain backdrop buildings, seen
- * from the festival, never entered. One mesh, one material, one draw call; no
- * shadows cast, no lights, no per-frame work. Plan in `backdropTownPlan.ts`,
- * buffers in `backdropTownGeometry.ts`, collision in `festivalSolids`.
+ * The Kochi skyline round the festival: the town on the strips outside the
+ * fences and the Marine Drive city across the backwater. Seen, never entered.
+ * Two meshes (near land, far city) under one material: two draw calls; no
+ * shadows, no lights, no per-frame work. Mounted with the world's first batch,
+ * so its one program is compiled by the shader warm-up with everything else.
+ * Plan in `backdropTownPlan.ts`, buffers and material in
+ * `backdropTownGeometry.ts`, collision in `festivalSolids`.
  */
 import { memo, useEffect, useMemo } from 'react'
 import { createBackdropTown } from './backdropTownGeometry'

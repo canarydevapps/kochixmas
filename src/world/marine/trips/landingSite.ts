@@ -20,11 +20,22 @@
  * landing does not stick out across it: it runs ALONG the bank, the way a
  * Kerala kadavu does, and stands at most 4.6 m off the quay wall.
  *
- *   land ── QUAY PLATFORM (timber, level with the land, y 0, open on its
- *   land side) ── STEPS down westward along the quay wall (10 risers of
- *   0.155 m, under the body's step limit) ── PONTOON (WATER_Y + 0.85, the
- *   same boarding height as the Water Metro terminal and the jetty) lying
- *   against the quay wall.
+ *   land ── GHAT: a broad flight of timber steps straight down off the quay
+ *   wall, the whole length of the pontoon (10 risers of 0.155 m, under the
+ *   body's step limit) ── PONTOON (WATER_Y + 0.85, the same boarding height
+ *   as the Water Metro terminal and the jetty) ── the boats, alongside.
+ *   East of it the QUAY PLATFORM (timber, level with the land, y 0) stands
+ *   out over the water as a viewing deck under the sign.
+ *
+ *   OPEN, 2026-12-25. The owner, at the old quay rail looking down at the
+ *   pontoon: "remove this area's fence only, so everyone can directly enter
+ *   the boat easily". The rail along the quay edge behind the pontoon is gone
+ *   and the ghat is where it stood, so anyone on the bank walks straight
+ *   down onto the pontoon; the pontoon's south face, where the boats lie, is
+ *   open its whole length (an unseen 'shore' line at the edge stops a body
+ *   at the water like every other bank, with no rail between it and a boat).
+ *   Rails stay only on open water with no berth: the ghat's and pontoon's
+ *   two ends and the platform's three water sides.
  *
  *   Both boats lie alongside the pontoon's SOUTH face, bow WEST, starboard
  *   side to: they come up the canal's north lane heading west, glide in
@@ -75,21 +86,28 @@ export const STEP_Z1 = LANDING_SITE.bankZ + 3
 /** The platform reaches 2 m back over the land so the two meet flush. */
 export const PLATFORM_Z0 = LANDING_SITE.bankZ - 2
 
-/** The steps: 10 risers down to the pontoon, westward along the wall. */
+/**
+ * The ghat: 10 risers straight down off the quay wall, southward, the whole
+ * length of the pontoon. 0.24 m treads: a steep timber stair, like a kadavu's
+ * stone one, which leaves 2.2 m of level pontoon at the boats.
+ */
 export const STEP_RISERS = 10
 export const STEP_RISER = (STEM_Y - LANDING_PONTOON_Y) / STEP_RISERS
-export const STEP_TREAD = 0.32
-export const STEPS_X1 = PLATFORM_X0
-export const STEPS_X0 = STEPS_X1 - STEP_RISERS * STEP_TREAD
+export const STEP_TREAD = 0.24
+/** The ghat's land end: a flush cap 0.3 m back over the land, level with it. */
+export const GHAT_Z0 = LANDING_SITE.bankZ - 0.3
+/** The ghat's foot, where the level pontoon begins. */
+export const GHAT_Z1 = LANDING_SITE.bankZ + STEP_RISERS * STEP_TREAD
 
-/** The pontoon: against the wall (0.2 m of fenders), to the face. */
+/** The pontoon (and the ghat over its landward part): the bay mouth to the platform. */
 export const PONTOON_X0 = LANDING_SITE.westX
-export const PONTOON_X1 = STEPS_X0
+export const PONTOON_X1 = PLATFORM_X0
+/** The structure's landward edge against the wall (0.2 m of fenders). */
 export const PONTOON_Z0 = LANDING_SITE.bankZ + 0.2
 export const PONTOON_Z1 = LANDING_SITE.faceZ
 
 export type LandingZone = {
-  readonly id: 'platform' | 'steps' | 'pontoon'
+  readonly id: 'platform' | 'ghat' | 'pontoon'
   readonly x0: number
   readonly x1: number
   readonly z0: number
@@ -99,8 +117,8 @@ export type LandingZone = {
 
 export const LANDING_ZONES: readonly LandingZone[] = [
   { id: 'platform', x0: PLATFORM_X0, x1: PLATFORM_X1, z0: PLATFORM_Z0, z1: STEP_Z1, y: STEM_Y },
-  { id: 'steps', x0: STEPS_X0, x1: STEPS_X1, z0: PONTOON_Z0, z1: STEP_Z1, y: STEM_Y },
-  { id: 'pontoon', x0: PONTOON_X0, x1: PONTOON_X1, z0: PONTOON_Z0, z1: PONTOON_Z1, y: LANDING_PONTOON_Y },
+  { id: 'ghat', x0: PONTOON_X0, x1: PONTOON_X1, z0: GHAT_Z0, z1: GHAT_Z1, y: STEM_Y },
+  { id: 'pontoon', x0: PONTOON_X0, x1: PONTOON_X1, z0: GHAT_Z1, z1: PONTOON_Z1, y: LANDING_PONTOON_Y },
 ]
 
 /** The whole structure's box, world metres. */
@@ -111,9 +129,9 @@ export const LANDING_BOX = {
   maxZ: PONTOON_Z1,
 } as const
 
-/** Height of the step tread at `x` (between STEPS_X0 and STEPS_X1). */
-export function stepHeightAt(x: number): number {
-  const u = STEPS_X1 - x
+/** Height of the ghat's tread at `z` (land level north of the quay wall). */
+export function stepHeightAt(z: number): number {
+  const u = z - LANDING_SITE.bankZ
   if (u <= 0) return STEM_Y
   const k = Math.min(STEP_RISERS, Math.floor(u / STEP_TREAD) + 1)
   return STEM_Y - k * STEP_RISER
@@ -129,7 +147,7 @@ export function landingHeightAt(x: number, z: number): number | null {
   for (let i = 0; i < LANDING_ZONES.length; i += 1) {
     const zone = LANDING_ZONES[i]
     if (x < zone.x0 || x > zone.x1 || z < zone.z0 || z > zone.z1) continue
-    if (zone.id === 'steps') return stepHeightAt(x)
+    if (zone.id === 'ghat') return stepHeightAt(z)
     return zone.y
   }
   return null
@@ -145,62 +163,94 @@ export function inLandingFootprint(x: number, z: number, pad = 0): boolean {
 }
 
 /**
- * Should the canal bank's shore wall be left open here? Along the quay
- * platform, which is level with the land. The shore wall is laid in runs of
- * up to 6 m and a run goes when its MIDPOINT is in here, so this reaches 3 m
- * past each end of the platform; the bank rails in `LANDING_RAILS` (behind
- * the steps and the pontoon to the west, and 6 m on to the east) close the
- * wall again either side, so the platform is the only way down.
+ * Should the canal bank's shore wall be left open here? Along the ghat and
+ * the quay platform, both of which start level with the land. The shore wall
+ * is laid in runs of up to 6 m and a run goes when its MIDPOINT is in here,
+ * so this reaches 3 m past each end; the canal's own railing
+ * (`marine/bankrail`) comes up to the ghat's west end and the landing's bank
+ * rail runs 6 m on east of the platform, closing the wall again either side.
  */
 export function landingOpensShore(x: number, z: number): boolean {
-  return x > PLATFORM_X0 - 3 && x < PLATFORM_X1 + 3 && Math.abs(z - LANDING_SITE.bankZ) < 1.5
+  return x > PONTOON_X0 - 3 && x < PLATFORM_X1 + 3 && Math.abs(z - LANDING_SITE.bankZ) < 1.5
 }
 
 /* --------------------------------------------------------------- gates --- */
 
-/** Half width of a boarding gate in the pontoon rail, metres. */
+/**
+ * Half width of a boat's door station on the face, metres. There is no gate
+ * in a rail any more (the face is open its whole length); the berths still
+ * put each boat's door opposite its station, which is what this measures.
+ */
 export const GATE_HALF = 1.25
 
-/** The ferry's gate in the south face, opposite its starboard door at the berth. */
+/** The ferry's door station on the south face, opposite its starboard door at the berth. */
 export const FERRY_GATE_X = PONTOON_X0 + 4.0
-/** The yacht's gate in the south face, opposite her old cockpit station. */
-export const YACHT_GATE_X = PONTOON_X1 - 2.4
+/** The yacht's door station on the south face: where it always was (8.8 m in from the west end). */
+export const YACHT_GATE_X = PONTOON_X0 + 8.8
+
+/**
+ * The open boarding edge, world [x0, z0, x1, z1]: the pontoon's south face,
+ * end to end. The boarding prompt shows anywhere within `BOARDING_EDGE_REACH`
+ * of it (`tripBoats.boardingPlaces`), so you need only walk up to the boat.
+ */
+export const LANDING_BOARDING_EDGE: readonly [number, number, number, number] = [
+  PONTOON_X0 + 0.3,
+  PONTOON_Z1 - 0.4,
+  PONTOON_X1 - 0.3,
+  PONTOON_Z1 - 0.4,
+]
 
 /* --------------------------------------------------------------- rails --- */
 
 /**
- * Every railing, as [x0, z0, x1, z1] world runs. The ONLY openings are the
- * platform's land side, the two boat gates in the pontoon's face, and where
- * the steps run down onto the pontoon. A rail along the quay edge behind the
- * steps and the pontoon keeps anyone on the land from stepping off the wall.
+ * Every railing, as [x0, z0, x1, z1] world runs. Only where there is open
+ * water and no berth:
+ *
+ *   - the platform's seaward edge and east end (a 2.4 m drop, no boat lies there);
+ *   - the platform's west edge, which is also the ghat's and the pontoon's
+ *     east end: platform level on one side, the stair and the water on the other;
+ *   - the ghat's and the pontoon's west end, over the bay mouth's water;
+ *   - the bank 6 m on east of the platform, where the shore wall is opened with it.
+ *
+ * REMOVED 2026-12-25: the quay rail behind the old steps and the pontoon (the
+ * ghat stands there now), the steps' own seaward rail (the steps are gone),
+ * and the three runs of the pontoon's south face round the two boat gates
+ * (the face is the berth; it is open its whole length).
  */
 export const LANDING_RAILS: readonly (readonly [number, number, number, number])[] = [
-  // The seaward edge of the platform and the steps.
-  [STEPS_X0, STEP_Z1, PLATFORM_X1, STEP_Z1],
+  // The platform's seaward edge.
+  [PLATFORM_X0, STEP_Z1, PLATFORM_X1, STEP_Z1],
   // The platform's east end, wall to edge.
   [PLATFORM_X1, LANDING_SITE.bankZ, PLATFORM_X1, STEP_Z1],
-  // The pontoon's south face, either side of and between the two gates.
-  [PONTOON_X0, PONTOON_Z1, FERRY_GATE_X - GATE_HALF, PONTOON_Z1],
-  [FERRY_GATE_X + GATE_HALF, PONTOON_Z1, YACHT_GATE_X - GATE_HALF, PONTOON_Z1],
-  [YACHT_GATE_X + GATE_HALF, PONTOON_Z1, PONTOON_X1, PONTOON_Z1],
-  // The pontoon's west end, and its east end seaward of the steps.
-  [PONTOON_X0, PONTOON_Z0, PONTOON_X0, PONTOON_Z1],
-  [PONTOON_X1, STEP_Z1, PONTOON_X1, PONTOON_Z1],
-  // The quay edge behind the steps and the pontoon, on the land; and on east
-  // of the platform, where the shore wall is opened with it.
-  [PONTOON_X0, LANDING_SITE.bankZ - 0.15, PLATFORM_X0, LANDING_SITE.bankZ - 0.15],
+  // The platform's west edge on down the pontoon's east end to the face.
+  [PLATFORM_X0, LANDING_SITE.bankZ, PLATFORM_X0, PONTOON_Z1],
+  // The ghat's and the pontoon's west end, quay wall to face.
+  [PONTOON_X0, LANDING_SITE.bankZ, PONTOON_X0, PONTOON_Z1],
+  // On east of the platform along the bank, where the shore wall is opened with it.
   [PLATFORM_X1, LANDING_SITE.bankZ - 0.15, PLATFORM_X1 + 6, LANDING_SITE.bankZ - 0.15],
+]
+
+/**
+ * The open berth face as an unseen stop: a body walks to the pontoon's edge
+ * and slides along it, as at any bank (tag 'shore': solid to a body, open sky
+ * to the camera, nothing drawn). Just outside the face, so the whole deck
+ * stays walkable.
+ */
+export const LANDING_OPEN_EDGES: readonly (readonly [number, number, number, number])[] = [
+  [PONTOON_X0, PONTOON_Z1 + 0.05, PONTOON_X1, PONTOON_Z1 + 0.05],
 ]
 
 export const LANDING_RAIL_RADIUS = 0.08
 export const LANDING_RAIL_HEIGHT = 1.0
 
-/** Mooring bollards along the pontoon's face, world (x, z). On the pontoon's y. */
+/**
+ * Mooring bollards at the pontoon's two seaward corners only, world (x, z),
+ * on the pontoon's y: nothing stands on the open edge between the boats'
+ * doors (the two mid-face bollards went with the gates, 2026-12-25).
+ */
 export const LANDING_BOLLARDS: readonly Vec2[] = [
-  [PONTOON_X0 + 0.5, PONTOON_Z1 - 0.35],
-  [FERRY_GATE_X + GATE_HALF + 0.9, PONTOON_Z1 - 0.35],
-  [YACHT_GATE_X - GATE_HALF - 0.9, PONTOON_Z1 - 0.35],
-  [PONTOON_X1 - 0.5, PONTOON_Z1 - 0.35],
+  [PONTOON_X0 + 0.45, PONTOON_Z1 - 0.3],
+  [PONTOON_X1 - 0.45, PONTOON_Z1 - 0.3],
 ]
 
 /** Bollard radius, metres. */
@@ -235,7 +285,8 @@ export function signPostOffsets(): [number, number][] {
 }
 
 /**
- * What the player bumps into: the rails, the bollards and the sign posts.
+ * What the player bumps into: the rails, the open face's unseen edge, the
+ * bollards and the sign posts.
  * Tagged 'railing' / 'lamp' like the jetty's. World metres.
  */
 export function landingSolids(): Solid[] {
@@ -256,6 +307,9 @@ export function landingSolids(): Solid[] {
         r: LANDING_RAIL_RADIUS,
       })
     }
+  }
+  for (const [ax, az, bx, bz] of LANDING_OPEN_EDGES) {
+    out.push({ kind: 'capsule', tag: 'shore', ax, az, bx, bz, r: 0.05 })
   }
   for (const [x, z] of LANDING_BOLLARDS) out.push({ kind: 'circle', tag: 'lamp', x, z, r: BOLLARD_R })
   for (const [dx, dz] of signPostOffsets()) {

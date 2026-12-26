@@ -1,7 +1,8 @@
 /**
  * The boat landing's timber, merged into ONE vertex-coloured mesh: the quay
- * platform's planks and piles, the steps down along the quay wall, the
- * pontoon and its floats, rope rails on posts, bollards and the sign's frame.
+ * platform's planks and piles, the ghat (a broad flight of steps straight
+ * down off the quay wall), the pontoon and its floats, rope rails on posts
+ * along the open-water ends only, bollards and the sign's frame.
  * The sign's painted face is the landing's only other draw call
  * (`BoatTrips.tsx`).
  *
@@ -13,6 +14,7 @@ import type { BufferGeometry } from 'three'
 import { box, merge, tube, type Part } from '../jetty/jettyGeometry'
 import {
   BOLLARD_R,
+  GHAT_Z1,
   LANDING_BOLLARDS,
   LANDING_PONTOON_Y,
   LANDING_RAILS,
@@ -27,8 +29,6 @@ import {
   PONTOON_Z0,
   PONTOON_Z1,
   STEM_Y,
-  STEPS_X0,
-  STEPS_X1,
   STEP_RISERS,
   STEP_RISER,
   STEP_TREAD,
@@ -79,36 +79,45 @@ export function buildLandingGeometry(): BufferGeometry {
     parts.push(box(PLATFORM_X1 - PLATFORM_X0, 0.3, 0.08, BEAM, (PLATFORM_X0 + PLATFORM_X1) / 2, STEM_Y - 0.2, z1 + 0.04))
   }
 
-  /* --- the steps: treads down westward against the quay wall, on two strings --- */
+  /* --- the ghat: broad treads straight down off the quay wall, full length --- */
   {
-    const z0 = PONTOON_Z0
-    const z1 = STEP_Z1
-    const cz = (z0 + z1) / 2
+    const x0 = PONTOON_X0
+    const x1 = PONTOON_X1
+    const cx = (x0 + x1) / 2
+    const w = x1 - x0
+    // The cap over the quay wall's coping, flush with the land.
+    parts.push(box(w, PLANK, 0.5, TIMBER[0], cx, STEM_Y - PLANK / 2, bank - 0.05))
+    // Tread k at -k risers; the 10th is level with the pontoon's deck.
     for (let k = 1; k <= STEP_RISERS; k += 1) {
-      const x = STEPS_X1 - (k - 0.5) * STEP_TREAD
+      const z = bank + (k - 0.5) * STEP_TREAD
       const y = STEM_Y - k * STEP_RISER
-      parts.push(box(STEP_TREAD + 0.02, PLANK, z1 - z0, TIMBER[k % 3], x, y - PLANK / 2, cz))
+      parts.push(box(w, PLANK, STEP_TREAD + 0.02, TIMBER[k % 3], cx, y - PLANK / 2, z))
       // The riser board under the tread's back edge.
-      parts.push(box(0.04, STEP_RISER, z1 - z0, BEAM, STEPS_X1 - (k - 1) * STEP_TREAD - 0.02, y + STEP_RISER / 2 - PLANK, cz))
+      parts.push(box(w, STEP_RISER, 0.04, BEAM, cx, y + STEP_RISER / 2 - PLANK, bank + (k - 1) * STEP_TREAD + 0.02))
     }
-    const run = STEPS_X1 - STEPS_X0
+    // Strings at both ends and every 3.6 m, carrying the treads.
+    const run = GHAT_Z1 - bank
     const fall = STEM_Y - LANDING_PONTOON_Y
     const len = Math.hypot(run, fall)
     const angle = Math.atan2(fall, run)
-    for (const z of [z0 + 0.08, z1 - 0.08]) {
-      parts.push(box(len, 0.24, 0.1, BEAM, (STEPS_X0 + STEPS_X1) / 2, (STEM_Y + LANDING_PONTOON_Y) / 2 - 0.2, z, 0, 0, angle))
+    const strings = Math.max(2, Math.round(w / 3.6) + 1)
+    for (let i = 0; i < strings; i += 1) {
+      const x = x0 + 0.08 + ((w - 0.16) * i) / (strings - 1)
+      parts.push(box(0.1, 0.24, len, BEAM, x, (STEM_Y + LANDING_PONTOON_Y) / 2 - 0.2, (bank + GHAT_Z1) / 2, angle, 0, 0))
     }
   }
 
-  /* --- pontoon: planks north-south, a frame, floats under --- */
+  /* --- pontoon: planks north-south from the ghat's foot, a frame, floats under --- */
   {
     const w = PONTOON_X1 - PONTOON_X0
     const d = PONTOON_Z1 - PONTOON_Z0
     const cx = (PONTOON_X0 + PONTOON_X1) / 2
     const cz = (PONTOON_Z0 + PONTOON_Z1) / 2
+    const deckD = PONTOON_Z1 - GHAT_Z1
+    const deckZ = (GHAT_Z1 + PONTOON_Z1) / 2
     let i = 0
     for (let x = PONTOON_X0 + PLANK_W / 2; x < PONTOON_X1 - 0.05; x += PLANK_W + PLANK_GAP) {
-      parts.push(box(PLANK_W, PLANK, d, TIMBER[i++ % 3], x, LANDING_PONTOON_Y - PLANK / 2, cz))
+      parts.push(box(PLANK_W, PLANK, deckD, TIMBER[i++ % 3], x, LANDING_PONTOON_Y - PLANK / 2, deckZ))
     }
     const frameY = LANDING_PONTOON_Y - PLANK - 0.12
     parts.push(box(w, 0.24, 0.16, BEAM, cx, frameY, PONTOON_Z0 + 0.08))
@@ -146,7 +155,7 @@ export function buildLandingGeometry(): BufferGeometry {
       const y = deckY(x, z)
       parts.push(box(0.1, LANDING_RAIL_HEIGHT + 0.05, 0.1, POST, x, y + LANDING_RAIL_HEIGHT / 2, z))
       if (i === n) continue
-      // Two ropes per bay, following the treads down the steps.
+      // Two ropes per bay, following the treads down the ghat.
       const x1 = ax + ((bx - ax) * (i + 1)) / n
       const z1 = az + ((bz - az) * (i + 1)) / n
       const y1 = deckY(x1, z1)
@@ -161,7 +170,8 @@ export function buildLandingGeometry(): BufferGeometry {
           const tilt = Math.atan2(y1 - y, x1 - x)
           parts.push(tube(0.025, span, ROPE, mx, my, mz, 0, 0, tilt - Math.PI / 2, 5))
         } else {
-          parts.push(tube(0.025, span, ROPE, mx, my, mz, Math.PI / 2, 0, 0, 5))
+          // Rx(a) turns the tube's +y to (0, cos a, sin a): aim it down the run.
+          parts.push(tube(0.025, span, ROPE, mx, my, mz, Math.atan2(z1 - z, y1 - y), 0, 0, 5))
         }
       }
     }

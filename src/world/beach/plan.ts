@@ -317,6 +317,12 @@ export const FLOAT_DEPTH = 1.3
 export const BEACH_FLOAT_Y = BEACH_WATER_Y - FLOAT_DEPTH
 /** Water at least this deep counts as "deep" (waist): swim rings float here, no emotes. */
 export const RING_MIN_DEPTH = 0.9
+/**
+ * How far over still water the shallows sheet floats, metres (`geometry.ts`).
+ * Inside the rope there is no other water drawn over the sand, so this flat
+ * sheet IS the surface a swimmer is seen at: `swim.ts` holds heads over it.
+ */
+export const SHALLOWS_LIFT = 0.2
 
 /* -------------------------------------------------------- the player --- */
 

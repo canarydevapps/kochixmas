@@ -28,7 +28,6 @@ import {
   BRIDGE,
   CHANNEL,
   OPEN_WATER,
-  PARK_NORTH_LIMIT,
   TREE as TREE_WORLD,
 } from '../../src/world/marine/composition'
 import {
@@ -39,7 +38,7 @@ import {
 import { LAND_SQUARE, PLAY_BOUNDS } from '../../src/world/navigation/festivalSolids'
 import { safeSpawn } from '../../src/world/navigation/playerNav'
 import { standingSurfaceY } from '../../src/world/crowd/sites'
-import { FESTOON_POSTS } from '../../src/world/veli/park/Lighting'
+import { FESTOON_POSTS, POST_SPANS } from '../../src/world/veli/park/Lighting'
 import {
   MAX_WAVE_HEIGHT,
   MAX_WAVE_SLOPE,
@@ -98,11 +97,8 @@ import {
   yawForHeading,
   APPROACH_LAMPS,
   APPROACH_PATHS,
-  BRIDGE_FOOT_WORLD,
   GATE,
-  LAND2_WATER_EDGE_X,
   PARK_CORNERS,
-  PARK_LENGTH,
   PARK_TURN,
   hedgeRuns,
   isHedgeOpening,
@@ -110,6 +106,16 @@ import {
   parkToWorld,
   worldToPark,
 } from '../../src/world/veli/park/site'
+import {
+  BRIDGE_FOOT_TREE_SIDE,
+  distanceToOutline,
+  isInsideOutline,
+  parkArea,
+} from '../../src/world/veli/park/outline'
+import {
+  distanceToPlayApproach,
+  distanceToPlayArea,
+} from '../../src/world/veli/park/playClearance'
 import type { EquipmentKind } from '../../src/world/veli/park/site'
 import {
   PARK_ENTRANCES,
@@ -369,8 +375,14 @@ describe('water geometry over the real composition shape', () => {
       anchor: [west + 1, south - 1],
       tessellation: { nearEdge: 14, grade: 0.4, farEdge: 40 },
     })
-    // Nearest shape vertex to that anchor is the channel's south-west corner.
-    expect(result.focus).toEqual([west, south])
+    // The channel's own vertex nearest that anchor. The corner itself is no
+    // longer one: the canal's west end is a basin with rounded corners.
+    const nearest = [...CHANNEL].sort(
+      (a, b) =>
+        Math.hypot(a[0] - west - 1, a[1] - south + 1) - Math.hypot(b[0] - west - 1, b[1] - south + 1),
+    )[0]
+    expect(result.focus).toEqual([nearest[0], nearest[1]])
+    expect(Math.hypot(nearest[0] - west, nearest[1] - south)).toBeLessThan(3)
   })
 
   /**
@@ -907,9 +919,9 @@ describe('park site data integrity', () => {
     expect([...sides].sort()).toEqual(['east', 'north', 'south', 'west'])
   })
 
-  it('has fifteen finite, positive-width path runs', () => {
-    // Fourteen, plus the main gate's apron — the way in off the bridge.
-    expect(PATHS).toHaveLength(15)
+  it('has eighteen finite, positive-width path runs', () => {
+    // The canal walk, the corner, the spine, three gate aprons and the spur.
+    expect(PATHS).toHaveLength(18)
     for (const [i, run] of PATHS.entries()) {
       expectAllFinite([run.from[0], run.from[1], run.to[0], run.to[1]], `PATHS[${i}] endpoints`)
       expect(run.width, `PATHS[${i}].width`).toBeGreaterThan(0)
@@ -925,7 +937,8 @@ describe('park site data integrity', () => {
     // THE PARK IS AN L NOW, so the envelope is a polygon and the bounding box
     // is only a bounding box: most of it is not park. `parkNorthEdgeAt` answers
     // for the canal arm and returns null where the park does not reach.
-    const midX = (PARK.west + PARK.eastApprox) / 2
+    // The middle of the canal arm, which is not the middle of the box.
+    const midX = CANOPIES[1].x
     const northHere = parkNorthEdgeAt(midX)
     expect(northHere).not.toBeNull()
     expect(northHere as number).toBeLessThan(PARK.south)
@@ -938,18 +951,23 @@ describe('park site data integrity', () => {
       ['past the canal berm', midX, PARK.north - 2],
       ['past the far end', midX, PARK.south + 2],
       ['past the walkway edge', PARK.eastApprox + 2, (PARK.north + PARK.south) / 2],
-      ['in the notch', PARK.west - 2, (PARK.north + PARK.south) / 2],
+      ['in the notch', PARK.west + 6, (PARK.north + PARK.south) / 2],
+      ['west of the canal arm', PARK.west - 2, CANOPIES[1].z],
     ] as const
     for (const [label, x, z] of outside) {
       expect(isInsidePark(x, z), `${label} at (${x.toFixed(2)}, ${z.toFixed(2)})`).toBe(false)
     }
     // `margin` bites from every side.
-    expect(isInsidePark(...placePoint(320, 1540), 1)).toBe(true)
-    expect(isInsidePark(...placePoint(318.5, 1540), 1)).toBe(false)
-    // The rain tree is 200 m away on Land 1 now, so its keep-out is no longer
-    // a hole in this park. Measured, not assumed: the client listed the tree
-    // first under "do not touch" and the park has to be clear of it.
-    expect(Math.hypot(PARK_CENTRE[0] - TREE.x, PARK_CENTRE[2] - TREE.z)).toBeGreaterThan(100)
+    const canopy = CANOPIES[1]
+    expect(isInsidePark(canopy.x, canopy.z, 1)).toBe(true)
+    for (const corner of PARK_CORNERS) expect(isInsidePark(corner[0], corner[1], 1)).toBe(false)
+    // The rain tree is on the same bank again, so this is measured against the
+    // BOUNDARY rather than against the park's middle: the client listed the
+    // tree first under "do not touch" and its 23 m crown has to stay clear.
+    const toTree = Math.min(
+      ...PARK_CORNERS.map((corner) => Math.hypot(corner[0] - TREE.x, corner[1] - TREE.z)),
+    )
+    expect(toTree).toBeGreaterThan(40)
 
     // Everything the park publishes fits in the sphere used to cull it.
     const points: readonly (readonly [number, number])[] = [
@@ -973,14 +991,18 @@ describe('park site data integrity', () => {
     expect(fortLocal(fort.x, fort.z)[1]).toBeCloseTo(0, 9)
     // Under the fort reads as zero distance.
     expect(distanceToFort(fort.x, fort.z)).toBe(0)
-    /* Both probes are LAYOUT points put through `placePoint`: the park has
-     * moved to Land 2 and the fort with it, so a world literal here measures
-     * the distance from the fort to a patch of the festival ground it used to
-     * stand on. The VALUE is unchanged to eight places, which is the thing
-     * worth pinning — the move is rigid, so every distance inside the park is
-     * exactly what it was. */
-    expect(distanceToFort(...placePoint(320, 1540))).toBeCloseTo(9.9246200805, 8)
-    expect(distanceToFort(...placePoint(356, 1650))).toBeGreaterThan(50)
+    /* Probes in the fort's OWN frame, carried out by `toWorld`: the fort has
+     * been moved and turned three times, and a survey literal then measures the
+     * distance to a patch of grass it used to stand on. 3 m off its climbing
+     * wall is 3 m wherever it stands; and a circle would not say 3 m there and
+     * open ground in the crook of its L, which is the point of the union. */
+    const probe = (lx: number, lz: number) => {
+      const [x, , z] = toWorld(fort, lx, 0, lz)
+      return distanceToFort(x, z)
+    }
+    expect(probe(9.5, 0)).toBeCloseTo(3, 8)
+    expect(probe(0, -4.2)).toBeCloseTo(Math.min(3, Math.hypot(2.3, 0)), 8)
+    expect(probe(60, 0)).toBeGreaterThan(50)
     expect(Number.isFinite(distanceToFort(0, 0))).toBe(true)
 
     // fortLocal is the inverse of toWorld, which is the only reason the
@@ -1172,31 +1194,40 @@ describe('PLAY_ZONES crowd contract', () => {
   })
 
   /**
-   * FINDING, pinned rather than hidden. Two zones have a standing circle that
-   * reaches inside the fort's plan obstacle:
-   *
-   *   queue-play-fort   centre 0.55 m clear, radius 1.9  -> 1.35 m of overlap
-   *   watch-fort-west   centre 2.30 m clear, radius 2.4  -> 0.10 m of overlap
-   *
-   * Both are deliberate in spirit -- the queue is documented as standing "at
-   * the foot of the fort's ladder", and FORT.obstacles deliberately takes in
-   * that ladder and the climbing wall rather than just the towers -- and the
-   * decks stand 1.0 to 2.4 m up, so somebody at the edge of the circle is
-   * UNDER a deck, not inside one. It is asserted here because it is exactly
-   * the shape of a real bug and because the margin must not get worse: an
-   * agent 1.35 m in already stands a metre past the matting line that
-   * ParkFurniture lays from the same table.
+   * This used to pin two standing circles that reached inside the fort's plan
+   * obstacle, by up to 1.35 m. Every waiting and watching spot is measured
+   * against the park now, so the count is a limit: none may.
    */
-  it('keeps the fort overlap of standing circles to the two documented cases', () => {
+  it('keeps every standing circle out of the fort', () => {
     const overlaps = PLAY_ZONES
       .map((zone) => ({ zone, slack: distanceToFort(zone.center[0], zone.center[2]) - zone.radius }))
       .filter((entry) => entry.slack < 0)
-    expect(overlaps.map((entry) => entry.zone.id).sort()).toEqual(['queue-play-fort', 'watch-fort-west'])
-    for (const { zone, slack } of overlaps) {
+      .map((entry) => `${entry.zone.id} by ${(-entry.slack).toFixed(2)} m`)
+    expect(overlaps).toEqual([])
+  })
+
+  it('keeps everybody waiting or watching out of the lanes to the play places', () => {
+    // The owner asked for clear walk-ins to the play places. A bench or gazebo
+    // is furniture and is held by its own tests; these are people.
+    const inLane = PLAY_ZONES
+      .filter((zone) => zone.kind === 'queue' || zone.id.startsWith('watch-'))
+      .map((zone) => ({
+        zone,
+        lane: distanceToPlayApproach(zone.center[0], zone.center[2]) - 2,
+        kit: distanceToPlayArea(zone.center[0], zone.center[2]),
+      }))
+      .filter((e) => Math.min(e.lane, e.kit) < e.zone.radius)
+      .map((e) => `${e.zone.id} (lane ${e.lane.toFixed(2)} m, matting ${e.kit.toFixed(2)} m)`)
+    expect(inLane).toEqual([])
+  })
+
+  it('stands each queue by its own piece', () => {
+    for (const zone of zonesOfKind('queue')) {
+      const piece = equipmentById(zone.equipment!)!
       expect(
-        -slack,
-        `${zone.id} now reaches ${(-slack).toFixed(2)} m into the fort`,
-      ).toBeLessThanOrEqual(1.4)
+        Math.hypot(piece.x - zone.center[0], piece.z - zone.center[2]),
+        `${zone.id} is too far from it`,
+      ).toBeLessThanOrEqual(6)
     }
   })
 
@@ -1290,6 +1321,43 @@ describe('PLAY_ZONES crowd contract', () => {
 /* ================================================================== *
  * 8. THE WALKWAY NETWORK
  * ================================================================== */
+
+describe('furniture and lights keep to the L', () => {
+  it('keeps the playground benches off the play kit', () => {
+    // Four benches had ended up on the matting and one inside the fort.
+    const onKit = BENCHES
+      .filter((bench) => distanceToPlayArea(bench.x, bench.z) < 0.6)
+      .map((bench) => bench.id)
+    expect(onKit, `benches on the play matting: ${onKit.join(', ')}`).toEqual([])
+    for (let i = 0; i < BENCHES.length; i += 1) {
+      for (let j = i + 1; j < BENCHES.length; j += 1) {
+        const [a, b] = [BENCHES[i], BENCHES[j]]
+        expect(Math.hypot(a.x - b.x, a.z - b.z), `${a.id} overlaps ${b.id}`).toBeGreaterThan(1.8)
+      }
+    }
+  })
+
+  it('keeps the festoon posts in the park and off the matting and the lanes', () => {
+    // Eight of the twelve used to stand on the old rectangle, out on the
+    // festival field, and one of those inside the Flash Tower's platform.
+    for (const [i, post] of FESTOON_POSTS.entries()) {
+      expect(isInsidePark(post.x, post.z), `post ${i} is outside the park`).toBe(true)
+      expect(distanceToPlayArea(post.x, post.z), `post ${i} is on the matting`).toBeGreaterThan(0)
+      expect(distanceToPlayApproach(post.x, post.z), `post ${i} is in a lane`).toBeGreaterThan(2)
+      expect(distanceOffPaving(post.x, post.z), `post ${i} is on a path`).toBeGreaterThan(-0.05)
+    }
+  })
+
+  it('hangs no string of lights outside the park', () => {
+    for (const [a, b] of POST_SPANS) {
+      const from = FESTOON_POSTS[a]
+      const to = FESTOON_POSTS[b]
+      for (const [x, z] of samplePolyline([[from.x, from.z], [to.x, to.z]], 0.5)) {
+        expect(isInsidePark(x, z), `string ${a}-${b} at (${x.toFixed(1)}, ${z.toFixed(1)})`).toBe(true)
+      }
+    }
+  })
+})
 
 describe('PARK_WALKWAYS routing contract', () => {
   it('publishes well-formed polylines entirely inside the park', () => {
@@ -1763,7 +1831,7 @@ describe('park structure builders', () => {
  * drifted back to Land 1.
  * ================================================================== */
 
-describe('the park is on Land 2, across the canal', () => {
+describe('the park is on Tree Side, an L along the canal and the walkway', () => {
   /** Every placed point the park puts on the ground, in WORLD metres. */
   const placedPoints = (): { what: string; x: number; z: number }[] => {
     const out: { what: string; x: number; z: number }[] = []
@@ -1805,12 +1873,13 @@ describe('the park is on Land 2, across the canal', () => {
     const zs = points.map((p) => p.z)
     const corners = PARK_CORNERS.map((c) => parkToWorld(c[0], c[1]))
     const gate = parkToWorld(GATE.at[0], GATE.at[1])
+    const footWorld = parkToWorld(BRIDGE_FOOT_TREE_SIDE[0], BRIDGE_FOOT_TREE_SIDE[1])
     console.log(
       `park footprint, world metres: x ${Math.min(...xs).toFixed(1)}..${Math.max(...xs).toFixed(1)}, ` +
         `z ${Math.min(...zs).toFixed(1)}..${Math.max(...zs).toFixed(1)} over ${points.length} placed points\n` +
         `corners ${corners.map((c) => `(${c[0].toFixed(1)}, ${c[1].toFixed(1)})`).join(' ')}\n` +
         `gate at (${gate[0].toFixed(1)}, ${gate[1].toFixed(1)}), bridge foot at ` +
-        `(${BRIDGE_FOOT_WORLD[0]}, ${BRIDGE_FOOT_WORLD[1]}), ` +
+        `(${footWorld[0]}, ${footWorld[1]}), ` +
         `${hedgeRuns().length} planted hedge runs`,
     )
     expect(points.length).toBeGreaterThan(200)
@@ -1819,46 +1888,32 @@ describe('the park is on Land 2, across the canal', () => {
   /**
    * THE NEGATIVE CONTROL. Everything else in this block is an invariant a park
    * standing in the wrong place could still satisfy; this one cannot be
-   * satisfied from Land 1 at all. The channel spans a fixed band of z, Land 1
-   * is down-frame of it and Land 2 up-frame, so "every placed point is at
-   * least 20 m up-frame of the channel's far bank" fails on the first object
-   * if the park reverts — and it would also fail if the park were left
-   * straddling the water, which is the other way this could go wrong.
+   * satisfied from Party Side at all. The channel spans a fixed band of z and
+   * Tree Side is down-frame of it, so this fails on the first object if the
+   * park goes back across the water, or is left straddling it.
    */
-  it('has every single placed object across the water, not on Land 1', () => {
+  it('has every single placed object on Tree Side, none across the canal', () => {
     const channelFar = Math.min(...CHANNEL.map((p) => p[1]))
     const channelNear = Math.max(...CHANNEL.map((p) => p[1]))
     expect(channelFar).toBeLessThan(channelNear)
-    const points = placedPoints()
-    // The approach walk and its lamps REACH BACK to the bridge foot on purpose
-    // — that is the whole job of them — so they are held to the weaker test of
-    // being on the far bank at all. Everything else is the park itself.
-    const approach = points.filter((p) => p.what.startsWith('approach'))
-    const park = points.filter((p) => !p.what.startsWith('approach'))
-    expect(approach.length).toBeGreaterThan(5)
-    const strays = park
-      .filter((p) => p.z > channelFar - 20)
+    const strays = placedPoints()
+      .filter((p) => p.z < channelNear)
       .map((p) => `${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`)
     expect(
       strays.slice(0, 10),
-      `${strays.length} object(s) still on or beside Land 1 (the canal's far bank is z = ${channelFar})`,
+      `${strays.length} object(s) over or across the canal (its near bank is z = ${channelNear})`,
     ).toEqual([])
-    const wading = approach
-      .filter((p) => p.z > channelFar)
-      .map((p) => `${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`)
-    expect(wading, `approach object(s) over the canal: ${wading.join(', ')}`).toEqual([])
-    // And the park's own box agrees, which is what every other module reads.
-    expect(parkToWorld(PARK.west, PARK.south)[1]).toBeLessThan(channelFar - 20)
+    expect(parkToWorld(PARK.west, PARK.north)[1]).toBeGreaterThan(channelNear)
   })
 
   it('keeps every placed object on dry land, west of the water', () => {
-    // The open water's west edge beyond the channel: the park's own derivation,
-    // re-derived here from the polygon so the test does not trust the module.
-    const channelFar = Math.min(...CHANNEL.map((p) => p[1]))
+    // The open water's west edge beside the park, off the polygon itself.
+    const parkSouth = parkToWorld(PARK.west, PARK.south)[1]
+    const parkNorth = parkToWorld(PARK.west, PARK.north)[1]
     const waterEdge = Math.min(
-      ...OPEN_WATER.filter((p) => p[1] <= channelFar).map((p) => p[0]),
+      ...OPEN_WATER.filter((p) => p[1] >= parkNorth && p[1] <= parkSouth).map((p) => p[0]),
     )
-    expect(waterEdge).toBe(LAND2_WATER_EDGE_X)
+    expect(Number.isFinite(waterEdge)).toBe(true)
 
     const wet: string[] = []
     const floating: string[] = []
@@ -1869,28 +1924,32 @@ describe('the park is on Land 2, across the canal', () => {
       else if (Math.abs(surface) > 1e-9) floating.push(`${p.what} at y ${surface}`)
     }
     expect(wet.slice(0, 10), `${wet.length} object(s) in or over the water`).toEqual([])
-    // "Level the ground under it. No floating or sunk objects." Land 2 is flat
+    // "Level the ground under it. No floating or sunk objects." The bank is flat
     // at y = 0, and every object is measured against the same surface sampler
     // the crowd and the player stand on rather than against an assumption.
     expect(floating.slice(0, 10), `${floating.length} object(s) off the ground`).toEqual([])
   })
 
-  it('reaches the park gate within 20-30 m of the bridge foot', () => {
+  it('reaches the park gate within 30 m of the bridge foot', () => {
     // The foot is re-derived from the composition and the bridge's own
     // geometry, not read from the park, so this measures the two independently.
     const foot: readonly [number, number] = [
       BRIDGE[0],
-      BRIDGE[1] - deckLength(DEFAULT_SPAN) / 2 - APPROACH_LENGTH,
+      BRIDGE[1] + deckLength(DEFAULT_SPAN) / 2 + APPROACH_LENGTH,
     ]
-    expect(BRIDGE_FOOT_WORLD[0]).toBeCloseTo(foot[0], 9)
-    expect(BRIDGE_FOOT_WORLD[1]).toBeCloseTo(foot[1], 9)
+    const published = parkToWorld(BRIDGE_FOOT_TREE_SIDE[0], BRIDGE_FOOT_TREE_SIDE[1])
+    expect(published[0]).toBeCloseTo(foot[0], 9)
+    expect(published[1]).toBeCloseTo(foot[1], 9)
 
     const main = ENTRANCES.filter((entrance) => entrance.main)
     expect(main).toHaveLength(1)
     const gate = parkToWorld(main[0].x, main[0].z)
     const walk = Math.hypot(gate[0] - foot[0], gate[1] - foot[1])
     console.log(`bridge foot to park gate: ${walk.toFixed(2)} m`)
-    expect(walk).toBeGreaterThanOrEqual(20)
+    // "Within about 20-30 m" is the brief's ceiling. Back on the bridge's own
+    // bank the gate is nearer than that; what it may not do is stand in the
+    // foot's own forecourt.
+    expect(walk).toBeGreaterThanOrEqual(6)
     expect(walk).toBeLessThanOrEqual(30)
 
     // And the gate faces the bridge: a step out through it heads back towards
@@ -1902,24 +1961,10 @@ describe('the park is on Land 2, across the canal', () => {
     expect(turn, `gate faces ${(turn * 57.2958).toFixed(1)} degrees off the bridge`).toBeLessThan(0.6)
   })
 
-  it('moved as one rigid unit: same size, same layout, one quarter turn', () => {
-    // The park was DRAWN at these layout coordinates and the client asked for
-    // the layout to be kept. Mapping the published positions back through
-    // `layoutPoint` has to return the drawing.
-    const drawn: readonly (readonly [string, number, number])[] = [
-      ['play-fort', 336.5, 1540.5],
-      ['swings-main', 345, 1644],
-      ['slide-big', 343.5, 1533],
-      ['sandpit', 336, 1631],
-      ['roundabout', 342.5, 1557],
-    ]
-    for (const [id, lx, lz] of drawn) {
-      const piece = equipmentById(id)!
+  it('keeps the drawing and the ground one rigid frame, and the L its own size', () => {
+    // The two frames are safe to work in at once: the round trip is exact.
+    for (const piece of EQUIPMENT) {
       const back = layoutPoint(piece.x, piece.z)
-      expect(back[0], `${id} layout x`).toBeCloseTo(lx, 9)
-      expect(back[1], `${id} layout z`).toBeCloseTo(lz, 9)
-      // ...and the round trip is exact, which is what makes the two frames safe
-      // to work in at once.
       const there = placePoint(back[0], back[1])
       expect(there[0]).toBeCloseTo(piece.x, 9)
       expect(there[1]).toBeCloseTo(piece.z, 9)
@@ -1953,16 +1998,11 @@ describe('the park is on Land 2, across the canal', () => {
       expect(Math.cos(bearing + piece.yaw), `${piece.id} yaw`).toBeCloseTo(1, 9)
     }
 
-    // The quarter turn itself, measured off the footprint: the park's long side
-    // now runs along the canal (east-west) and its short side across it.
-    const corners = PARK_CORNERS.map((c) => parkToWorld(c[0], c[1]))
-    const longSide = Math.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1])
-    const shortSide = Math.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1])
-    expect(longSide).toBeCloseTo(PARK_LENGTH, 9)
-    expect(Math.abs(corners[3][1] - corners[0][1]), 'long side is not level with the canal')
-      .toBeLessThan(0.01)
-    expect(shortSide).toBeGreaterThan(30)
-    expect(shortSide).toBeLessThan(PARK_LENGTH)
+    // And the footprint is the L that was asked for: two arms, not a block.
+    expect(parkArea()).toBeGreaterThan(1_600)
+    expect(parkArea()).toBeLessThan(1_850)
+    const box = (PARK.eastApprox - PARK.west) * (PARK.south - PARK.north)
+    expect(parkArea() / box).toBeLessThan(0.45)
   })
 
   it('leaves no path cut off: every run joins the network, and the gate joins the bridge', () => {
@@ -2007,7 +2047,7 @@ describe('the park is on Land 2, across the canal', () => {
     // The approach is a continuous chain from the bridge foot to the gate.
     const foot = APPROACH_PATHS[0].from
     expect(Math.hypot(...parkToWorld(foot[0], foot[1]).map(
-      (v, i) => v - BRIDGE_FOOT_WORLD[i],
+      (v, i) => v - parkToWorld(BRIDGE_FOOT_TREE_SIDE[0], BRIDGE_FOOT_TREE_SIDE[1])[i],
     ) as [number, number])).toBeLessThan(0.01)
     for (let i = 0; i + 1 < APPROACH_PATHS.length; i += 1) {
       expect(
@@ -2020,7 +2060,8 @@ describe('the park is on Land 2, across the canal', () => {
     }
     const last = APPROACH_PATHS[APPROACH_PATHS.length - 1].to
     expect(Math.hypot(last[0] - GATE.at[0], last[1] - GATE.at[1])).toBeLessThan(1e-9)
-    expect(APPROACH_LAMPS.length, 'the approach has street lamps').toBeGreaterThanOrEqual(3)
+    // One post each side: the walk is 9 m from the bridge foot, not 24.
+    expect(APPROACH_LAMPS.length, 'the approach has street lamps').toBeGreaterThanOrEqual(1)
   })
 
   it('hedges the boundary and leaves a gap at every way in', () => {
@@ -2040,10 +2081,22 @@ describe('the park is on Land 2, across the canal', () => {
       `boundary: ${perimeter.toFixed(0)} m, ${planted.toFixed(0)} m planted in ${runs.length} runs, ` +
         `${(perimeter - planted).toFixed(0)} m of openings for ${ENTRANCES.length} ways in`,
     )
-    // A boundary, not a fortification: most of it is hedge, and a real share
-    // of it is open.
-    expect(planted / perimeter).toBeGreaterThan(0.5)
+    /*
+     * MOST OF IT IS OPEN NOW, on the owner's word: enterable from the walking
+     * area "from everywhere", and no planter between a path and a slide. So
+     * there is no share to hold; what is held is that a gap is always a gap
+     * somebody asked for, and that hedge still stands where nobody did.
+     */
+    expect(planted / perimeter).toBeGreaterThan(0.05)
     expect(planted / perimeter).toBeLessThan(0.95)
+    for (const run of runs) {
+      for (const [x, z] of samplePolyline([run.from, run.to], 0.5).slice(1, -1)) {
+        expect(
+          distanceToPlayArea(x, z),
+          `hedge against the play kit at (${x.toFixed(1)}, ${z.toFixed(1)})`,
+        ).toBeGreaterThan(0.5)
+      }
+    }
 
     // No run crosses an entrance. This is the invariant that keeps the park
     // enterable: the renderer and `festivalSolids` both build from this list,
@@ -2068,27 +2121,22 @@ describe('the park is on Land 2, across the canal', () => {
     }
   })
 
-  it('leaves nothing of the park behind on Land 1, spawn points included', () => {
-    // The ground the park vacated, in world metres — its OWN last Land 1
-    // extent, rebuilt here from the two primary sources it was derived from
-    // rather than from anything the park still publishes.
-    const oldNorth = PARK_NORTH_LIMIT
-    const oldSouth = oldNorth + PARK_LENGTH
-    const oldWest = parkToWorld(TREE.x + 23.1, 0)[0]
-    const oldEast = parkToWorld(368.2, 0)[0]
-    const onOldGround = (x: number, z: number) =>
-      x >= oldWest && x <= oldEast && z >= oldNorth && z <= oldSouth
-
+  it('leaves nothing of the park behind on the old rectangle, spawn points included', () => {
+    // The ground the park gave up when it became an L: everything of it stands
+    // on the L or, for the boundary itself, on its line. The approach walk is
+    // outside by design and is held to the bridge foot and the gate above.
     const left = placedPoints()
-      .filter((p) => onOldGround(p.x, p.z))
+      .filter((p) => !p.what.startsWith('approach'))
+      .filter((p) => {
+        const [x, z] = worldToPark(p.x, p.z)
+        return !isInsideOutline(x, z) && Math.abs(distanceToOutline(x, z)) > 0.05
+      })
       .map((p) => `${p.what} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`)
-    expect(left.slice(0, 10), `${left.length} park piece(s) left on Land 1`).toEqual([])
+    expect(left.slice(0, 10), `${left.length} park piece(s) off the L`).toEqual([])
 
     // The scene's spawn and the player solver's recovery anchor are both at the
-    // rain tree, which was never inside the park — asserted, because a spawn
-    // inside the old footprint would now be a spawn in a stall.
+    // rain tree, which was never inside the park.
     const spawn = safeSpawn(TREE_WORLD[0], TREE_WORLD[1] + 44)
-    expect(onOldGround(spawn[0], spawn[1])).toBe(false)
     expect(standingSurfaceY(spawn[0], spawn[1])).toBe(0)
     expect(isInsidePark(...worldToPark(spawn[0], spawn[1]))).toBe(false)
 
@@ -2129,7 +2177,7 @@ describe('the park is on Land 2, across the canal', () => {
       `park centre to the gate: ${fromGate.toFixed(1)} m; to the scene spawn: ${fromSpawn.toFixed(1)} m`,
     )
     expect(fromGate).toBeLessThan(PARK_RADIUS)
-    // The spawn is across the water and genuinely far, but not 1.7 km far.
+    // The spawn is a walk away, but not 1.7 km.
     expect(fromSpawn).toBeLessThan(400)
   })
 })

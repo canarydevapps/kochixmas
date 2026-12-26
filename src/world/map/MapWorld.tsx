@@ -31,7 +31,7 @@ import LighthousePlot from '../lighthouse/LighthousePlot'
 import Beach from '../beach'
 import BoatTrips from '../marine/trips'
 import GiantWheelPlot from '../giantwheel/GiantWheelPlot'
-import ColumbusPlot from '../columbus/ColumbusPlot'
+import ColumbusRide from '../columbus/ColumbusRide'
 import SantaSleigh from '../santa/SantaSleigh'
 import KochiSign from '../kochisign/KochiSign'
 import FlashTower from '../flashtower/FlashTower'
@@ -108,7 +108,7 @@ function MapWorld({ daylight }: { daylight: Daylight }) {
       <Beach night={night} animate={false} />
       <BoatTrips night={night} live={false} />
       <GiantWheelPlot />
-      <ColumbusPlot />
+      <ColumbusRide night={night} live={false} />
       <SantaSleigh night={night} />
       <KochiSign night={night} />
       <FlashTower night={night} live={false} />

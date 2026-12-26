@@ -415,6 +415,44 @@ export function ferryDetailStart(parts: FerryParts): number {
  * +z the bow, x across the beam, +x the side that lies against the pontoon.
  * The caller places, bobs and (for the fleet) instances it.
  */
+/**
+ * THE SLIDING DOORS. Each boarding door is two glazed leaves meeting on the
+ * door's centre line; at a berth they slide apart, each into the cabin wall
+ * beside the opening (`FERRY_DOOR_SLIDE`), and close again before she leaves
+ * (`ferryTimetable.ferryGateAt`). One leaf's geometry, centred on its own
+ * origin (x across the wall, z along the boat); the fleet instances it four
+ * times a boat and moves each with an instance matrix only.
+ */
+export const FERRY_DOOR_LEAF_WIDTH = FERRY_DOOR_WIDTH / 2
+/** How far each leaf slides when open, metres: its whole width, into the wall. */
+export const FERRY_DOOR_SLIDE = FERRY_DOOR_LEAF_WIDTH + 0.02
+/** The four leaves' closed centres, boat-local: [x, y, z, which way it opens along z (-1 aft, +1 forward), side (+1 port)]. */
+export const FERRY_DOOR_LEAVES: readonly (readonly [number, number, number, number, number])[] = (() => {
+  const out: [number, number, number, number, number][] = []
+  for (const side of [1, -1]) {
+    const xm = side * (CAB_HALF - WALL / 2)
+    for (const dir of [-1, 1]) out.push([xm, (DECK_Y + HEAD) / 2, FERRY_DOOR_Z + dir * (FERRY_DOOR_LEAF_WIDTH / 2), dir, side])
+  }
+  return out
+})()
+
+/** One leaf: a glass pane in a steel frame with a kick rail, centred on its origin. */
+export function ferryDoorLeaf(): BufferGeometry {
+  const w = FERRY_DOOR_LEAF_WIDTH
+  const h = HEAD - DECK_Y
+  const P = FERRY_PALETTE
+  const half = h / 2
+  return merge([
+    span(P.glassDoor, -0.012, 0.012, -half + 0.04, half - 0.08, -w / 2 + 0.03, w / 2 - 0.03),
+    // Stiles at both edges, the rail at hand height, top and bottom rails.
+    span(P.doorFrame, -0.03, 0.03, -half, half, -w / 2, -w / 2 + 0.035),
+    span(P.doorFrame, -0.03, 0.03, -half, half, w / 2 - 0.035, w / 2),
+    span(P.doorFrame, -0.025, 0.025, -half + 0.9, -half + 0.96, -w / 2, w / 2),
+    span(P.doorFrame, -0.025, 0.025, -half, -half + 0.05, -w / 2, w / 2),
+    span(P.doorFrame, -0.025, 0.025, half - 0.08, half, -w / 2, w / 2),
+  ])
+}
+
 export function ferryParts(): FerryParts {
   const S: Part[] = []
   const G: Part[] = []
@@ -499,9 +537,9 @@ export function ferryParts(): FerryParts {
     S.push(span(P.doorFrame, fi, df, DECK_Y, HEAD, d0 - 0.08, d0))
     S.push(span(P.doorFrame, fi, df, DECK_Y, HEAD, d1, d1 + 0.08))
     S.push(span(P.doorFrame, fi, df, HEAD - 0.08, HEAD, d0, d1))
-    S.push(span(P.doorFrame, xm - 0.03, xm + 0.03, DECK_Y, HEAD, FERRY_DOOR_Z - 0.025, FERRY_DOOR_Z + 0.025))
-    S.push(span(P.doorFrame, xm - 0.025, xm + 0.025, DECK_Y + 0.9, DECK_Y + 0.96, d0, d1))
-    G.push(span(P.glassDoor, xm - 0.012, xm + 0.012, DECK_Y + 0.04, HEAD - 0.08, d0, d1))
+    // The two glazed LEAVES are not here: they slide (`ferryDoorLeaf`,
+    // instanced and moved by the fleet on the timetable), back into pockets
+    // in the cabin wall either side of the opening.
 
     // The wave: a light-blue crest behind a deep-blue swell along the cabin
     // foot, climbing the aft end of the cabin where there is no window.
