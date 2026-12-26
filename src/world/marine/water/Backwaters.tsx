@@ -33,6 +33,7 @@ import {
   type Scene,
   type Vector3,
 } from 'three'
+import { TERRAIN_OFFSETS } from '../../city/terrainOffsets'
 import { strobesAllowed } from '../../flashSafety'
 import { fixDisabled } from '../../perf/switches'
 import { BACKWATERS } from '../survey'
@@ -329,10 +330,10 @@ export default function Backwaters({
     }
     if (seamsFixed) mat.uniforms.uSeeWindow = material.uniforms.uWindow
     // Loses to the land fill wherever they overlap at grazing angles, exactly
-    // as Terrain's plane did (its factor 2, OFFSET_GROUND 6 + 4).
+    // as Terrain's plane did (the largest push in `city/terrainOffsets`).
     mat.polygonOffset = true
-    mat.polygonOffsetFactor = 2
-    mat.polygonOffsetUnits = 10
+    mat.polygonOffsetFactor = TERRAIN_OFFSETS.horizon[0]
+    mat.polygonOffsetUnits = TERRAIN_OFFSETS.horizon[1]
     mat.name = 'canary-horizon-sea'
     return { geometry, material: mat }
   }, [horizon, built, material, dayColor, nightColor, shallowColor, foamColor])

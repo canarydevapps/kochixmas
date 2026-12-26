@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, ShapeUtils, Vector2 } from 'three'
 import GroundDetail from '../detail/GroundDetail'
 import { createGroundMaterial } from '../detail/groundShader'
+import { TERRAIN_OFFSETS } from './terrainOffsets'
 import { LAND_EDGE, LAND_OUTER } from './extent'
 import { buildTerrainBanks } from './bankWalls'
 import { fixDisabled } from '../perf/switches'
@@ -70,12 +71,6 @@ const GROUND_Y = 0
 const AREA_Y = 0
 const WATER_Y = 0
 const RECLAIMED_Y = 0
-
-/** Depth-buffer units of push-back. Ground furthest, reclaimed nearest. */
-const OFFSET_GROUND = 6
-const OFFSET_AREA = 4
-const OFFSET_WATER = 2
-const OFFSET_RECLAIMED = 1
 
 /**
  * Draw the ground fill, and the sea under it, AFTER everything else that is
@@ -484,14 +479,17 @@ export default function Terrain({ night, radius, center, waterHoles }: TerrainPr
     for (const surface of Object.values(built)) {
       surface.material.side = DoubleSide
       surface.material.polygonOffset = true
-      surface.material.polygonOffsetFactor = 1
     }
-    built.ground.material.polygonOffsetUnits = OFFSET_GROUND
-    built.sand.material.polygonOffsetUnits = OFFSET_AREA
-    built.grass.material.polygonOffsetUnits = OFFSET_AREA
-    built.pitch.material.polygonOffsetUnits = OFFSET_AREA
-    built.water.material.polygonOffsetUnits = OFFSET_WATER
-    built.reclaimed.material.polygonOffsetUnits = OFFSET_RECLAIMED
+    const push = (surface: (typeof built)['ground'], [factor, units]: readonly [number, number]) => {
+      surface.material.polygonOffsetFactor = factor
+      surface.material.polygonOffsetUnits = units
+    }
+    push(built.ground, TERRAIN_OFFSETS.ground)
+    push(built.sand, TERRAIN_OFFSETS.area)
+    push(built.grass, TERRAIN_OFFSETS.area)
+    push(built.pitch, TERRAIN_OFFSETS.area)
+    push(built.water, TERRAIN_OFFSETS.water)
+    push(built.reclaimed, TERRAIN_OFFSETS.reclaimed)
     return () => {
       for (const surface of Object.values(built)) surface.material.dispose()
     }

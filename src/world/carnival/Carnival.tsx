@@ -56,6 +56,7 @@ import {
   type PxBox,
 } from './geometry'
 import { createCarnivalMaterial, createCarnivalUniforms } from './material'
+import { bumperCut } from './nav'
 import { carnivalSteppedWithin, frameCarnival, sim } from './runtime'
 import { ARENA, CAROUSEL } from './site'
 import { CARRIAGES, carPose, locoS } from './train'
@@ -243,6 +244,7 @@ function Carnival({ night }: { night: number }) {
     // Nobody stepped the cars this frame (no player yet, the map): step them here.
     if (!carnivalSteppedWithin(perf, 30)) frameCarnival(now, perf)
     applyRef.fn?.(now)
+    bumperCut(uniforms.uCut.value)
   })
 
   useEffect(

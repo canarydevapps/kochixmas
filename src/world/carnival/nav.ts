@@ -121,6 +121,17 @@ export function carnivalBodySeat(): number {
   return state.seat
 }
 
+/**
+ * Where to look THROUGH the fairground while driving: your car, world metres,
+ * w = 1. The arena's posts, the bunting poles and the lamps stand between the
+ * chase lens and a car near the rail; `material.ts` leaves out what is in the
+ * way. w = 0 when not driving.
+ */
+export function bumperCut(out: { set(x: number, y: number, z: number, w: number): unknown }): void {
+  if (state.seat >= 0 && state.kind === 'bumper') out.set(state.lastX, BUMPER_VIEW.height, state.lastZ, 1)
+  else out.set(0, 0, 0, 0)
+}
+
 const bodyPose: PoseOverride = { clip: 'sit', rate: 0.5, pitch: 0, heading: 0, x: 0, y: 0, z: 0 }
 
 /** Seat i's rider pose, for a figure `heightM` tall. Writes `out`. */

@@ -134,6 +134,16 @@ const CAB1 = FERRY_CABIN_FRONT
 const WH_FRONT = CAB1 + 2.0
 const AISLE = 0.5
 
+/**
+ * Her solid upper works as upright blocks, for the walking camera
+ * (`ferryObstacle.ts`): boat-local, half width in x, z range, heights over the
+ * waterline. The cabin, and the wheelhouse block ahead of it.
+ */
+export const FERRY_BLOCKS = [
+  { half: CAB_HALF, z0: CAB0, z1: CAB1, bottom: DECK_Y, top: ROOF_TOP },
+  { half: CAB_HALF, z0: CAB1, z1: WH_FRONT, bottom: DECK_Y, top: WH_TOP },
+] as const
+
 /* -------------------------------------------------- walkable deck plan --- */
 
 /**

@@ -55,7 +55,7 @@ import {
   mergeObstacles,
   offsetObstacles,
 } from './camera/obstacles'
-import type { ObstacleSet } from './camera/obstacles'
+import type { CameraPrism, ObstacleSet } from './camera/obstacles'
 import { buildWorldCameraObstacles } from './camera/worldObstacles'
 import {
   bridgeHeightAt,
@@ -76,6 +76,8 @@ import { parkBodyPose, parkBodySeated, parkShowLens } from '../veli/park/play/na
 import { carnivalBodyPose, carnivalBodySeated, carnivalShowLens, carnivalShowView } from '../carnival/nav'
 import { columbusBodyPose, columbusBodySeated, columbusLens, columbusShowLens } from '../columbus/nav'
 import { columbusCameraObstacles } from '../columbus/camera'
+import { pushFerryObstacles } from '../marine/watermetro/ferryObstacle'
+import { serverNow } from '../../net/serverClock'
 import { feedCarnivalInput } from '../carnival/runtime'
 import { beachRide, requestLeave as leaveBeachRide } from '../beach/swim'
 import { activeRideNav } from '../marine/trips/runtime'
@@ -552,6 +554,11 @@ export default function ThirdPersonController({
     return createObstacleIndex(source)
   }, [cameraObstacles])
   const obstacleAge = useRef(Infinity)
+  /** What the walking lens is cast against: the window above, plus the ferry where she is now. */
+  const walkObstacles = useMemo<ObstacleSet>(
+    () => ({ boxes: obstacleIndex.active.boxes, cylinders: obstacleIndex.active.cylinders, prisms: [] }),
+    [obstacleIndex],
+  )
   /** Whether the body is currently cut because the lens is inside it. */
   const bodyHidden = useRef(false)
 
@@ -1342,7 +1349,14 @@ export default function ThirdPersonController({
      * over open water, pulling the lens in would only put it inside the cabin).
      */
     let lensSettings: ThirdPersonCameraConfig = settings
-    let lensObstacles = obstacleIndex.active
+    let lensObstacles = walkObstacles
+    if (!chase) {
+      // The ferry moves, so she is placed every frame, on the clock she is drawn by.
+      const prisms = walkObstacles.prisms as CameraPrism[]
+      prisms.length = 0
+      for (const prism of obstacleIndex.active.prisms) prisms.push(prism)
+      if (cameraObstacles === true) pushFerryObstacles(serverNow() / 1000, position.x, position.z, OBSTACLE_WINDOW, prisms)
+    }
     if (chase) {
       lensSettings = pullBackChase(rideCameraConfig(settings, chase, chaseCfg), cameraProfile)
       lensObstacles = EMPTY_OBSTACLES
